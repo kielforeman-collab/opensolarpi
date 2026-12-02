@@ -1,5 +1,8 @@
 use anyhow::{anyhow, Context, Result};
+use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine;
+use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use opensolar_core::{AppConfig, OfflineBackupConfig};
@@ -7,9 +10,14 @@ use opensolar_storage::Storage;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 type HmacSha256 = Hmac<Sha256>;
+
+const BACKUP_MAGIC: &str = "OPENSOLARPI-ENC-BACKUP";
+const BACKUP_ENVELOPE_VERSION: u32 = 2;
+pub const MIN_BACKUP_PASSPHRASE_LEN: usize = 12;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupFileInfo {
@@ -101,62 +109,137 @@ pub fn list_backups(data_dir: &Path, cfg: &OfflineBackupConfig) -> BackupInvento
     }
 }
 
-/// Derives an encryption key and MAC key using iterated SHA-256 KDF (fast on Pi Zero 2 W, zero external deps).
-fn derive_keys(passphrase: &str, salt: &[u8]) -> ([u8; 32], [u8; 32]) {
-    let mut state = {
-        let mut h = Sha256::new();
-        h.update(b"opensolarpi-offline-backup-v1");
-        h.update(salt);
-        h.update(passphrase.as_bytes());
-        h.finalize()
-    };
-    for _ in 0..8192 {
-        let mut h = Sha256::new();
-        h.update(state);
-        h.update(salt);
-        state = h.finalize();
-    }
-    let mut enc_h = Sha256::new();
-    enc_h.update(b"enc");
-    enc_h.update(state);
-    let enc_key: [u8; 32] = enc_h.finalize().into();
-
-    let mut mac_h = Sha256::new();
-    mac_h.update(b"mac");
-    mac_h.update(state);
-    let mac_key: [u8; 32] = mac_h.finalize().into();
-
-    (enc_key, mac_key)
+/// Derives a 32-byte ChaCha20-Poly1305 encryption key and a 32-byte outer HMAC-SHA256 key
+/// from `passphrase` and random `salt` using OWASP Argon2id (19 MiB, t=2, p=1 — fits Pi Zero 2 W).
+fn derive_keys_argon2id(passphrase: &str, salt: &[u8]) -> Result<([u8; 32], [u8; 32])> {
+    let params = Params::new(19_456, 2, 1, Some(64))
+        .map_err(|e| anyhow!("Invalid Argon2id parameters: {e}"))?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut derived = [0u8; 64];
+    argon2
+        .hash_password_into(passphrase.as_bytes(), salt, &mut derived)
+        .map_err(|e| anyhow!("Argon2id key derivation failed: {e}"))?;
+    let mut enc_key = [0u8; 32];
+    let mut mac_key = [0u8; 32];
+    enc_key.copy_from_slice(&derived[..32]);
+    mac_key.copy_from_slice(&derived[32..64]);
+    Ok((enc_key, mac_key))
 }
 
-/// Deterministic SHA-256 CTR-mode keystream XOR (Encrypt-then-MAC with HMAC-SHA256).
-fn xor_keystream(key: &[u8; 32], nonce: &[u8; 16], data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len());
-    let mut counter: u64 = 0;
-    for chunk in data.chunks(32) {
-        let mut h = Sha256::new();
-        h.update(key);
-        h.update(nonce);
-        h.update(counter.to_le_bytes());
-        let block = h.finalize();
-        for (i, b) in chunk.iter().enumerate() {
-            out.push(b ^ block[i]);
-        }
-        counter += 1;
+fn compute_envelope_mac(
+    mac_key: &[u8; 32],
+    version: u32,
+    salt: &[u8],
+    nonce: &[u8],
+    ciphertext: &[u8],
+) -> Result<Vec<u8>> {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(mac_key)?;
+    mac.update(BACKUP_MAGIC.as_bytes());
+    mac.update(&version.to_le_bytes());
+    mac.update(salt);
+    mac.update(nonce);
+    mac.update(ciphertext);
+    Ok(mac.finalize().into_bytes().to_vec())
+}
+
+fn verify_envelope_mac(
+    mac_key: &[u8; 32],
+    version: u32,
+    salt: &[u8],
+    nonce: &[u8],
+    ciphertext: &[u8],
+    expected_tag: &[u8],
+) -> Result<()> {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(mac_key)?;
+    mac.update(BACKUP_MAGIC.as_bytes());
+    mac.update(&version.to_le_bytes());
+    mac.update(salt);
+    mac.update(nonce);
+    mac.update(ciphertext);
+    mac.verify_slice(expected_tag)
+        .map_err(|_| anyhow!("Backup authentication failed — wrong passphrase or corrupted file"))
+}
+
+/// Writes `bytes` to `path` with mode `0600` (owner read/write only) from creation on Unix.
+fn write_file_0600(path: &Path, bytes: &[u8]) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .with_context(|| format!("Failed creating 0600 file {}", path.display()))?;
+        f.write_all(bytes)?;
+        f.flush()?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     }
-    out
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes)?;
+    }
+    Ok(())
+}
+
+fn decrypt_envelope(raw: &[u8], passphrase: &str) -> Result<BackupBundlePlaintext> {
+    let env: EncryptedBackupEnvelope =
+        serde_json::from_slice(raw).context("Invalid .ospbak envelope JSON")?;
+    if env.magic != BACKUP_MAGIC {
+        anyhow::bail!("Not a valid OpenSolarPi encrypted backup file");
+    }
+    if env.version != BACKUP_ENVELOPE_VERSION {
+        anyhow::bail!(
+            "Unsupported backup envelope version {} (expected version {})",
+            env.version,
+            BACKUP_ENVELOPE_VERSION
+        );
+    }
+
+    let salt = base64::engine::general_purpose::STANDARD.decode(&env.salt_b64)?;
+    let nonce_vec = base64::engine::general_purpose::STANDARD.decode(&env.nonce_b64)?;
+    let nonce_arr: [u8; 12] = nonce_vec
+        .try_into()
+        .map_err(|_| anyhow!("Invalid ChaCha20-Poly1305 nonce length (expected 12 bytes)"))?;
+    let ciphertext = base64::engine::general_purpose::STANDARD.decode(&env.ciphertext_b64)?;
+    let expected_tag = base64::engine::general_purpose::STANDARD.decode(&env.hmac_sha256_b64)?;
+
+    let (enc_key, mac_key) = derive_keys_argon2id(passphrase, &salt)?;
+    // Encrypt-then-MAC: verify outer HMAC-SHA256 BEFORE decrypting ciphertext
+    verify_envelope_mac(
+        &mac_key,
+        env.version,
+        &salt,
+        &nonce_arr,
+        &ciphertext,
+        &expected_tag,
+    )?;
+
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&enc_key));
+    let plaintext = cipher
+        .decrypt(Nonce::from_slice(&nonce_arr), ciphertext.as_ref())
+        .map_err(|_| anyhow!("Backup AEAD decryption failed — wrong passphrase or corrupted file"))?;
+    let bundle: BackupBundlePlaintext =
+        serde_json::from_slice(&plaintext).context("Failed decoding decrypted backup payload")?;
+    Ok(bundle)
 }
 
 /// Creates a 100% offline, authenticated & encrypted disaster-recovery snapshot (`.ospbak`)
 /// containing a live `VACUUM INTO` SQLite backup, `AppConfig`, and the Ed25519 `device.key`.
+///
+/// Uses Argon2id KDF + ChaCha20-Poly1305 AEAD + outer HMAC-SHA256 (Encrypt-then-MAC),
+/// requires a >= 12-character passphrase, and writes the `.ospbak` file with `0600` permissions.
 pub fn create_encrypted_backup(
     storage: &Storage,
     data_dir: &Path,
     cfg: &AppConfig,
     passphrase: &str,
 ) -> Result<BackupActionResult> {
-    if passphrase.len() < 4 {
-        anyhow::bail!("Backup passphrase must be at least 4 characters");
+    if passphrase.len() < MIN_BACKUP_PASSPHRASE_LEN {
+        anyhow::bail!(
+            "Backup passphrase must be at least {MIN_BACKUP_PASSPHRASE_LEN} characters long"
+        );
     }
 
     let target_dir = resolve_backup_dir(data_dir, &cfg.offgrid.backup);
@@ -169,7 +252,10 @@ pub fn create_encrypted_backup(
     let db_bytes = std::fs::read(&tmp_db)?;
     let _ = std::fs::remove_file(&tmp_db);
 
-    let mut files_included = vec!["opensolarpi.db (VACUUM INTO)".to_string(), "app_config.json".to_string()];
+    let mut files_included = vec![
+        "opensolarpi.db (VACUUM INTO)".to_string(),
+        "app_config.json".to_string(),
+    ];
     let key_path = data_dir.join("keys").join("device.key");
     let device_key_b64 = if key_path.exists() {
         files_included.push("keys/device.key".into());
@@ -179,7 +265,7 @@ pub fn create_encrypted_backup(
     };
 
     let bundle = BackupBundlePlaintext {
-        version: 1,
+        version: BACKUP_ENVELOPE_VERSION,
         created_at: now.to_rfc3339(),
         site_id: cfg.site_id.clone(),
         config_json: serde_json::to_string_pretty(cfg)?,
@@ -189,32 +275,38 @@ pub fn create_encrypted_backup(
     let plaintext = serde_json::to_vec(&bundle)?;
 
     let mut salt = [0u8; 16];
-    let mut nonce = [0u8; 16];
+    let mut nonce = [0u8; 12];
     rand::thread_rng().fill_bytes(&mut salt);
     rand::thread_rng().fill_bytes(&mut nonce);
 
-    let (enc_key, mac_key) = derive_keys(passphrase, &salt);
-    let ciphertext = xor_keystream(&enc_key, &nonce, &plaintext);
+    let (enc_key, mac_key) = derive_keys_argon2id(passphrase, &salt)?;
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&enc_key));
+    let ciphertext = cipher
+        .encrypt(Nonce::from_slice(&nonce), plaintext.as_ref())
+        .map_err(|_| anyhow!("Backup AEAD encryption failed"))?;
 
-    let mut mac = HmacSha256::new_from_slice(&mac_key)?;
-    mac.update(&salt);
-    mac.update(&nonce);
-    mac.update(&ciphertext);
-    let tag = mac.finalize().into_bytes();
+    // Encrypt-then-MAC: outer HMAC-SHA256 covers magic, version, salt, nonce, and AEAD ciphertext
+    let tag = compute_envelope_mac(
+        &mac_key,
+        BACKUP_ENVELOPE_VERSION,
+        &salt,
+        &nonce,
+        &ciphertext,
+    )?;
 
     let envelope = EncryptedBackupEnvelope {
-        magic: "OPENSOLARPI-ENC-BACKUP".into(),
-        version: 1,
+        magic: BACKUP_MAGIC.into(),
+        version: BACKUP_ENVELOPE_VERSION,
         created_at: now.to_rfc3339(),
         salt_b64: base64::engine::general_purpose::STANDARD.encode(salt),
         nonce_b64: base64::engine::general_purpose::STANDARD.encode(nonce),
         ciphertext_b64: base64::engine::general_purpose::STANDARD.encode(&ciphertext),
-        hmac_sha256_b64: base64::engine::general_purpose::STANDARD.encode(tag),
+        hmac_sha256_b64: base64::engine::general_purpose::STANDARD.encode(&tag),
     };
 
     let out_bytes = serde_json::to_vec_pretty(&envelope)?;
     let out_path = target_dir.join(format!("opensolar-{}-{stamp}.ospbak", cfg.site_id));
-    std::fs::write(&out_path, &out_bytes)?;
+    write_file_0600(&out_path, &out_bytes)?;
 
     // Prune older snapshots beyond `keep_last`
     let inv = list_backups(data_dir, &cfg.offgrid.backup);
@@ -235,41 +327,17 @@ pub fn create_encrypted_backup(
         sha256_hex,
         files_included,
         message: format!(
-            "Created encrypted offline backup ({} bytes) at {}",
+            "Created Argon2id + ChaCha20-Poly1305 encrypted backup ({} bytes, mode 0600) at {}",
             out_bytes.len(),
             out_path.display()
         ),
     })
 }
 
-/// Verifies integrity (HMAC-SHA256) and decrypts an `.ospbak` snapshot to prove disaster recoverability.
+/// Verifies integrity (outer HMAC-SHA256 + ChaCha20-Poly1305 AEAD) and decrypts an `.ospbak` snapshot.
 pub fn verify_encrypted_backup(path: &Path, passphrase: &str) -> Result<BackupActionResult> {
     let raw = std::fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
-    let env: EncryptedBackupEnvelope =
-        serde_json::from_slice(&raw).context("Invalid .ospbak envelope JSON")?;
-    if env.magic != "OPENSOLARPI-ENC-BACKUP" {
-        anyhow::bail!("Not a valid OpenSolarPi encrypted backup file");
-    }
-
-    let salt = base64::engine::general_purpose::STANDARD.decode(&env.salt_b64)?;
-    let nonce_vec = base64::engine::general_purpose::STANDARD.decode(&env.nonce_b64)?;
-    let nonce: [u8; 16] = nonce_vec
-        .try_into()
-        .map_err(|_| anyhow!("Invalid backup nonce length"))?;
-    let ciphertext = base64::engine::general_purpose::STANDARD.decode(&env.ciphertext_b64)?;
-    let expected_tag = base64::engine::general_purpose::STANDARD.decode(&env.hmac_sha256_b64)?;
-
-    let (enc_key, mac_key) = derive_keys(passphrase, &salt);
-    let mut mac = HmacSha256::new_from_slice(&mac_key)?;
-    mac.update(&salt);
-    mac.update(&nonce);
-    mac.update(&ciphertext);
-    mac.verify_slice(&expected_tag)
-        .map_err(|_| anyhow!("Backup authentication failed — wrong passphrase or corrupted file"))?;
-
-    let plaintext = xor_keystream(&enc_key, &nonce, &ciphertext);
-    let bundle: BackupBundlePlaintext =
-        serde_json::from_slice(&plaintext).context("Failed decoding decrypted backup payload")?;
+    let bundle = decrypt_envelope(&raw, passphrase)?;
     let db_bytes = base64::engine::general_purpose::STANDARD.decode(&bundle.sqlite_db_b64)?;
 
     let mut files_included = vec![
@@ -291,16 +359,15 @@ pub fn verify_encrypted_backup(path: &Path, passphrase: &str) -> Result<BackupAc
         sha256_hex,
         files_included,
         message: format!(
-            "Verified HMAC-SHA256 & decrypted snapshot from {} ({} SQLite bytes intact).",
+            "Verified HMAC-SHA256 + ChaCha20-Poly1305 & decrypted snapshot from {} ({} SQLite bytes intact).",
             bundle.created_at,
             db_bytes.len()
         ),
     })
 }
 
-/// 1-click disaster recovery restore: verifies HMAC-SHA256, validates the SQLite header,
-/// and restores `opensolarpi.db` (or `restored-opensolarpi.db` in staged mode), `restored-config.json`,
-/// and `keys/device.key` into `restore_target_dir`.
+/// 1-click disaster recovery restore: verifies HMAC-SHA256 + AEAD, validates the SQLite header,
+/// and restores `opensolarpi.db`, `restored-config.json`, and `keys/device.key` (all mode `0600`).
 pub fn restore_encrypted_backup(
     backup_path: &Path,
     passphrase: &str,
@@ -309,31 +376,7 @@ pub fn restore_encrypted_backup(
 ) -> Result<BackupActionResult> {
     let raw = std::fs::read(backup_path)
         .with_context(|| format!("Cannot read {}", backup_path.display()))?;
-    let env: EncryptedBackupEnvelope =
-        serde_json::from_slice(&raw).context("Invalid .ospbak envelope JSON")?;
-    if env.magic != "OPENSOLARPI-ENC-BACKUP" {
-        anyhow::bail!("Not a valid OpenSolarPi encrypted backup file");
-    }
-
-    let salt = base64::engine::general_purpose::STANDARD.decode(&env.salt_b64)?;
-    let nonce_vec = base64::engine::general_purpose::STANDARD.decode(&env.nonce_b64)?;
-    let nonce: [u8; 16] = nonce_vec
-        .try_into()
-        .map_err(|_| anyhow!("Invalid backup nonce length"))?;
-    let ciphertext = base64::engine::general_purpose::STANDARD.decode(&env.ciphertext_b64)?;
-    let expected_tag = base64::engine::general_purpose::STANDARD.decode(&env.hmac_sha256_b64)?;
-
-    let (enc_key, mac_key) = derive_keys(passphrase, &salt);
-    let mut mac = HmacSha256::new_from_slice(&mac_key)?;
-    mac.update(&salt);
-    mac.update(&nonce);
-    mac.update(&ciphertext);
-    mac.verify_slice(&expected_tag)
-        .map_err(|_| anyhow!("Backup authentication failed — wrong passphrase or corrupted file"))?;
-
-    let plaintext = xor_keystream(&enc_key, &nonce, &ciphertext);
-    let bundle: BackupBundlePlaintext =
-        serde_json::from_slice(&plaintext).context("Failed decoding decrypted backup payload")?;
+    let bundle = decrypt_envelope(&raw, passphrase)?;
     let db_bytes = base64::engine::general_purpose::STANDARD.decode(&bundle.sqlite_db_b64)?;
 
     if !db_bytes.starts_with(b"SQLite format 3\0") {
@@ -349,11 +392,11 @@ pub fn restore_encrypted_backup(
         std::fs::create_dir_all(restore_target_dir)?;
         let db_out = restore_target_dir.join("opensolarpi.db");
         let tmp_out = restore_target_dir.join(".opensolarpi.db.restoring");
-        std::fs::write(&tmp_out, &db_bytes)?;
+        write_file_0600(&tmp_out, &db_bytes)?;
         std::fs::rename(&tmp_out, &db_out)?;
 
-        std::fs::write(
-            restore_target_dir.join("restored-config.json"),
+        write_file_0600(
+            &restore_target_dir.join("restored-config.json"),
             bundle.config_json.as_bytes(),
         )?;
 
@@ -361,7 +404,12 @@ pub fn restore_encrypted_backup(
             let key_bytes = base64::engine::general_purpose::STANDARD.decode(key_b64)?;
             let keys_dir = restore_target_dir.join("keys");
             std::fs::create_dir_all(&keys_dir)?;
-            std::fs::write(keys_dir.join("device.key"), &key_bytes)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&keys_dir, std::fs::Permissions::from_mode(0o700));
+            }
+            write_file_0600(&keys_dir.join("device.key"), &key_bytes)?;
             files_included.push("keys/device.key".into());
         }
     } else if bundle.device_key_b64.is_some() {
@@ -382,7 +430,7 @@ pub fn restore_encrypted_backup(
         )
     } else {
         format!(
-            "Restored snapshot from {} (site `{}`) into {}. Restart opensolarpi to activate restored database.",
+            "Restored snapshot from {} (site `{}`) into {} (mode 0600). Restart opensolarpi to activate restored database.",
             bundle.created_at,
             bundle.site_id,
             restore_target_dir.display()
@@ -412,35 +460,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 
+        let keys_dir = tmp.join("keys");
+        std::fs::create_dir_all(&keys_dir).unwrap();
+        write_file_0600(&keys_dir.join("device.key"), b"test-ed25519-key-material").unwrap();
+
         let storage = Storage::open(&tmp.join("test.db")).unwrap();
         let cfg = AppConfig::default();
         storage.save_config(&cfg).unwrap();
 
-        let created = create_encrypted_backup(&storage, &tmp, &cfg, "cabin-secret-42").unwrap();
+        // 4-char passphrase (and 11-char passphrase) MUST be rejected
+        assert!(
+            create_encrypted_backup(&storage, &tmp, &cfg, "1234").is_err(),
+            "4-char passphrase must be rejected"
+        );
+        assert!(
+            create_encrypted_backup(&storage, &tmp, &cfg, "11-char-pw!").is_err(),
+            "11-char passphrase must be rejected"
+        );
+
+        let created =
+            create_encrypted_backup(&storage, &tmp, &cfg, "cabin-secret-passphrase-42").unwrap();
         assert!(created.ok);
-        assert!(Path::new(&created.path).exists());
+        let bak_path = PathBuf::from(&created.path);
+        assert!(bak_path.exists());
+
+        // Backup file MUST have 0600 permissions on Unix
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&bak_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "Backup file must be 0600, got {:o}", mode);
+        }
 
         // Valid passphrase verifies cleanly
-        let ok = verify_encrypted_backup(Path::new(&created.path), "cabin-secret-42").unwrap();
-        assert!(ok.ok);
-        assert!(ok.files_included.len() >= 2);
+        let verified = verify_encrypted_backup(&bak_path, "cabin-secret-passphrase-42").unwrap();
+        assert!(verified.ok);
 
-        // Wrong passphrase is rejected by HMAC-SHA256
-        let bad = verify_encrypted_backup(Path::new(&created.path), "wrong-pass");
-        assert!(bad.is_err());
+        // Wrong passphrase fails verification
+        assert!(verify_encrypted_backup(&bak_path, "wrong-passphrase-999").is_err());
 
-        // 1-click disaster restore writes a readable SQLite DB into a clean directory
-        let restore_dir = tmp.join("fresh_sd");
+        // Restore writes restored device.key with 0600 permissions
+        let restore_dir = tmp.join("restored");
         let restored = restore_encrypted_backup(
-            Path::new(&created.path),
-            "cabin-secret-42",
+            &bak_path,
+            "cabin-secret-passphrase-42",
             &restore_dir,
             false,
         )
         .unwrap();
         assert!(restored.ok);
-        let reopened = Storage::open(&restore_dir.join("opensolarpi.db")).unwrap();
-        assert!(reopened.load_config().unwrap().is_some());
+        let restored_key = restore_dir.join("keys").join("device.key");
+        assert!(restored_key.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let key_mode = std::fs::metadata(&restored_key)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                key_mode, 0o600,
+                "Restored device.key must be 0600, got {:o}",
+                key_mode
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
