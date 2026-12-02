@@ -54,6 +54,8 @@ pub struct AgsStatus {
     pub oil_change_due: bool,
     pub fault_reason: Option<String>,
     pub actuation_failures: u32,
+    #[serde(default)]
+    pub interlock_warnings: Vec<String>,
     pub stats: AgsPersistedStats,
     pub updated_at: DateTime<Utc>,
 }
@@ -73,6 +75,7 @@ pub struct AgsController {
     pub last_tick_at: DateTime<Utc>,
     pub fault_reason: Option<String>,
     pub actuation_failures: u32,
+    pub interlock_warnings: Vec<String>,
     pub stats: AgsPersistedStats,
 }
 
@@ -89,8 +92,13 @@ impl AgsController {
             last_tick_at: now,
             fault_reason: None,
             actuation_failures: 0,
+            interlock_warnings: Vec::new(),
             stats,
         }
+    }
+
+    pub fn set_interlock_warnings(&mut self, warnings: Vec<String>) {
+        self.interlock_warnings = warnings;
     }
 
     /// Records the outcome of a physical AGS actuation attempt.
@@ -466,6 +474,7 @@ impl AgsController {
             oil_change_due: self.stats.hours_since_oil_change >= cfg.oil_change_interval_hours,
             fault_reason: self.fault_reason.clone(),
             actuation_failures: self.actuation_failures,
+            interlock_warnings: self.interlock_warnings.clone(),
             stats: self.stats.clone(),
             updated_at: now,
         }

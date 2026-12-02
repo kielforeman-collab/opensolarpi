@@ -2153,5 +2153,88 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn ags_interlocks_ignore_offline_fuel_and_inverter_temp_and_fire_on_manual_command() {
+        let dir = std::env::temp_dir().join(format!("osp_ags_interlocks_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+
+        // 1. Offline fuel sensor (returns simulated 62.0% / "offline-estimate") must NOT be treated as 62% full
+        let mut cfg = state.config.read().await.clone();
+        cfg.offgrid.homestead.enabled = true;
+        cfg.offgrid.homestead.fuel_tank_endpoint = Some("http://127.0.0.1:1/sensor/fuel".into());
+        let offline_homestead = opensolar_offgrid::poll_homestead_sensors(
+            &cfg.offgrid.homestead,
+            &cfg.offgrid.ags,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(offline_homestead.fuel_tank_source, "offline-estimate");
+        let (trusted_fuel, gen_temp, warnings) =
+            offgrid::resolve_ags_interlock_inputs(&cfg, &offline_homestead);
+        assert!(
+            trusted_fuel.is_none(),
+            "Offline/simulated 62% fallback must NOT satisfy the fuel interlock"
+        );
+        assert!(
+            gen_temp.is_none(),
+            "Inverter temperature must NOT be presented as a generator temperature interlock"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("unavailable/untrusted")),
+            "Must surface warning when configured fuel sensor is offline: {:?}",
+            warnings
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("No dedicated generator temperature sensor")),
+            "Must surface warning when no generator temp sensor exists: {:?}",
+            warnings
+        );
+
+        // 2. Live low-fuel sensor (5.0%) trips safety interlock IMMEDIATELY on POST /api/v1/offgrid/ags/command
+        let fuel_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fuel_addr = fuel_listener.local_addr().unwrap();
+        let fuel_router = axum::Router::new().route(
+            "/sensor/fuel",
+            axum::routing::get(|| async { axum::Json(serde_json::json!({ "value": 5.0 })) }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(fuel_listener, fuel_router).await;
+        });
+
+        {
+            let mut c = state.config.write().await;
+            c.offgrid.ags.enabled = true;
+            c.offgrid.ags.min_fuel_cutoff_pct = 10.0;
+            c.offgrid.homestead.enabled = true;
+            c.offgrid.homestead.fuel_tank_endpoint =
+                Some(format!("http://{fuel_addr}/sensor/fuel"));
+        }
+
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (tok, _) = state.auth.issue_session_token().unwrap();
+        let resp = reqwest::Client::new()
+            .post(format!("http://{addr}/api/v1/offgrid/ags/command"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({ "command": "start" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(
+            body["status"]["state"], "cooling_down",
+            "Manual start with live 5% fuel must trip low-fuel interlock immediately on command"
+        );
+        assert!(body["status"]["active_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("SAFETY INTERLOCK: Fuel level"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 

@@ -191,6 +191,29 @@ pub(crate) async fn run_ags_actuation_tick(
     }
 }
 
+/// Resolves verified sensor inputs for AGS safety interlocks:
+/// - Fuel: ONLY accepts live/manual readings (`live:*` or `manual-override`); never feeds simulated
+///   or `offline-estimate` fallbacks (62%) into the fuel cutoff, and surfaces a warning instead.
+/// - Generator temp: no dedicated generator temperature sensor is currently configured in
+///   `HomesteadSensorsConfig`, so returns `None` and surfaces a clear warning instead of
+///   misrepresenting inverter heatsink temperature as generator temperature.
+pub(crate) fn resolve_ags_interlock_inputs(
+    cfg: &opensolar_core::AppConfig,
+    homestead: &HomesteadSensorSnapshot,
+) -> (Option<f64>, Option<f64>, Vec<String>) {
+    let mut warnings = Vec::new();
+    let (fuel_pct, fuel_warn) =
+        opensolar_offgrid::trusted_fuel_reading(homestead, &cfg.offgrid.homestead);
+    if let Some(w) = fuel_warn {
+        warnings.push(w);
+    }
+    let gen_temp_c: Option<f64> = None;
+    warnings.push(
+        "No dedicated generator temperature sensor configured — generator over-temp interlock inactive (inverter heatsink temperature is not used as generator temperature)".into(),
+    );
+    (fuel_pct, gen_temp_c, warnings)
+}
+
 /// 5-second background off-grid supervisor loop:
 /// Evaluates AND actuates Generator AGS (Shelly / Pi GPIO / dedicated Inverter dry-contact),
 /// Virtual CAN-BMS (`can0` TX + battery warming-pad relay), hardware watchdog & LVD WAL checkpoint,
@@ -218,41 +241,23 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
             let snap = state.latest.read().await.clone();
             let now = Utc::now();
 
-            // Poll homestead sensors first so fuel level & ambient/inverter temp feed AGS interlocks
+            // Poll homestead sensors first so live fuel level feeds AGS interlocks honestly
             let homestead =
                 poll_homestead_sensors(&cfg.offgrid.homestead, &cfg.offgrid.ags, None, None).await;
-            let fuel_pct = if cfg.offgrid.homestead.enabled
-                && cfg
-                    .offgrid
-                    .homestead
-                    .fuel_tank_endpoint
-                    .as_deref()
-                    .is_some_and(|s| !s.trim().is_empty())
-            {
-                Some(homestead.fuel_tank_pct)
-            } else {
-                None
-            };
-            let max_inv_temp_c = snap.as_ref().and_then(|s| {
-                s.inverters
-                    .iter()
-                    .filter(|i| i.online)
-                    .map(|i| i.inverter_temp_c)
-                    .fold(None, |acc: Option<f64>, t| {
-                        Some(acc.map_or(t, |a| a.max(t)))
-                    })
-            });
+            let (fuel_pct, gen_temp_c, interlock_warnings) =
+                resolve_ags_interlock_inputs(&cfg, &homestead);
 
             // 1. Generator Auto-Start (AGS) evaluation (with hard safety interlocks) & actuation
             let (ags_status, stats_snapshot) = {
                 let mut ags = state.offgrid_ags.write().await;
+                ags.set_interlock_warnings(interlock_warnings);
                 let st = ags.evaluate_with_interlocks(
                     &cfg.offgrid.ags,
                     snap.as_ref(),
                     cfg.tz_offset_hours,
                     now,
                     fuel_pct,
-                    max_inv_temp_c,
+                    gen_temp_c,
                 );
                 (st, ags.stats.clone())
             };
@@ -585,10 +590,23 @@ pub async fn post_ags_command(
     let snap = state.latest.read().await.clone();
     let now = Utc::now();
 
+    let homestead =
+        poll_homestead_sensors(&cfg.offgrid.homestead, &cfg.offgrid.ags, None, None).await;
+    let (fuel_pct, gen_temp_c, interlock_warnings) =
+        resolve_ags_interlock_inputs(&cfg, &homestead);
+
     let (message, status, stats) = {
         let mut ags = state.offgrid_ags.write().await;
+        ags.set_interlock_warnings(interlock_warnings);
         let msg = ags.apply_manual_command(&body.command, body.fuel_units, now);
-        let st = ags.evaluate(&cfg.offgrid.ags, snap.as_ref(), cfg.tz_offset_hours, now);
+        let st = ags.evaluate_with_interlocks(
+            &cfg.offgrid.ags,
+            snap.as_ref(),
+            cfg.tz_offset_hours,
+            now,
+            fuel_pct,
+            gen_temp_c,
+        );
         (msg, st, ags.stats.clone())
     };
     {
