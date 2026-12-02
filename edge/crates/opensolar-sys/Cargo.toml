@@ -9,11 +9,15 @@ anyhow = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
 ed25519-dalek = { workspace = true }
+flate2 = { workspace = true }
+futures-util = { workspace = true }
 opensolar-core = { path = "../opensolar-core" }
 reqwest = { workspace = true }
+semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+tar = { workspace = true }
 
 [dev-dependencies]
 rand = { workspace = true }

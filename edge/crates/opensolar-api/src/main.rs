@@ -1390,5 +1390,53 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn ota_apply_rejects_caller_supplied_public_key_and_unconfigured_key() {
+        let dir = std::env::temp_dir().join(format!("osp_ota_key_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (session_tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+
+        // 1. Passing caller-supplied `public_key_hex` in request body must be rejected (422)
+        let body_with_key = serde_json::json!({
+            "manifest": {
+                "version": "1.2.3",
+                "channel": "stable",
+                "artifact_url": "https://releases.example.com/opensolarpi",
+                "sha256_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+                "released_at": Utc::now().to_rfc3339(),
+                "release_notes": "",
+                "signature_b64": "AAAA"
+            },
+            "public_key_hex": "0000000000000000000000000000000000000000000000000000000000000000"
+        });
+        let resp1 = client
+            .post(format!("http://{addr}/api/v1/sys/ota/apply"))
+            .bearer_auth(&session_tok)
+            .json(&body_with_key)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp1.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 2. Without a configured appliance.ota_public_key_hex, apply must fail closed (400)
+        let body_no_key = serde_json::json!({
+            "manifest": body_with_key["manifest"]
+        });
+        let resp2 = client
+            .post(format!("http://{addr}/api/v1/sys/ota/apply"))
+            .bearer_auth(&session_tok)
+            .json(&body_no_key)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::BAD_REQUEST);
+        let err_txt = resp2.text().await.unwrap();
+        assert!(err_txt.contains("not configured"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
