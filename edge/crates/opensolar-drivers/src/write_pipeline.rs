@@ -30,6 +30,11 @@ struct EepromGuardState {
 pub struct WritePipeline {
     arbitrator: BusArbitrator,
     guard: Arc<Mutex<EepromGuardState>>,
+    /// Per-device write serialization mutex ensuring pre-read -> EEPROM guard -> write -> settle ->
+    /// verify runs atomically with respect to other writers targeting the same device, while
+    /// keeping `BusArbitrator::lock_bus` scoped per individual Modbus transaction so polling
+    /// is never stalled during `verify_delay_ms`.
+    device_write_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 impl WritePipeline {
@@ -37,7 +42,18 @@ impl WritePipeline {
         Self {
             arbitrator,
             guard: Arc::new(Mutex::new(EepromGuardState::default())),
+            device_write_locks: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    async fn lock_device_writes(&self, device_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let mutex = {
+            let mut map = self.device_write_locks.lock().unwrap();
+            map.entry(device_id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        mutex.lock_owned().await
     }
 
     pub fn arbitrator(&self) -> &BusArbitrator {
@@ -294,7 +310,12 @@ impl WritePipeline {
             );
         }
 
-        // 4-5. Read current value for write-only-on-change diffing (lock held for this transaction only)
+        // 4. Serialize concurrent writes to the same device across pre-read -> EEPROM guard ->
+        //    write -> settle -> read-back verify, while still locking the physical bus only per
+        //    Modbus transaction so telemetry polling can interleave during `verify_delay_ms`.
+        let _device_write_guard = self.lock_device_writes(&dev.id).await;
+
+        // 4-5. Read current value for write-only-on-change diffing (bus lock held for this transaction only)
         let reg_count = register_width(setting.data_type);
         let current_regs = {
             let _bus_guard = self.arbitrator.lock_bus(&dev.transport).await;
@@ -778,5 +799,90 @@ mod tests {
 
         let res = write_task.await.unwrap();
         assert_eq!(res.status, WriteStatus::Applied);
+    }
+
+    #[tokio::test]
+    async fn concurrent_writes_to_same_device_serialize_and_both_verify_cleanly() {
+        let bank = Arc::new(RwLock::new(RegisterBank::default()));
+        bank.write().await.holding.insert(13824, 0);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let bind = format!("127.0.0.1:{port}");
+        let srv_bank = Arc::clone(&bank);
+        tokio::spawn(async move {
+            let _ = serve_modbus_tcp(&bind, srv_bank).await;
+        });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        let reg = ProfileRegistry::load(None).unwrap();
+        let mut profile = reg.get("ruixu_rx12k_saj_h2").unwrap().clone();
+        for s in &mut profile.settings {
+            s.verify_delay_ms = 120; // long enough that an unserialized concurrent writer would overwrite before verify
+            s.eeprom_cooldown_s = 0;
+        }
+        let dev = DeviceConfig {
+            id: "inverter_1".into(),
+            name: "RUiXU RX-12K".into(),
+            profile_id: profile.id.clone(),
+            enabled: true,
+            allow_writes: true,
+            transport: TransportConfig::ModbusTcp {
+                host: "127.0.0.1".into(),
+                port,
+                unit_id: 1,
+            },
+        };
+        let mut cfg = AppConfig::default();
+        cfg.read_only_mode = false;
+        cfg.control.allow_unverified_register_writes = true;
+
+        let pipeline = WritePipeline::new(BusArbitrator::new());
+        let req1 = WriteRequest {
+            device_id: "inverter_1".into(),
+            setting_key: "work_mode".into(),
+            value: 1.0,
+            source: WriteSource::Ui,
+            dry_run: false,
+            reason: None,
+        };
+        let req2 = WriteRequest {
+            device_id: "inverter_1".into(),
+            setting_key: "work_mode".into(),
+            value: 2.0,
+            source: WriteSource::Automation,
+            dry_run: false,
+            reason: None,
+        };
+
+        let (p1, c1, d1, pr1) = (pipeline.clone(), cfg.clone(), dev.clone(), profile.clone());
+        let (p2, c2, d2, pr2) = (pipeline.clone(), cfg, dev, profile);
+
+        let h1 = tokio::spawn(async move { p1.execute_write(&req1, &c1, &d1, &pr1).await });
+        // Slight stagger so h1 enters settle sleep while h2 attempts to write the same register
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let h2 = tokio::spawn(async move { p2.execute_write(&req2, &c2, &d2, &pr2).await });
+
+        let (r1, r2) = tokio::join!(h1, h2);
+        let r1 = r1.unwrap();
+        let r2 = r2.unwrap();
+
+        assert_eq!(
+            r1.status,
+            WriteStatus::Applied,
+            "First concurrent write must verify cleanly without Mismatch: {}",
+            r1.message
+        );
+        assert_eq!(r1.verified_value, Some(1.0));
+        assert_eq!(
+            r2.status,
+            WriteStatus::Applied,
+            "Second concurrent write must serialize and verify cleanly: {}",
+            r2.message
+        );
+        assert_eq!(r2.previous_value, Some(1.0));
+        assert_eq!(r2.verified_value, Some(2.0));
+        assert_eq!(bank.read().await.holding.get(&13824), Some(&2));
     }
 }
