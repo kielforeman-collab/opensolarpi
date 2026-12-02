@@ -432,6 +432,23 @@ opensolarpi/
   - **Off-Grid Hardware Health Diagnostics:** 30/90/365-day cell imbalance drift, cell voltage sag under heavy surge loads, real discharged Ah capacity calibration, MPPT string drop-off (MC4/fuse/shading) alerts, and heatsink thermal rise (clogged fan filter) alerts.
   - **100% Offline Encrypted USB/NAS Backups:** Scheduled `SQLite VACUUM INTO` + config + Ed25519 key snapshots written to a local USB thumb drive or LAN NAS with 1-click disaster restore onto a fresh SD card.
 
+### Phase 6: Whole-Homestead Off-Grid OS, Hardware Resilience & Zero-Internet Alerting (Weeks 27–32)
+- [ ] **Precision DC Shunt, External MPPT & Parallel Inverter Stack Fusion:**
+  - Native **Victron SmartShunt / BMV-712 (`VE.Direct`)** coulomb-counter integration for drift-free SOC across mixed/DIY battery banks, plus standalone DC MPPT drivers (**Victron SmartSolar**, **EPEVER Tracer**, **MidNite Classic**) merged into live site PV totals.
+  - **Parallel Stack Load-Sharing Diagnostics:** Monitor 2–6 parallel inverters (e.g., dual RUiXU RX-12K / dual EG4 12000XP) and alert when unit-to-unit load current diverges >15% (early warning for loose busbar lugs, failing breakers, or cable resistance mismatch).
+- [ ] **Homestead Water, Fuel Tank & Environmental Sensors (100% Local):**
+  - Local sensor adapters for **ultrasonic cistern water level**, **propane/diesel generator tank gauges**, **1-Wire `DS18B20`** battery-room temperature probes, **I2C `BME280`** barometer/temp, and local **ESPHome** HTTP endpoints.
+  - Closed-loop integration with Phase 5: **Cistern-Aware Dump Loads** (only divert surplus PV to well pump while cistern `< 90%`) and **Tank-Aware AGS** (project *"Remaining Generator Runtime Hours"* from live fuel tank gallons and alert `< 20%`).
+- [ ] **Zero-Internet Off-Grid Alerting (LoRa / Meshtastic, USB SMS Modem & Cabin Beacon):**
+  - **Meshtastic / LoRa Bridge** (serial / local HTTP) broadcasting critical off-grid alarms (*Generator Failed to Start*, *Battery < 15%*, *Freezing Battery Room*, *Inverter Fault*) over 915/868 MHz mesh without internet or cell towers.
+  - **USB Cellular SMS (`AT+CMGS`)** fallback + **Raspberry Pi GPIO Local Annunciator** (status LED / audible cabin buzzer with silence button).
+- [ ] **Live `SocketCAN` (`AF_CAN`) Hardware Loop, Broadcom Watchdog & Low-Voltage Safe Shutdown:**
+  - Native Linux `AF_CAN` (`can0`) 1 Hz transmitter & bus-off recovery loop pushing live Pylontech/Luxpower CAN frames (`0x351`/`0x355`/`0x356`/`0x359`/`0x35E`), plus live CAN bus frame sniffer in the Web UI.
+  - **Hardware Watchdog (`/dev/watchdog`)** auto-recovery for hung Pis + **Critical Low-Voltage Safe Shutdown** (`SQLite WAL checkpoint` + clean poweroff before battery bank LVD blackout).
+- [ ] **1-Click `.ospbak` Disaster Restore Wizard & Interactive Modbus Profile Studio:**
+  - **1-Click Encrypted Backup Restore** in the Web UI and `oscli backup restore` to recover SQLite history, `AppConfig`, and Ed25519 `device.key` onto a fresh Raspberry Pi SD card in under 2 minutes.
+  - **Interactive Modbus Profile Studio** turning live register scans into validated, PR-ready YAML profiles without hand-editing raw YAML.
+
 ---
 
 ## 13. Testing Strategy & Risk Mitigation
