@@ -7,6 +7,7 @@
   import AutomationBuilder from './lib/components/AutomationBuilder.svelte';
   import TotalsAndForecast from './lib/components/TotalsAndForecast.svelte';
   import RemotePortal from './lib/components/RemotePortal.svelte';
+  import EcosystemAndSystem from './lib/components/EcosystemAndSystem.svelte';
   import { buildDownloadUrl, getActiveConnection } from './lib/connection';
   import {
     connectLiveStream,
@@ -32,7 +33,17 @@
     TotalsResponse
   } from './lib/types';
 
-  type Tab = 'overview' | 'charts' | 'totals' | 'battery' | 'control' | 'automations' | 'remote' | 'diagnostics' | 'settings';
+  type Tab =
+    | 'overview'
+    | 'charts'
+    | 'totals'
+    | 'battery'
+    | 'control'
+    | 'automations'
+    | 'remote'
+    | 'ecosystem'
+    | 'diagnostics'
+    | 'settings';
 
   let activeTab = $state<Tab>('overview');
   let activeConn = $state<ActiveConnectionInfo>(getActiveConnection());
@@ -294,6 +305,16 @@
     >
       Remote & Sites
     </button>
+    <button
+      class="nav-btn"
+      class:active={activeTab === 'ecosystem'}
+      onclick={() => {
+        activeTab = 'ecosystem';
+        refreshAuxData();
+      }}
+    >
+      Ecosystem & Pi
+    </button>
     <button class="nav-btn" class:active={activeTab === 'diagnostics'} onclick={() => (activeTab = 'diagnostics')}>
       Modbus Scanner
     </button>
@@ -543,6 +564,8 @@
           </div>
         </section>
       {/each}
+    {:else if activeTab === 'ecosystem'}
+      <EcosystemAndSystem {config} onConfigUpdated={refreshAuxData} />
     {:else if activeTab === 'diagnostics'}
       <section class="panel">
         <div class="panel-header">

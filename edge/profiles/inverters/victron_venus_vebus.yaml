@@ -1,0 +1,109 @@
+id: victron_venus_vebus
+vendor: Victron Energy
+model: Cerbo GX / Venus OS (MultiPlus-II / Quattro / MPPT)
+kind: inverter
+phase_config: split_phase120_240
+description: >
+  Victron Energy Venus OS (Cerbo GX / Ekrano GX / Raspberry Pi Venus) System & ESS Modbus TCP
+  profile (Unit ID 100). Reads aggregated AC grid, AC loads, PV charger power, battery voltage/current/SOC,
+  and exposes ESS minimum SOC and grid setpoint controls.
+wiring_notes: >
+  Enable Settings -> Services -> Modbus TCP on your Victron GX device (TCP port 502).
+  Use Unit ID 100 (com.victronenergy.system) for aggregated system telemetry and ESS setpoints.
+transport_defaults:
+  baud_rate: 19200
+  unit_id: 100
+  inter_frame_delay_ms: 40
+  timeout_ms: 1500
+  poll_interval_ms: 1500
+
+read_blocks:
+  - name: venus_system_ac_dc
+    space: holding
+    start: 800
+    count: 67
+  - name: venus_ess_controls
+    space: holding
+    start: 2700
+    count: 10
+
+metrics:
+  - field: load_power_l1
+    space: holding
+    address: 817
+  - field: load_power_l2
+    space: holding
+    address: 818
+  - field: grid_power_l1
+    space: holding
+    address: 820
+    data_type: i16
+  - field: grid_power_l2
+    space: holding
+    address: 821
+    data_type: i16
+  - field: gen_power
+    space: holding
+    address: 823
+    data_type: i16
+  - field: battery_voltage
+    space: holding
+    address: 840
+    scale: 0.1
+  - field: battery_current
+    space: holding
+    address: 841
+    data_type: i16
+    scale: 0.1
+  - field: battery_power
+    space: holding
+    address: 842
+    data_type: i16
+  - field: battery_soc
+    space: holding
+    address: 843
+  - field: pv_power_1
+    space: holding
+    address: 850
+  - field: pv_power_2
+    space: holding
+    address: 808
+  - field: device_mode
+    space: holding
+    address: 844
+    enum_map:
+      0: Idle
+      1: Charging
+      2: Discharging
+
+settings:
+  - key: ess_grid_setpoint_w
+    label: ESS Grid Power Setpoint
+    category: grid
+    unit: W
+    address: 2700
+    data_type: i16
+    min: -12000
+    max: 12000
+  - key: ess_max_charge_pct
+    label: ESS Max Charge Power (%)
+    category: charging
+    unit: "%"
+    address: 2701
+    min: 0
+    max: 100
+  - key: ess_max_discharge_pct
+    label: ESS Max Discharge Power (%)
+    category: charging
+    unit: "%"
+    address: 2702
+    min: 0
+    max: 100
+  - key: ess_min_soc_pct
+    label: ESS Minimum SOC (unless grid fails)
+    category: charging
+    unit: "%"
+    address: 2901
+    scale: 0.1
+    min: 10.0
+    max: 100.0

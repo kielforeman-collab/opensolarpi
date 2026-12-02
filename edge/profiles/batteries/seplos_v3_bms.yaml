@@ -1,0 +1,124 @@
+id: seplos_v3_bms
+vendor: Seplos
+model: Seplos BMS V2 / V3 (16S 200A Modbus RTU)
+kind: battery_bms
+phase_config: single_phase230
+description: >
+  Seplos V2/V3 16S LiFePO4 BMS native Modbus RTU register map (used in Mason 280L kits and
+  many OEM server-rack batteries). Reads pack voltage/current/SOC/SOH/cycles, temperatures, and 16 cells.
+wiring_notes: >
+  Connect USB-RS485 to RS485-B / RS485-C port (19200 8N1, default address 0x00 or DIP 1 -> unit_id 1).
+transport_defaults:
+  baud_rate: 19200
+  unit_id: 1
+  inter_frame_delay_ms: 50
+  timeout_ms: 1500
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: seplos_pack_info
+    space: input
+    start: 4096
+    count: 18
+  - name: seplos_cells_and_temps
+    space: input
+    start: 4352
+    count: 24
+
+metrics:
+  - field: voltage
+    space: input
+    address: 4096
+    scale: 0.01
+  - field: current
+    space: input
+    address: 4097
+    data_type: i16
+    scale: 0.01
+  - field: remaining_ah
+    space: input
+    address: 4098
+    scale: 0.01
+  - field: full_ah
+    space: input
+    address: 4099
+    scale: 0.01
+  - field: soc
+    space: input
+    address: 4101
+    scale: 0.1
+  - field: soh
+    space: input
+    address: 4102
+    scale: 0.1
+  - field: cycles
+    space: input
+    address: 4103
+  - field: cell_voltage_1
+    space: input
+    address: 4352
+  - field: cell_voltage_2
+    space: input
+    address: 4353
+  - field: cell_voltage_3
+    space: input
+    address: 4354
+  - field: cell_voltage_4
+    space: input
+    address: 4355
+  - field: cell_voltage_5
+    space: input
+    address: 4356
+  - field: cell_voltage_6
+    space: input
+    address: 4357
+  - field: cell_voltage_7
+    space: input
+    address: 4358
+  - field: cell_voltage_8
+    space: input
+    address: 4359
+  - field: cell_voltage_9
+    space: input
+    address: 4360
+  - field: cell_voltage_10
+    space: input
+    address: 4361
+  - field: cell_voltage_11
+    space: input
+    address: 4362
+  - field: cell_voltage_12
+    space: input
+    address: 4363
+  - field: cell_voltage_13
+    space: input
+    address: 4364
+  - field: cell_voltage_14
+    space: input
+    address: 4365
+  - field: cell_voltage_15
+    space: input
+    address: 4366
+  - field: cell_voltage_16
+    space: input
+    address: 4367
+  - field: temp_1
+    space: input
+    address: 4368
+    scale: 0.1
+    offset: -273.15
+  - field: temp_2
+    space: input
+    address: 4369
+    scale: 0.1
+    offset: -273.15
+  - field: temp_3
+    space: input
+    address: 4370
+    scale: 0.1
+    offset: -273.15
+  - field: temp_4
+    space: input
+    address: 4371
+    scale: 0.1
+    offset: -273.15

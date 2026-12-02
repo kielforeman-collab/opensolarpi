@@ -1,0 +1,113 @@
+id: jbd_daly_16s_bms
+vendor: JBD / Daly / Overkill Solar
+model: Smart BMS 16S (Modbus RS485)
+kind: battery_bms
+phase_config: single_phase230
+description: >
+  JBD (Xiaoxiang / Overkill Solar) & Daly Smart BMS RS485 Modbus profile for 16S 48V LiFePO4 packs.
+  Exposes pack voltage/current/SOC/cycles, MOSFET status, NTC temperatures, and 16 cell voltages.
+wiring_notes: >
+  Connect USB-RS485 to BMS RS485 port (9600 8N1, default unit ID 1 for JBD or 128 for Daly Modbus).
+transport_defaults:
+  baud_rate: 9600
+  unit_id: 1
+  inter_frame_delay_ms: 60
+  timeout_ms: 1500
+  poll_interval_ms: 2500
+
+read_blocks:
+  - name: jbd_daly_pack
+    space: holding
+    start: 256
+    count: 32
+
+metrics:
+  - field: voltage
+    space: holding
+    address: 256
+    scale: 0.01
+  - field: current
+    space: holding
+    address: 257
+    data_type: i16
+    scale: 0.01
+  - field: soc
+    space: holding
+    address: 258
+    scale: 0.1
+  - field: soh
+    space: holding
+    address: 259
+    scale: 0.1
+  - field: remaining_ah
+    space: holding
+    address: 260
+    scale: 0.1
+  - field: full_ah
+    space: holding
+    address: 261
+    scale: 0.1
+  - field: cycles
+    space: holding
+    address: 262
+  - field: mosfet_status
+    space: holding
+    address: 263
+  - field: temp_1
+    space: holding
+    address: 264
+    data_type: i16
+    scale: 0.1
+  - field: temp_2
+    space: holding
+    address: 265
+    data_type: i16
+    scale: 0.1
+  - field: cell_voltage_1
+    space: holding
+    address: 270
+  - field: cell_voltage_2
+    space: holding
+    address: 271
+  - field: cell_voltage_3
+    space: holding
+    address: 272
+  - field: cell_voltage_4
+    space: holding
+    address: 273
+  - field: cell_voltage_5
+    space: holding
+    address: 274
+  - field: cell_voltage_6
+    space: holding
+    address: 275
+  - field: cell_voltage_7
+    space: holding
+    address: 276
+  - field: cell_voltage_8
+    space: holding
+    address: 277
+  - field: cell_voltage_9
+    space: holding
+    address: 278
+  - field: cell_voltage_10
+    space: holding
+    address: 279
+  - field: cell_voltage_11
+    space: holding
+    address: 280
+  - field: cell_voltage_12
+    space: holding
+    address: 281
+  - field: cell_voltage_13
+    space: holding
+    address: 282
+  - field: cell_voltage_14
+    space: holding
+    address: 283
+  - field: cell_voltage_15
+    space: holding
+    address: 284
+  - field: cell_voltage_16
+    space: holding
+    address: 285

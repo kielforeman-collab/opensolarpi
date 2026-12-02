@@ -1,0 +1,124 @@
+id: solis_s6_hybrid
+vendor: Solis (Ginlong)
+model: S5 / S6-EH1P / S6-EH3P Hybrid
+kind: inverter
+phase_config: split_phase120_240
+description: >
+  Solis S5 & S6 Hybrid inverter Modbus RTU/TCP register profile covering MPPT 1-4, battery
+  charge/discharge, meter grid import/export, backup load, and TOU charge/discharge settings.
+wiring_notes: >
+  Connect USB-RS485 to the Solis COM/RS485 4-pin waterproof plug (Pin 3=A, Pin 4=B, 9600 8N1)
+  or connect to Solis S2-WL-ST Modbus TCP port 502.
+transport_defaults:
+  baud_rate: 9600
+  unit_id: 1
+  inter_frame_delay_ms: 60
+  timeout_ms: 1500
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: solis_pv_and_grid
+    space: input
+    start: 33049
+    count: 60
+  - name: solis_battery_and_load
+    space: input
+    start: 33130
+    count: 30
+
+metrics:
+  - field: pv_voltage_1
+    space: input
+    address: 33049
+    scale: 0.1
+  - field: pv_voltage_2
+    space: input
+    address: 33051
+    scale: 0.1
+  - field: pv_power_1
+    space: input
+    address: 33057
+    data_type: u32_be
+  - field: grid_voltage_l1
+    space: input
+    address: 33073
+    scale: 0.1
+  - field: grid_voltage_l2
+    space: input
+    address: 33074
+    scale: 0.1
+  - field: grid_frequency
+    space: input
+    address: 33094
+    scale: 0.01
+  - field: inverter_temp
+    space: input
+    address: 33093
+    data_type: i16
+    scale: 0.1
+  - field: grid_power_l1
+    space: input
+    address: 33130
+    data_type: i32_be
+  - field: battery_voltage
+    space: input
+    address: 33133
+    scale: 0.1
+  - field: battery_current
+    space: input
+    address: 33134
+    data_type: i16
+    scale: 0.1
+  - field: battery_soc
+    space: input
+    address: 33139
+  - field: load_power_l1
+    space: input
+    address: 33147
+  - field: battery_power
+    space: input
+    address: 33149
+    data_type: i32_be
+  - field: device_mode
+    space: input
+    address: 33151
+    enum_map:
+      0: Waiting
+      1: OpenLoop
+      2: SoftRun
+      3: Generating
+      4: Backup
+
+settings:
+  - key: storage_control_mode
+    label: Energy Storage Control Mode
+    category: mode
+    address: 43110
+    enum_values:
+      1: Self-Use
+      2: Feed-In Priority
+      3: Backup Mode
+      33: Self-Use + TOU
+  - key: backup_reserve_soc
+    label: Backup Reserve SOC
+    category: charging
+    unit: "%"
+    address: 43024
+    min: 10
+    max: 100
+  - key: max_charge_current_a
+    label: Max Battery Charge Current
+    category: charging
+    unit: A
+    address: 43141
+    scale: 0.1
+    min: 0.0
+    max: 190.0
+  - key: max_discharge_current_a
+    label: Max Battery Discharge Current
+    category: charging
+    unit: A
+    address: 43142
+    scale: 0.1
+    min: 0.0
+    max: 190.0

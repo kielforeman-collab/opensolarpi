@@ -1,0 +1,158 @@
+id: eg4_18kpv_flexboss_luxpower
+vendor: EG4 / Luxpower
+model: 18kPV / 12kPV / FlexBOSS21 / 6000XP (Split-Phase Hybrid)
+kind: inverter
+phase_config: split_phase120_240
+description: >
+  Shared Luxpower Modbus register profile for EG4 18kPV, 12kPV, FlexBOSS21, 6000XP, and Luxpower
+  LXP/SNA hybrid split-phase inverters (120/240V 60Hz, 3 MPPTs, 200A pass-through, smart load & generator).
+wiring_notes: >
+  Connect USB-RS485 or Waveshare RS485-to-Ethernet adapter to internal RS485 port (Pin 7=B, Pin 8=A, 19200 8N1).
+  Unplug factory Wi-Fi dongle when using direct RS485 master polling.
+transport_defaults:
+  baud_rate: 19200
+  unit_id: 1
+  inter_frame_delay_ms: 50
+  timeout_ms: 1500
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: luxpower_hybrid_core
+    space: input
+    start: 0
+    count: 72
+
+metrics:
+  - field: device_mode
+    space: input
+    address: 0
+    data_type: u16
+    enum_map:
+      0: Standby
+      1: Fault
+      4: Solar + Battery
+      12: Grid Tie + Export
+      16: Solar Charging
+      20: AC + Solar Charging
+      32: Generator Assist
+  - field: pv_voltage_1
+    space: input
+    address: 1
+    scale: 0.1
+  - field: pv_voltage_2
+    space: input
+    address: 2
+    scale: 0.1
+  - field: pv_voltage_3
+    space: input
+    address: 3
+    scale: 0.1
+  - field: pv_power_1
+    space: input
+    address: 7
+  - field: pv_power_2
+    space: input
+    address: 8
+  - field: pv_power_3
+    space: input
+    address: 9
+  - field: battery_voltage
+    space: input
+    address: 5
+    scale: 0.1
+  - field: battery_soc
+    space: input
+    address: 6
+  - field: battery_power
+    space: input
+    address: 10
+    data_type: i16
+  - field: battery_current
+    space: input
+    address: 11
+    data_type: i16
+    scale: 0.1
+  - field: grid_voltage_l1
+    space: input
+    address: 14
+    scale: 0.1
+  - field: grid_voltage_l2
+    space: input
+    address: 15
+    scale: 0.1
+  - field: grid_frequency
+    space: input
+    address: 16
+    scale: 0.01
+  - field: grid_power_l1
+    space: input
+    address: 17
+    data_type: i16
+  - field: grid_power_l2
+    space: input
+    address: 18
+    data_type: i16
+  - field: load_voltage_l1
+    space: input
+    address: 20
+    scale: 0.1
+  - field: load_voltage_l2
+    space: input
+    address: 21
+    scale: 0.1
+  - field: load_power_l1
+    space: input
+    address: 23
+  - field: load_power_l2
+    space: input
+    address: 24
+  - field: gen_power
+    space: input
+    address: 30
+  - field: smart_load_power
+    space: input
+    address: 32
+  - field: inverter_temp
+    space: input
+    address: 64
+    data_type: i16
+    scale: 0.1
+
+settings:
+  - key: work_mode
+    label: Hybrid Work Mode
+    category: mode
+    address: 20
+    enum_values:
+      0: Self-Consumption
+      1: Charge First (TOU)
+      2: Grid Sell / Export
+      3: Backup Reserve
+  - key: ac_charge_enable
+    label: AC Grid Charge
+    category: charging
+    address: 21
+    enum_values:
+      0: Disabled
+      1: Enabled
+  - key: max_charge_current_a
+    label: Max Charge Current
+    category: charging
+    unit: A
+    address: 64
+    min: 0
+    max: 250
+  - key: on_grid_cut_off_soc
+    label: On-Grid EOD SOC
+    category: charging
+    unit: "%"
+    address: 68
+    min: 10
+    max: 90
+  - key: smart_load_enable
+    label: Smart Load Enable
+    category: smart_load
+    address: 70
+    enum_values:
+      0: Disabled
+      1: Enabled

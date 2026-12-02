@@ -1,0 +1,9 @@
+avahi-daemon
+ca-certificates
+curl
+network-manager
+hostapd
+dnsmasq-base
+bluez
+jq
+udev

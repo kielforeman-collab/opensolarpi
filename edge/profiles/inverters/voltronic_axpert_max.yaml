@@ -1,0 +1,130 @@
+id: voltronic_axpert_max
+vendor: Voltronic / MPP Solar
+model: Axpert MAX / King / LV6548 / PIP-5048 (Modbus Bridge)
+kind: inverter
+phase_config: single_phase230
+description: >
+  Voltronic / Axpert MAX, Axpert King, MPP Solar PIP/LV6548, and EG4 6500EX Modbus register profile
+  (for Modbus-enabled RS485 cards or RS232-to-Modbus protocol adapters).
+wiring_notes: >
+  Connect USB-RS485 to the optional Modbus RS485 card (9600 8N1) or use the native USB/RS232 serial
+  bridge mapped to standard Voltronic holding registers.
+transport_defaults:
+  baud_rate: 9600
+  unit_id: 1
+  inter_frame_delay_ms: 80
+  timeout_ms: 2000
+  poll_interval_ms: 2500
+
+read_blocks:
+  - name: axpert_realtime
+    space: input
+    start: 100
+    count: 30
+
+metrics:
+  - field: device_mode
+    space: input
+    address: 100
+    data_type: u16
+    enum_map:
+      0: Power On
+      1: Standby
+      2: Line (Utility)
+      3: Battery (Off-Grid)
+      4: Fault
+      5: Hybrid / Eco
+  - field: grid_voltage_l1
+    space: input
+    address: 101
+    scale: 0.1
+  - field: grid_frequency
+    space: input
+    address: 102
+    scale: 0.1
+  - field: load_voltage_l1
+    space: input
+    address: 103
+    scale: 0.1
+  - field: load_power_l1
+    space: input
+    address: 105
+  - field: battery_voltage
+    space: input
+    address: 108
+    scale: 0.01
+  - field: battery_current
+    space: input
+    address: 109
+    data_type: i16
+    scale: 0.1
+  - field: battery_soc
+    space: input
+    address: 110
+  - field: inverter_temp
+    space: input
+    address: 111
+    data_type: i16
+  - field: pv_voltage_1
+    space: input
+    address: 112
+    scale: 0.1
+  - field: pv_power_1
+    space: input
+    address: 113
+  - field: pv_voltage_2
+    space: input
+    address: 114
+    scale: 0.1
+  - field: pv_power_2
+    space: input
+    address: 115
+  - field: battery_power
+    space: input
+    address: 116
+    data_type: i16
+  - field: grid_power_l1
+    space: input
+    address: 117
+    data_type: i16
+
+settings:
+  - key: output_source_priority
+    label: Output Source Priority
+    category: mode
+    address: 201
+    enum_values:
+      0: USB (Utility First)
+      1: SUB (Solar-Utility-Battery)
+      2: SBU (Solar-Battery-Utility)
+  - key: charger_source_priority
+    label: Charger Source Priority
+    category: charging
+    address: 202
+    enum_values:
+      0: Utility First
+      1: Solar First
+      2: Solar + Utility
+      3: Only Solar
+  - key: max_charge_current_a
+    label: Max Combined Charge Current
+    category: charging
+    unit: A
+    address: 203
+    min: 10
+    max: 150
+  - key: max_ac_charge_current_a
+    label: Max Utility Charge Current
+    category: charging
+    unit: A
+    address: 204
+    min: 2
+    max: 100
+  - key: back_to_grid_voltage
+    label: Back to Grid Voltage
+    category: charging
+    unit: V
+    address: 205
+    scale: 0.1
+    min: 44.0
+    max: 54.0

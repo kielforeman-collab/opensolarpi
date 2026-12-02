@@ -1,0 +1,45 @@
+id: shelly_pro_3em_modbus
+vendor: Shelly
+model: Shelly Pro 3EM / EM (Modbus TCP Smart Meter)
+kind: smart_meter
+phase_config: three_phase
+description: >
+  Shelly Pro 3EM DIN-rail bi-directional CT smart meter Modbus TCP register profile (TCP port 502).
+  Provides per-phase voltage, active power (L1/L2/L3), grid frequency, and total grid import/export power.
+wiring_notes: >
+  Enable Modbus TCP in Shelly Pro 3EM web UI (Settings -> Modbus -> Enable, TCP port 502, unit ID 1).
+  Also supported via local HTTP RPC in the Smart Meter Plugin tab.
+transport_defaults:
+  baud_rate: 9600
+  unit_id: 1
+  inter_frame_delay_ms: 30
+  timeout_ms: 1200
+  poll_interval_ms: 1500
+
+read_blocks:
+  - name: shelly_3em_phases
+    space: input
+    start: 31013
+    count: 42
+
+metrics:
+  - field: grid_power_l1
+    space: input
+    address: 31013
+    data_type: i32_be
+  - field: grid_voltage_l1
+    space: input
+    address: 31020
+    scale: 0.1
+  - field: grid_frequency
+    space: input
+    address: 31025
+    scale: 0.01
+  - field: grid_power_l2
+    space: input
+    address: 31040
+    data_type: i32_be
+  - field: grid_voltage_l2
+    space: input
+    address: 31041
+    scale: 0.1

@@ -9,6 +9,7 @@ use opensolar_drivers::{
     poll_battery_bms_with_bus, poll_inverter_with_bus, ProfileRegistry, WritePipeline,
 };
 use opensolar_mqtt::MqttPublishCommand;
+use opensolar_plugins::SpotTariffSchedule;
 use opensolar_storage::Storage;
 use opensolar_tunnel::TunnelTelemetry;
 use std::collections::VecDeque;
@@ -30,6 +31,7 @@ pub struct SharedState {
     pub automation_engine: RwLock<AutomationEngine>,
     pub automation_rules: RwLock<Vec<AutomationRule>>,
     pub forecast: RwLock<Option<ForecastReport>>,
+    pub spot_schedule: RwLock<Option<SpotTariffSchedule>>,
     pub mqtt_pub_tx: mpsc::Sender<MqttPublishCommand>,
     pub tunnel_telemetry: Arc<TunnelTelemetry>,
     pub data_dir: PathBuf,

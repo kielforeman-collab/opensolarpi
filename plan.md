@@ -408,10 +408,10 @@ opensolarpi/
 - [x] Ship `oscli` remote commands (`sites`, `metrics --watch`, `set`, and E2EE `ssh` `ProxyCommand`).
 
 ### Phase 4: Native Mobile App, Flashable Pi OS Image & Ecosystem Expansion (Weeks 15–20)
-- [ ] Package **Capacitor iOS & Android App** with native APNs/FCM push, local mDNS Pi discovery, BLE Wi-Fi provisioning, and home-screen widgets.
-- [ ] Build CI-automated **64-bit `pi-gen` Raspberry Pi SD Card Image** (volatile logs, Wi-Fi SoftAP + BLE onboarding, HDMI touchscreen kiosk mode, Ed25519-signed OTA updates with 60s auto-rollback watchdog).
-- [ ] Expand YAML driver catalog: Deye/SunSynk/Sol-Ark, Voltronic/Axpert, Growatt, SRNE/PowMr/SunGoldPower, Solis, GoodWe, Victron, JBD/Daly/Seplos BMS.
-- [ ] Add modular plugins for EU/AU dynamic spot tariffs (NordPool, EPEX, Octopus, Amber), Smart Meters (Shelly EM, Emporia Vue), and EV Chargers (OpenEVSE, OCPP, V2C).
+- [x] Package **Capacitor iOS & Android App** with native APNs/FCM push, local mDNS Pi discovery, BLE Wi-Fi provisioning, and home-screen widgets.
+- [x] Build CI-automated **64-bit `pi-gen` Raspberry Pi SD Card Image** (volatile logs, Wi-Fi SoftAP + BLE onboarding, HDMI touchscreen kiosk mode, Ed25519-signed OTA updates with 60s auto-rollback watchdog).
+- [x] Expand YAML driver catalog: Deye/SunSynk/Sol-Ark, Voltronic/Axpert, Growatt, SRNE/PowMr/SunGoldPower, Solis, GoodWe, Victron, JBD/Daly/Seplos BMS.
+- [x] Add modular plugins for EU/AU dynamic spot tariffs (NordPool, EPEX, Octopus, Amber), Smart Meters (Shelly EM, Emporia Vue), and EV Chargers (OpenEVSE, OCPP, V2C).
 
 ---
 

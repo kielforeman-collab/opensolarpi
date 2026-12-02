@@ -1,9 +1,15 @@
 mod control;
+mod ecosystem;
 mod poller;
 mod remote;
 mod system;
 
 use anyhow::Result;
+use ecosystem::{
+    get_ev_charger_status, get_smart_meter_status, get_spot_tariffs, get_sys_ota, get_sys_status,
+    post_ev_charger_control, post_refresh_spot_tariffs, post_sys_hdmi, post_sys_ota_apply,
+    post_sys_ota_rollback, post_sys_wifi_provision, put_plugins_config,
+};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
@@ -175,6 +181,7 @@ async fn main() -> Result<()> {
         automation_engine: RwLock::new(AutomationEngine::new()),
         automation_rules: RwLock::new(rules),
         forecast: RwLock::new(None),
+        spot_schedule: RwLock::new(None),
         mqtt_pub_tx,
         tunnel_telemetry,
         data_dir,
@@ -240,6 +247,24 @@ async fn main() -> Result<()> {
         .route("/api/v1/remote/pairing/rotate", post(post_rotate_claim_code))
         .route("/api/v1/remote/tailscale/connect", post(post_tailscale_connect))
         .route("/api/v1/remote/cloudflare/connect", post(post_cloudflare_connect))
+        .route("/api/v1/sys/status", get(get_sys_status))
+        .route("/api/v1/sys/hdmi", post(post_sys_hdmi))
+        .route("/api/v1/sys/wifi/provision", post(post_sys_wifi_provision))
+        .route("/api/v1/sys/ota", get(get_sys_ota))
+        .route("/api/v1/sys/ota/apply", post(post_sys_ota_apply))
+        .route("/api/v1/sys/ota/rollback", post(post_sys_ota_rollback))
+        .route("/api/v1/plugins/config", put(put_plugins_config))
+        .route("/api/v1/plugins/spot-tariffs", get(get_spot_tariffs))
+        .route(
+            "/api/v1/plugins/spot-tariffs/refresh",
+            post(post_refresh_spot_tariffs),
+        )
+        .route("/api/v1/plugins/smart-meter", get(get_smart_meter_status))
+        .route("/api/v1/plugins/ev-charger", get(get_ev_charger_status))
+        .route(
+            "/api/v1/plugins/ev-charger/control",
+            post(post_ev_charger_control),
+        )
         .route("/api/v1/profiles", get(list_profiles))
         .route("/api/v1/config", get(get_config).put(put_config))
         .route("/api/v1/discovery/serial", get(get_serial_ports))

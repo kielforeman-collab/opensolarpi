@@ -1,0 +1,203 @@
+use crate::poller::SharedState;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::Json;
+use opensolar_core::{ApplianceConfig, HdmiMode, PluginsConfig};
+use opensolar_plugins::{
+    dispatch_ev_control, fetch_spot_tariff_schedule, poll_ev_charger, poll_smart_meter,
+    EvControlCommand,
+};
+use opensolar_sys::{
+    apply_hdmi_mode, apply_signed_ota_update, detect_wifi_status, get_ota_state, provision_wifi,
+    read_hdmi_status, rollback_ota_version, HdmiStatus, OtaReleaseManifest, OtaState,
+    WifiProvisionRequest, WifiProvisioningStatus,
+};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+#[derive(Debug, Serialize)]
+pub struct ApplianceSystemStatus {
+    pub hdmi: HdmiStatus,
+    pub wifi: WifiProvisioningStatus,
+    pub ota: OtaState,
+    pub appliance: ApplianceConfig,
+}
+
+pub async fn get_sys_status(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await.clone();
+    let hdmi = read_hdmi_status(&state.data_dir, cfg.appliance.hdmi_mode);
+    let wifi = detect_wifi_status(
+        &cfg.appliance.softap_ssid_prefix,
+        cfg.appliance.ble_onboarding_enabled,
+    );
+    let ota = match get_ota_state(&state.data_dir, cfg.appliance.ota_watchdog_seconds) {
+        Ok(o) => o,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response()
+        }
+    };
+
+    Json(ApplianceSystemStatus {
+        hdmi,
+        wifi,
+        ota,
+        appliance: cfg.appliance,
+    })
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SwitchHdmiBody {
+    pub mode: HdmiMode,
+}
+
+pub async fn post_sys_hdmi(
+    State(state): State<Arc<SharedState>>,
+    Json(body): Json<SwitchHdmiBody>,
+) -> impl IntoResponse {
+    match apply_hdmi_mode(&state.data_dir, body.mode) {
+        Ok(res) => {
+            let mut cfg = state.config.write().await;
+            cfg.appliance.hdmi_mode = body.mode;
+            let _ = state.storage.save_config(&cfg);
+            Json(res).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn post_sys_wifi_provision(
+    State(state): State<Arc<SharedState>>,
+    Json(body): Json<WifiProvisionRequest>,
+) -> impl IntoResponse {
+    match provision_wifi(&state.data_dir, &body) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn get_sys_ota(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let wd = state.config.read().await.appliance.ota_watchdog_seconds;
+    match get_ota_state(&state.data_dir, wd) {
+        Ok(o) => Json(o).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ApplyOtaBody {
+    pub manifest: OtaReleaseManifest,
+    /// Optional override public key for one-off verification; defaults to `config.appliance.ota_public_key_hex`.
+    pub public_key_hex: Option<String>,
+}
+
+pub async fn post_sys_ota_apply(
+    State(state): State<Arc<SharedState>>,
+    Json(body): Json<ApplyOtaBody>,
+) -> impl IntoResponse {
+    let cfg_key = state.config.read().await.appliance.ota_public_key_hex.clone();
+    let pk = body.public_key_hex.as_deref().or(cfg_key.as_deref());
+    match apply_signed_ota_update(&state.data_dir, &body.manifest, pk) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn post_sys_ota_rollback(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    match rollback_ota_version(&state.data_dir) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn put_plugins_config(
+    State(state): State<Arc<SharedState>>,
+    Json(plugins): Json<PluginsConfig>,
+) -> impl IntoResponse {
+    {
+        let mut cfg = state.config.write().await;
+        cfg.plugins = plugins.clone();
+        if let Err(e) = state.storage.save_config(&cfg) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    }
+    let fresh = fetch_spot_tariff_schedule(&plugins.spot_tariff).await;
+    *state.spot_schedule.write().await = Some(fresh);
+    Json(plugins).into_response()
+}
+
+pub async fn get_spot_tariffs(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    if let Some(cached) = state.spot_schedule.read().await.clone() {
+        return Json(cached).into_response();
+    }
+    let cfg = state.config.read().await.plugins.spot_tariff.clone();
+    let sched = fetch_spot_tariff_schedule(&cfg).await;
+    *state.spot_schedule.write().await = Some(sched.clone());
+    Json(sched).into_response()
+}
+
+pub async fn post_refresh_spot_tariffs(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await.plugins.spot_tariff.clone();
+    let sched = fetch_spot_tariff_schedule(&cfg).await;
+    *state.spot_schedule.write().await = Some(sched.clone());
+    Json(sched).into_response()
+}
+
+pub async fn get_smart_meter_status(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await.plugins.smart_meter.clone();
+    let reading = poll_smart_meter(&cfg).await;
+    Json(reading).into_response()
+}
+
+pub async fn get_ev_charger_status(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await.plugins.ev_charger.clone();
+    let latest = state.latest.read().await.clone();
+    let status = poll_ev_charger(&cfg, latest.as_ref()).await;
+    Json(status).into_response()
+}
+
+pub async fn post_ev_charger_control(
+    State(state): State<Arc<SharedState>>,
+    Json(cmd): Json<EvControlCommand>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await.plugins.ev_charger.clone();
+    let latest = state.latest.read().await.clone();
+    let status = poll_ev_charger(&cfg, latest.as_ref()).await;
+    match dispatch_ev_control(&cfg, &cmd, &status.recommendation).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}

@@ -1,0 +1,11 @@
+[Unit]
+Description=OpenSolarPi 60s OTA Health Watchdog & Auto-Rollback
+After=opensolarpi.service
+Wants=opensolarpi.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/opensolar-ota-watchdog.sh
+
+[Install]
+WantedBy=multi-user.target

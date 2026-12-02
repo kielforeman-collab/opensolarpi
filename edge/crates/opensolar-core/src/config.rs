@@ -25,6 +25,10 @@ pub struct AppConfig {
     pub forecast: ForecastConfig,
     #[serde(default)]
     pub alert_channels: Vec<AlertChannelConfig>,
+    #[serde(default)]
+    pub appliance: ApplianceConfig,
+    #[serde(default)]
+    pub plugins: PluginsConfig,
 }
 
 fn default_tz_offset() -> i32 {
@@ -90,6 +94,8 @@ impl Default for AppConfig {
             tariff: TariffConfig::default(),
             forecast: ForecastConfig::default(),
             alert_channels: Vec::new(),
+            appliance: ApplianceConfig::default(),
+            plugins: PluginsConfig::default(),
         }
     }
 }
@@ -421,4 +427,227 @@ pub enum AlertChannelKind {
     Telegram,
     Discord,
     Webhook,
+}
+
+/// Phase 4 Raspberry Pi OS appliance settings (HDMI mode, SoftAP/BLE onboarding, signed OTA).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HdmiMode {
+    /// Default headless mode: saves ~200mW and ~250MB RAM.
+    #[default]
+    Disabled,
+    /// Standard Linux TTY / boot console on HDMI.
+    Console,
+    /// Fullscreen Chromium touchscreen kiosk displaying the OpenSolarPi PWA.
+    Kiosk,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplianceConfig {
+    #[serde(default)]
+    pub hdmi_mode: HdmiMode,
+    #[serde(default = "default_softap_prefix")]
+    pub softap_ssid_prefix: String,
+    #[serde(default = "default_true")]
+    pub ble_onboarding_enabled: bool,
+    #[serde(default = "default_ota_channel")]
+    pub ota_channel: String,
+    #[serde(default = "default_ota_manifest_url")]
+    pub ota_manifest_url: String,
+    /// Optional hex-encoded Ed25519 release signing public key for OTA verification.
+    #[serde(default)]
+    pub ota_public_key_hex: Option<String>,
+    #[serde(default = "default_ota_watchdog_s")]
+    pub ota_watchdog_seconds: u64,
+}
+
+fn default_softap_prefix() -> String {
+    "OpenSolarPi".into()
+}
+fn default_ota_channel() -> String {
+    "stable".into()
+}
+fn default_ota_manifest_url() -> String {
+    "https://releases.opensolarpi.org/stable/manifest.json".into()
+}
+fn default_ota_watchdog_s() -> u64 {
+    60
+}
+
+impl Default for ApplianceConfig {
+    fn default() -> Self {
+        Self {
+            hdmi_mode: HdmiMode::Disabled,
+            softap_ssid_prefix: default_softap_prefix(),
+            ble_onboarding_enabled: true,
+            ota_channel: default_ota_channel(),
+            ota_manifest_url: default_ota_manifest_url(),
+            ota_public_key_hex: None,
+            ota_watchdog_seconds: default_ota_watchdog_s(),
+        }
+    }
+}
+
+/// Phase 4 modular ecosystem plugins: dynamic EU/AU spot tariffs, smart meters, and EV chargers.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PluginsConfig {
+    #[serde(default)]
+    pub spot_tariff: SpotTariffPluginConfig,
+    #[serde(default)]
+    pub smart_meter: SmartMeterPluginConfig,
+    #[serde(default)]
+    pub ev_charger: EvChargerPluginConfig,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpotTariffProvider {
+    #[default]
+    NordPool,
+    EpexSpot,
+    OctopusAgile,
+    AmberElectric,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpotTariffPluginConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub provider: SpotTariffProvider,
+    /// Bidding zone or region code (e.g. `SE3`, `NO1`, `DE-LU`, `C` for Octopus London, `NSW1` for Amber).
+    #[serde(default = "default_spot_zone")]
+    pub zone: String,
+    #[serde(default = "default_spot_currency")]
+    pub currency: String,
+    /// Optional API token (used for Amber Electric or paid market feeds).
+    #[serde(default)]
+    pub api_token: Option<String>,
+    /// Optional fixed VAT/grid surcharge added to wholesale spot price (per kWh).
+    #[serde(default)]
+    pub surcharge_per_kwh: f64,
+}
+
+fn default_spot_zone() -> String {
+    "DE-LU".into()
+}
+fn default_spot_currency() -> String {
+    "EUR".into()
+}
+
+impl Default for SpotTariffPluginConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: SpotTariffProvider::EpexSpot,
+            zone: default_spot_zone(),
+            currency: default_spot_currency(),
+            api_token: None,
+            surcharge_per_kwh: 0.08,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmartMeterKind {
+    #[default]
+    ShellyPro3Em,
+    ShellyEm,
+    EmporiaVue,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmartMeterPluginConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub kind: SmartMeterKind,
+    /// Local HTTP endpoint, e.g. `http://192.168.1.55`.
+    #[serde(default = "default_meter_endpoint")]
+    pub endpoint: String,
+    #[serde(default)]
+    pub api_token: Option<String>,
+}
+
+fn default_meter_endpoint() -> String {
+    "http://192.168.1.55".into()
+}
+
+impl Default for SmartMeterPluginConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            kind: SmartMeterKind::ShellyPro3Em,
+            endpoint: default_meter_endpoint(),
+            api_token: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvChargerKind {
+    #[default]
+    OpenEvse,
+    Ocpp16j,
+    V2cTrydan,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvChargerPluginConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub kind: EvChargerKind,
+    /// Local HTTP endpoint (OpenEVSE/V2C) or OCPP charge-point ID / WS endpoint.
+    #[serde(default = "default_ev_endpoint")]
+    pub endpoint: String,
+    #[serde(default = "default_true")]
+    pub excess_solar_mode: bool,
+    #[serde(default = "default_ev_min_soc")]
+    pub min_battery_soc_pct: f64,
+    #[serde(default = "default_ev_min_a")]
+    pub min_charge_amps: u16,
+    #[serde(default = "default_ev_max_a")]
+    pub max_charge_amps: u16,
+    #[serde(default = "default_ev_voltage")]
+    pub line_voltage_v: f64,
+    #[serde(default = "default_ev_reserve_w")]
+    pub export_buffer_w: f64,
+}
+
+fn default_ev_endpoint() -> String {
+    "http://openevse.local".into()
+}
+fn default_ev_min_soc() -> f64 {
+    60.0
+}
+fn default_ev_min_a() -> u16 {
+    6
+}
+fn default_ev_max_a() -> u16 {
+    32
+}
+fn default_ev_voltage() -> f64 {
+    240.0
+}
+fn default_ev_reserve_w() -> f64 {
+    250.0
+}
+
+impl Default for EvChargerPluginConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            kind: EvChargerKind::OpenEvse,
+            endpoint: default_ev_endpoint(),
+            excess_solar_mode: true,
+            min_battery_soc_pct: default_ev_min_soc(),
+            min_charge_amps: default_ev_min_a(),
+            max_charge_amps: default_ev_max_a(),
+            line_voltage_v: default_ev_voltage(),
+            export_buffer_w: default_ev_reserve_w(),
+        }
+    }
 }

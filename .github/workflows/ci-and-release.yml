@@ -1,0 +1,110 @@
+name: CI & Release (Linux, ARM64 .deb, Signed OTA & Pi SD Image)
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  rust-and-web-ci:
+    name: Rust Workspace Tests & Svelte 5 PWA Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Svelte 5 PWA
+        working-directory: web
+        run: |
+          npm ci || npm install
+          npm run build
+
+      - name: Run Cargo Workspace Tests
+        run: cargo test --workspace --locked
+
+      - name: Build Release Binaries (amd64)
+        run: cargo build --release --locked --bin opensolarpi --bin oscli --bin opensolar-sim --bin opensolar-relay
+
+      - name: Package amd64 .deb
+        run: |
+          chmod +x deploy/build-deb.sh
+          ./deploy/build-deb.sh "${GITHUB_REF_NAME#v}" amd64 target/release
+
+      - name: Upload amd64 .deb Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opensolarpi-amd64-deb
+          path: dist/*.deb
+
+  arm64-deb-and-pi-image:
+    name: Raspberry Pi ARM64 Cross-Build, .deb & pi-gen SD Image
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [rust-and-web-ci]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install ARM64 Cross Linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+
+      - name: Build Svelte 5 PWA
+        working-directory: web
+        run: |
+          npm ci || npm install
+          npm run build
+
+      - name: Cross-Compile ARM64 Binaries
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          cargo build --release --locked --target aarch64-unknown-linux-gnu \
+            --bin opensolarpi --bin oscli --bin opensolar-sim
+
+      - name: Build arm64 .deb & OTA Tarball
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          chmod +x deploy/build-deb.sh
+          ./deploy/build-deb.sh "${VERSION}" arm64 target/aarch64-unknown-linux-gnu/release
+          mkdir -p os-image/stage-opensolar/01-install-appliance/files/dist
+          cp target/aarch64-unknown-linux-gnu/release/opensolarpi \
+             target/aarch64-unknown-linux-gnu/release/oscli \
+             os-image/stage-opensolar/01-install-appliance/files/dist/
+          cp -a web/build os-image/stage-opensolar/01-install-appliance/files/dist/web-build
+          cp -a edge/profiles os-image/stage-opensolar/01-install-appliance/files/dist/profiles
+          tar -czf "dist/opensolarpi-${VERSION}-arm64.tar.gz" -C os-image/stage-opensolar/01-install-appliance/files/dist .
+          sha256sum dist/* > dist/SHA256SUMS.txt
+
+      - name: Build 64-bit Raspberry Pi SD Image via pi-gen
+        uses: usimd/pi-gen-action@v1
+        with:
+          config: os-image/config
+          stage-list: stage0 stage1 stage2 stage-opensolar
+          custom-stages: os-image/stage-opensolar
+          arm64: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*
+            deploy/*.img.xz

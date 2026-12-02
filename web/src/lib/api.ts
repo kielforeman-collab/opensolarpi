@@ -481,3 +481,102 @@ export function fmtDuration(mins: number | null): string {
   const m = mins % 60;
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
+
+// --- Phase 4 Appliance System & Ecosystem Plugins APIs ---
+
+export async function fetchSysStatus(): Promise<import('./types').ApplianceSystemStatus> {
+  const res = await apiFetch('/api/v1/sys/status');
+  if (!res.ok) throw new Error(`System status HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function switchHdmiMode(
+  mode: import('./types').HdmiMode
+): Promise<{ mode: string; applied_live: boolean; message: string }> {
+  const res = await apiFetch('/api/v1/sys/hdmi', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `HDMI HTTP ${res.status}`);
+  return body;
+}
+
+export async function provisionWifi(params: {
+  ssid: string;
+  password: string;
+  country?: string;
+}): Promise<{ applied_live: boolean; ssid: string; message: string }> {
+  const res = await apiFetch('/api/v1/sys/wifi/provision', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params)
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Wi-Fi HTTP ${res.status}`);
+  return body;
+}
+
+export async function rollbackOtaVersion(): Promise<{
+  ok: boolean;
+  active_version: string;
+  previous_version: string | null;
+  message: string;
+}> {
+  const res = await apiFetch('/api/v1/sys/ota/rollback', { method: 'POST' });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `OTA rollback HTTP ${res.status}`);
+  return body;
+}
+
+export async function savePluginsConfig(
+  plugins: import('./types').PluginsConfig
+): Promise<import('./types').PluginsConfig> {
+  const res = await apiFetch('/api/v1/plugins/config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(plugins)
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Plugins config HTTP ${res.status}`);
+  return body;
+}
+
+export async function fetchSpotTariffs(): Promise<import('./types').SpotTariffSchedule> {
+  const res = await apiFetch('/api/v1/plugins/spot-tariffs');
+  if (!res.ok) throw new Error(`Spot tariffs HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function refreshSpotTariffs(): Promise<import('./types').SpotTariffSchedule> {
+  const res = await apiFetch('/api/v1/plugins/spot-tariffs/refresh', { method: 'POST' });
+  if (!res.ok) throw new Error(`Spot refresh HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchSmartMeter(): Promise<import('./types').SmartMeterReading> {
+  const res = await apiFetch('/api/v1/plugins/smart-meter');
+  if (!res.ok) throw new Error(`Smart meter HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchEvCharger(): Promise<import('./types').EvChargerStatus> {
+  const res = await apiFetch('/api/v1/plugins/ev-charger');
+  if (!res.ok) throw new Error(`EV charger HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function sendEvControl(params: {
+  mode: 'auto_solar' | 'charge' | 'pause';
+  amps?: number;
+}): Promise<{ ok: boolean; dispatched_live: boolean; applied_amps: number; message: string }> {
+  const res = await apiFetch('/api/v1/plugins/ev-charger/control', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params)
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `EV control HTTP ${res.status}`);
+  return body;
+}

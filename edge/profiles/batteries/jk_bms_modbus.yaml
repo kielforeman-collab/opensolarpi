@@ -1,0 +1,128 @@
+id: jk_bms_modbus
+vendor: JK BMS (Jikong)
+model: JK-PB2A16S20P / Inverter BMS (16S RS485 Modbus)
+kind: battery_bms
+phase_config: single_phase230
+description: >
+  Jikong (JK) Inverter BMS native RS485 Modbus register map (V14/V15 firmware). Exposes all 16
+  cell voltages (mV), active balancer current, pack voltage/current/SOC, cycles, and 4 NTC temps.
+wiring_notes: >
+  Connect USB-RS485 to JK Inverter BMS RS485-2 port (115200 8N1, DIP address 1 = unit_id 1).
+transport_defaults:
+  baud_rate: 115200
+  unit_id: 1
+  inter_frame_delay_ms: 40
+  timeout_ms: 1200
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: jk_cell_voltages
+    space: holding
+    start: 4608
+    count: 20
+  - name: jk_pack_summary
+    space: holding
+    start: 4700
+    count: 24
+
+metrics:
+  - field: cell_voltage_1
+    space: holding
+    address: 4608
+  - field: cell_voltage_2
+    space: holding
+    address: 4609
+  - field: cell_voltage_3
+    space: holding
+    address: 4610
+  - field: cell_voltage_4
+    space: holding
+    address: 4611
+  - field: cell_voltage_5
+    space: holding
+    address: 4612
+  - field: cell_voltage_6
+    space: holding
+    address: 4613
+  - field: cell_voltage_7
+    space: holding
+    address: 4614
+  - field: cell_voltage_8
+    space: holding
+    address: 4615
+  - field: cell_voltage_9
+    space: holding
+    address: 4616
+  - field: cell_voltage_10
+    space: holding
+    address: 4617
+  - field: cell_voltage_11
+    space: holding
+    address: 4618
+  - field: cell_voltage_12
+    space: holding
+    address: 4619
+  - field: cell_voltage_13
+    space: holding
+    address: 4620
+  - field: cell_voltage_14
+    space: holding
+    address: 4621
+  - field: cell_voltage_15
+    space: holding
+    address: 4622
+  - field: cell_voltage_16
+    space: holding
+    address: 4623
+  - field: voltage
+    space: holding
+    address: 4700
+    scale: 0.01
+  - field: current
+    space: holding
+    address: 4701
+    data_type: i16
+    scale: 0.01
+  - field: soc
+    space: holding
+    address: 4702
+  - field: soh
+    space: holding
+    address: 4703
+  - field: remaining_ah
+    space: holding
+    address: 4704
+    scale: 0.1
+  - field: full_ah
+    space: holding
+    address: 4705
+    scale: 0.1
+  - field: cycles
+    space: holding
+    address: 4706
+  - field: balancing_active
+    space: holding
+    address: 4707
+  - field: mosfet_status
+    space: holding
+    address: 4708
+  - field: temp_1
+    space: holding
+    address: 4710
+    data_type: i16
+    scale: 0.1
+  - field: temp_2
+    space: holding
+    address: 4711
+    data_type: i16
+    scale: 0.1
+  - field: temp_3
+    space: holding
+    address: 4712
+    data_type: i16
+    scale: 0.1
+  - field: temp_4
+    space: holding
+    address: 4713
+    data_type: i16
+    scale: 0.1

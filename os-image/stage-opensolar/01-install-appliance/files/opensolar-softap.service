@@ -1,0 +1,11 @@
+[Unit]
+Description=OpenSolarPi Zero-SSH SoftAP Wi-Fi Onboarding Fallback
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/opensolar-softap.sh
+
+[Install]
+WantedBy=multi-user.target

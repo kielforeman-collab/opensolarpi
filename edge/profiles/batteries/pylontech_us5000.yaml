@@ -1,0 +1,108 @@
+id: pylontech_us5000
+vendor: Pylontech
+model: US2000C / US3000C / US5000 (15S LiFePO4 BMS)
+kind: battery_bms
+phase_config: single_phase230
+description: >
+  Pylontech US2000C / US3000C / US5000 RS485 BMS profile (Modbus-mapped pack telemetry & 15S cell voltages).
+  Supports multi-pack Daisy-Chain monitoring on RS485 Link/B port.
+wiring_notes: >
+  Connect USB-RS485 to the master Pylontech RS485 port (Pin 7=A, Pin 8=B, 9600/115200 8N1)
+  while leaving the CAN port connected to your inverter.
+transport_defaults:
+  baud_rate: 9600
+  unit_id: 1
+  inter_frame_delay_ms: 50
+  timeout_ms: 1500
+  poll_interval_ms: 2500
+
+read_blocks:
+  - name: pylontech_pack_and_cells
+    space: holding
+    start: 0
+    count: 32
+
+metrics:
+  - field: voltage
+    space: holding
+    address: 0
+    scale: 0.01
+  - field: current
+    space: holding
+    address: 1
+    data_type: i16
+    scale: 0.01
+  - field: soc
+    space: holding
+    address: 2
+    scale: 0.1
+  - field: soh
+    space: holding
+    address: 3
+    scale: 0.1
+  - field: remaining_ah
+    space: holding
+    address: 4
+    scale: 0.1
+  - field: full_ah
+    space: holding
+    address: 5
+    scale: 0.1
+  - field: cycles
+    space: holding
+    address: 6
+  - field: temp_1
+    space: holding
+    address: 8
+    data_type: i16
+    scale: 0.1
+  - field: temp_2
+    space: holding
+    address: 9
+    data_type: i16
+    scale: 0.1
+  - field: cell_voltage_1
+    space: holding
+    address: 12
+  - field: cell_voltage_2
+    space: holding
+    address: 13
+  - field: cell_voltage_3
+    space: holding
+    address: 14
+  - field: cell_voltage_4
+    space: holding
+    address: 15
+  - field: cell_voltage_5
+    space: holding
+    address: 16
+  - field: cell_voltage_6
+    space: holding
+    address: 17
+  - field: cell_voltage_7
+    space: holding
+    address: 18
+  - field: cell_voltage_8
+    space: holding
+    address: 19
+  - field: cell_voltage_9
+    space: holding
+    address: 20
+  - field: cell_voltage_10
+    space: holding
+    address: 21
+  - field: cell_voltage_11
+    space: holding
+    address: 22
+  - field: cell_voltage_12
+    space: holding
+    address: 23
+  - field: cell_voltage_13
+    space: holding
+    address: 24
+  - field: cell_voltage_14
+    space: holding
+    address: 25
+  - field: cell_voltage_15
+    space: holding
+    address: 26

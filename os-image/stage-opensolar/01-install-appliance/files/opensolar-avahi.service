@@ -1,0 +1,15 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<service-group>
+  <name replace-wildcards="yes">OpenSolarPi on %h</name>
+  <service>
+    <type>_opensolar._tcp</type>
+    <port>8080</port>
+    <txt-record>path=/api/v1/health</txt-record>
+    <txt-record>product=opensolarpi</txt-record>
+  </service>
+  <service>
+    <type>_http._tcp</type>
+    <port>8080</port>
+  </service>
+</service-group>

@@ -1,0 +1,118 @@
+id: srne_powmr_sungoldpower
+vendor: SRNE / PowMr / SunGoldPower / Anenji
+model: ASF / ASP / SPH 10kW Split-Phase Hybrid (Modbus)
+kind: inverter
+phase_config: split_phase120_240
+description: >
+  Shared SRNE OEM Modbus register map covering SRNE ASF/ASP, SunGoldPower SPH10048P, PowMr, and Anenji hybrid inverters.
+wiring_notes: >
+  Connect USB-RS485 adapter to RS485-1 port (Pin 7=A, Pin 8=B, 9600 8N1, Unit ID 1).
+transport_defaults:
+  baud_rate: 9600
+  unit_id: 1
+  inter_frame_delay_ms: 80
+  timeout_ms: 1500
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: srne_battery_pv
+    space: holding
+    start: 256
+    count: 32
+  - name: srne_ac_stage
+    space: holding
+    start: 512
+    count: 40
+
+metrics:
+  - field: battery_soc
+    space: holding
+    address: 256
+  - field: battery_voltage
+    space: holding
+    address: 257
+    scale: 0.1
+  - field: battery_current
+    space: holding
+    address: 258
+    data_type: i16
+    scale: 0.1
+  - field: battery_power
+    space: holding
+    address: 264
+    data_type: i16
+  - field: pv_voltage_1
+    space: holding
+    address: 263
+    scale: 0.1
+  - field: pv_power_1
+    space: holding
+    address: 265
+  - field: pv_voltage_2
+    space: holding
+    address: 267
+    scale: 0.1
+  - field: pv_power_2
+    space: holding
+    address: 269
+  - field: device_mode
+    space: holding
+    address: 528
+    enum_map:
+      0: Power On
+      1: Standby
+      2: Grid Bypass
+      3: Battery Inverter
+      4: Fault
+      5: Hybrid
+  - field: grid_voltage_l1
+    space: holding
+    address: 514
+    scale: 0.1
+  - field: grid_frequency
+    space: holding
+    address: 515
+    scale: 0.01
+  - field: load_voltage_l1
+    space: holding
+    address: 534
+    scale: 0.1
+  - field: load_power
+    space: holding
+    address: 539
+  - field: load_percentage
+    space: holding
+    address: 543
+    scale: 0.1
+  - field: inverter_temp
+    space: holding
+    address: 544
+    data_type: i16
+    scale: 0.1
+
+settings:
+  - key: output_priority
+    label: Output Priority Mode
+    category: mode
+    address: 57860
+    enum_values:
+      0: Solar First
+      1: Utility First
+      2: SBU
+  - key: charger_priority
+    label: Charger Priority
+    category: charging
+    address: 57871
+    enum_values:
+      0: Solar First
+      1: Utility First
+      2: Solar + Utility
+      3: Solar Only
+  - key: max_charge_current_a
+    label: Max Charge Current
+    category: charging
+    unit: A
+    address: 57866
+    scale: 0.1
+    min: 5
+    max: 200

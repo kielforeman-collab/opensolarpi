@@ -4,10 +4,26 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 const BUILTIN_PROFILES: &[&str] = &[
+    // Inverters
     include_str!("../../../profiles/inverters/ruixu_rx12k_saj_h2.yaml"),
     include_str!("../../../profiles/inverters/eg4_12000xp_luxpower.yaml"),
+    include_str!("../../../profiles/inverters/eg4_18kpv_flexboss_luxpower.yaml"),
+    include_str!("../../../profiles/inverters/deye_sunsynk_solark_15k.yaml"),
+    include_str!("../../../profiles/inverters/growatt_sph_spf.yaml"),
+    include_str!("../../../profiles/inverters/srne_powmr_sungoldpower.yaml"),
+    include_str!("../../../profiles/inverters/voltronic_axpert_max.yaml"),
+    include_str!("../../../profiles/inverters/solis_s6_hybrid.yaml"),
+    include_str!("../../../profiles/inverters/goodwe_et_eh.yaml"),
+    include_str!("../../../profiles/inverters/victron_venus_vebus.yaml"),
+    // Battery BMS
     include_str!("../../../profiles/batteries/ruixu_lithi2_16.yaml"),
     include_str!("../../../profiles/batteries/eg4_lls.yaml"),
+    include_str!("../../../profiles/batteries/pylontech_us5000.yaml"),
+    include_str!("../../../profiles/batteries/jk_bms_modbus.yaml"),
+    include_str!("../../../profiles/batteries/seplos_v3_bms.yaml"),
+    include_str!("../../../profiles/batteries/jbd_daly_16s_bms.yaml"),
+    // Smart Meters
+    include_str!("../../../profiles/meters/shelly_pro_3em_modbus.yaml"),
 ];
 
 /// Registry of built-in and user-supplied YAML device profiles.
@@ -75,11 +91,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loads_all_builtin_flagship_profiles() {
+    fn loads_all_builtin_flagship_and_ecosystem_profiles() {
         let reg = ProfileRegistry::load(None).unwrap();
-        assert!(reg.get("ruixu_rx12k_saj_h2").is_some());
-        assert!(reg.get("eg4_12000xp_luxpower").is_some());
-        assert!(reg.get("ruixu_lithi2_16").is_some());
-        assert!(reg.get("eg4_lls_bms").is_some());
+        assert!(
+            reg.list().len() >= 17,
+            "expected at least 17 built-in profiles, got {}",
+            reg.list().len()
+        );
+
+        let expected = [
+            "ruixu_rx12k_saj_h2",
+            "eg4_12000xp_luxpower",
+            "eg4_18kpv_flexboss_luxpower",
+            "deye_sunsynk_solark_15k",
+            "growatt_sph_spf",
+            "srne_powmr_sungoldpower",
+            "voltronic_axpert_max",
+            "solis_s6_hybrid",
+            "goodwe_et_eh",
+            "victron_venus_vebus",
+            "ruixu_lithi2_16",
+            "eg4_lls_bms",
+            "pylontech_us5000",
+            "jk_bms_modbus",
+            "seplos_v3_bms",
+            "jbd_daly_16s_bms",
+            "shelly_pro_3em_modbus",
+        ];
+
+        for id in expected {
+            let prof = reg
+                .get(id)
+                .unwrap_or_else(|| panic!("missing built-in profile: {id}"));
+            assert!(!prof.read_blocks.is_empty(), "{id} has no read_blocks");
+            assert!(!prof.metrics.is_empty(), "{id} has no metrics");
+            for metric in &prof.metrics {
+                let covered = prof.read_blocks.iter().any(|b| {
+                    b.space == metric.space
+                        && metric.address >= b.start
+                        && metric.address < b.start.saturating_add(b.count)
+                });
+                assert!(
+                    covered,
+                    "profile {id} metric `{}` at {:?}:{} is not covered by any read_block",
+                    metric.field, metric.space, metric.address
+                );
+            }
+        }
     }
 }

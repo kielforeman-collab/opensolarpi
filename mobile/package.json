@@ -1,0 +1,30 @@
+{
+  "name": "opensolarpi-mobile",
+  "version": "0.4.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "OpenSolarPi Native iOS & Android Capacitor Wrapper (APNs/FCM Push, mDNS LAN Discovery, BLE Wi-Fi Provisioning, Biometrics, Home-Screen Widgets)",
+  "scripts": {
+    "build:web": "npm --prefix ../web run build",
+    "sync": "npm run build:web && cap sync",
+    "ios:add": "cap add ios",
+    "android:add": "cap add android",
+    "ios:open": "cap open ios",
+    "android:open": "cap open android",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@capacitor-community/bluetooth-le": "^6.1.0",
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/app": "^6.0.2",
+    "@capacitor/core": "^6.2.0",
+    "@capacitor/ios": "^6.2.0",
+    "@capacitor/preferences": "^6.0.2",
+    "@capacitor/push-notifications": "^6.0.3",
+    "@capgo/capacitor-native-biometric": "^6.2.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.0",
+    "typescript": "^5.7.2"
+  }
+}

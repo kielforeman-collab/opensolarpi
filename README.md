@@ -4,27 +4,34 @@
 
 See [`plan.md`](./plan.md) for the full architecture and multi-phase roadmap.
 
-## Key Capabilities (Phase 0 + Phase 1 + Phase 2 + Phase 3)
+## Key Capabilities (Phase 0 – Phase 4 Complete)
 
 - **Raspberry Pi Zero 2 W – Pi 5 Ready:** Single Rust edge daemon (`opensolarpi`) using ~15–25 MB RAM with SD-card-safe 60s batched SQLite WAL persistence.
-- **Declarative YAML Hardware Profiles (`edge/profiles/`):**
-  - **RUiXU RX-12K** (11.4 kW US Split-Phase Hybrid / SAJ H2, 4 MPPTs, L1/L2 grid & load, 14 writable settings)
-  - **EG4 12000XP** (12 kW US Split-Phase Off-Grid / Luxpower, 2 MPPTs, smart load & generator, 15 writable settings)
-  - **Direct 16S LiFePO4 BMS:** **RUiXU Lithi2-16**, **EG4 LL-S / WallMount** (per-cell voltages, min/max/delta mV imbalance, MOSFETs, balancing)
+- **17 Built-In Declarative YAML Hardware Profiles (`edge/profiles/`):**
+  - **10 Inverter Families:** **RUiXU RX-12K** (SAJ H2), **EG4 12000XP**, **EG4 18kPV / 12kPV / FlexBOSS21 / 6000XP**, **Deye / SunSynk / Sol-Ark 15K**, **Growatt SPH/SPF**, **SRNE / PowMr / SunGoldPower**, **Voltronic / Axpert MAX**, **Solis S5/S6 Hybrid**, **GoodWe ET/EH/ES**, and **Victron Venus OS / Cerbo GX**.
+  - **6 Direct BMS Families:** **RUiXU Lithi2-16**, **EG4 LL-S / WallMount**, **Pylontech US2000C–US5000**, **JK Inverter BMS**, **Seplos V2/V3**, and **JBD / Daly Smart BMS** (15S/16S cell voltages, imbalance mV, MOSFETs, NTC temps).
+  - **Smart Meter Profile:** **Shelly Pro 3EM Modbus TCP**.
 - **Verified Settings Write Pipeline (`opensolar-drivers` & `opensolar-hal`):**
   - Opt-in safety lock (`read_only_mode: true` by default) + per-device and per-interface gates (`UI`, `REST/WS/CLI`, `Automation`, `MQTT /set`).
   - Quiet-line `BusArbitrator` serializing polling and writes per physical bus, write-only-on-change diffing, per-register EEPROM cooldowns & daily write caps, write-then-read verification (`FC 0x06`/`0x10` → `FC 0x03`), and full SQLite audit logging.
 - **Local Automation Rule Engine & PV Forecasting (`opensolar-automation`):**
   - 5-second on-device rule evaluation (zero cloud required) with AND/OR conditions (Time, US TOU period, SOC/Voltage/Temp, PV/Load/L1/L2, Grid Outage, PV Forecast), hysteresis bands, min-dwell timers, priority ordering, deduplicated enter/clear alerts, and dry-run simulation preview.
   - Per-MPPT **Open-Meteo** & **Solcast** tilted-array PV forecasting with automatic clear-sky solar-geometry offline fallback.
-- **US Utility TOU, Net-Metering & Analytics:**
-  - Built-in US presets (PG&E E-TOU-C, SCE TOU-D-4-9PM, NEM 2.0 1:1, Zero Export), seasonal schedules, fixed daily meter charges, Daily/Weekly/Monthly rollups, MTD/YTD comparisons, **Resample Totals** repair tool, and CSV exports.
+- **US Utility TOU, Net-Metering & EU/UK/AU Dynamic Spot Tariffs (`opensolar-plugins`):**
+  - US TOU presets (PG&E E-TOU-C, SCE TOU-D-4-9PM, NEM 2.0 1:1, Zero Export), seasonal schedules, MTD/YTD rollups, **Resample Totals**, and CSV exports.
+  - Dynamic spot market adapters for **NordPool**, **EPEX Spot**, **Octopus Agile**, and **Amber Electric** (with deterministic offline duck-curve fallback).
+- **Smart Meters & Excess Solar EV Charging (`opensolar-plugins`):**
+  - Local HTTP/ESPHome adapters for **Shelly Pro 3EM**, **Shelly EM**, and **Emporia Vue**.
+  - **OpenEVSE**, **OCPP 1.6J**, and **V2C Trydan** EV charger control with automatic 6A–32A **Excess Solar EV Charging** current modulation protecting battery reserve SOC.
 - **Hybrid Remote Access & Multi-Site Relay (`opensolar-tunnel` & `relay/opensolar-relay`):**
   - Self-hostable zero-storage **OpenSolarPi Relay Server** (`AGPL-3.0`) with persistent Ed25519-authenticated outbound reverse tunnel, Argon2id + TOTP 2FA + Passkey auth, per-site RBAC (`Owner` / `Admin` / `Viewer` + independent `SSH`), Pi offline heartbeat alerts, and Web Push subscriptions.
   - Offline **Pairing QR Code** + Claim Code, **1-click Tailscale / Headscale** & **Cloudflare Tunnel** helpers, and **automatic 400ms LAN ↔ Relay failover** + Multi-Site Switcher in the PWA.
-- **Native Web & Mobile PWA (`web/`):** Offline-bundled Svelte 5 + uPlot canvas dashboard (~78 kB gzipped) with Live Power Flow SVG, drag-to-inspect kWh charts, 16S cell chart, Power & Control editor, Automation Rule Builder, Forecast & US TOU analytics, Remote & Multi-Site Portal, and Modbus Register Scanner.
-- **Home Assistant & Self-Hosted Alerts:** Embedded Mosquitto MQTT with Home Assistant Auto-Discovery (sensors + opt-in `number`/`select` `/set` control entities) + bridge config generator, plus native **ntfy, Gotify, Telegram, Discord, and Webhook** alerting.
-- **CLI Tool (`oscli`):** Local & remote Relay commands (`login`, `sites`, `claim`, `site <id> metrics --watch`, verified `site <id> set`, E2EE `ssh proxy`, `forecast`, and `modbus-scan`).
+- **Native Web, iOS & Android Apps (`web/` & `mobile/`):**
+  - Offline-bundled Svelte 5 + uPlot canvas dashboard (~83 kB gzipped) with Live Power Flow SVG, drag-to-inspect kWh charts, 16S cell chart, Power & Control, Automations, Forecast & TOU, Remote Portal, **Ecosystem & Pi** appliance control, and Modbus Scanner.
+  - **Capacitor iOS & Android wrapper (`mobile/`)** with APNs/FCM push, mDNS LAN discovery, BLE GATT Wi-Fi provisioning, biometric write lock, and native home-screen widgets (iOS WidgetKit + Android AppWidget).
+- **Flashable 64-bit Pi OS Appliance Image, `.deb` & Signed OTA (`opensolar-sys`, `os-image/`, `.github/workflows/`):**
+  - CI-automated 64-bit `pi-gen` Raspberry Pi OS Lite image (`os-image/`) with volatile RAM `journald` (32 MB), Avahi `_opensolar._tcp` mDNS, zero-SSH `OpenSolarPi-XXXX` Wi-Fi SoftAP + BLE onboarding, HDMI output switcher (`disabled` / `console` / touchscreen `kiosk`), and Ed25519-signed atomic OTA updates with a 60s auto-rollback watchdog & 1-click UI restore.
+- **Home Assistant, Self-Hosted Alerts & CLI (`oscli`):** Embedded Mosquitto MQTT with Home Assistant Auto-Discovery (+ opt-in `/set`), **ntfy/Gotify/Telegram/Discord/Webhook** alerting, and `oscli` local & remote Relay/E2EE-SSH commands.
 
 ## Quick Start (With Virtual RUiXU RX-12K + EG4 12000XP + 16S BMS Simulators)
 
