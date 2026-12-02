@@ -315,7 +315,11 @@ async fn main() -> Result<()> {
         }
     }
     tracing::info!("OpenSolarPi listening on http://{}", args.bind);
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -1350,7 +1354,11 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let router = build_api_router(state);
         tokio::spawn(async move {
-            let _ = axum::serve(listener, router).await;
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await;
         });
         addr
     }

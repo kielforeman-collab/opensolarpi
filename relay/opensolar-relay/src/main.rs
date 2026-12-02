@@ -8,7 +8,7 @@ use auth::{
 };
 use axum::body::{to_bytes, Body};
 use axum::extract::ws::{Message as AxumWsMsg, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
@@ -23,6 +23,7 @@ use opensolar_core::{SiteLivePill, SiteRole, TunnelFrame};
 use opensolar_tunnel::verify_device_signature;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -120,32 +121,63 @@ struct RelayState {
     passkey_challenges: RwLock<HashMap<String, String>>,
     revoked_jtis: std::sync::Mutex<HashMap<String, i64>>,
     rate_limiter: AuthRateLimiter,
-    claim_failures: std::sync::Mutex<u32>,
+    claim_failures_by_site: std::sync::Mutex<HashMap<String, u32>>,
+    trusted_proxies: Vec<IpAddr>,
 }
 
-fn relay_client_ip(headers: &HeaderMap) -> String {
-    if let Some(xff) = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
-            return first.to_string();
+fn parse_trusted_proxies(env_name: &str) -> Vec<IpAddr> {
+    std::env::var(env_name)
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|s| s.trim().parse::<IpAddr>().ok())
+        .collect()
+}
+
+/// Resolves client IP for rate limiting: ONLY trusts `X-Forwarded-For`/`X-Real-IP` when the
+/// direct TCP peer IP is in `trusted_proxies` (`RELAY_TRUSTED_PROXIES`). Otherwise uses the peer IP.
+fn relay_client_ip(peer: SocketAddr, headers: &HeaderMap, trusted_proxies: &[IpAddr]) -> String {
+    let peer_ip = peer.ip();
+    if trusted_proxies.contains(&peer_ip) {
+        if let Some(xff) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+        {
+            let hops: Vec<&str> = xff
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            for hop in hops.iter().rev() {
+                if let Ok(ip) = hop.parse::<IpAddr>() {
+                    if !trusted_proxies.contains(&ip) {
+                        return ip.to_string();
+                    }
+                }
+            }
+            if let Some(first) = hops.first() {
+                return (*first).to_string();
+            }
+        }
+        if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+            let trimmed = xri.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
         }
     }
-    if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
-        let trimmed = xri.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
-    "direct".into()
+    peer_ip.to_string()
 }
 
 fn revoke_relay_jti(state: &RelayState, jti: &str, exp: i64) {
     let now_ts = Utc::now().timestamp();
-    let mut map = state.revoked_jtis.lock().unwrap();
-    map.retain(|_, &mut e| e > now_ts);
-    map.insert(jti.to_string(), exp);
+    {
+        let mut map = state.revoked_jtis.lock().unwrap();
+        map.retain(|_, &mut e| e > now_ts);
+        map.insert(jti.to_string(), exp);
+    }
+    if let Err(e) = state.db.revoke_jti(jti, exp) {
+        tracing::error!("Failed persisting Relay JWT revocation: {e}");
+    }
 }
 
 #[tokio::main]
@@ -160,6 +192,10 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     let db = Arc::new(RelayDb::open(&args.db_path)?);
     let jwt_secret = load_or_generate_jwt_secret(args.jwt_secret.as_deref(), &args.db_path)?;
+    let persisted_revoked = db
+        .load_active_revoked_jtis(Utc::now().timestamp())
+        .unwrap_or_default();
+    let trusted_proxies = parse_trusted_proxies("RELAY_TRUSTED_PROXIES");
 
     let state = Arc::new(RelayState {
         db,
@@ -169,9 +205,10 @@ async fn main() -> Result<()> {
         tunnels: RwLock::new(HashMap::new()),
         offline_tracker: RwLock::new(HashMap::new()),
         passkey_challenges: RwLock::new(HashMap::new()),
-        revoked_jtis: std::sync::Mutex::new(HashMap::new()),
+        revoked_jtis: std::sync::Mutex::new(persisted_revoked),
         rate_limiter: AuthRateLimiter::default(),
-        claim_failures: std::sync::Mutex::new(0),
+        claim_failures_by_site: std::sync::Mutex::new(HashMap::new()),
+        trusted_proxies,
     });
 
     spawn_offline_heartbeat_monitor(Arc::clone(&state));
@@ -226,7 +263,11 @@ async fn main() -> Result<()> {
         "OpenSolarPi Relay Server (Zero-Storage) listening on http://{}",
         args.bind
     );
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -294,10 +335,11 @@ struct RegisterReq {
 
 async fn post_register(
     State(state): State<Arc<RelayState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<RegisterReq>,
 ) -> Response {
-    let ip_key = format!("ip:{}", relay_client_ip(&headers));
+    let ip_key = format!("ip:{}", relay_client_ip(peer, &headers, &state.trusted_proxies));
     let acct_key = format!("reg:{}", req.email.trim().to_ascii_lowercase());
     let keys = [ip_key.as_str(), acct_key.as_str()];
     if let Err(retry_after) = state.rate_limiter.check(&keys) {
@@ -375,10 +417,11 @@ struct LoginReq {
 
 async fn post_login(
     State(state): State<Arc<RelayState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<LoginReq>,
 ) -> Response {
-    let ip_key = format!("ip:{}", relay_client_ip(&headers));
+    let ip_key = format!("ip:{}", relay_client_ip(peer, &headers, &state.trusted_proxies));
     let acct_key = format!("login:{}", req.email.trim().to_ascii_lowercase());
     let keys = [ip_key.as_str(), acct_key.as_str()];
     if let Err(retry_after) = state.rate_limiter.check(&keys) {
@@ -530,6 +573,7 @@ struct TotpVerifyReq {
 
 async fn post_totp_enable(
     State(state): State<Arc<RelayState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<TotpVerifyReq>,
 ) -> Response {
@@ -537,7 +581,7 @@ async fn post_totp_enable(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let ip_key = format!("ip:{}", relay_client_ip(&headers));
+    let ip_key = format!("ip:{}", relay_client_ip(peer, &headers, &state.trusted_proxies));
     let acct_key = format!("totp:{}", claims.sub);
     let keys = [ip_key.as_str(), acct_key.as_str()];
     if let Err(retry_after) = state.rate_limiter.check(&keys) {
@@ -704,6 +748,8 @@ async fn get_sites(State(state): State<Arc<RelayState>>, headers: HeaderMap) -> 
 struct ClaimSiteReq {
     claim_code: String,
     #[serde(default)]
+    site_id: Option<String>,
+    #[serde(default)]
     site_name: Option<String>,
 }
 
@@ -711,6 +757,7 @@ const CLAIM_ROTATE_AFTER_FAILURES: u32 = 5;
 
 async fn post_claim_site(
     State(state): State<Arc<RelayState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<ClaimSiteReq>,
 ) -> Response {
@@ -718,7 +765,7 @@ async fn post_claim_site(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let ip_key = format!("ip:{}", relay_client_ip(&headers));
+    let ip_key = format!("ip:{}", relay_client_ip(peer, &headers, &state.trusted_proxies));
     let acct_key = format!("claim:{}", claims.sub);
     let keys = [ip_key.as_str(), acct_key.as_str()];
     if let Err(retry_after) = state.rate_limiter.check(&keys) {
@@ -733,26 +780,48 @@ async fn post_claim_site(
             .into_response();
     }
 
-    match state
-        .db
-        .claim_site_by_code(&req.claim_code, &claims.sub, req.site_name.as_deref())
-    {
+    match state.db.claim_site_by_code_for_site(
+        &req.claim_code,
+        req.site_id.as_deref(),
+        &claims.sub,
+        req.site_name.as_deref(),
+    ) {
         Ok(site) => {
             state.rate_limiter.record_success(&keys);
-            *state.claim_failures.lock().unwrap() = 0;
+            state
+                .claim_failures_by_site
+                .lock()
+                .unwrap()
+                .remove(&site.site_id);
             Json(serde_json::json!({ "ok": true, "site": site })).into_response()
         }
         Err(_e) => {
             state.rate_limiter.record_failure(&keys);
-            let mut fails = state.claim_failures.lock().unwrap();
-            *fails = fails.saturating_add(1);
-            if *fails >= CLAIM_ROTATE_AFTER_FAILURES {
-                *fails = 0;
-                drop(fails);
-                if let Ok(rotated) = state.db.rotate_unclaimed_claim_codes() {
-                    tracing::warn!(
-                        "Rotated {rotated} unclaimed site claim code(s) after {CLAIM_ROTATE_AFTER_FAILURES} failed claim attempts"
-                    );
+            // Scope claim-code rotation strictly to the targeted site_id so a failed
+            // guess against one site can never DoS unrelated unclaimed Pis.
+            if let Some(target_site_id) = req
+                .site_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let should_rotate = {
+                    let mut fails = state.claim_failures_by_site.lock().unwrap();
+                    let entry = fails.entry(target_site_id.to_string()).or_insert(0);
+                    *entry = entry.saturating_add(1);
+                    if *entry >= CLAIM_ROTATE_AFTER_FAILURES {
+                        *entry = 0;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_rotate {
+                    if let Ok(true) = state.db.rotate_site_claim_code(target_site_id) {
+                        tracing::warn!(
+                            "Rotated claim code for unclaimed site '{target_site_id}' after {CLAIM_ROTATE_AFTER_FAILURES} failed claim attempts"
+                        );
+                    }
                 }
             }
             // Generic error message prevents claim-code oracle (never distinguishes unknown vs already-claimed)
@@ -1630,7 +1699,8 @@ mod tests {
             passkey_challenges: RwLock::new(HashMap::new()),
             revoked_jtis: std::sync::Mutex::new(HashMap::new()),
             rate_limiter: AuthRateLimiter::default(),
-            claim_failures: std::sync::Mutex::new(0),
+            claim_failures_by_site: std::sync::Mutex::new(HashMap::new()),
+            trusted_proxies: Vec::new(),
         });
 
         let app = Router::new()
@@ -1639,7 +1709,11 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
         });
 
         let client = reqwest::Client::new();
@@ -1675,6 +1749,7 @@ mod tests {
         let pw_hash = hash_password("RelaySecretPass2026!").unwrap();
         let _user = db.create_user("owner@example.com", &pw_hash).unwrap();
         let original_code = "OSP-AAAA-BBBB";
+        let untouched_code = "OSP-CCCC-DDDD";
         let _site = db
             .upsert_device(
                 "site-unclaimed",
@@ -1686,18 +1761,34 @@ mod tests {
                 "0.1.0",
             )
             .unwrap();
+        let _untouched = db
+            .upsert_device(
+                "site-untouched",
+                "Barn Pi",
+                "ed25519:barn",
+                untouched_code,
+                None,
+                false,
+                "0.1.0",
+            )
+            .unwrap();
 
+        let secret = b"test-relay-jwt-secret-0123456789abcdef".to_vec();
         let state = Arc::new(RelayState {
             db: Arc::clone(&db),
-            jwt_secret: b"test-relay-jwt-secret-0123456789abcdef".to_vec(),
+            jwt_secret: secret.clone(),
             offline_alert_after_s: 120,
             alert_webhook_url: None,
             tunnels: RwLock::new(HashMap::new()),
             offline_tracker: RwLock::new(HashMap::new()),
             passkey_challenges: RwLock::new(HashMap::new()),
-            revoked_jtis: std::sync::Mutex::new(HashMap::new()),
+            revoked_jtis: std::sync::Mutex::new(
+                db.load_active_revoked_jtis(Utc::now().timestamp())
+                    .unwrap_or_default(),
+            ),
             rate_limiter: AuthRateLimiter::default(),
-            claim_failures: std::sync::Mutex::new(0),
+            claim_failures_by_site: std::sync::Mutex::new(HashMap::new()),
+            trusted_proxies: Vec::new(),
         });
 
         let app = Router::new()
@@ -1710,7 +1801,11 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
         });
 
         let client = reqwest::Client::new();
@@ -1751,13 +1846,16 @@ mod tests {
             .unwrap();
         assert_eq!(r_old.status(), StatusCode::UNAUTHORIZED);
 
-        // 3. Five failed claim attempts return generic error (no oracle) & rotate unclaimed claim code
+        // 3. Five failed claim attempts targeting site-unclaimed rotate ONLY site-unclaimed,
+        //    leaving site-untouched's claim code completely unchanged (no global DoS).
         for i in 0..5 {
             let c_resp = client
                 .post(format!("http://{addr}/api/v1/sites/claim"))
-                .header("x-forwarded-for", format!("203.0.113.{}", i + 1))
                 .bearer_auth(&jwt2)
-                .json(&serde_json::json!({"claim_code": format!("OSP-BAD{i}-0000")}))
+                .json(&serde_json::json!({
+                    "site_id": "site-unclaimed",
+                    "claim_code": format!("OSP-BAD{i}-0000")
+                }))
                 .send()
                 .await
                 .unwrap();
@@ -1769,10 +1867,15 @@ mod tests {
         let updated_site = db.get_site("site-unclaimed").unwrap().unwrap();
         assert_ne!(
             updated_site.claim_code, original_code,
-            "Claim code must rotate after 5 failed attempts"
+            "Targeted site claim code must rotate after 5 failed attempts"
+        );
+        let untouched_site = db.get_site("site-untouched").unwrap().unwrap();
+        assert_eq!(
+            untouched_site.claim_code, untouched_code,
+            "Unrelated unclaimed site must NOT have its claim code rotated"
         );
 
-        // 4. Logout revokes jwt2 immediately
+        // 4. Logout revokes jwt2 immediately AND persists across simulated Relay restart
         let lo = client
             .post(format!("http://{addr}/api/v1/auth/logout"))
             .bearer_auth(&jwt2)
@@ -1788,13 +1891,55 @@ mod tests {
             .unwrap();
         assert_eq!(r_after.status(), StatusCode::UNAUTHORIZED);
 
-        // 5. Five failed logins lock out with HTTP 429
-        for _ in 0..5 {
+        // Simulate Relay restart: rebuild RelayState from the same SQLite DB
+        let restarted_state = Arc::new(RelayState {
+            db: Arc::clone(&db),
+            jwt_secret: secret,
+            offline_alert_after_s: 120,
+            alert_webhook_url: None,
+            tunnels: RwLock::new(HashMap::new()),
+            offline_tracker: RwLock::new(HashMap::new()),
+            passkey_challenges: RwLock::new(HashMap::new()),
+            revoked_jtis: std::sync::Mutex::new(
+                db.load_active_revoked_jtis(Utc::now().timestamp())
+                    .unwrap_or_default(),
+            ),
+            rate_limiter: AuthRateLimiter::default(),
+            claim_failures_by_site: std::sync::Mutex::new(HashMap::new()),
+            trusted_proxies: Vec::new(),
+        });
+        let mut auth_headers = HeaderMap::new();
+        auth_headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {jwt2}")).unwrap(),
+        );
+        assert!(
+            require_user(&restarted_state, &auth_headers, None).is_err(),
+            "Revoked JWT must remain rejected after Relay restart"
+        );
+
+        // 5. Spoofing X-Forwarded-For from an untrusted peer CANNOT bypass IP rate-limiting
+        //    (Note: the 5 claim failures above already filled the 127.0.0.1 IP bucket on `addr`,
+        //     so let's also verify directly on a fresh server instance with distinct spoofed XFFs.)
+        let restarted_app = Router::new()
+            .route("/api/v1/auth/login", post(post_login))
+            .with_state(restarted_state);
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener2,
+                restarted_app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        for i in 0..5 {
             let bad = client
-                .post(format!("http://{addr}/api/v1/auth/login"))
-                .header("x-forwarded-for", "198.51.100.99")
+                .post(format!("http://{addr2}/api/v1/auth/login"))
+                .header("x-forwarded-for", format!("198.51.100.{}", i + 10))
                 .json(&serde_json::json!({
-                    "email": "owner@example.com",
+                    "email": format!("victim{i}@example.com"),
                     "password": "wrong-password"
                 }))
                 .send()
@@ -1802,9 +1947,11 @@ mod tests {
                 .unwrap();
             assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
         }
+        // 6th attempt uses yet another spoofed X-Forwarded-For AND a valid account, but must still
+        // get 429 because untrusted XFF is ignored and the real peer IP (127.0.0.1) is locked out.
         let locked = client
-            .post(format!("http://{addr}/api/v1/auth/login"))
-            .header("x-forwarded-for", "198.51.100.99")
+            .post(format!("http://{addr2}/api/v1/auth/login"))
+            .header("x-forwarded-for", "203.0.113.250")
             .json(&serde_json::json!({
                 "email": "owner@example.com",
                 "password": "RelaySecretPass2026!"
@@ -1813,6 +1960,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        // 6. Verify trusted proxy helper only honors X-Forwarded-For when peer is trusted
+        let peer_direct: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+        let mut xff_headers = HeaderMap::new();
+        xff_headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.42, 127.0.0.1"),
+        );
+        assert_eq!(relay_client_ip(peer_direct, &xff_headers, &[]), "127.0.0.1");
+        assert_eq!(
+            relay_client_ip(peer_direct, &xff_headers, &[peer_direct.ip()]),
+            "198.51.100.42"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

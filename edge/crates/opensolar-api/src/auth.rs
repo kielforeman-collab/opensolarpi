@@ -4,7 +4,7 @@ use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::header::{self, HeaderName, HeaderValue};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::middleware::Next;
@@ -19,6 +19,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,6 +32,7 @@ type HmacSha256 = Hmac<Sha256>;
 
 const ADMIN_HASH_KV_KEY: &str = "edge_admin_hash";
 const TOKEN_EPOCH_KV_KEY: &str = "edge_token_epoch";
+const REVOKED_JTIS_KV_KEY: &str = "edge_revoked_jtis_json";
 /// RFC 6265bis `__Host-` cookie prefix requires `Secure`, `Path=/`, and no `Domain`.
 /// TLS termination is expected at a reverse proxy (e.g., Caddy/nginx) in front of `:8080`.
 pub const SESSION_COOKIE_NAME: &str = "__Host-osp_session";
@@ -103,36 +105,69 @@ impl AuthRateLimiter {
     }
 }
 
-fn client_ip_from_headers(headers: &HeaderMap) -> String {
-    if let Some(xff) = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
-            return first.to_string();
+fn parse_trusted_proxies(env_name: &str) -> Vec<IpAddr> {
+    std::env::var(env_name)
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|s| s.trim().parse::<IpAddr>().ok())
+        .collect()
+}
+
+/// Resolves the rate-limiting client IP.
+/// `X-Forwarded-For` and `X-Real-IP` are ONLY trusted when the direct TCP peer IP is in
+/// `trusted_proxies` (configured via `OPENSOLAR_TRUSTED_PROXIES`). Otherwise the direct peer
+/// address is used so attackers cannot spoof forwarded headers to bypass rate limits or lock out victims.
+pub(crate) fn resolve_client_ip(
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    trusted_proxies: &[IpAddr],
+) -> String {
+    let peer_ip = peer.ip();
+    if trusted_proxies.contains(&peer_ip) {
+        if let Some(xff) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+        {
+            // Walk right-to-left skipping trusted proxy hops to pick the client IP appended by our proxy
+            let hops: Vec<&str> = xff
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            for hop in hops.iter().rev() {
+                if let Ok(ip) = hop.parse::<IpAddr>() {
+                    if !trusted_proxies.contains(&ip) {
+                        return ip.to_string();
+                    }
+                }
+            }
+            if let Some(first) = hops.first() {
+                return (*first).to_string();
+            }
+        }
+        if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+            let trimmed = xri.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
         }
     }
-    if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
-        let trimmed = xri.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
-    "direct".into()
+    peer_ip.to_string()
 }
 
 /// Local Edge API authentication manager.
 ///
 /// Enforces:
 /// - Short-lived (1h) HMAC-SHA256 session tokens with unique `jti`, epoch rotation on password
-///   change, and immediate `jti` revocation on logout/refresh.
+///   change, and SQLite-persisted `jti` revocation on logout/refresh (survives restart).
 /// - `__Host-osp_session` cookies with `HttpOnly; Secure; SameSite=Strict`.
 /// - Time-limited (24h) bootstrap admin token (`<data_dir>/keys/admin.token`, mode `0600`) that
 ///   retires automatically once an Argon2id admin password is set (unless `OPENSOLAR_ADMIN_TOKEN`
 ///   is explicitly pinned).
 /// - Dedicated in-memory ephemeral `tunnel_internal_token` used solely by the local loopback
 ///   reverse-tunnel client after Ed25519 + Relay RBAC authentication.
-/// - Per-IP + per-account exponential backoff rate-limiting on login and setup.
+/// - Per-IP + per-account exponential backoff rate-limiting on login and setup (ignoring
+///   untrusted `X-Forwarded-For` headers).
 pub struct EdgeAuthManager {
     bootstrap_token: String,
     bootstrap_pinned_by_env: bool,
@@ -143,6 +178,7 @@ pub struct EdgeAuthManager {
     password_hash: RwLock<Option<String>>,
     token_epoch: AtomicU64,
     revoked_jtis: Mutex<HashMap<String, i64>>,
+    trusted_proxies: Vec<IpAddr>,
     rate_limiter: AuthRateLimiter,
 }
 
@@ -189,6 +225,13 @@ impl EdgeAuthManager {
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(1);
 
+        let now_ts = Utc::now().timestamp();
+        let mut persisted_revoked: HashMap<String, i64> = storage
+            .load_kv(REVOKED_JTIS_KV_KEY)?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        persisted_revoked.retain(|_, &mut exp| exp > now_ts);
+
         let mut password_hash = storage.load_kv(ADMIN_HASH_KV_KEY)?;
         if password_hash.is_none() {
             if let Ok(env_pw) = std::env::var("OPENSOLAR_ADMIN_PASSWORD") {
@@ -208,11 +251,15 @@ impl EdgeAuthManager {
             }
         }
 
+        let trusted_proxies = parse_trusted_proxies("OPENSOLAR_TRUSTED_PROXIES");
+
         tracing::info!(
-            "Edge API authentication enforced (bootstrap token file: {}, password configured: {}, session TTL: {}s)",
+            "Edge API authentication enforced (bootstrap token file: {}, password configured: {}, session TTL: {}s, persisted revocations: {}, trusted proxies: {})",
             token_file_path.display(),
             password_hash.is_some(),
-            SESSION_TTL_SECS
+            SESSION_TTL_SECS,
+            persisted_revoked.len(),
+            trusted_proxies.len()
         );
 
         Ok(Self {
@@ -224,7 +271,8 @@ impl EdgeAuthManager {
             token_file_path,
             password_hash: RwLock::new(password_hash),
             token_epoch: AtomicU64::new(initial_epoch),
-            revoked_jtis: Mutex::new(HashMap::new()),
+            revoked_jtis: Mutex::new(persisted_revoked),
+            trusted_proxies,
             rate_limiter: AuthRateLimiter::default(),
         })
     }
@@ -378,14 +426,27 @@ impl EdgeAuthManager {
         self.decode_and_verify_session(trimmed).is_some()
     }
 
-    /// Immediately revokes a session token's `jti` so it can never be reused after logout/refresh.
-    pub fn revoke_token(&self, token: &str) {
+    /// Immediately revokes a session token's `jti` in memory AND persists the revocation list
+    /// to SQLite so logged-out/refreshed tokens stay revoked across Edge restarts.
+    pub fn revoke_token(&self, storage: &Storage, token: &str) {
         if let Some(payload) = self.decode_and_verify_session(token) {
             let now_ts = Utc::now().timestamp();
-            let mut revoked = self.revoked_jtis.lock().unwrap();
-            revoked.retain(|_, &mut exp| exp > now_ts);
-            revoked.insert(payload.jti, payload.exp);
+            let snapshot = {
+                let mut revoked = self.revoked_jtis.lock().unwrap();
+                revoked.retain(|_, &mut exp| exp > now_ts);
+                revoked.insert(payload.jti, payload.exp);
+                revoked.clone()
+            };
+            if let Ok(json) = serde_json::to_string(&snapshot) {
+                if let Err(e) = storage.save_kv(REVOKED_JTIS_KV_KEY, &json) {
+                    tracing::error!("Failed persisting Edge token revocation: {e}");
+                }
+            }
         }
+    }
+
+    pub fn client_ip(&self, peer: SocketAddr, headers: &HeaderMap) -> String {
+        resolve_client_ip(peer, headers, &self.trusted_proxies)
     }
 
     pub fn is_request_authenticated(&self, headers: &HeaderMap) -> bool {
@@ -660,10 +721,11 @@ pub struct AuthSetupRequest {
 
 pub async fn post_auth_setup(
     State(state): State<Arc<SharedState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<AuthSetupRequest>,
 ) -> Response {
-    let ip_key = format!("ip:{}", client_ip_from_headers(&headers));
+    let ip_key = format!("ip:{}", state.auth.client_ip(peer, &headers));
     let keys = [ip_key.as_str(), "edge:setup"];
     if let Err(retry_after) = state.auth.rate_limiter.check(&keys) {
         return (
@@ -736,10 +798,11 @@ pub struct AuthLoginRequest {
 
 pub async fn post_auth_login(
     State(state): State<Arc<SharedState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<AuthLoginRequest>,
 ) -> Response {
-    let ip_key = format!("ip:{}", client_ip_from_headers(&headers));
+    let ip_key = format!("ip:{}", state.auth.client_ip(peer, &headers));
     let keys = [ip_key.as_str(), "edge:admin"];
     if let Err(retry_after) = state.auth.rate_limiter.check(&keys) {
         return (
@@ -772,7 +835,7 @@ pub async fn post_auth_login(
     build_session_response(&state.auth)
 }
 
-/// Rotates an active session token (revokes the previous `jti` and issues a fresh 1h session).
+/// Rotates an active session token (persists revocation of the previous `jti` and issues a fresh 1h session).
 pub async fn post_auth_refresh(
     State(state): State<Arc<SharedState>>,
     headers: HeaderMap,
@@ -783,7 +846,9 @@ pub async fn post_auth_refresh(
     if !state.auth.verify_session_token(&tok) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    state.auth.revoke_token(&tok);
+    let auth = Arc::clone(&state.auth);
+    let storage = Arc::clone(&state.storage);
+    let _ = tokio::task::spawn_blocking(move || auth.revoke_token(&storage, &tok)).await;
     build_session_response(&state.auth)
 }
 
@@ -792,7 +857,9 @@ pub async fn post_auth_logout(
     headers: HeaderMap,
 ) -> Response {
     if let Some(tok) = extract_token_from_headers(&headers) {
-        state.auth.revoke_token(&tok);
+        let auth = Arc::clone(&state.auth);
+        let storage = Arc::clone(&state.storage);
+        let _ = tokio::task::spawn_blocking(move || auth.revoke_token(&storage, &tok)).await;
     }
     let clear_cookie = format!(
         "{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"
@@ -873,10 +940,35 @@ mod tests {
         let (tok, _) = mgr.issue_session_token().unwrap();
         assert!(mgr.verify_session_token(&tok));
         assert!(!mgr.verify_session_token(&format!("{tok}tamper")));
-        mgr.revoke_token(&tok);
+        mgr.revoke_token(&storage, &tok);
         assert!(
             !mgr.verify_session_token(&tok),
             "Revoked jti must be rejected immediately"
+        );
+
+        // Restart EdgeAuthManager against same SQLite DB: revoked token must STAY revoked!
+        let mgr_restarted = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
+        assert!(
+            !mgr_restarted.verify_session_token(&tok),
+            "Revoked jti must persist across Edge restart"
+        );
+
+        // X-Forwarded-For / X-Real-IP are ignored unless direct peer IP is in trusted_proxies
+        let direct_peer: SocketAddr = "192.168.1.50:54321".parse().unwrap();
+        let mut spoofed = HeaderMap::new();
+        spoofed.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.99"));
+        spoofed.insert("x-real-ip", HeaderValue::from_static("203.0.113.88"));
+        assert_eq!(
+            resolve_client_ip(direct_peer, &spoofed, &[]),
+            "192.168.1.50",
+            "Untrusted direct peer must NOT be able to spoof X-Forwarded-For"
+        );
+        let proxy_peer: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+        let trusted = vec!["127.0.0.1".parse::<IpAddr>().unwrap()];
+        assert_eq!(
+            resolve_client_ip(proxy_peer, &spoofed, &trusted),
+            "203.0.113.99",
+            "Configured trusted proxy peer should honor X-Forwarded-For"
         );
 
         // Rate limiter locks out after 5 failures

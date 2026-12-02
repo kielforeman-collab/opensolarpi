@@ -144,11 +144,42 @@ impl RelayDb {
                  severity TEXT NOT NULL,
                  title TEXT NOT NULL,
                  message TEXT NOT NULL
+             );
+
+             CREATE TABLE IF NOT EXISTS revoked_jtis (
+                 jti TEXT PRIMARY KEY,
+                 exp INTEGER NOT NULL
              );",
         )?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    pub fn revoke_jti(&self, jti: &str, exp: i64) -> Result<()> {
+        let now_ts = Utc::now().timestamp();
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute("DELETE FROM revoked_jtis WHERE exp <= ?1", params![now_ts]);
+        conn.execute(
+            "INSERT OR REPLACE INTO revoked_jtis (jti, exp) VALUES (?1, ?2)",
+            params![jti, exp],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_active_revoked_jtis(
+        &self,
+        now_ts: i64,
+    ) -> Result<std::collections::HashMap<String, i64>> {
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute("DELETE FROM revoked_jtis WHERE exp <= ?1", params![now_ts]);
+        let mut stmt = conn.prepare("SELECT jti, exp FROM revoked_jtis WHERE exp > ?1")?;
+        let mut rows = stmt.query(params![now_ts])?;
+        let mut out = std::collections::HashMap::new();
+        while let Some(r) = rows.next()? {
+            out.insert(r.get::<_, String>(0)?, r.get::<_, i64>(1)?);
+        }
+        Ok(out)
     }
 
     pub fn create_user(&self, email: &str, password_hash: &str) -> Result<UserRecord> {
@@ -377,9 +408,10 @@ impl RelayDb {
     }
 
     /// Claim an unclaimed Pi using its claim code and assign the user as `Owner`.
-    pub fn claim_site_by_code(
+    pub fn claim_site_by_code_for_site(
         &self,
         claim_code: &str,
+        target_site_id: Option<&str>,
         user_id: &str,
         custom_name: Option<&str>,
     ) -> Result<SiteRecord> {
@@ -391,9 +423,7 @@ impl RelayDb {
         )?;
         let mut rows = stmt.query(params![code])?;
         let Some(r) = rows.next()? else {
-            return Err(anyhow!(
-                "No Raspberry Pi found with claim code '{code}'. Ensure your Pi is set to OpenRelay mode and connected."
-            ));
+            return Err(anyhow!("Invalid claim code"));
         };
         let mut site = SiteRecord {
             site_id: r.get(0)?,
@@ -408,6 +438,12 @@ impl RelayDb {
         };
         drop(rows);
         drop(stmt);
+
+        if let Some(expected_sid) = target_site_id.filter(|s| !s.trim().is_empty()) {
+            if site.site_id != expected_sid.trim() {
+                return Err(anyhow!("Claim code does not match target site"));
+            }
+        }
 
         if site.claimed {
             // Check if this user is already a member
@@ -439,25 +475,16 @@ impl RelayDb {
         Ok(site)
     }
 
-    /// Rotates claim codes for all unclaimed sites (invoked after repeated failed claim attempts
-    /// to defeat claim-code brute-force guessing).
-    pub fn rotate_unclaimed_claim_codes(&self) -> Result<usize> {
+    /// Rotates the claim code for ONLY the specified unclaimed `site_id` (invoked after repeated
+    /// failed claim attempts targeting that site, without disturbing other unclaimed sites).
+    pub fn rotate_site_claim_code(&self, site_id: &str) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT site_id FROM sites WHERE claimed = 0")?;
-        let ids: Vec<String> = stmt
-            .query_map([], |r| r.get(0))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        drop(stmt);
-        let mut rotated = 0usize;
-        for site_id in ids {
-            let new_code = opensolar_tunnel::generate_claim_code();
-            conn.execute(
-                "UPDATE sites SET claim_code = ?1 WHERE site_id = ?2 AND claimed = 0",
-                params![new_code, site_id],
-            )?;
-            rotated += 1;
-        }
-        Ok(rotated)
+        let new_code = opensolar_tunnel::generate_claim_code();
+        let updated = conn.execute(
+            "UPDATE sites SET claim_code = ?1 WHERE site_id = ?2 AND claimed = 0",
+            params![new_code, site_id],
+        )?;
+        Ok(updated > 0)
     }
 
     pub fn list_user_sites(&self, user_id: &str) -> Result<Vec<(SiteRecord, SiteRole, bool)>> {
