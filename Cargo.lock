@@ -1270,6 +1270,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "hmac",
+ "libc",
  "opensolar-core",
  "opensolar-storage",
  "rand 0.8.8",

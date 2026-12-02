@@ -4,7 +4,9 @@ use opensolar_core::{HardwareGuardConfig, SiteSnapshot};
 use opensolar_storage::Storage;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,11 +38,62 @@ pub struct HardwareGuardStatus {
     pub safe_shutdown_armed_warning: Option<String>,
 }
 
+/// Owned file handle to `/dev/watchdog` (or a test device file) that sends the Linux
+/// magic-close byte (`'V'`) on clean shutdown so the kernel disarms the hardware timer.
+#[derive(Debug)]
+struct WatchdogHandle {
+    file: File,
+    configured_timeout_s: Option<u32>,
+}
+
+impl WatchdogHandle {
+    fn open(path: &Path, timeout_s: u32) -> std::io::Result<Self> {
+        let file = OpenOptions::new().write(true).open(path)?;
+        let mut handle = Self {
+            file,
+            configured_timeout_s: None,
+        };
+        handle.apply_timeout(timeout_s);
+        Ok(handle)
+    }
+
+    fn apply_timeout(&mut self, timeout_s: u32) {
+        let clamped = timeout_s.clamp(5, 120);
+        if self.configured_timeout_s == Some(clamped) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::io::AsRawFd;
+            // Linux WDIOC_SETTIMEOUT = _IOWR('W', 6, int) = 0xC004_5706
+            const WDIOC_SETTIMEOUT: libc::c_ulong = 0xC004_5706;
+            let mut val: libc::c_int = clamped as libc::c_int;
+            // Safe ioctl on our open watchdog fd; regular files in unit tests return ENOTTY harmlessly.
+            let _ = unsafe { libc::ioctl(self.file.as_raw_fd(), WDIOC_SETTIMEOUT as _, &mut val) };
+        }
+        self.configured_timeout_s = Some(clamped);
+    }
+
+    fn pet(&mut self) -> std::io::Result<()> {
+        // Any non-'V' byte resets the Linux hardware watchdog timer.
+        self.file.write_all(b"\x01")?;
+        self.file.flush()
+    }
+}
+
+impl Drop for WatchdogHandle {
+    fn drop(&mut self) {
+        // Linux watchdog magic-close: writing 'V' before closing disarms the hardware timer cleanly.
+        let _ = self.file.write_all(b"V");
+        let _ = self.file.flush();
+    }
+}
+
 /// Manages Raspberry Pi hardware resilience:
-/// 1. Live `SocketCAN` (`can0`) frame transmission + 32-frame CAN bus sniffer ring buffer
-/// 2. Broadcom BCM2835 Hardware Watchdog (`/dev/watchdog`) keepalive counter
+/// 1. Live `SocketCAN` (`can0`) frame transmission + 25-frame CAN bus sniffer ring buffer
+/// 2. Real Broadcom BCM2835 / Linux Hardware Watchdog (`/dev/watchdog`) keepalive + magic-close
 /// 3. Critical Low-Voltage Safe Shutdown (`PRAGMA wal_checkpoint(TRUNCATE)` + clean poweroff)
-#[derive(Debug, Default, Clone)]
+#[derive(Debug)]
 pub struct HardwareGuardEngine {
     pub can_tx_count: u64,
     pub can_bus_recoveries: u32,
@@ -48,12 +101,38 @@ pub struct HardwareGuardEngine {
     pub watchdog_pets: u64,
     pub last_watchdog_pet: Option<DateTime<Utc>>,
     pub low_voltage_since: Option<DateTime<Utc>>,
+    watchdog_path: PathBuf,
+    watchdog_handle: Option<WatchdogHandle>,
+}
+
+impl Default for HardwareGuardEngine {
+    fn default() -> Self {
+        Self::with_watchdog_path(PathBuf::from("/dev/watchdog"))
+    }
 }
 
 impl HardwareGuardEngine {
+    pub fn with_watchdog_path(watchdog_path: PathBuf) -> Self {
+        Self {
+            can_tx_count: 0,
+            can_bus_recoveries: 0,
+            sniffer: VecDeque::new(),
+            watchdog_pets: 0,
+            last_watchdog_pet: None,
+            low_voltage_since: None,
+            watchdog_path,
+            watchdog_handle: None,
+        }
+    }
+
+    /// Explicitly closes the watchdog handle (writing magic-close `'V'`) if open.
+    pub fn close_watchdog(&mut self) {
+        self.watchdog_handle = None;
+    }
+
     /// Records and (when `can0` & `cansend` exist on Linux) transmits the Pylontech/Luxpower CAN frames
-    /// to the kernel `AF_CAN` interface. Also keeps the `/dev/watchdog` heartbeat fresh and evaluates
-    /// critical low-voltage safe shutdown dwell.
+    /// to the kernel `AF_CAN` interface. Also opens and pets `/dev/watchdog` on each tick (only
+    /// incrementing `watchdog_pets` when a real keepalive write succeeds) and evaluates critical LVD.
     pub fn tick(
         &mut self,
         cfg: &HardwareGuardConfig,
@@ -95,11 +174,31 @@ impl HardwareGuardEngine {
             }
         }
 
-        // Broadcom / Linux Hardware Watchdog detection & keepalive tracking
-        let wd_present = Path::new("/dev/watchdog").exists();
-        if cfg.watchdog_enabled {
-            self.watchdog_pets += 1;
-            self.last_watchdog_pet = Some(now);
+        // Real Linux Hardware Watchdog: open once, set timeout via ioctl, write keepalive byte,
+        // magic-close ('V') when disabled or dropped. Never increment watchdog_pets unless a real
+        // write succeeded.
+        let wd_present = self.watchdog_path.exists();
+        if cfg.watchdog_enabled && wd_present {
+            if self.watchdog_handle.is_none() {
+                if let Ok(handle) =
+                    WatchdogHandle::open(&self.watchdog_path, cfg.watchdog_timeout_seconds)
+                {
+                    self.watchdog_handle = Some(handle);
+                }
+            }
+            if let Some(handle) = self.watchdog_handle.as_mut() {
+                handle.apply_timeout(cfg.watchdog_timeout_seconds);
+                if handle.pet().is_ok() {
+                    self.watchdog_pets += 1;
+                    self.last_watchdog_pet = Some(now);
+                } else {
+                    // Reopen on next tick if fd broke
+                    self.watchdog_handle = None;
+                }
+            }
+        } else if self.watchdog_handle.is_some() {
+            // Disabled or device disappeared -> drop handle cleanly (sends magic close 'V')
+            self.watchdog_handle = None;
         }
 
         // Critical Low-Voltage Safe Shutdown Dwell Guard
@@ -148,7 +247,7 @@ impl HardwareGuardEngine {
             can_bus_recoveries: self.can_bus_recoveries,
             sniffer_frames: self.sniffer.iter().cloned().collect(),
             watchdog_enabled: cfg.watchdog_enabled,
-            watchdog_device_present: wd_present,
+            watchdog_device_present: wd_present && self.watchdog_handle.is_some(),
             watchdog_timeout_seconds: cfg.watchdog_timeout_seconds,
             watchdog_pets: self.watchdog_pets,
             last_watchdog_pet: self.last_watchdog_pet,
@@ -177,13 +276,20 @@ mod tests {
             critical_shutdown_voltage_v: 46.0,
             shutdown_dwell_seconds: 60,
         };
-        let mut engine = HardwareGuardEngine::default();
-        let frames = encode_pylontech_can_frames(55.8, 120.0, 200.0, 46.4, 80.0, 99.0, 45.2, -30.0, 22.0, false, false);
+        let mut engine = HardwareGuardEngine::with_watchdog_path(PathBuf::from(
+            "/nonexistent/opensolarpi-watchdog-test",
+        ));
+        let frames = encode_pylontech_can_frames(
+            55.8, 120.0, 200.0, 46.4, 80.0, 99.0, 45.2, -30.0, 22.0, false, false,
+        );
         let snap = SiteSnapshot {
             timestamp: Utc::now(),
             site_id: "cabin".into(),
             site_name: "Cabin".into(),
-            totals: TotalsMetrics { battery_voltage_v: 45.2, ..TotalsMetrics::default() },
+            totals: TotalsMetrics {
+                battery_voltage_v: 45.2,
+                ..TotalsMetrics::default()
+            },
             inverters: vec![],
             battery_bank: BatteryBankMetrics::default(),
             system: SystemMetrics::default(),
@@ -196,9 +302,65 @@ mod tests {
         assert_eq!(s1.can_tx_count, 5);
         assert_eq!(s1.sniffer_frames.len(), 5);
         assert_eq!(s1.low_voltage_countdown_s, Some(60));
+        // Missing /dev/watchdog must NOT falsely report pets
+        assert!(!s1.watchdog_device_present);
+        assert_eq!(s1.watchdog_pets, 0);
+        assert!(s1.last_watchdog_pet.is_none());
 
-        let s2 = engine.tick(&cfg, "can0", &frames, Some(&snap), None, t0 + Duration::seconds(65));
+        let s2 = engine.tick(
+            &cfg,
+            "can0",
+            &frames,
+            Some(&snap),
+            None,
+            t0 + Duration::seconds(65),
+        );
         assert_eq!(s2.low_voltage_countdown_s, Some(0));
-        assert!(s2.safe_shutdown_armed_warning.unwrap().contains("SQLite WAL checkpointed"));
+        assert!(s2
+            .safe_shutdown_armed_warning
+            .unwrap()
+            .contains("SQLite WAL checkpointed"));
+    }
+
+    #[test]
+    fn watchdog_opens_once_writes_keepalive_bytes_and_magic_closes_on_shutdown() {
+        let tmp_wd = std::env::temp_dir().join(format!(
+            "osp_watchdog_test_{}.dev",
+            std::process::id()
+        ));
+        // Create writable file simulating /dev/watchdog
+        std::fs::write(&tmp_wd, b"").unwrap();
+
+        let cfg = HardwareGuardConfig {
+            socketcan_tx_enabled: false,
+            watchdog_enabled: true,
+            watchdog_timeout_seconds: 15,
+            low_voltage_shutdown_enabled: false,
+            critical_shutdown_voltage_v: 46.0,
+            shutdown_dwell_seconds: 60,
+        };
+
+        {
+            let mut engine = HardwareGuardEngine::with_watchdog_path(tmp_wd.clone());
+            let t0 = Utc::now();
+            let s1 = engine.tick(&cfg, "can0", &[], None, None, t0);
+            assert!(s1.watchdog_device_present);
+            assert_eq!(s1.watchdog_pets, 1);
+            assert!(s1.last_watchdog_pet.is_some());
+
+            let s2 = engine.tick(&cfg, "can0", &[], None, None, t0 + Duration::seconds(5));
+            assert_eq!(s2.watchdog_pets, 2);
+
+            let s3 = engine.tick(&cfg, "can0", &[], None, None, t0 + Duration::seconds(10));
+            assert_eq!(s3.watchdog_pets, 3);
+            // Drop engine -> writes magic-close 'V'
+        }
+
+        let bytes = std::fs::read(&tmp_wd).unwrap();
+        assert_eq!(
+            bytes, b"\x01\x01\x01V",
+            "Expected 3 keepalive bytes followed by Linux magic-close 'V'"
+        );
+        let _ = std::fs::remove_file(&tmp_wd);
     }
 }
