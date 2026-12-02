@@ -1,3 +1,4 @@
+use crate::auth::EdgeAuthManager;
 use crate::system::read_system_metrics;
 use chrono::Utc;
 use opensolar_automation::AutomationEngine;
@@ -42,6 +43,7 @@ pub struct SharedState {
     pub offgrid_hw_guard: RwLock<HardwareGuardEngine>,
     pub mqtt_pub_tx: mpsc::Sender<MqttPublishCommand>,
     pub tunnel_telemetry: Arc<TunnelTelemetry>,
+    pub auth: Arc<EdgeAuthManager>,
     pub data_dir: PathBuf,
 }
 
@@ -71,6 +73,7 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
 
             let mut inverters: Vec<InverterMetrics> = Vec::new();
             let mut bms_packs: Vec<BatteryPackMetrics> = Vec::new();
+            let mut smart_meter_grid_w: Option<f64> = None;
             let arb = state.write_pipeline.arbitrator();
 
             for dev in &cfg.devices {
@@ -88,15 +91,26 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
                     DeviceKind::BatteryBms => {
                         bms_packs.push(poll_battery_bms_with_bus(dev, profile, Some(arb)).await);
                     }
-                    DeviceKind::SmartMeter => {}
+                    DeviceKind::SmartMeter => {
+                        let meter = poll_inverter_with_bus(dev, profile, Some(arb)).await;
+                        if meter.online {
+                            smart_meter_grid_w =
+                                Some(smart_meter_grid_w.unwrap_or(0.0) + meter.grid_power_w);
+                        }
+                    }
                 }
             }
 
             let ts = Utc::now();
-            let battery_bank = fuse_battery_bank(&inverters, bms_packs);
+            let battery_bank = fuse_battery_bank(
+                &inverters,
+                bms_packs,
+                cfg.offgrid.battery_bank_capacity_kwh,
+            );
 
             let pv_w: f64 = inverters.iter().map(|i| i.pv_total_power_w).sum();
-            let grid_w: f64 = inverters.iter().map(|i| i.grid_power_w).sum();
+            let inv_grid_w: f64 = inverters.iter().map(|i| i.grid_power_w).sum();
+            let grid_w = smart_meter_grid_w.unwrap_or(inv_grid_w);
             let load_w: f64 = inverters.iter().map(|i| i.load_power_w).sum();
             let gen_w: f64 = inverters.iter().map(|i| i.gen_power_w).sum();
             let smart_load_w: f64 = inverters.iter().map(|i| i.smart_load_power_w).sum();
@@ -135,6 +149,7 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
 
             let tunnel_snap = state.tunnel_telemetry.snapshot().await;
             let system = read_system_metrics(
+                &state.data_dir,
                 state.mqtt_connected.load(Ordering::Relaxed),
                 &cfg.remote,
                 tunnel_snap.connected,
@@ -191,6 +206,7 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
 fn fuse_battery_bank(
     inverters: &[InverterMetrics],
     packs: Vec<BatteryPackMetrics>,
+    configured_bank_kwh: f64,
 ) -> BatteryBankMetrics {
     let online_packs: Vec<&BatteryPackMetrics> = packs.iter().filter(|p| p.online).collect();
     let online_invs: Vec<&InverterMetrics> = inverters.iter().filter(|i| i.online).collect();
@@ -226,8 +242,9 @@ fn fuse_battery_bank(
                 .fold(inv_temp, f64::max);
             let total_full_ah: f64 = online_packs.iter().map(|p| p.full_ah).sum();
             let total_rem_ah: f64 = online_packs.iter().map(|p| p.remaining_ah).sum();
-            let full_kwh = (total_full_ah * 51.2) / 1000.0;
-            let rem_kwh = (total_rem_ah * 51.2) / 1000.0;
+            let nominal_v = if avg_v > 10.0 { avg_v } else { 51.2 };
+            let full_kwh = (total_full_ah * nominal_v) / 1000.0;
+            let rem_kwh = (total_rem_ah * nominal_v) / 1000.0;
 
             let src = if online_invs.is_empty() {
                 "direct_bms"
@@ -256,13 +273,13 @@ fn fuse_battery_bank(
                 pack_max_t,
             )
         } else {
-            // Closed-loop fallback (assume 32.14 kWh nominal when no direct BMS capacity is reported)
-            let full_kwh = 32.14;
+            // Closed-loop fallback uses configured bank capacity; SOH=0.0 (unknown) without direct BMS
+            let full_kwh = configured_bank_kwh.max(0.0);
             let rem_kwh = full_kwh * (inv_soc / 100.0);
             (
                 "inverter_closed_loop".to_string(),
                 inv_soc,
-                100.0,
+                0.0,
                 inv_voltage_v,
                 inv_current_a,
                 inv_power_w,

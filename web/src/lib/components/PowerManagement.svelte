@@ -168,6 +168,14 @@
       <input type="checkbox" bind:checked={config.control.global_dry_run} />
       <span>Global Dry-Run Simulation</span>
     </label>
+    <label
+      class="toggle-pill"
+      style="border-color: {config.control.allow_unverified_register_writes ? 'var(--danger)' : 'var(--border)'};"
+      title="Profiles without register_map_verified: true are write-blocked by default until verified against the OEM Modbus manual."
+    >
+      <input type="checkbox" bind:checked={config.control.allow_unverified_register_writes} />
+      <span>Allow Unverified Register Maps (Expert)</span>
+    </label>
   </div>
 
   <div style="display:flex; align-items:center; gap:12px; margin-top:14px; flex-wrap:wrap;">

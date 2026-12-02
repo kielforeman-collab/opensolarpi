@@ -22,6 +22,10 @@ struct Cli {
     #[arg(long, global = true, default_value = "http://127.0.0.1:8080")]
     url: String,
 
+    /// Local Edge API Bearer token (defaults to reading ./data/keys/admin.token or /var/lib/opensolarpi/keys/admin.token)
+    #[arg(long, global = true, env = "OPENSOLAR_API_TOKEN")]
+    api_token: Option<String>,
+
     /// Remote OpenSolarPi Relay URL (overrides saved ~/.config/opensolarpi/oscli.json)
     #[arg(long, global = true, env = "OPENSOLAR_RELAY_URL")]
     relay: Option<String>,
@@ -256,6 +260,21 @@ fn resolve_relay_creds(cli: &Cli) -> Result<(String, String)> {
     Ok((relay.trim_end_matches('/').to_string(), token))
 }
 
+fn resolve_local_api_token(cli: &Cli) -> Option<String> {
+    if let Some(tok) = cli.api_token.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        return Some(tok.to_string());
+    }
+    for candidate in ["./data/keys/admin.token", "/var/lib/opensolarpi/keys/admin.token"] {
+        if let Ok(raw) = std::fs::read_to_string(candidate) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -417,7 +436,8 @@ async fn main() -> Result<()> {
             run_watch(&local_base, filter, None).await?;
         }
         Commands::Settings => {
-            run_settings(&local_base, None).await?;
+            let local_tok = resolve_local_api_token(&cli);
+            run_settings(&local_base, local_tok.as_deref()).await?;
         }
         Commands::Set {
             device_id,
@@ -425,7 +445,8 @@ async fn main() -> Result<()> {
             value,
             dry_run,
         } => {
-            run_set(&local_base, device_id, key, *value, *dry_run, None).await?;
+            let local_tok = resolve_local_api_token(&cli);
+            run_set(&local_base, device_id, key, *value, *dry_run, local_tok.as_deref()).await?;
         }
         Commands::Forecast => {
             let fc: ForecastReport = reqwest::get(format!("{local_base}/api/v1/forecast"))

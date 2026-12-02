@@ -1,0 +1,33 @@
+                    GNU AFFERO GENERAL PUBLIC LICENSE
+                       Version 3, 19 November 2007
+
+ Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>
+ Everyone is permitted to copy and distribute verbatim copies
+ of this license document, but changing it is not allowed.
+
+                            Preamble
+
+  The GNU Affero General Public License is a free, copyleft license for
+software and other kinds of works, specifically designed to ensure
+cooperation with the community in the case of network server software.
+
+  The OpenSolarPi Relay Server (`relay/opensolar-relay`) is free software:
+you can redistribute it and/or modify it under the terms of the GNU Affero
+General Public License as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU Affero General Public License for more details.
+
+  Full legal text of the GNU Affero General Public License v3.0 is available at:
+  https://www.gnu.org/licenses/agpl-3.0.txt
+
+  Key obligations summary:
+  - Remote Network Interaction (Section 13): If you modify the Relay Server
+    and run it as a network service accessible to users, you must prominently
+    offer all users interacting with it remotely an opportunity to receive the
+    Corresponding Source of your modified version at no charge.
+  - Self-hosting, private modification, and commercial deployment are 100%
+    permitted provided Section 13 source-availability requirements are met.

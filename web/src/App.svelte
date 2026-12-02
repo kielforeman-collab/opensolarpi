@@ -9,10 +9,11 @@
   import RemotePortal from './lib/components/RemotePortal.svelte';
   import EcosystemAndSystem from './lib/components/EcosystemAndSystem.svelte';
   import OffGridAutonomy from './lib/components/OffGridAutonomy.svelte';
-  import { buildDownloadUrl, getActiveConnection } from './lib/connection';
+  import { buildDownloadUrl, getActiveConnection, saveEdgeToken } from './lib/connection';
   import {
     connectLiveStream,
     fetchConfig,
+    fetchEdgeAuthStatus,
     fetchHistory,
     fetchMqttBridge,
     fetchProfiles,
@@ -20,14 +21,18 @@
     fetchTotals,
     fmtDuration,
     fmtWatts,
+    loginEdgeAdmin,
+    logoutEdgeAdmin,
     runModbusScan,
     saveConfig,
+    setupEdgeAdmin,
     testAlertChannel
   } from './lib/api';
   import type {
     ActiveConnectionInfo,
     AppConfig,
     DeviceProfileSummary,
+    EdgeAuthStatus,
     HistoryPoint,
     ModbusScanResult,
     SiteSnapshot,
@@ -78,6 +83,14 @@
   let alertToken = $state('');
   let alertStatus = $state<string | null>(null);
 
+  // Local Edge API auth state
+  let edgeAuth = $state<EdgeAuthStatus | null>(null);
+  let showAuthPanel = $state(false);
+  let authPassword = $state('');
+  let authBootstrapToken = $state('');
+  let authError = $state<string | null>(null);
+  let authBusy = $state(false);
+
   let stopStream: (() => void) | null = null;
 
   function toggleTheme() {
@@ -96,20 +109,58 @@
 
   async function refreshAuxData() {
     try {
-      const [t, c, p, bridge, ports] = await Promise.all([
+      const [authRes, tRes, pRes] = await Promise.allSettled([
+        fetchEdgeAuthStatus(),
         fetchTotals(),
-        fetchConfig(),
-        fetchProfiles(),
-        fetchMqttBridge(),
-        fetchSerialPorts()
+        fetchProfiles()
       ]);
-      totals = t;
-      config = c;
-      profiles = p;
-      mqttBridgeConf = bridge;
-      serialPorts = ports;
+      if (authRes.status === 'fulfilled') edgeAuth = authRes.value;
+      if (tRes.status === 'fulfilled') totals = tRes.value;
+      if (pRes.status === 'fulfilled') profiles = pRes.value;
+
+      if (edgeAuth?.authenticated || activeConn.transport === 'relay') {
+        const [cRes, bridgeRes, portsRes] = await Promise.allSettled([
+          fetchConfig(),
+          fetchMqttBridge(),
+          fetchSerialPorts()
+        ]);
+        if (cRes.status === 'fulfilled') config = cRes.value;
+        if (bridgeRes.status === 'fulfilled') mqttBridgeConf = bridgeRes.value;
+        if (portsRes.status === 'fulfilled') serialPorts = portsRes.value;
+      } else {
+        config = null;
+      }
     } catch {
       // handled gracefully
+    }
+  }
+
+  async function handleEdgeAuthSubmit() {
+    authBusy = true;
+    authError = null;
+    try {
+      const res = edgeAuth?.setup_required
+        ? await setupEdgeAdmin(authPassword, authBootstrapToken)
+        : await loginEdgeAdmin(authPassword);
+      saveEdgeToken(res.token);
+      authPassword = '';
+      authBootstrapToken = '';
+      showAuthPanel = false;
+      await refreshAuxData();
+    } catch (e: any) {
+      authError = e?.message ?? 'Authentication failed';
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function handleEdgeLogout() {
+    try {
+      await logoutEdgeAdmin();
+    } finally {
+      saveEdgeToken(null);
+      config = null;
+      await refreshAuxData();
     }
   }
 
@@ -251,11 +302,85 @@
         <span class="status-dot" class:live={wsConnected} class:offline={!wsConnected}></span>
         {wsConnected ? 'Live 2s Stream' : 'Reconnecting'}
       </span>
+      {#if activeConn.transport === 'lan' && edgeAuth}
+        {#if edgeAuth.authenticated}
+          <button
+            class="status-chip mono"
+            style="cursor:pointer; border-color:var(--battery);"
+            onclick={handleEdgeLogout}
+            title="Signed in as Edge Admin — click to lock session"
+          >
+            Admin Unlocked · Lock
+          </button>
+        {:else}
+          <button
+            class="status-chip mono"
+            style="cursor:pointer; border-color:var(--solar);"
+            onclick={() => (showAuthPanel = !showAuthPanel)}
+            title="Edge API controls require Admin authentication"
+          >
+            {edgeAuth.setup_required ? 'Setup Admin' : 'Admin Sign In'}
+          </button>
+        {/if}
+      {/if}
       <button class="btn sm" onclick={toggleTheme}>
         {dark ? 'Light Mode' : 'Dark Mode'}
       </button>
     </div>
   </header>
+
+  {#if activeConn.transport === 'lan' && edgeAuth && !edgeAuth.authenticated && showAuthPanel}
+    <section class="panel" style="margin-bottom:14px; border-color:var(--solar);">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">
+            {edgeAuth.setup_required ? 'First-Boot Edge Admin Setup' : 'Edge Admin Sign In'}
+          </h2>
+          <div class="panel-sub">
+            {#if edgeAuth.setup_required}
+              Enter the bootstrap token from <code class="mono">{edgeAuth.token_file}</code> and set an admin password (8+ chars) to unlock inverter control, config, OTA, and off-grid actuation.
+            {:else}
+              Sign in with your Edge Admin password or bootstrap token to unlock settings, configuration, OTA updates, and hardware control.
+            {/if}
+          </div>
+        </div>
+        <button class="btn sm" onclick={() => (showAuthPanel = false)}>Close</button>
+      </div>
+      <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end;">
+        {#if edgeAuth.setup_required}
+          <div class="field" style="flex:1; min-width:220px;">
+            <label for="edge-boot-tok">Bootstrap Token (from Pi)</label>
+            <input
+              id="edge-boot-tok"
+              class="input mono"
+              type="password"
+              placeholder="osp_admin_..."
+              bind:value={authBootstrapToken}
+            />
+          </div>
+        {/if}
+        <div class="field" style="flex:1; min-width:220px;">
+          <label for="edge-admin-pw">
+            {edgeAuth.setup_required ? 'New Admin Password (min 8 chars)' : 'Admin Password or Bootstrap Token'}
+          </label>
+          <input
+            id="edge-admin-pw"
+            class="input"
+            type="password"
+            placeholder="••••••••••••"
+            bind:value={authPassword}
+            onkeydown={(e) => e.key === 'Enter' && handleEdgeAuthSubmit()}
+          />
+        </div>
+        <button class="btn primary" onclick={handleEdgeAuthSubmit} disabled={authBusy}>
+          {authBusy ? 'Verifying...' : edgeAuth.setup_required ? 'Initialize Admin & Unlock' : 'Sign In'}
+        </button>
+      </div>
+      {#if authError}
+        <div class="kpi-meta" style="margin-top:8px; color:var(--danger);">{authError}</div>
+      {/if}
+    </section>
+  {/if}
 
   <nav class="nav" aria-label="Primary Navigation">
     <button class="nav-btn" class:active={activeTab === 'overview'} onclick={() => (activeTab = 'overview')}>

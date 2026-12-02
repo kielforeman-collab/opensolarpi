@@ -114,6 +114,9 @@ pub struct ControlConfig {
     pub allow_automation_writes: bool,
     #[serde(default)]
     pub global_dry_run: bool,
+    /// Blocks writes to community/unverified YAML register maps until explicitly acknowledged.
+    #[serde(default)]
+    pub allow_unverified_register_writes: bool,
     #[serde(default = "default_daily_device_cap")]
     pub default_daily_write_cap: u32,
 }
@@ -129,6 +132,7 @@ impl Default for ControlConfig {
             allow_rest_writes: true,
             allow_automation_writes: true,
             global_dry_run: false,
+            allow_unverified_register_writes: false,
             default_daily_write_cap: default_daily_device_cap(),
         }
     }
@@ -243,7 +247,7 @@ impl Default for RemoteConfig {
             mode: RemoteMode::LocalOnly,
             relay_url: "wss://relay.opensolarpi.org".into(),
             device_public_key: "ed25519:uninitialized".into(),
-            claim_code: "OSP-4829-RX12".into(),
+            claim_code: String::new(),
             lan_hint: Some("http://opensolar.local:8080".into()),
             ssh_enabled: false, // Disabled by default per Section 9.2 security policy
             ssh_port: 22,
@@ -370,10 +374,10 @@ pub struct ForecastConfig {
 }
 
 fn default_lat() -> f64 {
-    37.7749
+    0.0
 }
 fn default_lon() -> f64 {
-    -122.4194
+    0.0
 }
 fn default_forecast_refresh() -> u32 {
     60

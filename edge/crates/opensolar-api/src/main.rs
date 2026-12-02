@@ -1,3 +1,4 @@
+mod auth;
 mod control;
 mod ecosystem;
 mod offgrid;
@@ -6,6 +7,10 @@ mod remote;
 mod system;
 
 use anyhow::Result;
+use auth::{
+    build_cors_layer, get_auth_status, post_auth_login, post_auth_logout, post_auth_setup,
+    require_edge_auth, EdgeAuthManager,
+};
 use ecosystem::{
     get_ev_charger_status, get_smart_meter_status, get_spot_tariffs, get_sys_ota, get_sys_status,
     post_ev_charger_control, post_refresh_spot_tariffs, post_sys_hdmi, post_sys_ota_apply,
@@ -59,7 +64,6 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, RwLock};
-use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
 
@@ -180,6 +184,7 @@ async fn main() -> Result<()> {
         .collect();
 
     let initial_ags_stats = load_ags_stats(&storage);
+    let auth = Arc::new(EdgeAuthManager::load_or_init(&data_dir, &storage)?);
 
     let state = Arc::new(SharedState {
         config: RwLock::new(config.clone()),
@@ -201,6 +206,7 @@ async fn main() -> Result<()> {
         offgrid_hw_guard: RwLock::new(HardwareGuardEngine::default()),
         mqtt_pub_tx,
         tunnel_telemetry,
+        auth,
         data_dir,
     });
 
@@ -232,6 +238,10 @@ async fn main() -> Result<()> {
 
     let api_router = Router::new()
         .route("/api/v1/health", get(get_health))
+        .route("/api/v1/auth/status", get(get_auth_status))
+        .route("/api/v1/auth/setup", post(post_auth_setup))
+        .route("/api/v1/auth/login", post(post_auth_login))
+        .route("/api/v1/auth/logout", post(post_auth_logout))
         .route("/api/v1/metrics", get(get_metrics))
         .route("/api/v1/metrics/topics", get(get_metric_topics))
         .route("/api/v1/history", get(get_history))
@@ -317,7 +327,11 @@ async fn main() -> Result<()> {
         .route("/api/v1/alerts/events", get(get_alert_events))
         .route("/api/v1/alerts/test", post(post_test_alert))
         .route("/api/v1/ws/stream", get(ws_stream))
-        .layer(CorsLayer::permissive())
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            require_edge_auth,
+        ))
+        .layer(build_cors_layer())
         .with_state(Arc::clone(&state));
 
     let app = if args.web_dir.exists() {
@@ -338,6 +352,9 @@ async fn main() -> Result<()> {
     };
 
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;
+    if let Err(e) = opensolar_sys::confirm_ota_boot_health(&state.data_dir) {
+        tracing::warn!("OTA boot health confirmation check warning: {e}");
+    }
     tracing::info!("OpenSolarPi listening on http://{}", args.bind);
     axum::serve(listener, app).await?;
     Ok(())
@@ -353,6 +370,7 @@ async fn get_health(State(state): State<Arc<SharedState>>) -> impl IntoResponse 
         "site_name": cfg.site_name,
         "read_only_mode": cfg.read_only_mode,
         "global_dry_run": cfg.control.global_dry_run,
+        "auth_enforced": true,
         "telemetry_ready": has_snap,
         "timestamp": Utc::now().to_rfc3339(),
     }))

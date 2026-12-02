@@ -1,20 +1,22 @@
+use crate::control::execute_audited_write;
 use crate::poller::SharedState;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
 use chrono::Utc;
-use opensolar_core::{AgsRelayMode, OffGridConfig};
+use opensolar_core::{AgsRelayMode, OffGridConfig, WriteRequest, WriteSource};
 use opensolar_drivers::ProfileRegistry;
 use opensolar_offgrid::{
-    compute_autonomy_forecast, create_encrypted_backup, dispatch_shelly_relay,
-    evaluate_offgrid_diagnostics, evaluate_parallel_stack, list_backups, poll_homestead_sensors,
-    restore_encrypted_backup, verify_encrypted_backup, AgsPersistedStats, AgsStatus,
-    AutonomyForecast, BackupInventory, HardwareGuardStatus, HomesteadSensorSnapshot,
+    actuate_circuit_relay, compute_autonomy_forecast, create_encrypted_backup, dispatch_gpio_pin,
+    dispatch_shelly_relay, evaluate_offgrid_diagnostics, evaluate_parallel_stack, list_backups,
+    poll_homestead_sensors, restore_encrypted_backup, verify_encrypted_backup, AgsPersistedStats,
+    AgsStatus, AutonomyForecast, BackupInventory, HardwareGuardStatus, HomesteadSensorSnapshot,
     LoadManagerStatus, LocalAlertingStatus, OffGridHealthReport, ParallelStackReport,
     VirtualCanBmsStatus,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,12 +39,16 @@ pub fn save_ags_stats(storage: &opensolar_storage::Storage, stats: &AgsPersisted
 }
 
 /// 5-second background off-grid supervisor loop:
-/// Evaluates Generator AGS, Virtual CAN-BMS cold/taper guard, live SocketCAN TX + watchdog +
-/// low-voltage safe shutdown, and tiered load shedding / opportunity dump loads.
+/// Evaluates AND actuates Generator AGS (Shelly / Pi GPIO / Inverter Modbus dry-contact),
+/// Virtual CAN-BMS (`can0` TX + battery warming-pad relay), hardware watchdog & LVD WAL checkpoint,
+/// and cistern-gated load shedding / opportunity dump loads on state edge transitions.
 pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick_count: u64 = 0;
-        let mut last_relay_state: Option<bool> = None;
+        let mut last_ags_relay: Option<bool> = None;
+        let mut last_heater_state: Option<bool> = None;
+        let mut last_tier_shed: HashMap<String, bool> = HashMap::new();
+        let mut last_dump_active: HashMap<String, bool> = HashMap::new();
 
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -52,33 +58,83 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
             let snap = state.latest.read().await.clone();
             let now = Utc::now();
 
+            // 1. Generator Auto-Start (AGS) evaluation & multi-mode actuation
             let (ags_status, stats_snapshot) = {
                 let mut ags = state.offgrid_ags.write().await;
                 let st = ags.evaluate(&cfg.offgrid.ags, snap.as_ref(), cfg.tz_offset_hours, now);
                 (st, ags.stats.clone())
             };
 
-            // Actuate Shelly dry-contact relay only on state edge transitions
-            if cfg.offgrid.ags.enabled && cfg.offgrid.ags.relay_mode == AgsRelayMode::ShellyRelay {
-                if last_relay_state != Some(ags_status.relay_energized) {
-                    let ok = dispatch_shelly_relay(
-                        &cfg.offgrid.ags.relay_target,
-                        ags_status.relay_energized,
-                    )
-                    .await;
-                    tracing::info!(
-                        "AGS Shelly relay {} -> on={} (delivered={ok})",
-                        cfg.offgrid.ags.relay_target,
-                        ags_status.relay_energized
-                    );
-                    last_relay_state = Some(ags_status.relay_energized);
+            if cfg.offgrid.ags.enabled && last_ags_relay != Some(ags_status.relay_energized) {
+                match cfg.offgrid.ags.relay_mode {
+                    AgsRelayMode::ShellyRelay => {
+                        let ok = dispatch_shelly_relay(
+                            &cfg.offgrid.ags.relay_target,
+                            ags_status.relay_energized,
+                        )
+                        .await;
+                        tracing::info!(
+                            "AGS Shelly relay {} -> on={} (ok={ok})",
+                            cfg.offgrid.ags.relay_target,
+                            ags_status.relay_energized
+                        );
+                    }
+                    AgsRelayMode::GpioPin => {
+                        let ok = dispatch_gpio_pin(
+                            &cfg.offgrid.ags.relay_target,
+                            ags_status.relay_energized,
+                        );
+                        tracing::info!(
+                            "AGS GPIO pin {} -> on={} (ok={ok})",
+                            cfg.offgrid.ags.relay_target,
+                            ags_status.relay_energized
+                        );
+                    }
+                    AgsRelayMode::InverterDryContact => {
+                        let req = WriteRequest {
+                            device_id: cfg.offgrid.ags.relay_target.clone(),
+                            setting_key: "ac_charge_enable".into(),
+                            value: if ags_status.relay_energized { 1.0 } else { 0.0 },
+                            source: WriteSource::Automation,
+                            dry_run: false,
+                            reason: Some(format!("AGS: {}", ags_status.active_reason)),
+                        };
+                        let res = execute_audited_write(&state, req).await;
+                        tracing::info!(
+                            "AGS InverterDryContact {} -> {:?}: {}",
+                            cfg.offgrid.ags.relay_target,
+                            res.status,
+                            res.message
+                        );
+                    }
+                    AgsRelayMode::DryRun => {}
                 }
+                last_ags_relay = Some(ags_status.relay_energized);
             }
 
+            // 2. Virtual CAN-BMS evaluation + live SocketCAN TX + battery heater pad relay
             let can_status = {
                 let mut can_bms = state.offgrid_can_bms.write().await;
                 can_bms.evaluate(&cfg.offgrid.can_bms, snap.as_ref())
             };
+
+            if let Some(heater_ep) = cfg
+                .offgrid
+                .can_bms
+                .heater_relay_endpoint
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                if last_heater_state != Some(can_status.heater_pad_active) {
+                    let ok = dispatch_shelly_relay(heater_ep, can_status.heater_pad_active).await;
+                    tracing::info!(
+                        "Battery warming pad {} -> on={} (ok={ok})",
+                        heater_ep,
+                        can_status.heater_pad_active
+                    );
+                    last_heater_state = Some(can_status.heater_pad_active);
+                }
+            }
 
             {
                 let mut hw = state.offgrid_hw_guard.write().await;
@@ -92,9 +148,61 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                 );
             }
 
-            {
+            // 3. Homestead cistern gate + Load Shedding & Opportunity Dump Load actuation
+            let homestead =
+                poll_homestead_sensors(&cfg.offgrid.homestead, &cfg.offgrid.ags, None, None).await;
+            let load_status = {
                 let mut loads = state.offgrid_loads.write().await;
-                let _ = loads.evaluate(&cfg.offgrid.load_shedding, snap.as_ref(), now);
+                loads.evaluate_with_cistern(
+                    &cfg.offgrid.load_shedding,
+                    snap.as_ref(),
+                    now,
+                    Some(homestead.well_pump_allowed_by_cistern),
+                )
+            };
+
+            if cfg.offgrid.load_shedding.enabled {
+                for tier in &load_status.tiers {
+                    if last_tier_shed.get(&tier.id).copied() != Some(tier.shed) {
+                        let energized = !tier.shed;
+                        if tier.relay_kind == "inverter_smart_load" {
+                            let req = WriteRequest {
+                                device_id: tier.endpoint.clone(),
+                                setting_key: "smart_load_enable".into(),
+                                value: if energized { 1.0 } else { 0.0 },
+                                source: WriteSource::Automation,
+                                dry_run: false,
+                                reason: Some(format!("LoadShed tier `{}`: {}", tier.id, tier.reason)),
+                            };
+                            let _ = execute_audited_write(&state, req).await;
+                        } else {
+                            let ok =
+                                actuate_circuit_relay(&tier.relay_kind, &tier.endpoint, energized)
+                                    .await;
+                            tracing::info!(
+                                "LoadShed tier {} ({} {}) -> powered={energized} (ok={ok})",
+                                tier.id,
+                                tier.relay_kind,
+                                tier.endpoint
+                            );
+                        }
+                        last_tier_shed.insert(tier.id.clone(), tier.shed);
+                    }
+                }
+                for dl in &load_status.dump_loads {
+                    if last_dump_active.get(&dl.id).copied() != Some(dl.active) {
+                        let ok =
+                            actuate_circuit_relay(&dl.relay_kind, &dl.endpoint, dl.active).await;
+                        tracing::info!(
+                            "DumpLoad {} ({} {}) -> active={} (ok={ok})",
+                            dl.id,
+                            dl.relay_kind,
+                            dl.endpoint,
+                            dl.active
+                        );
+                        last_dump_active.insert(dl.id.clone(), dl.active);
+                    }
+                }
             }
 
             // Persist AGS runtime/fuel/oil counters every 60s (12 ticks)

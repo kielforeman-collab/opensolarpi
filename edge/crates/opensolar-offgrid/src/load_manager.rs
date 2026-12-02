@@ -13,6 +13,7 @@ pub struct TierRuntimeState {
     pub dwell_remaining_s: u64,
     pub reason: String,
     pub estimated_watts: f64,
+    pub relay_kind: String,
     pub endpoint: String,
 }
 
@@ -25,6 +26,7 @@ pub struct DumpLoadRuntimeState {
     pub dwell_remaining_s: u64,
     pub reason: String,
     pub estimated_watts: f64,
+    pub relay_kind: String,
     pub endpoint: String,
 }
 
@@ -103,6 +105,16 @@ impl OffGridLoadManager {
         cfg: &LoadSheddingConfig,
         snap: Option<&SiteSnapshot>,
         now: DateTime<Utc>,
+    ) -> LoadManagerStatus {
+        self.evaluate_with_cistern(cfg, snap, now, None)
+    }
+
+    pub fn evaluate_with_cistern(
+        &mut self,
+        cfg: &LoadSheddingConfig,
+        snap: Option<&SiteSnapshot>,
+        now: DateTime<Utc>,
+        cistern_allows_pump: Option<bool>,
     ) -> LoadManagerStatus {
         let (soc, pv_w, load_w, l1_w, l2_w) = if let Some(s) = snap {
             let l1: f64 = s.inverters.iter().map(|i| i.load_power_l1_w).sum();
@@ -205,11 +217,12 @@ impl OffGridLoadManager {
                 dwell_remaining_s: dwell_rem,
                 reason,
                 estimated_watts: tier.estimated_watts,
+                relay_kind: tier.relay_kind.clone(),
                 endpoint: tier.endpoint.clone(),
             });
         }
 
-        // 2. Evaluate Surplus PV Opportunity Dump Loads
+        // 2. Evaluate Surplus PV Opportunity Dump Loads (with Cistern Level Gate)
         let mut dump_out = Vec::with_capacity(cfg.dump_loads.len());
         let mut active_dump_watts_total = 0.0;
         let surplus_w = (pv_w - load_w).max(0.0);
@@ -225,6 +238,7 @@ impl OffGridLoadManager {
                 .map(|t| (now - t).num_seconds().max(0) as u64)
                 .unwrap_or(dl.min_dwell_seconds);
             let dwell_rem = dl.min_dwell_seconds.saturating_sub(elapsed_s);
+            let cistern_blocked = dl.id.contains("cistern") && cistern_allows_pump == Some(false);
 
             let reason = if let Some(ov) = &mem.manual_override {
                 format!("Manual override ({ov})")
@@ -234,6 +248,12 @@ impl OffGridLoadManager {
                     mem.last_changed = Some(now);
                 }
                 "Standby (disabled or overload active)".into()
+            } else if cistern_blocked {
+                if mem.state {
+                    mem.state = false;
+                    mem.last_changed = Some(now);
+                }
+                "PAUSED: Cistern level full — well pump dump load gated".into()
             } else if !mem.state && soc >= dl.enable_above_soc_pct && surplus_w >= dl.min_surplus_w {
                 if dwell_rem == 0 {
                     mem.state = true;
@@ -273,6 +293,7 @@ impl OffGridLoadManager {
                 dwell_remaining_s: dwell_rem,
                 reason,
                 estimated_watts: dl.estimated_watts,
+                relay_kind: dl.relay_kind.clone(),
                 endpoint: dl.endpoint.clone(),
             });
         }
@@ -294,6 +315,52 @@ impl OffGridLoadManager {
             dump_loads: dump_out,
             updated_at: now,
         }
+    }
+}
+
+/// Actuates a physical Shelly Gen2, Shelly Gen1, Tasmota, or Raspberry Pi GPIO relay.
+pub async fn actuate_circuit_relay(relay_kind: &str, endpoint: &str, energized: bool) -> bool {
+    let ep = endpoint.trim().trim_end_matches('/');
+    match relay_kind {
+        "shelly_gen2" => crate::ags::dispatch_shelly_relay(ep, energized).await,
+        "shelly_gen1" => {
+            if !ep.starts_with("http://") && !ep.starts_with("https://") {
+                return false;
+            }
+            let Ok(client) = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(2))
+                .build()
+            else {
+                return false;
+            };
+            let turn = if energized { "on" } else { "off" };
+            client
+                .get(format!("{ep}/relay/0?turn={turn}"))
+                .send()
+                .await
+                .map(|r| r.status().is_success())
+                .unwrap_or(false)
+        }
+        "tasmota" => {
+            if !ep.starts_with("http://") && !ep.starts_with("https://") {
+                return false;
+            }
+            let Ok(client) = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(2))
+                .build()
+            else {
+                return false;
+            };
+            let cmd = if energized { "On" } else { "Off" };
+            client
+                .get(format!("{ep}/cm?cmnd=Power%20{cmd}"))
+                .send()
+                .await
+                .map(|r| r.status().is_success())
+                .unwrap_or(false)
+        }
+        "gpio_pin" => crate::ags::dispatch_gpio_pin(ep, energized),
+        _ => false,
     }
 }
 

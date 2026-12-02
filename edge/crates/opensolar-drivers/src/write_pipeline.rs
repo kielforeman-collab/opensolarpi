@@ -67,7 +67,9 @@ impl WritePipeline {
     ) -> Vec<DeviceSettingState> {
         let today = Utc::now().format("%Y-%m-%d").to_string();
         let mut out = Vec::with_capacity(profile.settings.len());
-        let writable = !cfg.read_only_mode && dev.allow_writes;
+        let writable = !cfg.read_only_mode
+            && dev.allow_writes
+            && (profile.register_map_verified || cfg.control.allow_unverified_register_writes);
 
         let _bus_guard = self.arbitrator.lock_bus(&dev.transport).await;
 
@@ -203,6 +205,18 @@ impl WritePipeline {
                     None,
                     WriteStatus::Rejected,
                     format!("Writes are disabled for device '{}'", dev.name),
+                );
+            }
+            if !profile.register_map_verified && !cfg.control.allow_unverified_register_writes {
+                return make_result(
+                    setting.address,
+                    None,
+                    None,
+                    WriteStatus::Rejected,
+                    format!(
+                        "Profile '{}' register map is unverified (`register_map_verified: false`). Verify registers with `oscli modbus-scan` and explicitly enable `control.allow_unverified_register_writes` before writing.",
+                        profile.id
+                    ),
                 );
             }
             let interface_allowed = match req.source {
@@ -645,8 +659,14 @@ mod tests {
         assert_eq!(res_dry.previous_value, Some(0.0));
         assert_eq!(bank.read().await.holding.get(&13824), Some(&0));
 
-        // 3. Opt in to bidirectional control
+        // 3. Opt in to bidirectional control — still rejected because profile register map is unverified
         cfg.read_only_mode = false;
+        let res_unverified = pipeline.execute_write(&req, &cfg, &dev, &profile).await;
+        assert_eq!(res_unverified.status, WriteStatus::Rejected);
+        assert!(res_unverified.message.contains("unverified"));
+
+        // 3b. Explicitly acknowledge unverified register map after bench/modbus-scan check
+        cfg.control.allow_unverified_register_writes = true;
 
         // 4. Out-of-bounds rejected
         let bad_req = WriteRequest {

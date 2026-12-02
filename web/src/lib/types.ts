@@ -220,6 +220,15 @@ export interface ControlConfig {
   allow_automation_writes: boolean;
   global_dry_run: boolean;
   default_daily_write_cap: number;
+  allow_unverified_register_writes?: boolean;
+}
+
+export interface EdgeAuthStatus {
+  auth_enforced: boolean;
+  setup_required: boolean;
+  authenticated: boolean;
+  username: string | null;
+  token_file: string;
 }
 
 export interface TouPeriod {

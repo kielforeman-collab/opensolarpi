@@ -3,6 +3,7 @@ use std::fs;
 
 /// Collect Raspberry Pi / Linux host system health and SD-card write metrics.
 pub fn read_system_metrics(
+    data_dir: &std::path::Path,
     mqtt_connected: bool,
     remote: &RemoteConfig,
     tunnel_connected: bool,
@@ -30,6 +31,7 @@ pub fn read_system_metrics(
         .map(|v| v as u64)
         .unwrap_or(0);
 
+    let disk_used_pct = read_disk_used_pct(data_dir);
     let sd_writes_mb_total = read_block_writes_mb();
 
     let remote_mode = match remote.mode {
@@ -55,7 +57,7 @@ pub fn read_system_metrics(
         load_avg_1m,
         ram_used_mb,
         ram_total_mb,
-        disk_used_pct: 14.2,
+        disk_used_pct,
         sd_writes_mb_total,
         uptime_seconds,
         mqtt_connected,
@@ -65,9 +67,36 @@ pub fn read_system_metrics(
     }
 }
 
+fn read_disk_used_pct(path: &std::path::Path) -> f64 {
+    let target = if path.exists() {
+        path
+    } else {
+        std::path::Path::new("/")
+    };
+    let out = std::process::Command::new("stat")
+        .args(["-f", "-c", "%a %b"])
+        .arg(target)
+        .output();
+    if let Ok(o) = out {
+        if o.status.success() {
+            let txt = String::from_utf8_lossy(&o.stdout);
+            let mut parts = txt.split_whitespace();
+            if let (Some(avail_s), Some(total_s)) = (parts.next(), parts.next()) {
+                if let (Ok(avail), Ok(total)) = (avail_s.parse::<f64>(), total_s.parse::<f64>()) {
+                    if total > 0.0 {
+                        let used_pct = ((total - avail) / total) * 100.0;
+                        return (used_pct.clamp(0.0, 100.0) * 10.0).round() / 10.0;
+                    }
+                }
+            }
+        }
+    }
+    0.0
+}
+
 fn read_meminfo() -> (f64, f64) {
     let Ok(text) = fs::read_to_string("/proc/meminfo") else {
-        return (0.0, 512.0);
+        return (0.0, 0.0);
     };
     let mut total_kb: f64 = 0.0;
     let mut avail_kb: f64 = 0.0;
@@ -92,11 +121,13 @@ fn read_meminfo() -> (f64, f64) {
 }
 
 fn read_block_writes_mb() -> f64 {
-    // Prefer Raspberry Pi microSD mmcblk0; fall back to first disk in /proc/diskstats
-    if let Ok(stat) = fs::read_to_string("/sys/block/mmcblk0/stat") {
-        let fields: Vec<&str> = stat.split_whitespace().collect();
-        if let Some(sectors_written) = fields.get(6).and_then(|s| s.parse::<f64>().ok()) {
-            return (sectors_written * 512.0 / (1024.0 * 1024.0) * 10.0).round() / 10.0;
+    // Prefer Raspberry Pi microSD mmcblk0; fall back to nvme0n1/sda if booted from USB/NVMe
+    for dev in ["mmcblk0", "nvme0n1", "sda", "vda"] {
+        if let Ok(stat) = fs::read_to_string(format!("/sys/block/{dev}/stat")) {
+            let fields: Vec<&str> = stat.split_whitespace().collect();
+            if let Some(sectors_written) = fields.get(6).and_then(|s| s.parse::<f64>().ok()) {
+                return (sectors_written * 512.0 / (1024.0 * 1024.0) * 10.0).round() / 10.0;
+            }
         }
     }
     0.0

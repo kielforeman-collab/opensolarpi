@@ -40,18 +40,56 @@ struct Args {
     bind: String,
     #[arg(long, env = "RELAY_DB", default_value = "./data/relay.db")]
     db_path: PathBuf,
-    #[arg(
-        long,
-        env = "RELAY_JWT_SECRET",
-        default_value = "opensolarpi-dev-change-this-jwt-secret"
-    )]
-    jwt_secret: String,
+    #[arg(long, env = "RELAY_JWT_SECRET")]
+    jwt_secret: Option<String>,
     /// Seconds a previously-online Pi must remain disconnected before firing an offline heartbeat alert.
     #[arg(long, env = "RELAY_OFFLINE_ALERT_S", default_value_t = 120)]
     offline_alert_after_s: u64,
     /// Optional outbound webhook URL to notify when a Pi goes offline / comes back online.
     #[arg(long, env = "RELAY_ALERT_WEBHOOK")]
     alert_webhook_url: Option<String>,
+}
+
+fn load_or_generate_jwt_secret(
+    configured: Option<&str>,
+    db_path: &std::path::Path,
+) -> Result<Vec<u8>> {
+    if let Some(s) = configured.map(str::trim).filter(|s| !s.is_empty()) {
+        if s.len() < 24 {
+            anyhow::bail!("RELAY_JWT_SECRET must be at least 24 characters long");
+        }
+        return Ok(s.as_bytes().to_vec());
+    }
+
+    let dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("./data"));
+    std::fs::create_dir_all(dir)?;
+    let secret_path = dir.join("relay-jwt.secret");
+    if secret_path.exists() {
+        let existing = std::fs::read_to_string(&secret_path)?;
+        let trimmed = existing.trim();
+        if trimmed.len() >= 32 {
+            return Ok(trimmed.as_bytes().to_vec());
+        }
+    }
+
+    use rand::RngCore;
+    let mut raw = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut raw);
+    let hex_secret: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(&secret_path, format!("{hex_secret}\n"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o600));
+    }
+    tracing::info!(
+        "Generated persistent random Relay JWT secret at {}",
+        secret_path.display()
+    );
+    Ok(hex_secret.into_bytes())
 }
 
 /// Active outbound tunnel handle for a connected Raspberry Pi (lives purely in RAM — zero telemetry stored).
@@ -93,10 +131,11 @@ async fn main() -> Result<()> {
 
     let args = Args::parse();
     let db = Arc::new(RelayDb::open(&args.db_path)?);
+    let jwt_secret = load_or_generate_jwt_secret(args.jwt_secret.as_deref(), &args.db_path)?;
 
     let state = Arc::new(RelayState {
         db,
-        jwt_secret: args.jwt_secret.into_bytes(),
+        jwt_secret,
         offline_alert_after_s: args.offline_alert_after_s,
         alert_webhook_url: args.alert_webhook_url,
         tunnels: RwLock::new(HashMap::new()),

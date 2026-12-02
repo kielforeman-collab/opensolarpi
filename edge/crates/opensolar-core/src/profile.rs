@@ -15,6 +15,14 @@ pub struct DeviceProfile {
     pub description: String,
     #[serde(default)]
     pub wiring_notes: String,
+    /// Must be explicitly `true` only when register addresses have been bench-verified against
+    /// target inverter firmware. Unverified community maps are blocked from writes unless the
+    /// operator explicitly enables `control.allow_unverified_register_writes`.
+    #[serde(default)]
+    pub register_map_verified: bool,
+    /// Optional vendor manual / firmware reference or community map citation.
+    #[serde(default)]
+    pub source_reference: String,
     pub transport_defaults: TransportDefaults,
     pub read_blocks: Vec<RegisterBlock>,
     pub metrics: Vec<MetricBinding>,

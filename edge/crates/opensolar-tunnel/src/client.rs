@@ -61,6 +61,9 @@ pub struct TunnelConnectParams {
     pub ssh_enabled: bool,
     pub ssh_port: u16,
     pub local_api_base: String,
+    /// Optional local Edge API token attached ONLY to loopback requests forwarded from the
+    /// Ed25519-authenticated Relay tunnel after Pi-side RBAC verification.
+    pub local_api_token: Option<String>,
     pub version: String,
 }
 
@@ -241,6 +244,7 @@ async fn run_tunnel_session(
         .timeout(Duration::from_secs(20))
         .build()?;
     let local_base = initial.local_api_base.trim_end_matches('/').to_string();
+    let local_token = initial.local_api_token.clone();
 
     loop {
         tokio::select! {
@@ -278,10 +282,12 @@ async fn run_tunnel_session(
                         let tx = out_tx.clone();
                         let client = http_client.clone();
                         let base = local_base.clone();
+                        let tok = local_token.clone();
                         tokio::spawn(async move {
                             let resp = proxy_local_http(
                                 &client,
                                 &base,
+                                tok.as_deref(),
                                 &req_id,
                                 &method,
                                 &path_and_query,
@@ -393,6 +399,7 @@ async fn run_tunnel_session(
 async fn proxy_local_http(
     client: &reqwest::Client,
     local_base: &str,
+    local_token: Option<&str>,
     req_id: &str,
     method: &str,
     path_and_query: &str,
@@ -426,6 +433,11 @@ async fn proxy_local_http(
 
     let req_method = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
     let mut rb = client.request(req_method, &url);
+    if let Some(tok) = local_token {
+        if !tok.is_empty() {
+            rb = rb.header("X-OpenSolar-Token", tok);
+        }
+    }
     for (k, v) in headers {
         let lower = k.to_ascii_lowercase();
         if matches!(lower.as_str(), "content-type" | "accept") {

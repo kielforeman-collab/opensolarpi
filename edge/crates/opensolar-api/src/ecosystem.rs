@@ -114,7 +114,7 @@ pub async fn post_sys_ota_apply(
 ) -> impl IntoResponse {
     let cfg_key = state.config.read().await.appliance.ota_public_key_hex.clone();
     let pk = body.public_key_hex.as_deref().or(cfg_key.as_deref());
-    match apply_signed_ota_update(&state.data_dir, &body.manifest, pk) {
+    match apply_signed_ota_update(&state.data_dir, &body.manifest, pk).await {
         Ok(res) => Json(res).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,

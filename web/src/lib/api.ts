@@ -725,3 +725,43 @@ export async function saveCustomProfileYaml(
   if (!res.ok) throw new Error(body.error || `Save profile HTTP ${res.status}`);
   return body;
 }
+
+export async function fetchEdgeAuthStatus(): Promise<import('./types').EdgeAuthStatus> {
+  const res = await apiFetch('/api/v1/auth/status');
+  if (!res.ok) throw new Error(`Auth status HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function setupEdgeAdmin(
+  password: string,
+  bootstrapToken?: string
+): Promise<{ ok: boolean; authenticated: boolean; token: string; expires_at: string }> {
+  const res = await apiFetch('/api/v1/auth/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      password,
+      bootstrap_token: bootstrapToken?.trim() || undefined
+    })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Auth setup HTTP ${res.status}`);
+  return body;
+}
+
+export async function loginEdgeAdmin(
+  passwordOrToken: string
+): Promise<{ ok: boolean; authenticated: boolean; token: string; expires_at: string }> {
+  const res = await apiFetch('/api/v1/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: passwordOrToken })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Login HTTP ${res.status}`);
+  return body;
+}
+
+export async function logoutEdgeAdmin(): Promise<void> {
+  await apiFetch('/api/v1/auth/logout', { method: 'POST' });
+}

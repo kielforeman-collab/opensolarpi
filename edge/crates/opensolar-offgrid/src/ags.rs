@@ -360,6 +360,27 @@ pub async fn dispatch_shelly_relay(endpoint: &str, turn_on: bool) -> bool {
         .unwrap_or(false)
 }
 
+/// Actuates a Raspberry Pi GPIO pin via libgpiod (`gpioset`) or legacy sysfs GPIO.
+pub fn dispatch_gpio_pin(pin_str: &str, energized: bool) -> bool {
+    let Ok(pin) = pin_str.trim().parse::<u16>() else {
+        return false;
+    };
+    let val = if energized { "1" } else { "0" };
+    if let Ok(st) = std::process::Command::new("gpioset")
+        .args(["gpiochip0", &format!("{pin}={val}")])
+        .status()
+    {
+        if st.success() {
+            return true;
+        }
+    }
+    let sysfs = format!("/sys/class/gpio/gpio{pin}/value");
+    if std::path::Path::new(&sysfs).exists() {
+        return std::fs::write(&sysfs, format!("{val}\n")).is_ok();
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

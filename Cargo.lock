@@ -1160,10 +1160,13 @@ name = "opensolar-api"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "argon2",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "clap",
  "futures-util",
+ "hmac",
  "opensolar-alerts",
  "opensolar-automation",
  "opensolar-core",
@@ -1175,9 +1178,11 @@ dependencies = [
  "opensolar-storage",
  "opensolar-sys",
  "opensolar-tunnel",
+ "rand 0.8.8",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tower-http",
  "tracing",
@@ -1351,9 +1356,11 @@ dependencies = [
  "ed25519-dalek",
  "opensolar-core",
  "rand 0.8.8",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",
+ "tokio",
 ]
 
 [[package]]

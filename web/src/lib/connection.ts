@@ -140,14 +140,45 @@ export function resetToLocalLan() {
   });
 }
 
-/** Unified fetch wrapper routing seamlessly to either Local LAN Pi or Relay Proxy with Bearer JWT. */
+const EDGE_TOKEN_KEY = 'opensolarpi_edge_token_v1';
+
+export function loadEdgeToken(): string | null {
+  try {
+    return localStorage.getItem(EDGE_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveEdgeToken(token: string | null) {
+  try {
+    if (!token) {
+      localStorage.removeItem(EDGE_TOKEN_KEY);
+    } else {
+      localStorage.setItem(EDGE_TOKEN_KEY, token);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+/** Unified fetch wrapper routing seamlessly to either Local LAN Pi or Relay Proxy with Bearer auth. */
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const conn = getActiveConnection();
   const headers = new Headers(init.headers ?? {});
   if (conn.transport === 'relay' && conn.bearerToken) {
     headers.set('Authorization', `Bearer ${conn.bearerToken}`);
+  } else if (conn.transport === 'lan') {
+    const edgeTok = loadEdgeToken();
+    if (edgeTok && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${edgeTok}`);
+    }
   }
-  return fetch(`${conn.baseUrl}${path}`, { ...init, headers });
+  return fetch(`${conn.baseUrl}${path}`, {
+    ...init,
+    credentials: init.credentials ?? 'include',
+    headers
+  });
 }
 
 /** Build a WebSocket stream URL for the active connection (Direct LAN or Relay Proxy). */
