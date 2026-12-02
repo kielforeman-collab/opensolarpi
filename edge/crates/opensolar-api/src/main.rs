@@ -808,13 +808,85 @@ async fn get_config(State(state): State<Arc<SharedState>>) -> impl IntoResponse 
     Json(cfg.to_redacted_json())
 }
 
+fn validate_and_clamp_config(
+    new_cfg: &mut AppConfig,
+    existing: &AppConfig,
+    profiles: &ProfileRegistry,
+) -> std::result::Result<(), String> {
+    new_cfg.preserve_redacted_secrets_from(existing);
+
+    // Forbid rotating OTA release signing public key via generic PUT /api/v1/config
+    if new_cfg.appliance.ota_public_key_hex != existing.appliance.ota_public_key_hex {
+        return Err(
+            "Changing appliance.ota_public_key_hex is forbidden via PUT /api/v1/config; use a dedicated OTA key-rotation flow."
+                .into(),
+        );
+    }
+
+    // Validate device IDs (non-empty, safe slug, no duplicates), profile_ids, and transport fields
+    let mut seen_ids = std::collections::HashSet::new();
+    for dev in &new_cfg.devices {
+        let id = dev.id.trim();
+        if id.is_empty()
+            || id.contains('/')
+            || id.contains("..")
+            || id.chars().any(char::is_whitespace)
+        {
+            return Err(format!("Invalid device id '{}'", dev.id));
+        }
+        if !seen_ids.insert(id.to_string()) {
+            return Err(format!("Duplicate device id '{id}'"));
+        }
+        if profiles.get(&dev.profile_id).is_none() {
+            return Err(format!(
+                "Unknown profile_id '{}' for device '{id}'",
+                dev.profile_id
+            ));
+        }
+        match &dev.transport {
+            TransportConfig::ModbusTcp { host, port, .. }
+            | TransportConfig::RtuOverTcp { host, port, .. } => {
+                if host.trim().is_empty() || *port == 0 {
+                    return Err(format!(
+                        "Device '{id}' has invalid TCP transport host/port"
+                    ));
+                }
+            }
+            TransportConfig::ModbusRtu { port, baud_rate, .. }
+            | TransportConfig::PassiveRs485 { port, baud_rate, .. } => {
+                if port.trim().is_empty() || *baud_rate == 0 {
+                    return Err(format!(
+                        "Device '{id}' has invalid serial transport port/baud"
+                    ));
+                }
+            }
+        }
+    }
+
+    // Clamp control caps and polling/storage intervals to safe bounds
+    new_cfg.control.default_daily_write_cap =
+        new_cfg.control.default_daily_write_cap.clamp(1, 500);
+    new_cfg.poll_interval_ms = new_cfg.poll_interval_ms.clamp(500, 30_000);
+    new_cfg.storage_flush_interval_s = new_cfg.storage_flush_interval_s.clamp(5, 300);
+    new_cfg.appliance.ota_watchdog_seconds =
+        new_cfg.appliance.ota_watchdog_seconds.clamp(15, 600);
+
+    Ok(())
+}
+
 async fn put_config(
     State(state): State<Arc<SharedState>>,
     Json(mut new_cfg): Json<AppConfig>,
 ) -> Response {
     {
         let existing = state.config.read().await;
-        new_cfg.preserve_redacted_secrets_from(&existing);
+        if let Err(msg) = validate_and_clamp_config(&mut new_cfg, &existing, &state.profiles) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": msg})),
+            )
+                .into_response();
+        }
     }
     if let Err(e) = state.storage.save_config(&new_cfg) {
         return (
@@ -1435,6 +1507,87 @@ mod tests {
         assert_eq!(resp2.status(), StatusCode::BAD_REQUEST);
         let err_txt = resp2.text().await.unwrap();
         assert!(err_txt.contains("not configured"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn put_config_validates_devices_clamps_limits_and_forbids_ota_key_change() {
+        let dir = std::env::temp_dir().join(format!("osp_put_cfg_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (session_tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/api/v1/config");
+
+        let base_cfg = state.config.read().await.clone();
+
+        // 1. Unknown profile_id -> 400
+        let mut bad_prof = base_cfg.clone();
+        bad_prof.devices[0].profile_id = "nonexistent_inverter_profile".into();
+        let r1 = client
+            .put(&url)
+            .bearer_auth(&session_tok)
+            .json(&bad_prof)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::BAD_REQUEST);
+
+        // 2. Duplicate device_id -> 400
+        let mut dup_dev = base_cfg.clone();
+        let clone_dev = dup_dev.devices[0].clone();
+        dup_dev.devices.push(clone_dev);
+        let r2 = client
+            .put(&url)
+            .bearer_auth(&session_tok)
+            .json(&dup_dev)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::BAD_REQUEST);
+
+        // 3. Empty/invalid device_id -> 400
+        let mut empty_dev = base_cfg.clone();
+        empty_dev.devices[0].id = "".into();
+        let r3 = client
+            .put(&url)
+            .bearer_auth(&session_tok)
+            .json(&empty_dev)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r3.status(), StatusCode::BAD_REQUEST);
+
+        // 4. Attempting to change appliance.ota_public_key_hex via PUT /config -> 400
+        let mut ota_key_cfg = base_cfg.clone();
+        ota_key_cfg.appliance.ota_public_key_hex = Some("deadbeef".repeat(8));
+        let r4 = client
+            .put(&url)
+            .bearer_auth(&session_tok)
+            .json(&ota_key_cfg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r4.status(), StatusCode::BAD_REQUEST);
+
+        // 5. Extreme caps & intervals get clamped safely
+        let mut clamp_cfg = base_cfg.clone();
+        clamp_cfg.control.default_daily_write_cap = u32::MAX;
+        clamp_cfg.poll_interval_ms = 1;
+        clamp_cfg.storage_flush_interval_s = 999_999;
+        let r5 = client
+            .put(&url)
+            .bearer_auth(&session_tok)
+            .json(&clamp_cfg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r5.status(), StatusCode::OK);
+        let saved: serde_json::Value = r5.json().await.unwrap();
+        assert_eq!(saved["control"]["default_daily_write_cap"], 500);
+        assert_eq!(saved["poll_interval_ms"], 500);
+        assert_eq!(saved["storage_flush_interval_s"], 300);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

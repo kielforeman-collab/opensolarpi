@@ -539,7 +539,7 @@ pub async fn post_save_custom_profile(
     State(state): State<Arc<SharedState>>,
     Json(body): Json<ProfileStudioBody>,
 ) -> impl IntoResponse {
-    match ProfileRegistry::validate_profile_yaml(&body.yaml) {
+    match ProfileRegistry::validate_profile_yaml_ex(&body.yaml, true) {
         Ok(prof) => {
             let dir = state.data_dir.join("profiles");
             if let Err(e) = std::fs::create_dir_all(&dir) {
