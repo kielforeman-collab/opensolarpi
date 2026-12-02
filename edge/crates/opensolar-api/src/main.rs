@@ -15,6 +15,7 @@ use ecosystem::{
     get_ev_charger_status, get_smart_meter_status, get_spot_tariffs, get_sys_ota, get_sys_status,
     post_ev_charger_control, post_refresh_spot_tariffs, post_sys_hdmi, post_sys_ota_apply,
     post_sys_ota_rollback, post_sys_wifi_provision, put_plugins_config,
+    run_ota_boot_watchdog_check, spawn_ota_boot_watchdog,
 };
 use offgrid::{
     get_offgrid_status, load_ags_stats, post_ags_command, post_load_override,
@@ -231,9 +232,34 @@ async fn main() -> Result<()> {
         .unwrap_or(8080);
     let local_api_base = format!("http://127.0.0.1:{local_port}");
 
+    // Enforce OTA boot watchdog early at startup: if a previous upgrade failed to confirm healthy
+    // before `ota_watchdog_seconds` (e.g., crash-looping before bind), roll back `versions/current`
+    // to the verified previous slot before confirming anything.
+    let mut rolled_back_on_boot = false;
+    match run_ota_boot_watchdog_check(&state.data_dir, &config.appliance, Utc::now()) {
+        Ok(Some(res)) => {
+            rolled_back_on_boot = true;
+            tracing::error!(
+                "OTA boot watchdog rolled back unconfirmed slot on startup to {}: {}",
+                res.active_version,
+                res.message
+            );
+            let _ = state.storage.record_alert(
+                "critical",
+                "OTA Boot Watchdog Rollback",
+                &res.message,
+            );
+        }
+        Ok(None) => {}
+        Err(e) => {
+            tracing::warn!("OTA startup boot watchdog check warning: {e}");
+        }
+    }
+
     spawn_poller(Arc::clone(&state));
     spawn_settings_cache_refresher(Arc::clone(&state));
     spawn_telemetry_retention_loop(Arc::clone(&state));
+    spawn_ota_boot_watchdog(Arc::clone(&state));
     spawn_mqtt_publisher(
         config.mqtt.clone(),
         config.site_id.clone(),
@@ -273,8 +299,10 @@ async fn main() -> Result<()> {
     // (required by the `__Host-` + `Secure` session cookie), terminate TLS in front of this listener
     // using a reverse proxy such as Caddy or nginx bound to 443 -> 127.0.0.1:8080.
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;
-    if let Err(e) = opensolar_sys::confirm_ota_boot_health(&state.data_dir) {
-        tracing::warn!("OTA boot health confirmation check warning: {e}");
+    if !rolled_back_on_boot {
+        if let Err(e) = opensolar_sys::confirm_ota_boot_health(&state.data_dir) {
+            tracing::warn!("OTA boot health confirmation check warning: {e}");
+        }
     }
     tracing::info!("OpenSolarPi listening on http://{}", args.bind);
     axum::serve(listener, app).await?;
@@ -1876,6 +1904,84 @@ mod tests {
         let body: serde_json::Value = resp.json().await.unwrap();
         assert_eq!(body["settings"][0]["device_id"], "inv_cached");
         assert_eq!(body["settings"][0]["current_value"], 2.0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ota_boot_watchdog_rolls_back_expired_unconfirmed_slot() {
+        let dir = std::env::temp_dir().join(format!("osp_ota_wd_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let id = DeviceIdentity::load_or_generate(&dir.join("keys/device.key")).unwrap();
+        let pub_b64 = id
+            .public_key_str
+            .strip_prefix("ed25519:")
+            .unwrap()
+            .to_string();
+
+        // Prepare two signed local release binaries (v0.1.0 good, v0.2.0 unconfirmed)
+        let bin_v1 = b"#!/bin/sh\necho opensolarpi-v0.1.0\n";
+        let bin_v2 = b"#!/bin/sh\necho opensolarpi-v0.2.0-broken\n";
+        let p1 = dir.join("opensolarpi-0.1.0.bin");
+        let p2 = dir.join("opensolarpi-0.2.0.bin");
+        std::fs::write(&p1, bin_v1).unwrap();
+        std::fs::write(&p2, bin_v2).unwrap();
+
+        let sign_manifest = |version: &str, path: &std::path::Path, bytes: &[u8]| {
+            let mut m = opensolar_sys::OtaReleaseManifest {
+                version: version.into(),
+                channel: "stable".into(),
+                released_at: "2026-12-02".into(),
+                artifact_url: format!("file://{}", path.display()),
+                sha256_hex: opensolar_sys::sha256_hex(bytes),
+                release_notes: "test".into(),
+                signature_b64: String::new(),
+            };
+            let msg = opensolar_sys::canonical_manifest_message(&m);
+            m.signature_b64 = id.sign_b64(msg.as_bytes());
+            m
+        };
+
+        let offline_opts = opensolar_sys::OtaApplyOptions {
+            allow_offline_file: true,
+            ..Default::default()
+        };
+
+        // Install v0.1.0 and confirm it healthy
+        let m1 = sign_manifest("0.1.0", &p1, bin_v1);
+        opensolar_sys::apply_signed_ota_update_with_options(&dir, &m1, Some(&pub_b64), &offline_opts)
+            .await
+            .unwrap();
+        opensolar_sys::confirm_ota_boot_health(&dir).unwrap();
+
+        // Install v0.2.0 and do NOT confirm healthy (simulating crash-looping bad upgrade)
+        let m2 = sign_manifest("0.2.0", &p2, bin_v2);
+        opensolar_sys::apply_signed_ota_update_with_options(&dir, &m2, Some(&pub_b64), &offline_opts)
+            .await
+            .unwrap();
+
+        let appliance = opensolar_core::ApplianceConfig {
+            ota_public_key_hex: Some(pub_b64),
+            ota_watchdog_seconds: 60,
+            ..Default::default()
+        };
+
+        // Before deadline (+10s): must NOT roll back yet
+        let before = run_ota_boot_watchdog_check(&dir, &appliance, Utc::now() + chrono::Duration::seconds(10))
+            .unwrap();
+        assert!(before.is_none());
+
+        // Past watchdog deadline (+90s) with no confirm: must roll back to verified 0.1.0
+        let rolled = run_ota_boot_watchdog_check(&dir, &appliance, Utc::now() + chrono::Duration::seconds(90))
+            .unwrap()
+            .expect("Expired unconfirmed OTA slot must roll back");
+        assert_eq!(rolled.active_version, "0.1.0");
+        assert!(rolled.verified_signature);
+
+        let st = opensolar_sys::get_ota_state(&dir, 60).unwrap();
+        assert_eq!(st.active_version, "0.1.0");
+        assert!(!st.pending_health_confirm);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
