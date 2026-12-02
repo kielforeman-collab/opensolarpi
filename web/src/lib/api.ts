@@ -662,3 +662,66 @@ export async function verifyEncryptedBackupFile(
   if (!res.ok) throw new Error(body.error || `Verify backup HTTP ${res.status}`);
   return body;
 }
+
+// --- Phase 6 Homestead, Zero-Internet Alerts, Backup Restore & Profile Studio APIs ---
+
+export async function restoreEncryptedBackupFile(
+  filename: string,
+  passphrase: string,
+  dryRun = true
+): Promise<{ ok: boolean; message: string; files_included: string[] }> {
+  const res = await apiFetch('/api/v1/offgrid/backup/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filename, passphrase, dry_run: dryRun })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Restore backup HTTP ${res.status}`);
+  return body;
+}
+
+export async function dispatchLocalAlert(params: {
+  channel: 'meshtastic_lora' | 'usb_gsm_sms' | 'cabin_beacon';
+  severity: 'info' | 'warning' | 'critical';
+  message: string;
+}): Promise<{ ok: boolean; entry: { detail: string } }> {
+  const res = await apiFetch('/api/v1/offgrid/alerts/dispatch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params)
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Local alert HTTP ${res.status}`);
+  return body;
+}
+
+export async function silenceCabinBeacon(): Promise<{ ok: boolean; message: string }> {
+  const res = await apiFetch('/api/v1/offgrid/alerts/silence', { method: 'POST' });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Silence beacon HTTP ${res.status}`);
+  return body;
+}
+
+export async function validateProfileYaml(yaml: string): Promise<{ ok: boolean; message: string }> {
+  const res = await apiFetch('/api/v1/profiles/validate-yaml', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ yaml })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Validate YAML HTTP ${res.status}`);
+  return body;
+}
+
+export async function saveCustomProfileYaml(
+  yaml: string
+): Promise<{ ok: boolean; id: string; path: string; message: string }> {
+  const res = await apiFetch('/api/v1/profiles/custom', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ yaml })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Save profile HTTP ${res.status}`);
+  return body;
+}

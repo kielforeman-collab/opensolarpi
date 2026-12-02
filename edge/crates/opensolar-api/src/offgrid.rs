@@ -5,10 +5,13 @@ use axum::response::IntoResponse;
 use axum::Json;
 use chrono::Utc;
 use opensolar_core::{AgsRelayMode, OffGridConfig};
+use opensolar_drivers::ProfileRegistry;
 use opensolar_offgrid::{
     compute_autonomy_forecast, create_encrypted_backup, dispatch_shelly_relay,
-    evaluate_offgrid_diagnostics, list_backups, verify_encrypted_backup, AgsPersistedStats,
-    AgsStatus, AutonomyForecast, BackupInventory, LoadManagerStatus, OffGridHealthReport,
+    evaluate_offgrid_diagnostics, evaluate_parallel_stack, list_backups, poll_homestead_sensors,
+    restore_encrypted_backup, verify_encrypted_backup, AgsPersistedStats, AgsStatus,
+    AutonomyForecast, BackupInventory, HardwareGuardStatus, HomesteadSensorSnapshot,
+    LoadManagerStatus, LocalAlertingStatus, OffGridHealthReport, ParallelStackReport,
     VirtualCanBmsStatus,
 };
 use serde::{Deserialize, Serialize};
@@ -34,8 +37,8 @@ pub fn save_ags_stats(storage: &opensolar_storage::Storage, stats: &AgsPersisted
 }
 
 /// 5-second background off-grid supervisor loop:
-/// Evaluates Generator AGS, Virtual CAN-BMS cold/taper guard, and tiered load shedding / dump loads.
-/// Periodically persists generator runtime/fuel stats to SQLite WAL (SD-card safe).
+/// Evaluates Generator AGS, Virtual CAN-BMS cold/taper guard, live SocketCAN TX + watchdog +
+/// low-voltage safe shutdown, and tiered load shedding / opportunity dump loads.
 pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick_count: u64 = 0;
@@ -72,9 +75,21 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                 }
             }
 
-            {
+            let can_status = {
                 let mut can_bms = state.offgrid_can_bms.write().await;
-                let _ = can_bms.evaluate(&cfg.offgrid.can_bms, snap.as_ref());
+                can_bms.evaluate(&cfg.offgrid.can_bms, snap.as_ref())
+            };
+
+            {
+                let mut hw = state.offgrid_hw_guard.write().await;
+                let _ = hw.tick(
+                    &cfg.offgrid.hardware_guard,
+                    &cfg.offgrid.can_bms.interface,
+                    &can_status.frames,
+                    snap.as_ref(),
+                    Some(&state.storage),
+                    now,
+                );
             }
 
             {
@@ -99,6 +114,11 @@ pub struct OffGridDashboardResponse {
     pub autonomy: AutonomyForecast,
     pub diagnostics: OffGridHealthReport,
     pub backups: BackupInventory,
+    // Phase 6 Whole-Homestead Off-Grid OS fields
+    pub parallel_stack: ParallelStackReport,
+    pub homestead: HomesteadSensorSnapshot,
+    pub local_alerts: LocalAlertingStatus,
+    pub hardware_guard: HardwareGuardStatus,
 }
 
 pub async fn get_offgrid_status(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
@@ -136,6 +156,24 @@ pub async fn get_offgrid_status(State(state): State<Arc<SharedState>>) -> impl I
     );
     let diagnostics = evaluate_offgrid_diagnostics(snap.as_ref(), &history, now);
     let backups = list_backups(&state.data_dir, &cfg.offgrid.backup);
+    let parallel_stack = evaluate_parallel_stack(&cfg.offgrid.shunt, snap.as_ref(), now);
+    let homestead =
+        poll_homestead_sensors(&cfg.offgrid.homestead, &cfg.offgrid.ags, None, None).await;
+    let local_alerts = {
+        let la = state.offgrid_local_alerts.read().await;
+        la.status(&cfg.offgrid.local_alerts)
+    };
+    let hardware_guard = {
+        let mut hw = state.offgrid_hw_guard.write().await;
+        hw.tick(
+            &cfg.offgrid.hardware_guard,
+            &cfg.offgrid.can_bms.interface,
+            &can_bms.frames,
+            snap.as_ref(),
+            None,
+            now,
+        )
+    };
 
     Json(OffGridDashboardResponse {
         config: cfg.offgrid,
@@ -145,6 +183,10 @@ pub async fn get_offgrid_status(State(state): State<Arc<SharedState>>) -> impl I
         autonomy,
         diagnostics,
         backups,
+        parallel_stack,
+        homestead,
+        local_alerts,
+        hardware_guard,
     })
     .into_response()
 }
@@ -273,6 +315,153 @@ pub async fn post_offgrid_backup_verify(
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RestoreBackupBody {
+    pub filename: String,
+    pub passphrase: String,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+pub async fn post_offgrid_backup_restore(
+    State(state): State<Arc<SharedState>>,
+    Json(body): Json<RestoreBackupBody>,
+) -> impl IntoResponse {
+    if body.filename.contains('/') || body.filename.contains("..") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Invalid backup filename" })),
+        )
+            .into_response();
+    }
+    let cfg = state.config.read().await.clone();
+    let dir = opensolar_offgrid::resolve_backup_dir(&state.data_dir, &cfg.offgrid.backup);
+    let path: PathBuf = dir.join(&body.filename);
+    let stage_dir = state.data_dir.join("restored");
+    match restore_encrypted_backup(&path, &body.passphrase, &stage_dir, body.dry_run) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LocalAlertDispatchBody {
+    /// `meshtastic_lora` | `usb_gsm_sms` | `cabin_beacon`
+    pub channel: String,
+    pub severity: String,
+    pub message: String,
+}
+
+pub async fn post_local_alert_dispatch(
+    State(state): State<Arc<SharedState>>,
+    Json(body): Json<LocalAlertDispatchBody>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await.offgrid.local_alerts.clone();
+    let mut mgr = state.offgrid_local_alerts.write().await;
+    match mgr
+        .dispatch(&cfg, &body.channel, &body.severity, &body.message)
+        .await
+    {
+        Ok(entry) => Json(serde_json::json!({
+            "ok": true,
+            "entry": entry,
+            "status": mgr.status(&cfg),
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn post_local_alert_silence(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await.offgrid.local_alerts.clone();
+    let mut mgr = state.offgrid_local_alerts.write().await;
+    let message = mgr.silence_beacon();
+    Json(serde_json::json!({
+        "ok": true,
+        "message": message,
+        "status": mgr.status(&cfg),
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProfileStudioBody {
+    pub yaml: String,
+}
+
+/// Interactive Modbus Profile Studio: validates YAML syntax, schema, and read_block coverage.
+pub async fn post_validate_profile_yaml(Json(body): Json<ProfileStudioBody>) -> impl IntoResponse {
+    match ProfileRegistry::validate_profile_yaml(&body.yaml) {
+        Ok(prof) => Json(serde_json::json!({
+            "ok": true,
+            "id": prof.id,
+            "vendor": prof.vendor,
+            "model": prof.model,
+            "kind": prof.kind,
+            "read_blocks": prof.read_blocks.len(),
+            "metrics": prof.metrics.len(),
+            "settings": prof.settings.len(),
+            "message": format!(
+                "Valid YAML profile `{}` ({} read blocks, {} metrics, {} writable settings).",
+                prof.id, prof.read_blocks.len(), prof.metrics.len(), prof.settings.len()
+            ),
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// Interactive Modbus Profile Studio: validates and saves a custom YAML profile to `<data_dir>/profiles/<id>.yaml`.
+pub async fn post_save_custom_profile(
+    State(state): State<Arc<SharedState>>,
+    Json(body): Json<ProfileStudioBody>,
+) -> impl IntoResponse {
+    match ProfileRegistry::validate_profile_yaml(&body.yaml) {
+        Ok(prof) => {
+            let dir = state.data_dir.join("profiles");
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+            let dest = dir.join(format!("{}.yaml", prof.id));
+            if let Err(e) = std::fs::write(&dest, &body.yaml) {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+            Json(serde_json::json!({
+                "ok": true,
+                "id": prof.id,
+                "path": dest.display().to_string(),
+                "message": format!("Saved validated custom profile `{}` to {}.", prof.id, dest.display()),
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
         )
             .into_response(),
     }

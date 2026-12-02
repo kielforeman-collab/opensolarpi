@@ -1,0 +1,66 @@
+id: epever_tracer_mppt
+vendor: EPEVER / EPSolar
+model: Tracer AN / BN / XTRA MPPT Solar Charge Controller
+kind: inverter
+phase_config: single_phase230
+description: >
+  Standalone DC-coupled MPPT solar charge controller profile for EPEVER Tracer AN/BN/XTRA series
+  over RS485 Modbus RTU (115200 8N1). Merges external DC solar arrays into site PV totals alongside
+  hybrid inverters or Victron SmartShunt.
+wiring_notes: >
+  Connect USB-RS485 adapter to RJ45 RS485 port (Pin 3/4 = B-, Pin 5/6 = A+, 115200 8N1, Unit ID 1).
+  Do NOT connect RJ45 pins 1/2 (+5V) to RS485 data lines.
+transport_defaults:
+  baud_rate: 115200
+  unit_id: 1
+  inter_frame_delay_ms: 60
+  timeout_ms: 1500
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: epever_realtime
+    space: input
+    start: 12544
+    count: 28
+
+metrics:
+  - field: pv_voltage_1
+    space: input
+    address: 12544
+    scale: 0.01
+  - field: pv_current_1
+    space: input
+    address: 12545
+    scale: 0.01
+  - field: pv_power_1
+    space: input
+    address: 12546
+    data_type: u32_le
+    scale: 0.01
+  - field: battery_voltage
+    space: input
+    address: 12548
+    scale: 0.01
+  - field: battery_current
+    space: input
+    address: 12549
+    scale: 0.01
+  - field: battery_power
+    space: input
+    address: 12550
+    data_type: u32_le
+    scale: 0.01
+  - field: battery_temp
+    space: input
+    address: 12560
+    data_type: i16
+    scale: 0.01
+  - field: inverter_temp
+    space: input
+    address: 12561
+    data_type: i16
+    scale: 0.01
+  - field: battery_soc
+    space: input
+    address: 12570
+    scale: 1.0

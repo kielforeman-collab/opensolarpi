@@ -13,7 +13,9 @@ anyhow.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 opensolar-core = { path = "../../edge/crates/opensolar-core" }
+opensolar-drivers = { path = "../../edge/crates/opensolar-drivers" }
 opensolar-hal = { path = "../../edge/crates/opensolar-hal" }
+opensolar-offgrid = { path = "../../edge/crates/opensolar-offgrid" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

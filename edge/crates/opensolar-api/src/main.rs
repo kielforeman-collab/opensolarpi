@@ -13,10 +13,13 @@ use ecosystem::{
 };
 use offgrid::{
     get_offgrid_status, load_ags_stats, post_ags_command, post_load_override,
-    post_offgrid_backup_run, post_offgrid_backup_verify, put_offgrid_config,
-    spawn_offgrid_supervisor,
+    post_local_alert_dispatch, post_local_alert_silence, post_offgrid_backup_restore,
+    post_offgrid_backup_run, post_offgrid_backup_verify, post_save_custom_profile,
+    post_validate_profile_yaml, put_offgrid_config, spawn_offgrid_supervisor,
 };
-use opensolar_offgrid::{AgsController, OffGridLoadManager, VirtualCanBmsEngine};
+use opensolar_offgrid::{
+    AgsController, HardwareGuardEngine, LocalAlertManager, OffGridLoadManager, VirtualCanBmsEngine,
+};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
@@ -194,6 +197,8 @@ async fn main() -> Result<()> {
         offgrid_ags: RwLock::new(AgsController::new(initial_ags_stats)),
         offgrid_can_bms: RwLock::new(VirtualCanBmsEngine::default()),
         offgrid_loads: RwLock::new(OffGridLoadManager::default()),
+        offgrid_local_alerts: RwLock::new(LocalAlertManager::default()),
+        offgrid_hw_guard: RwLock::new(HardwareGuardEngine::default()),
         mqtt_pub_tx,
         tunnel_telemetry,
         data_dir,
@@ -282,12 +287,29 @@ async fn main() -> Result<()> {
         .route("/api/v1/offgrid/config", put(put_offgrid_config))
         .route("/api/v1/offgrid/ags/command", post(post_ags_command))
         .route("/api/v1/offgrid/loads/override", post(post_load_override))
+        .route(
+            "/api/v1/offgrid/alerts/dispatch",
+            post(post_local_alert_dispatch),
+        )
+        .route(
+            "/api/v1/offgrid/alerts/silence",
+            post(post_local_alert_silence),
+        )
         .route("/api/v1/offgrid/backup/run", post(post_offgrid_backup_run))
         .route(
             "/api/v1/offgrid/backup/verify",
             post(post_offgrid_backup_verify),
         )
+        .route(
+            "/api/v1/offgrid/backup/restore",
+            post(post_offgrid_backup_restore),
+        )
         .route("/api/v1/profiles", get(list_profiles))
+        .route(
+            "/api/v1/profiles/validate-yaml",
+            post(post_validate_profile_yaml),
+        )
+        .route("/api/v1/profiles/custom", post(post_save_custom_profile))
         .route("/api/v1/config", get(get_config).put(put_config))
         .route("/api/v1/discovery/serial", get(get_serial_ports))
         .route("/api/v1/diagnostics/modbus-scan", post(post_modbus_scan))

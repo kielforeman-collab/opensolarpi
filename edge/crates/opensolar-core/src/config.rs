@@ -667,6 +667,14 @@ pub struct OffGridConfig {
     pub load_shedding: LoadSheddingConfig,
     #[serde(default)]
     pub backup: OfflineBackupConfig,
+    #[serde(default)]
+    pub shunt: DcShuntConfig,
+    #[serde(default)]
+    pub homestead: HomesteadSensorsConfig,
+    #[serde(default)]
+    pub local_alerts: LocalAlertingConfig,
+    #[serde(default)]
+    pub hardware_guard: HardwareGuardConfig,
     #[serde(default = "default_reserve_soc")]
     pub autonomy_reserve_soc_pct: f64,
     #[serde(default = "default_bank_kwh")]
@@ -680,6 +688,10 @@ impl Default for OffGridConfig {
             can_bms: VirtualCanBmsConfig::default(),
             load_shedding: LoadSheddingConfig::default(),
             backup: OfflineBackupConfig::default(),
+            shunt: DcShuntConfig::default(),
+            homestead: HomesteadSensorsConfig::default(),
+            local_alerts: LocalAlertingConfig::default(),
+            hardware_guard: HardwareGuardConfig::default(),
             autonomy_reserve_soc_pct: default_reserve_soc(),
             battery_bank_capacity_kwh: default_bank_kwh(),
         }
@@ -1096,6 +1108,195 @@ impl Default for OfflineBackupConfig {
             target_dir: None,
             keep_last: default_keep_last(),
             interval_hours: default_backup_interval_h(),
+        }
+    }
+}
+
+// --- Phase 6: Whole-Homestead Off-Grid OS, Hardware Resilience & Zero-Internet Alerting ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DcShuntConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Serial device path for Victron SmartShunt / BMV-712 VE.Direct USB cable (19200 8N1).
+    #[serde(default = "default_vedirect_port")]
+    pub vedirect_port: String,
+    /// Optional second VE.Direct serial port for Victron SmartSolar external DC MPPT.
+    #[serde(default)]
+    pub external_mppt_vedirect_port: Option<String>,
+    /// Alert threshold for parallel inverter load-sharing divergence (%).
+    #[serde(default = "default_parallel_div_pct")]
+    pub parallel_divergence_alert_pct: f64,
+}
+
+fn default_vedirect_port() -> String {
+    "/dev/serial/by-id/usb-Victron_SmartShunt-if00-port0".into()
+}
+fn default_parallel_div_pct() -> f64 {
+    15.0
+}
+
+impl Default for DcShuntConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            vedirect_port: default_vedirect_port(),
+            external_mppt_vedirect_port: None,
+            parallel_divergence_alert_pct: default_parallel_div_pct(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HomesteadSensorsConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Optional local ESPHome HTTP URL for cistern ultrasonic level (`/sensor/cistern_pct`).
+    #[serde(default)]
+    pub cistern_endpoint: Option<String>,
+    #[serde(default = "default_cistern_cap")]
+    pub cistern_capacity_gallons: f64,
+    /// Gate well-pump opportunity dump load once cistern reaches this fill %.
+    #[serde(default = "default_cistern_max_pct")]
+    pub cistern_stop_pump_pct: f64,
+    #[serde(default = "default_cistern_low_pct")]
+    pub cistern_low_alert_pct: f64,
+    /// Optional local ESPHome/Modbus URL for propane or diesel generator tank (`/sensor/fuel_pct`).
+    #[serde(default)]
+    pub fuel_tank_endpoint: Option<String>,
+    #[serde(default = "default_fuel_tank_type")]
+    pub fuel_tank_type: String,
+    #[serde(default = "default_fuel_tank_cap")]
+    pub fuel_tank_capacity_units: f64,
+    #[serde(default = "default_fuel_low_pct")]
+    pub fuel_tank_low_alert_pct: f64,
+    /// Optional Linux 1-Wire DS18B20 probe path (`/sys/bus/w1/devices/28-.../w1_slave`).
+    #[serde(default)]
+    pub battery_room_w1_path: Option<String>,
+    /// Optional local ESPHome/I2C weather/barometer endpoint.
+    #[serde(default)]
+    pub barometer_endpoint: Option<String>,
+}
+
+fn default_cistern_cap() -> f64 {
+    2500.0
+}
+fn default_cistern_max_pct() -> f64 {
+    90.0
+}
+fn default_cistern_low_pct() -> f64 {
+    25.0
+}
+fn default_fuel_tank_type() -> String {
+    "propane".into()
+}
+fn default_fuel_tank_cap() -> f64 {
+    250.0
+}
+fn default_fuel_low_pct() -> f64 {
+    20.0
+}
+
+impl Default for HomesteadSensorsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            cistern_endpoint: None,
+            cistern_capacity_gallons: default_cistern_cap(),
+            cistern_stop_pump_pct: default_cistern_max_pct(),
+            cistern_low_alert_pct: default_cistern_low_pct(),
+            fuel_tank_endpoint: None,
+            fuel_tank_type: default_fuel_tank_type(),
+            fuel_tank_capacity_units: default_fuel_tank_cap(),
+            fuel_tank_low_alert_pct: default_fuel_low_pct(),
+            battery_room_w1_path: None,
+            barometer_endpoint: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalAlertingConfig {
+    #[serde(default)]
+    pub meshtastic_enabled: bool,
+    /// Local Meshtastic Wi-Fi node HTTP URL (e.g. `http://meshtastic.local`) or serial port.
+    #[serde(default = "default_mesh_ep")]
+    pub meshtastic_endpoint: String,
+    #[serde(default)]
+    pub meshtastic_channel: u8,
+    #[serde(default)]
+    pub sms_modem_enabled: bool,
+    #[serde(default = "default_gsm_port")]
+    pub sms_modem_port: String,
+    #[serde(default)]
+    pub sms_recipient_e164: Option<String>,
+    #[serde(default = "default_true")]
+    pub cabin_beacon_enabled: bool,
+    #[serde(default = "default_beacon_pin")]
+    pub cabin_beacon_gpio_pin: u8,
+}
+
+fn default_mesh_ep() -> String {
+    "http://meshtastic.local".into()
+}
+fn default_gsm_port() -> String {
+    "/dev/ttyUSB2".into()
+}
+fn default_beacon_pin() -> u8 {
+    17
+}
+
+impl Default for LocalAlertingConfig {
+    fn default() -> Self {
+        Self {
+            meshtastic_enabled: false,
+            meshtastic_endpoint: default_mesh_ep(),
+            meshtastic_channel: 0,
+            sms_modem_enabled: false,
+            sms_modem_port: default_gsm_port(),
+            sms_recipient_e164: None,
+            cabin_beacon_enabled: true,
+            cabin_beacon_gpio_pin: default_beacon_pin(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HardwareGuardConfig {
+    #[serde(default = "default_true")]
+    pub socketcan_tx_enabled: bool,
+    #[serde(default = "default_true")]
+    pub watchdog_enabled: bool,
+    #[serde(default = "default_wd_timeout")]
+    pub watchdog_timeout_seconds: u32,
+    #[serde(default)]
+    pub low_voltage_shutdown_enabled: bool,
+    /// Trigger clean SQLite WAL checkpoint + safe Pi poweroff below this bus voltage (V).
+    #[serde(default = "default_lvd_v")]
+    pub critical_shutdown_voltage_v: f64,
+    #[serde(default = "default_lvd_dwell")]
+    pub shutdown_dwell_seconds: u64,
+}
+
+fn default_wd_timeout() -> u32 {
+    15
+}
+fn default_lvd_v() -> f64 {
+    46.0
+}
+fn default_lvd_dwell() -> u64 {
+    60
+}
+
+impl Default for HardwareGuardConfig {
+    fn default() -> Self {
+        Self {
+            socketcan_tx_enabled: true,
+            watchdog_enabled: true,
+            watchdog_timeout_seconds: default_wd_timeout(),
+            low_voltage_shutdown_enabled: false, // Safety opt-in before powering off host Pi
+            critical_shutdown_voltage_v: default_lvd_v(),
+            shutdown_dwell_seconds: default_lvd_dwell(),
         }
     }
 }

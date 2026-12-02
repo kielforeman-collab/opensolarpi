@@ -9,7 +9,9 @@ use opensolar_drivers::{
     poll_battery_bms_with_bus, poll_inverter_with_bus, ProfileRegistry, WritePipeline,
 };
 use opensolar_mqtt::MqttPublishCommand;
-use opensolar_offgrid::{AgsController, OffGridLoadManager, VirtualCanBmsEngine};
+use opensolar_offgrid::{
+    AgsController, HardwareGuardEngine, LocalAlertManager, OffGridLoadManager, VirtualCanBmsEngine,
+};
 use opensolar_plugins::SpotTariffSchedule;
 use opensolar_storage::Storage;
 use opensolar_tunnel::TunnelTelemetry;
@@ -36,6 +38,8 @@ pub struct SharedState {
     pub offgrid_ags: RwLock<AgsController>,
     pub offgrid_can_bms: RwLock<VirtualCanBmsEngine>,
     pub offgrid_loads: RwLock<OffGridLoadManager>,
+    pub offgrid_local_alerts: RwLock<LocalAlertManager>,
+    pub offgrid_hw_guard: RwLock<HardwareGuardEngine>,
     pub mqtt_pub_tx: mpsc::Sender<MqttPublishCommand>,
     pub tunnel_telemetry: Arc<TunnelTelemetry>,
     pub data_dir: PathBuf,

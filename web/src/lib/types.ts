@@ -865,4 +865,90 @@ export interface OffGridDashboardResponse {
       encrypted: boolean;
     }>;
   };
+  // Phase 6 Whole-Homestead Off-Grid OS
+  parallel_stack: {
+    parallel_units: number;
+    total_load_w: number;
+    max_divergence_pct: number;
+    divergence_warning: boolean;
+    note: string;
+    units: Array<{
+      device_id: string;
+      name: string;
+      load_w: number;
+      load_share_pct: number;
+      deviation_from_ideal_pct: number;
+      battery_current_a: number;
+    }>;
+    shunt: {
+      online: boolean;
+      port: string;
+      voltage_v: number;
+      current_a: number;
+      power_w: number;
+      soc_pct: number;
+      note: string;
+    };
+  };
+  homestead: {
+    enabled: boolean;
+    cistern_level_pct: number;
+    cistern_gallons: number;
+    cistern_capacity_gallons: number;
+    cistern_source: string;
+    cistern_low_alert: boolean;
+    well_pump_allowed_by_cistern: boolean;
+    fuel_tank_type: string;
+    fuel_tank_pct: number;
+    fuel_tank_remaining_units: number;
+    fuel_tank_capacity_units: number;
+    fuel_tank_low_alert: boolean;
+    estimated_gen_hours_remaining: number;
+    battery_room_temp_c: number;
+    battery_room_source: string;
+    battery_room_freeze_alert: boolean;
+    barometric_hpa: number;
+    outdoor_temp_c: number;
+  };
+  local_alerts: {
+    meshtastic_enabled: boolean;
+    meshtastic_endpoint: string;
+    meshtastic_channel: number;
+    sms_modem_enabled: boolean;
+    sms_modem_port: string;
+    sms_recipient_e164: string | null;
+    cabin_beacon_mode: string;
+    cabin_beacon_gpio_pin: number;
+    recent_dispatches: Array<{
+      timestamp: string;
+      channel: string;
+      severity: string;
+      message: string;
+      delivered_live: boolean;
+      detail: string;
+    }>;
+  };
+  hardware_guard: {
+    socketcan_tx_enabled: boolean;
+    socketcan_interface: string;
+    socketcan_live_kernel: boolean;
+    can_tx_count: number;
+    can_bus_recoveries: number;
+    sniffer_frames: Array<{
+      timestamp: string;
+      interface: string;
+      direction: string;
+      can_id_hex: string;
+      payload_hex: string;
+      delivered_to_kernel: boolean;
+    }>;
+    watchdog_enabled: boolean;
+    watchdog_device_present: boolean;
+    watchdog_timeout_seconds: number;
+    watchdog_pets: number;
+    low_voltage_shutdown_enabled: boolean;
+    critical_shutdown_voltage_v: number;
+    low_voltage_countdown_s: number | null;
+    safe_shutdown_armed_warning: string | null;
+  };
 }

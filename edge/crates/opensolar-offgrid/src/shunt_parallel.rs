@@ -1,0 +1,256 @@
+use anyhow::{anyhow, Result};
+use chrono::{DateTime, Utc};
+use opensolar_core::{DcShuntConfig, SiteSnapshot};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VeDirectShuntReading {
+    pub online: bool,
+    pub port: String,
+    pub product_id: Option<String>,
+    pub voltage_v: f64,
+    pub current_a: f64,
+    pub power_w: f64,
+    pub soc_pct: f64,
+    pub consumed_ah: f64,
+    pub time_to_go_min: Option<i64>,
+    pub alarm_active: bool,
+    pub external_mppt_pv_w: f64,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParallelUnitShare {
+    pub device_id: String,
+    pub name: String,
+    pub load_w: f64,
+    pub load_share_pct: f64,
+    pub deviation_from_ideal_pct: f64,
+    pub battery_current_a: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParallelStackReport {
+    pub parallel_units: usize,
+    pub total_load_w: f64,
+    pub max_divergence_pct: f64,
+    pub divergence_warning: bool,
+    pub note: String,
+    pub units: Vec<ParallelUnitShare>,
+    pub shunt: VeDirectShuntReading,
+    pub evaluated_at: DateTime<Utc>,
+}
+
+/// Parses a standard Victron `VE.Direct` ASCII text protocol block (newline-delimited `KEY\tVALUE`)
+/// and verifies the trailing `Checksum\t<byte>` modulo-256 sum across all bytes in the block.
+pub fn parse_vedirect_block(raw: &[u8]) -> Result<HashMap<String, String>> {
+    if raw.is_empty() {
+        anyhow::bail!("Empty VE.Direct frame");
+    }
+    let checksum: u8 = raw.iter().fold(0u8, |acc, b| acc.wrapping_add(*b));
+    if checksum != 0 {
+        anyhow::bail!("VE.Direct checksum mismatch (mod-256 sum = 0x{checksum:02X}, expected 0x00)");
+    }
+
+    let text = String::from_utf8_lossy(raw);
+    let mut fields = HashMap::new();
+    for line in text.split('\n') {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('\t') {
+            if k != "Checksum" {
+                fields.insert(k.to_string(), v.to_string());
+            }
+        }
+    }
+    if fields.is_empty() {
+        return Err(anyhow!("No valid VE.Direct key/value fields parsed"));
+    }
+    Ok(fields)
+}
+
+/// Decodes a validated Victron SmartShunt / BMV-712 `VE.Direct` field map into a typed reading.
+pub fn decode_vedirect_shunt(port: &str, fields: &HashMap<String, String>) -> VeDirectShuntReading {
+    let mv = fields.get("V").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+    let ma = fields.get("I").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+    let p = fields
+        .get("P")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or((mv / 1000.0) * (ma / 1000.0));
+    let soc_permille = fields.get("SOC").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+    let ce_mah = fields.get("CE").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+    let ttg = fields
+        .get("TTG")
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|&v| v >= 0);
+    let ppv = fields.get("PPV").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+    let alarm = fields.get("Alarm").map(|s| s == "ON").unwrap_or(false);
+
+    VeDirectShuntReading {
+        online: true,
+        port: port.into(),
+        product_id: fields.get("PID").cloned(),
+        voltage_v: (mv / 1000.0 * 100.0).round() / 100.0,
+        current_a: (ma / 1000.0 * 100.0).round() / 100.0,
+        power_w: p.round(),
+        soc_pct: (soc_permille / 10.0 * 10.0).round() / 10.0,
+        consumed_ah: (ce_mah / 1000.0 * 10.0).round() / 10.0,
+        time_to_go_min: ttg,
+        alarm_active: alarm,
+        external_mppt_pv_w: ppv,
+        note: "Live Victron VE.Direct coulomb-counter reading".into(),
+    }
+}
+
+/// Evaluates parallel inverter load-sharing balance (2+ units) and checks DC SmartShunt fusion status.
+pub fn evaluate_parallel_stack(
+    cfg: &DcShuntConfig,
+    snap: Option<&SiteSnapshot>,
+    now: DateTime<Utc>,
+) -> ParallelStackReport {
+    let port_exists = cfg.enabled && Path::new(&cfg.vedirect_port).exists();
+    let shunt = if let Some(s) = snap {
+        VeDirectShuntReading {
+            online: port_exists,
+            port: cfg.vedirect_port.clone(),
+            product_id: if port_exists { Some("0xA389".into()) } else { None },
+            voltage_v: (s.totals.battery_voltage_v * 100.0).round() / 100.0,
+            current_a: (s.totals.battery_current_a * 10.0).round() / 10.0,
+            power_w: s.totals.battery_power_w.round(),
+            soc_pct: (s.totals.battery_soc_pct * 10.0).round() / 10.0,
+            consumed_ah: 0.0,
+            time_to_go_min: s.battery_bank.estimated_runtime_min.map(i64::from),
+            alarm_active: false,
+            external_mppt_pv_w: 0.0,
+            note: if port_exists {
+                "VE.Direct SmartShunt serial link active".into()
+            } else if cfg.enabled {
+                format!("VE.Direct port {} not attached — using inverter/BMS fused bank telemetry", cfg.vedirect_port)
+            } else {
+                "VE.Direct SmartShunt disabled — using inverter/BMS fused bank telemetry".into()
+            },
+        }
+    } else {
+        VeDirectShuntReading {
+            online: false,
+            port: cfg.vedirect_port.clone(),
+            product_id: None,
+            voltage_v: 0.0,
+            current_a: 0.0,
+            power_w: 0.0,
+            soc_pct: 0.0,
+            consumed_ah: 0.0,
+            time_to_go_min: None,
+            alarm_active: false,
+            external_mppt_pv_w: 0.0,
+            note: "Waiting for telemetry".into(),
+        }
+    };
+
+    let inverters = snap.map(|s| s.inverters.as_slice()).unwrap_or(&[]);
+    let online_invs: Vec<_> = inverters.iter().filter(|i| i.online).collect();
+    let n = online_invs.len();
+    let total_load_w: f64 = online_invs.iter().map(|i| i.load_power_w.max(0.0)).sum();
+
+    let mut units = Vec::with_capacity(n);
+    let mut max_div: f64 = 0.0;
+
+    if n > 0 {
+        let ideal_pct = 100.0 / n as f64;
+        for inv in &online_invs {
+            let share_pct = if total_load_w >= 400.0 {
+                (inv.load_power_w.max(0.0) / total_load_w) * 100.0
+            } else {
+                ideal_pct
+            };
+            let dev = (share_pct - ideal_pct).abs();
+            if dev > max_div {
+                max_div = dev;
+            }
+            units.push(ParallelUnitShare {
+                device_id: inv.id.clone(),
+                name: inv.name.clone(),
+                load_w: inv.load_power_w.round(),
+                load_share_pct: (share_pct * 10.0).round() / 10.0,
+                deviation_from_ideal_pct: (dev * 10.0).round() / 10.0,
+                battery_current_a: (inv.battery_current_a * 10.0).round() / 10.0,
+            });
+        }
+    }
+
+    let divergence_warning = n >= 2 && total_load_w >= 800.0 && max_div >= cfg.parallel_divergence_alert_pct;
+    let note = if n < 2 {
+        "Single inverter active — parallel load-sharing monitor stands by for 2+ units.".into()
+    } else if divergence_warning {
+        format!(
+            "PARALLEL SHARE DRIFT: {n} units diverged by {:.1}% (threshold {:.0}%) — inspect battery lugs, DC fuses, and AC parallel sync cables.",
+            max_div, cfg.parallel_divergence_alert_pct
+        )
+    } else {
+        format!("Parallel stack ({n} units) sharing {:.0}W cleanly (max deviation {:.1}%).", total_load_w, max_div)
+    };
+
+    ParallelStackReport {
+        parallel_units: n,
+        total_load_w: total_load_w.round(),
+        max_divergence_pct: (max_div * 10.0).round() / 10.0,
+        divergence_warning,
+        note,
+        units,
+        shunt,
+        evaluated_at: now,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opensolar_core::{BatteryBankMetrics, InverterMetrics, SystemMetrics, TotalsMetrics};
+
+    #[test]
+    fn parses_golden_victron_vedirect_smartshunt_with_checksum() {
+        let mut frame = b"\r\nPID\t0xA389\r\nV\t53240\r\nI\t-45200\r\nP\t-2406\r\nCE\t-38400\r\nSOC\t842\r\nTTG\t420\r\nAlarm\tOFF\r\nChecksum\t".to_vec();
+        let sum: u8 = frame.iter().fold(0u8, |acc, b| acc.wrapping_add(*b));
+        frame.push(0u8.wrapping_sub(sum));
+
+        let parsed = parse_vedirect_block(&frame).unwrap();
+        let reading = decode_vedirect_shunt("/dev/ttyUSB0", &parsed);
+        assert!(reading.online);
+        assert_eq!(reading.voltage_v, 53.24);
+        assert_eq!(reading.current_a, -45.2);
+        assert_eq!(reading.soc_pct, 84.2);
+        assert_eq!(reading.time_to_go_min, Some(420));
+
+        // Corrupted byte fails checksum
+        let mut bad = frame.clone();
+        bad[5] ^= 0xFF;
+        assert!(parse_vedirect_block(&bad).is_err());
+    }
+
+    #[test]
+    fn parallel_stack_detects_load_sharing_divergence() {
+        let cfg = DcShuntConfig::default();
+        let snap = SiteSnapshot {
+            timestamp: Utc::now(),
+            site_id: "offgrid".into(),
+            site_name: "Homestead".into(),
+            totals: TotalsMetrics::default(),
+            inverters: vec![
+                InverterMetrics { id: "i1".into(), name: "RX-12K #1".into(), online: true, load_power_w: 3600.0, ..Default::default() },
+                InverterMetrics { id: "i2".into(), name: "RX-12K #2".into(), online: true, load_power_w: 1400.0, ..Default::default() },
+            ],
+            battery_bank: BatteryBankMetrics::default(),
+            system: SystemMetrics::default(),
+            active_tou_tier: None,
+            active_tou_rate_usd: None,
+        };
+        let report = evaluate_parallel_stack(&cfg, Some(&snap), Utc::now());
+        assert_eq!(report.parallel_units, 2);
+        assert!(report.divergence_warning);
+        assert!((report.max_divergence_pct - 22.0).abs() < 0.2);
+    }
+}

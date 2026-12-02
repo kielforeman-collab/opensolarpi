@@ -114,6 +114,39 @@ enum Commands {
         #[arg(long, default_value_t = 32)]
         count: u16,
     },
+    /// Offline encrypted disaster-recovery backup commands (`oscli backup restore ...`)
+    Backup {
+        #[command(subcommand)]
+        action: BackupAction,
+    },
+    /// Validate a community YAML Modbus device profile offline (`oscli profile validate <file.yaml>`)
+    Profile {
+        #[command(subcommand)]
+        action: ProfileAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum BackupAction {
+    /// Decrypt, verify HMAC-SHA256, and restore an `.ospbak` snapshot onto a fresh SD card
+    Restore {
+        /// Path to the `.ospbak` encrypted backup file
+        file: PathBuf,
+        #[arg(long)]
+        passphrase: String,
+        #[arg(long, default_value = "./data")]
+        target_dir: PathBuf,
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ProfileAction {
+    /// Validate a YAML inverter/BMS/meter profile against OpenSolarPi's schema and read_block coverage
+    Validate {
+        file: PathBuf,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -456,6 +489,39 @@ async fn main() -> Result<()> {
                 );
             }
         }
+        Commands::Backup { action } => match action {
+            BackupAction::Restore {
+                file,
+                passphrase,
+                target_dir,
+                dry_run,
+            } => {
+                let res = opensolar_offgrid::restore_encrypted_backup(
+                    file,
+                    passphrase,
+                    target_dir,
+                    *dry_run,
+                )?;
+                println!("{}", res.message);
+                println!("SHA-256: {}", res.sha256_hex);
+                println!("Files:   {}", res.files_included.join(", "));
+            }
+        },
+        Commands::Profile { action } => match action {
+            ProfileAction::Validate { file } => {
+                let raw = std::fs::read_to_string(file)?;
+                let prof = opensolar_drivers::ProfileRegistry::validate_profile_yaml(&raw)?;
+                println!(
+                    "VALID profile `{}` ({} {}) — {} read_blocks, {} metrics, {} writable settings",
+                    prof.id,
+                    prof.vendor,
+                    prof.model,
+                    prof.read_blocks.len(),
+                    prof.metrics.len(),
+                    prof.settings.len()
+                );
+            }
+        },
     }
 
     Ok(())

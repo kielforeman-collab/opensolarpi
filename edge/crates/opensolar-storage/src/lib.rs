@@ -197,6 +197,13 @@ impl Storage {
         Ok(())
     }
 
+    /// Flushes and truncates the SQLite WAL journal safely prior to low-voltage poweroff.
+    pub fn checkpoint_wal(&self) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
     /// Flush a batch of RAM-buffered snapshots in a single SQLite transaction (SD-card safe).
     pub fn flush_snapshots(&self, batch: &[SiteSnapshot]) -> Result<usize> {
         if batch.is_empty() {

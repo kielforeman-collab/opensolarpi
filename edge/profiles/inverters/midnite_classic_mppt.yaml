@@ -1,0 +1,65 @@
+id: midnite_classic_mppt
+vendor: MidNite Solar
+model: Classic 150 / 200 / 250 MPPT (Modbus TCP)
+kind: inverter
+phase_config: single_phase230
+description: >
+  Standalone high-voltage DC MPPT charge controller profile for MidNite Solar Classic 150/200/250
+  over local Ethernet Modbus TCP (port 502, Unit ID 10). Built for rugged off-grid homestead arrays.
+wiring_notes: >
+  Connect MidNite Classic Ethernet jack to local LAN switch; default Modbus TCP port is 502, Unit ID 10.
+transport_defaults:
+  baud_rate: 19200
+  unit_id: 10
+  inter_frame_delay_ms: 60
+  timeout_ms: 1500
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: classic_realtime
+    space: holding
+    start: 4114
+    count: 24
+
+metrics:
+  - field: battery_voltage
+    space: holding
+    address: 4114
+    scale: 0.1
+  - field: pv_voltage_1
+    space: holding
+    address: 4115
+    scale: 0.1
+  - field: battery_current
+    space: holding
+    address: 4116
+    scale: 0.1
+  - field: pv_power_1
+    space: holding
+    address: 4118
+    scale: 1.0
+  - field: device_mode
+    space: holding
+    address: 4119
+    enum_map:
+      0: Resting
+      3: Absorb
+      4: Bulk MPPT
+      5: Float
+      6: Float MPPT
+      7: Equalize
+      10: HyperVOC
+  - field: pv_current_1
+    space: holding
+    address: 4120
+    scale: 0.1
+  - field: battery_temp
+    space: holding
+    address: 4131
+    data_type: i16
+    scale: 0.1
+  - field: inverter_temp
+    space: holding
+    address: 4132
+    data_type: i16
+    scale: 0.1

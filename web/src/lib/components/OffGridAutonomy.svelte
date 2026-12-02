@@ -1,11 +1,16 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
+    dispatchLocalAlert,
     fetchOffGridStatus,
+    restoreEncryptedBackupFile,
     runEncryptedBackup,
+    saveCustomProfileYaml,
     saveOffGridConfig,
     sendAgsCommand,
     sendLoadOverride,
+    silenceCabinBeacon,
+    validateProfileYaml,
     verifyEncryptedBackupFile
   } from '../api';
   import type { OffGridConfig, OffGridDashboardResponse } from '../types';
@@ -16,6 +21,105 @@
   let busy = $state(false);
   let fuelLogAmount = $state(5.0);
   let backupPassphrase = $state('');
+
+  // Phase 6 Local Alerts & Profile Studio state
+  let localAlertChannel = $state<'meshtastic_lora' | 'usb_gsm_sms' | 'cabin_beacon'>('meshtastic_lora');
+  let localAlertMsg = $state('Off-Grid Test: Battery SOC 82%, Generator Standby');
+  let studioYaml = $state(`id: custom_offgrid_mppt
+vendor: Community
+model: Custom Off-Grid MPPT
+kind: inverter
+phase_config: single_phase230
+transport_defaults:
+  baud_rate: 9600
+  unit_id: 1
+read_blocks:
+  - name: core_pv
+    space: input
+    start: 0
+    count: 10
+metrics:
+  - field: pv_power_1
+    space: input
+    address: 2
+    scale: 1.0
+  - field: battery_voltage
+    space: input
+    address: 4
+    scale: 0.1
+`);
+  let studioResult = $state<string | null>(null);
+
+  async function handleRestoreBackup(filename: string, dryRun: boolean) {
+    if (backupPassphrase.trim().length < 4) {
+      flash('Enter the backup encryption passphrase first.');
+      return;
+    }
+    busy = true;
+    try {
+      const res = await restoreEncryptedBackupFile(filename, backupPassphrase.trim(), dryRun);
+      flash(res.message);
+    } catch (e: any) {
+      flash(`Restore failed: ${e?.message}`);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleSendLocalAlert() {
+    busy = true;
+    try {
+      const res = await dispatchLocalAlert({
+        channel: localAlertChannel,
+        severity: 'warning',
+        message: localAlertMsg
+      });
+      flash(res.entry.detail);
+      await refresh();
+    } catch (e: any) {
+      flash(`Local alert error: ${e?.message}`);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleSilenceBeacon() {
+    busy = true;
+    try {
+      const res = await silenceCabinBeacon();
+      flash(res.message);
+      await refresh();
+    } catch (e: any) {
+      flash(`Silence error: ${e?.message}`);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleValidateProfile() {
+    busy = true;
+    try {
+      const res = await validateProfileYaml(studioYaml);
+      studioResult = res.message;
+    } catch (e: any) {
+      studioResult = `Validation failed: ${e?.message}`;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleSaveCustomProfile() {
+    busy = true;
+    try {
+      const res = await saveCustomProfileYaml(studioYaml);
+      studioResult = res.message;
+      flash(res.message);
+    } catch (e: any) {
+      studioResult = `Save failed: ${e?.message}`;
+    } finally {
+      busy = false;
+    }
+  }
 
   function flash(msg: string) {
     banner = msg;
@@ -446,9 +550,15 @@
                 <tr>
                   <td>{b.filename}</td>
                   <td>{(b.size_bytes / 1024).toFixed(1)} KB</td>
-                  <td>
+                  <td style="display:flex; gap:6px; flex-wrap:wrap;">
                     <button class="btn sm" onclick={() => handleVerifyBackup(b.filename)} disabled={busy}>
                       Verify HMAC
+                    </button>
+                    <button class="btn sm" onclick={() => handleRestoreBackup(b.filename, true)} disabled={busy}>
+                      Test Restore
+                    </button>
+                    <button class="btn sm primary" onclick={() => handleRestoreBackup(b.filename, false)} disabled={busy}>
+                      Stage Restore
                     </button>
                   </td>
                 </tr>
@@ -459,6 +569,205 @@
       {/if}
     </section>
   </div>
+
+  <!-- Phase 6 Row 4: Homestead Water/Fuel/Temp Sensors + Parallel Stack & SmartShunt -->
+  <div class="grid-2" style="margin-top:16px;">
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Homestead Cistern, Fuel Tank &amp; Battery Room Sensors</h2>
+          <div class="panel-sub">100% local 1-Wire DS18B20, ESPHome ultrasonic &amp; tank gauges tied into AGS &amp; Dump Loads</div>
+        </div>
+      </div>
+
+      <div class="grid-2" style="gap:10px;">
+        <div class="kpi-card">
+          <div class="kpi-label">Water Cistern ({data.homestead.cistern_source})</div>
+          <div class="kpi-value mono">{data.homestead.cistern_level_pct.toFixed(0)}% · {data.homestead.cistern_gallons} gal</div>
+          <div class="kpi-meta mono">
+            Well-Pump Dump Gate: {data.homestead.well_pump_allowed_by_cistern ? 'ALLOWED (< 90%)' : 'FULL (PAUSED)'}
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Generator Fuel ({data.homestead.fuel_tank_type})</div>
+          <div class="kpi-value mono">{data.homestead.fuel_tank_pct.toFixed(0)}% · {data.homestead.fuel_tank_remaining_units} gal</div>
+          <div class="kpi-meta mono">
+            Est. Gen Runtime Left: {data.homestead.estimated_gen_hours_remaining.toFixed(0)} hrs
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Battery Room (1-Wire DS18B20)</div>
+          <div class="kpi-value mono">{data.homestead.battery_room_temp_c.toFixed(1)} °C</div>
+          <div class="kpi-meta mono">
+            {data.homestead.battery_room_freeze_alert ? 'FREEZE RISK — CHECK HEATER' : data.homestead.battery_room_source}
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Local Barometer / Weather</div>
+          <div class="kpi-value mono">{data.homestead.barometric_hpa.toFixed(1)} hPa</div>
+          <div class="kpi-meta mono">Outdoor: {data.homestead.outdoor_temp_c.toFixed(1)} °C</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Parallel Inverter Stack &amp; Victron SmartShunt (VE.Direct)</h2>
+          <div class="panel-sub">{data.parallel_stack.note}</div>
+        </div>
+        <span class="status-chip mono" style="border-color:{data.parallel_stack.divergence_warning ? 'var(--danger)' : 'var(--battery)'};">
+          Max Share Δ: {data.parallel_stack.max_divergence_pct.toFixed(1)}%
+        </span>
+      </div>
+
+      <div class="kpi-card" style="margin-bottom:10px;">
+        <div class="kpi-label">DC Bus Shunt ({data.parallel_stack.shunt.online ? 'LIVE VE.DIRECT' : 'FUSED BMS'})</div>
+        <div class="kpi-value mono" style="font-size:18px;">
+          {data.parallel_stack.shunt.voltage_v.toFixed(2)} V · {data.parallel_stack.shunt.current_a.toFixed(1)} A · {data.parallel_stack.shunt.soc_pct.toFixed(1)}%
+        </div>
+        <div class="kpi-meta mono">{data.parallel_stack.shunt.note}</div>
+      </div>
+
+      {#if data.parallel_stack.units.length > 0}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Inverter</th>
+                <th>Load</th>
+                <th>Share</th>
+                <th>Deviation</th>
+              </tr>
+            </thead>
+            <tbody class="mono" style="font-size:12px;">
+              {#each data.parallel_stack.units as u}
+                <tr>
+                  <td>{u.name}</td>
+                  <td>{u.load_w} W</td>
+                  <td>{u.load_share_pct.toFixed(1)}%</td>
+                  <td>{u.deviation_from_ideal_pct.toFixed(1)}%</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+    </section>
+  </div>
+
+  <!-- Phase 6 Row 5: Zero-Internet Alerting (LoRa / SMS / Beacon) + Live SocketCAN Sniffer & Watchdog -->
+  <div class="grid-2" style="margin-top:16px;">
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Zero-Internet Off-Grid Alerting (LoRa / SMS / Beacon)</h2>
+          <div class="panel-sub">Meshtastic 915/868MHz mesh, USB GSM AT+CMGS modem &amp; cabin GPIO buzzer</div>
+        </div>
+        <button class="btn sm" onclick={handleSilenceBeacon} disabled={busy}>
+          Silence Beacon ({data.local_alerts.cabin_beacon_mode.toUpperCase()})
+        </button>
+      </div>
+
+      <div class="grid-2" style="gap:8px; margin-bottom:10px;">
+        <div class="field">
+          <label for="la-chan">Local Transport</label>
+          <select id="la-chan" class="select" bind:value={localAlertChannel}>
+            <option value="meshtastic_lora">Meshtastic / LoRa Mesh</option>
+            <option value="usb_gsm_sms">USB Cellular SMS (AT+CMGS)</option>
+            <option value="cabin_beacon">Cabin GPIO Beacon / Buzzer</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="la-msg">Test Alert Text</label>
+          <input id="la-msg" class="input" bind:value={localAlertMsg} />
+        </div>
+      </div>
+
+      <button class="btn sm primary" onclick={handleSendLocalAlert} disabled={busy} style="margin-bottom:10px;">
+        Dispatch Zero-Internet Alert
+      </button>
+
+      {#if data.local_alerts.recent_dispatches.length > 0}
+        <div style="display:grid; gap:6px;">
+          {#each data.local_alerts.recent_dispatches.slice(0, 4) as d}
+            <div class="kpi-card" style="padding:8px 10px;">
+              <div class="mono" style="font-size:11.5px;"><strong>{d.channel}</strong> · {d.severity.toUpperCase()} · {d.detail}</div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Live SocketCAN Sniffer, Watchdog &amp; Safe LVD Shutdown</h2>
+          <div class="panel-sub">
+            CAN TX: {data.hardware_guard.can_tx_count} frames ({data.hardware_guard.socketcan_interface}) · Watchdog pets: {data.hardware_guard.watchdog_pets}
+          </div>
+        </div>
+        <span class="status-chip mono">
+          LVD Guard: {data.hardware_guard.critical_shutdown_voltage_v.toFixed(1)}V
+        </span>
+      </div>
+
+      {#if data.hardware_guard.safe_shutdown_armed_warning}
+        <div class="kpi-card" style="margin-bottom:10px; border-color:var(--danger);">
+          <div class="mono" style="font-size:12px;">{data.hardware_guard.safe_shutdown_armed_warning}</div>
+        </div>
+      {/if}
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Dir</th>
+              <th>ID</th>
+              <th>Payload (Hex)</th>
+              <th>Kernel</th>
+            </tr>
+          </thead>
+          <tbody class="mono" style="font-size:11.5px;">
+            {#each data.hardware_guard.sniffer_frames.slice(0, 6) as sf}
+              <tr>
+                <td>{sf.direction}</td>
+                <td>{sf.can_id_hex}</td>
+                <td>{sf.payload_hex}</td>
+                <td>{sf.delivered_to_kernel ? 'can0' : 'staged'}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- Phase 6 Row 6: Interactive Modbus Profile Studio -->
+  <section class="panel" style="margin-top:16px;">
+    <div class="panel-header">
+      <div>
+        <h2 class="panel-title">Interactive Modbus YAML Profile Studio</h2>
+        <div class="panel-sub">Validate read_block coverage &amp; save custom inverter/MPPT/BMS YAML drivers directly to /data/profiles/</div>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button class="btn sm" onclick={handleValidateProfile} disabled={busy}>Validate YAML</button>
+        <button class="btn sm primary" onclick={handleSaveCustomProfile} disabled={busy}>Save Custom Profile</button>
+      </div>
+    </div>
+
+    <textarea
+      class="input mono"
+      rows="8"
+      style="width:100%; font-size:12px; resize:vertical;"
+      bind:value={studioYaml}
+      aria-label="Custom YAML Profile Editor"
+    ></textarea>
+
+    {#if studioResult}
+      <p class="kpi-meta mono" style="margin-top:8px;">{studioResult}</p>
+    {/if}
+  </section>
 {:else}
   <section class="panel">
     <p class="kpi-meta">Loading off-grid autonomy dashboard…</p>
