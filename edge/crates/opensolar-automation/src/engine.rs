@@ -51,6 +51,7 @@ impl AutomationEngine {
     }
 
     /// Evaluate all rules in priority order (lowest priority number first) and emit trigger/clear events.
+    #[allow(clippy::too_many_arguments)]
     pub fn evaluate_tick(
         &mut self,
         now: DateTime<Utc>,

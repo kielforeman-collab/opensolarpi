@@ -229,6 +229,7 @@ impl EdgeAuthManager {
         })
     }
 
+    #[cfg(test)]
     pub fn bootstrap_token(&self) -> &str {
         &self.bootstrap_token
     }
