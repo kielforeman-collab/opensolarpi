@@ -242,6 +242,7 @@ async fn execute_persistent_modbus_tcp(
 
 /// Execute an RTU-over-TCP transaction over a persistent pooled socket.
 /// Only retries on error when `allow_retry_on_error` is true (idempotent reads).
+#[allow(clippy::too_many_arguments)]
 async fn execute_persistent_rtu_over_tcp(
     host: &str,
     port: u16,

@@ -225,7 +225,7 @@ pub fn run_ota_boot_watchdog_check(
 ) -> anyhow::Result<Option<opensolar_sys::OtaActionResult>> {
     opensolar_sys::enforce_ota_boot_watchdog(
         data_dir,
-        appliance.ota_watchdog_seconds.max(15) as u64,
+        appliance.ota_watchdog_seconds.max(15),
         appliance.ota_public_key_hex.as_deref(),
         now,
     )

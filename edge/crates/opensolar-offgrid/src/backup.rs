@@ -215,8 +215,7 @@ fn derive_keys_v1_legacy(passphrase: &str, salt: &[u8]) -> ([u8; 32], [u8; 32]) 
 /// Legacy v1 SHA-256-CTR keystream XOR — read-only compatibility for v1 `.ospbak` restore.
 fn xor_keystream_v1_legacy(key: &[u8; 32], nonce: &[u8; 16], data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
-    let mut counter: u64 = 0;
-    for chunk in data.chunks(32) {
+    for (counter, chunk) in (0_u64..).zip(data.chunks(32)) {
         let mut h = Sha256::new();
         h.update(key);
         h.update(nonce);
@@ -225,7 +224,6 @@ fn xor_keystream_v1_legacy(key: &[u8; 32], nonce: &[u8; 16], data: &[u8]) -> Vec
         for (i, b) in chunk.iter().enumerate() {
             out.push(b ^ block[i]);
         }
-        counter += 1;
     }
     out
 }
