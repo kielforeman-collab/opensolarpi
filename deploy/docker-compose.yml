@@ -1,0 +1,28 @@
+services:
+  opensolarpi:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: opensolarpi
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./data:/data
+      # Mount persistent Raspberry Pi USB-RS485 adapters (uncomment for physical hardware):
+      # - /dev/serial/by-id:/dev/serial/by-id
+    # Uncomment for direct USB-RS485 device access on Raspberry Pi:
+    # devices:
+    #   - /dev/ttyUSB0:/dev/ttyUSB0
+    environment:
+      - OPENSOLAR_BIND=0.0.0.0:8080
+      - OPENSOLAR_DB=/data/opensolarpi.db
+      - RUST_LOG=opensolar_api=info,opensolar_hal=info,opensolar_mqtt=info
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: opensolarpi-mosquitto
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro

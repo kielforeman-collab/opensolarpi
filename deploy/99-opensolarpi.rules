@@ -1,0 +1,4 @@
+# Grant non-root dialout access to FTDI, CH340, and CP2102 USB-RS485 adapters on Raspberry Pi
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", MODE="0660", GROUP="dialout"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", MODE="0660", GROUP="dialout"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", MODE="0660", GROUP="dialout"

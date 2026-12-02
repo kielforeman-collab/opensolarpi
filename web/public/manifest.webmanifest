@@ -1,0 +1,17 @@
+{
+  "name": "OpenSolarPi Solar Monitor",
+  "short_name": "OpenSolarPi",
+  "description": "Local-first real-time solar inverter & battery BMS monitor for Raspberry Pi",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#121417",
+  "theme_color": "#121417",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

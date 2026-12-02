@@ -1,0 +1,18 @@
+[Unit]
+Description=OpenSolarPi Real-Time Solar Monitoring Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=opensolar
+Group=dialout
+ExecStart=/usr/local/bin/opensolarpi --bind 0.0.0.0:8080 --db-path /var/lib/opensolarpi/opensolarpi.db --web-dir /opt/opensolarpi/web/build
+Restart=always
+RestartSec=3
+MemoryMax=128M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

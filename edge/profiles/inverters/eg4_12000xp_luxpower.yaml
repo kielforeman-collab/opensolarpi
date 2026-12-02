@@ -1,0 +1,214 @@
+id: eg4_12000xp_luxpower
+vendor: EG4 Electronics
+model: 12000XP (12kW Split-Phase Off-Grid / Luxpower)
+kind: inverter
+phase_config: split_phase120_240
+description: >
+  EG4 12000XP 12kW US Split-Phase (120/240V, 60Hz) Off-Grid Inverter with 2 MPPTs
+  (24kW PV input), 100A grid pass-through, smart load & generator ports, and closed-loop BMS.
+wiring_notes: >
+  Connect USB-RS485 or Waveshare RS485-to-Ethernet adapter to internal RS485 RJ45
+  (Pin 7 = RS485B, Pin 8 = RS485A, 19200 8N1). Unplug the factory Wi-Fi/Ethernet dongle
+  when using direct RS485 to prevent master collisions. Also works over Waveshare Modbus TCP.
+transport_defaults:
+  baud_rate: 19200
+  unit_id: 1
+  inter_frame_delay_ms: 50
+  timeout_ms: 1500
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: luxpower_input_core
+    space: input
+    start: 0
+    count: 72
+
+metrics:
+  - field: device_mode
+    space: input
+    address: 0
+    data_type: u16
+    enum_map:
+      0: Standby
+      1: Fault
+      4: Solar + Battery (Off-Grid)
+      12: Grid Bypass + Solar Charge
+      16: Solar Charging
+      20: AC + Solar Charging
+      32: Generator Assist
+
+  # 2 High-Power MPPT Strings (24kW combined)
+  - field: pv_voltage_1
+    space: input
+    address: 1
+    data_type: u16
+    scale: 0.1
+  - field: pv_voltage_2
+    space: input
+    address: 2
+    data_type: u16
+    scale: 0.1
+  - field: pv_current_1
+    space: input
+    address: 3
+    data_type: u16
+    scale: 0.1
+  - field: pv_current_2
+    space: input
+    address: 4
+    data_type: u16
+    scale: 0.1
+  - field: pv_power_1
+    space: input
+    address: 7
+    data_type: u16
+    scale: 1.0
+  - field: pv_power_2
+    space: input
+    address: 8
+    data_type: u16
+    scale: 1.0
+
+  # Battery Closed-Loop
+  - field: battery_voltage
+    space: input
+    address: 5
+    data_type: u16
+    scale: 0.1
+  - field: battery_soc
+    space: input
+    address: 6
+    data_type: u16
+    scale: 1.0
+  - field: battery_power
+    space: input
+    address: 10
+    data_type: i16
+    scale: 1.0
+  - field: battery_current
+    space: input
+    address: 11
+    data_type: i16
+    scale: 0.1
+  - field: battery_temp
+    space: input
+    address: 12
+    data_type: i16
+    scale: 0.1
+
+  # Split-Phase Grid Pass-Through (L1/L2)
+  - field: grid_voltage_l1
+    space: input
+    address: 14
+    data_type: u16
+    scale: 0.1
+  - field: grid_voltage_l2
+    space: input
+    address: 15
+    data_type: u16
+    scale: 0.1
+  - field: grid_frequency
+    space: input
+    address: 16
+    data_type: u16
+    scale: 0.01
+  - field: grid_power_l1
+    space: input
+    address: 17
+    data_type: i16
+    scale: 1.0
+  - field: grid_power_l2
+    space: input
+    address: 18
+    data_type: i16
+    scale: 1.0
+
+  # Split-Phase Load Output (L1/L2)
+  - field: load_voltage_l1
+    space: input
+    address: 20
+    data_type: u16
+    scale: 0.1
+  - field: load_voltage_l2
+    space: input
+    address: 21
+    data_type: u16
+    scale: 0.1
+  - field: load_frequency
+    space: input
+    address: 22
+    data_type: u16
+    scale: 0.01
+  - field: load_power_l1
+    space: input
+    address: 23
+    data_type: u16
+    scale: 1.0
+  - field: load_power_l2
+    space: input
+    address: 24
+    data_type: u16
+    scale: 1.0
+  - field: load_percentage
+    space: input
+    address: 25
+    data_type: u16
+    scale: 0.1
+
+  # Generator & Smart Load
+  - field: gen_power
+    space: input
+    address: 30
+    data_type: u16
+    scale: 1.0
+  - field: gen_voltage
+    space: input
+    address: 31
+    data_type: u16
+    scale: 0.1
+  - field: smart_load_power
+    space: input
+    address: 32
+    data_type: u16
+    scale: 1.0
+
+  # Internal Temperatures & DC Bus
+  - field: inverter_temp
+    space: input
+    address: 64
+    data_type: i16
+    scale: 0.1
+  - field: mppt_temp
+    space: input
+    address: 65
+    data_type: i16
+    scale: 0.1
+  - field: dc_bus_voltage
+    space: input
+    address: 66
+    data_type: u16
+    scale: 0.1
+
+settings:
+  - key: ac_charge_enable
+    label: AC Grid Charge Enable
+    address: 21
+    data_type: u16
+    enum_values:
+      0: Disabled
+      1: Enabled
+    eeprom_cooldown_s: 30
+  - key: max_ac_charge_current_a
+    label: Max AC Charge Current (A)
+    address: 66
+    data_type: u16
+    min: 0
+    max: 250
+    eeprom_cooldown_s: 30
+  - key: ac_charge_soc_limit
+    label: AC Charge Stop SOC (%)
+    address: 67
+    data_type: u16
+    min: 10
+    max: 100
+    eeprom_cooldown_s: 30

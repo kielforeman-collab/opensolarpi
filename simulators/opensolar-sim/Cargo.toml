@@ -1,0 +1,19 @@
+[package]
+name = "opensolar-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "opensolar-sim"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+opensolar-core = { path = "../../edge/crates/opensolar-core" }
+opensolar-hal = { path = "../../edge/crates/opensolar-hal" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

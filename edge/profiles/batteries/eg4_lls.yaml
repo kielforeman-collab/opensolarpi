@@ -1,0 +1,141 @@
+id: eg4_lls_bms
+vendor: EG4 Electronics
+model: EG4 LL-S / WallMount (16S LiFePO4 BMS)
+kind: battery_bms
+phase_config: single_phase230
+description: >
+  Direct RS485 Modbus BMS profile for EG4 LL-S, LifePower4 v2, and WallMount 280Ah packs.
+wiring_notes: >
+  Connect USB-RS485 adapter to battery RS485 monitoring port (9600 8N1, Pin 1/2 or 7/8
+  per EG4 manual). Set DIP switch address to match unit_id.
+transport_defaults:
+  baud_rate: 9600
+  unit_id: 1
+  inter_frame_delay_ms: 40
+  timeout_ms: 1200
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: eg4_bms_core
+    space: holding
+    start: 0
+    count: 36
+
+metrics:
+  - field: voltage
+    space: holding
+    address: 0
+    data_type: u16
+    scale: 0.01
+  - field: current
+    space: holding
+    address: 1
+    data_type: i16
+    scale: 0.01
+  - field: soc
+    space: holding
+    address: 2
+    data_type: u16
+    scale: 0.1
+  - field: soh
+    space: holding
+    address: 3
+    data_type: u16
+    scale: 0.1
+  - field: remaining_ah
+    space: holding
+    address: 4
+    data_type: u16
+    scale: 0.1
+  - field: full_ah
+    space: holding
+    address: 5
+    data_type: u16
+    scale: 0.1
+  - field: cycles
+    space: holding
+    address: 6
+    data_type: u16
+    scale: 1.0
+  - field: mosfet_status
+    space: holding
+    address: 7
+    data_type: u16
+  - field: balancing_active
+    space: holding
+    address: 8
+    data_type: u16
+  - field: temp_1
+    space: holding
+    address: 9
+    data_type: i16
+    scale: 0.1
+  - field: temp_2
+    space: holding
+    address: 10
+    data_type: i16
+    scale: 0.1
+  - field: cell_voltage_1
+    space: holding
+    address: 16
+    data_type: u16
+  - field: cell_voltage_2
+    space: holding
+    address: 17
+    data_type: u16
+  - field: cell_voltage_3
+    space: holding
+    address: 18
+    data_type: u16
+  - field: cell_voltage_4
+    space: holding
+    address: 19
+    data_type: u16
+  - field: cell_voltage_5
+    space: holding
+    address: 20
+    data_type: u16
+  - field: cell_voltage_6
+    space: holding
+    address: 21
+    data_type: u16
+  - field: cell_voltage_7
+    space: holding
+    address: 22
+    data_type: u16
+  - field: cell_voltage_8
+    space: holding
+    address: 23
+    data_type: u16
+  - field: cell_voltage_9
+    space: holding
+    address: 24
+    data_type: u16
+  - field: cell_voltage_10
+    space: holding
+    address: 25
+    data_type: u16
+  - field: cell_voltage_11
+    space: holding
+    address: 26
+    data_type: u16
+  - field: cell_voltage_12
+    space: holding
+    address: 27
+    data_type: u16
+  - field: cell_voltage_13
+    space: holding
+    address: 28
+    data_type: u16
+  - field: cell_voltage_14
+    space: holding
+    address: 29
+    data_type: u16
+  - field: cell_voltage_15
+    space: holding
+    address: 30
+    data_type: u16
+  - field: cell_voltage_16
+    space: holding
+    address: 31
+    data_type: u16

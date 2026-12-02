@@ -1,0 +1,240 @@
+id: ruixu_rx12k_saj_h2
+vendor: RUiXU
+model: RX-12K (11.4kW Split-Phase Hybrid / SAJ H2)
+kind: inverter
+phase_config: split_phase120_240
+description: >
+  RUiXU RX-12K 11.4kW US Split-Phase (120/240V, 60Hz) Hybrid Inverter with 4 MPPTs
+  (17.1kW max PV), 200A transfer relay, generator input, and closed-loop LiFePO4 BMS.
+wiring_notes: >
+  Both RJ45 Modbus ports share a single RS485 bus. For 1-2s active polling, unplug
+  the factory Wi-Fi/Bluetooth dongle so the Raspberry Pi is sole Modbus master (9600 8N1).
+  Use passive_rs485 mode if keeping the factory dongle attached. Verify offsets with `oscli modbus-scan`.
+transport_defaults:
+  baud_rate: 9600
+  unit_id: 1
+  inter_frame_delay_ms: 60
+  timeout_ms: 1500
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: core_realtime
+    space: holding
+    start: 16384 # 0x4000 (SAJ H2 real-time block)
+    count: 64
+
+metrics:
+  - field: device_mode
+    space: holding
+    address: 16388
+    data_type: u16
+    enum_map:
+      1: Wait / Standby
+      2: Self-Use (Normal)
+      3: Off-Grid Backup
+      4: Grid Charge / TOU
+      5: Fault
+
+  # 4 MPPT Strings (RX-12K supports up to 4 independent MPPT trackers)
+  - field: pv_voltage_1
+    space: holding
+    address: 16390
+    data_type: u16
+    scale: 0.1
+  - field: pv_current_1
+    space: holding
+    address: 16391
+    data_type: u16
+    scale: 0.01
+  - field: pv_power_1
+    space: holding
+    address: 16392
+    data_type: u16
+    scale: 1.0
+
+  - field: pv_voltage_2
+    space: holding
+    address: 16393
+    data_type: u16
+    scale: 0.1
+  - field: pv_current_2
+    space: holding
+    address: 16394
+    data_type: u16
+    scale: 0.01
+  - field: pv_power_2
+    space: holding
+    address: 16395
+    data_type: u16
+    scale: 1.0
+
+  - field: pv_voltage_3
+    space: holding
+    address: 16396
+    data_type: u16
+    scale: 0.1
+  - field: pv_current_3
+    space: holding
+    address: 16397
+    data_type: u16
+    scale: 0.01
+  - field: pv_power_3
+    space: holding
+    address: 16398
+    data_type: u16
+    scale: 1.0
+
+  - field: pv_voltage_4
+    space: holding
+    address: 16399
+    data_type: u16
+    scale: 0.1
+  - field: pv_current_4
+    space: holding
+    address: 16400
+    data_type: u16
+    scale: 0.01
+  - field: pv_power_4
+    space: holding
+    address: 16401
+    data_type: u16
+    scale: 1.0
+
+  # Split-Phase 120/240V Grid AC
+  - field: grid_voltage_l1
+    space: holding
+    address: 16404
+    data_type: u16
+    scale: 0.1
+  - field: grid_voltage_l2
+    space: holding
+    address: 16405
+    data_type: u16
+    scale: 0.1
+  - field: grid_frequency
+    space: holding
+    address: 16406
+    data_type: u16
+    scale: 0.01
+  - field: grid_power_l1
+    space: holding
+    address: 16407
+    data_type: i16
+    scale: 1.0
+  - field: grid_power_l2
+    space: holding
+    address: 16408
+    data_type: i16
+    scale: 1.0
+
+  # Split-Phase 120/240V Load AC
+  - field: load_voltage_l1
+    space: holding
+    address: 16412
+    data_type: u16
+    scale: 0.1
+  - field: load_voltage_l2
+    space: holding
+    address: 16413
+    data_type: u16
+    scale: 0.1
+  - field: load_frequency
+    space: holding
+    address: 16414
+    data_type: u16
+    scale: 0.01
+  - field: load_power_l1
+    space: holding
+    address: 16415
+    data_type: u16
+    scale: 1.0
+  - field: load_power_l2
+    space: holding
+    address: 16416
+    data_type: u16
+    scale: 1.0
+  - field: load_percentage
+    space: holding
+    address: 16417
+    data_type: u16
+    scale: 0.1
+
+  # Closed-loop Battery Telemetry
+  - field: battery_voltage
+    space: holding
+    address: 16420
+    data_type: u16
+    scale: 0.1
+  - field: battery_current
+    space: holding
+    address: 16421
+    data_type: i16
+    scale: 0.1
+  - field: battery_power
+    space: holding
+    address: 16422
+    data_type: i16
+    scale: 1.0
+  - field: battery_soc
+    space: holding
+    address: 16423
+    data_type: u16
+    scale: 0.1
+  - field: battery_temp
+    space: holding
+    address: 16424
+    data_type: i16
+    scale: 0.1
+
+  # Generator & Smart Load
+  - field: gen_power
+    space: holding
+    address: 16428
+    data_type: u16
+    scale: 1.0
+  - field: gen_voltage
+    space: holding
+    address: 16429
+    data_type: u16
+    scale: 0.1
+  - field: smart_load_power
+    space: holding
+    address: 16430
+    data_type: u16
+    scale: 1.0
+
+  # Inverter Internal Health
+  - field: inverter_temp
+    space: holding
+    address: 16434
+    data_type: i16
+    scale: 0.1
+  - field: mppt_temp
+    space: holding
+    address: 16435
+    data_type: i16
+    scale: 0.1
+  - field: dc_bus_voltage
+    space: holding
+    address: 16436
+    data_type: u16
+    scale: 0.1
+
+settings:
+  - key: work_mode
+    label: Inverter Work Mode
+    address: 13824
+    data_type: u16
+    enum_values:
+      0: Self-Use
+      1: Time-of-Use
+      2: Backup Priority
+      3: Off-Grid
+    eeprom_cooldown_s: 30
+  - key: max_grid_charge_current_a
+    label: Max Grid Charge Current (A)
+    address: 13830
+    data_type: u16
+    min: 0
+    max: 240
+    eeprom_cooldown_s: 30
