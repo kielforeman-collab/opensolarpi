@@ -410,10 +410,10 @@ async fn proxy_local_http(
     actor_role: SiteRole,
 ) -> TunnelFrame {
     // Defense-in-depth RBAC check on the Pi side too: Viewers are strictly read-only
-    let is_mutation = !matches!(method, "GET" | "HEAD" | "OPTIONS");
-    if is_mutation && !actor_role.can_control() {
+    // AND cannot read admin-only endpoints (/config, /remote/*, /integrations/*, /settings, /sys/*, /diagnostics/*).
+    if !actor_role.can_access_proxy_request(method, path_and_query) {
         let err_body = serde_json::json!({
-            "error": "Forbidden: Viewer role cannot modify inverter settings or configuration"
+            "error": "Forbidden: Viewer role cannot modify settings or access admin/configuration endpoints"
         })
         .to_string();
         let mut resp_headers = BTreeMap::new();
@@ -643,3 +643,43 @@ async fn open_local_tcp_bridge(
         })
         .await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn viewer_cannot_get_admin_endpoints_via_tunnel() {
+        let client = reqwest::Client::new();
+        let headers = BTreeMap::new();
+        for path in [
+            "/api/v1/config",
+            "/api/v1/remote/status",
+            "/api/v1/integrations/mqtt-bridge",
+            "/api/v1/settings",
+            "/api/v1/sys/status",
+            "/api/v1/diagnostics/modbus-scan",
+            "/api/v1/metrics/../config",
+        ] {
+            let frame = proxy_local_http(
+                &client,
+                "http://127.0.0.1:9",
+                Some("local-token"),
+                "req-1",
+                "GET",
+                path,
+                &headers,
+                "",
+                SiteRole::Viewer,
+            )
+            .await;
+            match frame {
+                TunnelFrame::HttpResponse { status, .. } => {
+                    assert_eq!(status, 403, "Expected 403 for Viewer GET {path}");
+                }
+                other => panic!("Expected HttpResponse(403), got {other:?}"),
+            }
+        }
+    }
+}
+

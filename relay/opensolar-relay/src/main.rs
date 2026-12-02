@@ -9,7 +9,7 @@ use auth::{
 use axum::body::{to_bytes, Body};
 use axum::extract::ws::{Message as AxumWsMsg, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
@@ -1009,12 +1009,12 @@ async fn proxy_http(
     };
 
     let method = req.method().clone();
-    let is_mutation = !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS);
-    if is_mutation && !role.can_control() {
+    let candidate_path = format!("/{rest}");
+    if !role.can_access_proxy_request(method.as_str(), &candidate_path) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({
-                "error": "Viewer role is read-only. Ask the site Owner for Admin permissions."
+                "error": "Forbidden: Viewer role cannot modify settings or read admin/configuration endpoints."
             })),
         )
             .into_response();
@@ -1421,3 +1421,77 @@ fn strip_token_param(query: &str) -> String {
         .collect::<Vec<_>>()
         .join("&")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn viewer_get_config_returns_403_on_relay_proxy() {
+        let dir = std::env::temp_dir().join(format!("osp_relay_rbac_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Arc::new(RelayDb::open(&dir.join("relay.db")).unwrap());
+        let user = db
+            .create_user("viewer@example.com", "placeholder-hash")
+            .unwrap();
+        let site = db
+            .upsert_device(
+                "site-1",
+                "Test Site",
+                "ed25519:testkey",
+                "OSP-1234-ABCD",
+                None,
+                false,
+                "0.1.0",
+            )
+            .unwrap();
+        db.upsert_site_member(&site.site_id, &user.id, SiteRole::Viewer, false)
+            .unwrap();
+
+        let secret = b"test-relay-jwt-secret-0123456789abcdef".to_vec();
+        let jwt = issue_jwt(&user.id, &user.email, &secret, 1).unwrap();
+        let state = Arc::new(RelayState {
+            db,
+            jwt_secret: secret,
+            offline_alert_after_s: 120,
+            alert_webhook_url: None,
+            tunnels: RwLock::new(HashMap::new()),
+            offline_tracker: RwLock::new(HashMap::new()),
+            passkey_challenges: RwLock::new(HashMap::new()),
+        });
+
+        let app = Router::new()
+            .route("/proxy/:site_id/*rest", any(proxy_http))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        for path in [
+            "api/v1/config",
+            "api/v1/remote/status",
+            "api/v1/integrations/mqtt-bridge",
+            "api/v1/settings",
+            "api/v1/sys/status",
+            "api/v1/diagnostics/modbus-scan",
+        ] {
+            let resp = client
+                .get(format!("http://{addr}/proxy/{}/{path}", site.site_id))
+                .bearer_auth(&jwt)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "Expected 403 for Viewer GET /{path}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+

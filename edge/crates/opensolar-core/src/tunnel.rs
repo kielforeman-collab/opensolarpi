@@ -35,6 +35,55 @@ impl SiteRole {
     pub fn can_manage_members(&self) -> bool {
         matches!(self, SiteRole::Owner)
     }
+
+    /// Returns whether this role is permitted to invoke `method` on `path_and_query`
+    /// through the Relay / Pi reverse tunnel.
+    ///
+    /// Viewers are strictly restricted to safe read-only telemetry endpoints: all mutations
+    /// and all admin-only GET routes (`/config`, `/remote/*`, `/integrations/*`, `/settings*`,
+    /// `/sys/*`, `/diagnostics/*`, or path-traversal attempts) return 403 Forbidden.
+    pub fn can_access_proxy_request(&self, method: &str, path_and_query: &str) -> bool {
+        if self.can_control() {
+            return true;
+        }
+        let is_read = matches!(method, "GET" | "HEAD" | "OPTIONS");
+        if !is_read {
+            return false;
+        }
+        !is_admin_only_proxy_path(path_and_query)
+    }
+}
+
+/// Returns `true` if `path_and_query` targets an Admin/Owner-only endpoint (or contains
+/// path-traversal segments such as `..`) that must never be readable by a `Viewer`.
+pub fn is_admin_only_proxy_path(path_and_query: &str) -> bool {
+    let raw_path = path_and_query.split('?').next().unwrap_or(path_and_query);
+    let lower = raw_path.to_ascii_lowercase();
+    if lower.contains("..") || lower.contains("%2e") || lower.contains('\\') {
+        return true;
+    }
+    let segs: Vec<&str> = lower.split('/').filter(|s| !s.is_empty()).collect();
+    // Strip optional `api/v1` prefix so both `/api/v1/config` and `/config` are caught.
+    let rest: &[&str] = match segs.as_slice() {
+        ["api", "v1", tail @ ..] => tail,
+        all => all,
+    };
+    matches!(
+        rest.first().copied(),
+        Some(
+            "config"
+                | "remote"
+                | "integrations"
+                | "settings"
+                | "sys"
+                | "diagnostics"
+                | "discovery"
+                | "alerts"
+                | "automations"
+                | "plugins"
+                | "auth"
+        )
+    )
 }
 
 /// Ephemeral in-memory live status pill sent in Pi heartbeats for the Multi-Site Switcher.

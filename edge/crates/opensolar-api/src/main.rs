@@ -805,13 +805,17 @@ async fn list_profiles(State(state): State<Arc<SharedState>>) -> impl IntoRespon
 
 async fn get_config(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
     let cfg = state.config.read().await.clone();
-    Json(cfg)
+    Json(cfg.to_redacted_json())
 }
 
 async fn put_config(
     State(state): State<Arc<SharedState>>,
-    Json(new_cfg): Json<AppConfig>,
+    Json(mut new_cfg): Json<AppConfig>,
 ) -> Response {
+    {
+        let existing = state.config.read().await;
+        new_cfg.preserve_redacted_secrets_from(&existing);
+    }
     if let Err(e) = state.storage.save_config(&new_cfg) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -820,7 +824,7 @@ async fn put_config(
             .into_response();
     }
     *state.config.write().await = new_cfg.clone();
-    Json(new_cfg).into_response()
+    Json(new_cfg.to_redacted_json()).into_response()
 }
 
 async fn get_serial_ports() -> impl IntoResponse {
@@ -1241,6 +1245,68 @@ mod tests {
         let snap_json: serde_json::Value = serde_json::from_str(&snap_txt).unwrap();
         assert_eq!(snap_json["kind"], "snapshot");
         let _ = ws_cookie.close(None).await;
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn admin_get_config_redacts_all_secret_fields() {
+        let dir = std::env::temp_dir().join(format!("osp_cfg_redact_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+
+        // Populate every secret field in AppConfig
+        {
+            let mut cfg = state.config.write().await;
+            cfg.mqtt.password = Some("super-secret-mqtt-pass".into());
+            cfg.forecast.solcast_api_key = Some("solcast-key-998877".into());
+            cfg.remote.claim_code = "OSP-9999-SECRET".into();
+            cfg.alert_channels.push(AlertChannelConfig {
+                id: "ntfy-1".into(),
+                name: "Ntfy".into(),
+                kind: opensolar_core::AlertChannelKind::Ntfy,
+                endpoint: "https://ntfy.example/topic".into(),
+                token_or_secret: Some("ntfy-bearer-secret-42".into()),
+                enabled: true,
+            });
+            cfg.plugins.spot_tariff.api_token = Some("amber-token-12345".into());
+            cfg.plugins.smart_meter.api_token = Some("shelly-meter-token-67890".into());
+            state.storage.save_config(&cfg).unwrap();
+        }
+
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (session_tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+
+        let resp = client
+            .get(format!("http://{addr}/api/v1/config"))
+            .bearer_auth(&session_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.text().await.unwrap();
+
+        for leaked in [
+            "super-secret-mqtt-pass",
+            "solcast-key-998877",
+            "OSP-9999-SECRET",
+            "ntfy-bearer-secret-42",
+            "amber-token-12345",
+            "shelly-meter-token-67890",
+        ] {
+            assert!(
+                !body.contains(leaked),
+                "GET /api/v1/config leaked secret '{leaked}'"
+            );
+        }
+
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["mqtt"]["password"], "***");
+        assert_eq!(json["forecast"]["solcast_api_key"], "***");
+        assert_eq!(json["remote"]["claim_code"], "***");
+        assert_eq!(json["alert_channels"][0]["token_or_secret"], "***");
+        assert_eq!(json["plugins"]["spot_tariff"]["api_token"], "***");
+        assert_eq!(json["plugins"]["smart_meter"]["api_token"], "***");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
