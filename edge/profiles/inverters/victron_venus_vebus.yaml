@@ -27,6 +27,12 @@ read_blocks:
     start: 2700
     count: 10
 
+settings_blocks:
+  - name: venus_ess_soc_limit
+    space: holding
+    start: 2900
+    count: 8
+
 metrics:
   - field: load_power_l1
     space: holding

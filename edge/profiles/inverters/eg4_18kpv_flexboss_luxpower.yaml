@@ -22,6 +22,12 @@ read_blocks:
     start: 0
     count: 72
 
+settings_blocks:
+  - name: luxpower_holding_settings
+    space: holding
+    start: 20
+    count: 60
+
 metrics:
   - field: device_mode
     space: input

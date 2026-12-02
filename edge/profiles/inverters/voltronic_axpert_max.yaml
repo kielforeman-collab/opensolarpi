@@ -22,6 +22,12 @@ read_blocks:
     start: 100
     count: 30
 
+settings_blocks:
+  - name: axpert_holding_settings
+    space: holding
+    start: 201
+    count: 10
+
 metrics:
   - field: device_mode
     space: input

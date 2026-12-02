@@ -25,6 +25,9 @@ pub struct DeviceProfile {
     pub source_reference: String,
     pub transport_defaults: TransportDefaults,
     pub read_blocks: Vec<RegisterBlock>,
+    /// Holding register ranges covering writable `settings` (not polled in the 2s telemetry loop).
+    #[serde(default)]
+    pub settings_blocks: Vec<RegisterBlock>,
     pub metrics: Vec<MetricBinding>,
     #[serde(default)]
     pub settings: Vec<SettingBinding>,

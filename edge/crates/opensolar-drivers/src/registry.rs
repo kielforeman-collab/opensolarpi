@@ -145,6 +145,21 @@ impl ProfileRegistry {
                 );
             }
         }
+        for block in &prof.settings_blocks {
+            if block.space != opensolar_core::RegisterSpace::Holding {
+                anyhow::bail!(
+                    "Settings block `{}` must use `space: holding`",
+                    block.name
+                );
+            }
+            if block.count == 0 || block.count > 125 {
+                anyhow::bail!(
+                    "Settings block `{}` count {} must be in 1..=125",
+                    block.name,
+                    block.count
+                );
+            }
+        }
         for setting in &prof.settings {
             if !setting.scale.is_finite() || setting.scale == 0.0 {
                 anyhow::bail!(
@@ -161,14 +176,18 @@ impl ProfileRegistry {
                     );
                 }
             }
-            let covered = prof.read_blocks.iter().any(|b| {
-                b.space == opensolar_core::RegisterSpace::Holding
-                    && setting.address >= b.start
-                    && setting.address < b.start.saturating_add(b.count)
-            });
+            let covered = prof
+                .read_blocks
+                .iter()
+                .chain(prof.settings_blocks.iter())
+                .any(|b| {
+                    b.space == opensolar_core::RegisterSpace::Holding
+                        && setting.address >= b.start
+                        && setting.address < b.start.saturating_add(b.count)
+                });
             if !covered {
                 anyhow::bail!(
-                    "Setting `{}` at Holding:{} is not covered by any declared holding read_block",
+                    "Setting `{}` at Holding:{} is not covered by any declared holding read_block or settings_block",
                     setting.key,
                     setting.address
                 );
@@ -232,6 +251,22 @@ mod tests {
                 );
             }
         }
+
+        for raw in BUILTIN_PROFILES {
+            let prof = ProfileRegistry::validate_profile_yaml(raw)
+                .expect("every shipped built-in YAML profile must pass validate_profile_yaml");
+            assert!(
+                !prof.register_map_verified,
+                "shipped profile `{}` should remain unverified until bench-tested",
+                prof.id
+            );
+        }
+
+        // Explicitly verify both flagship profiles pass both standard and custom-dir validation
+        let rx12k = include_str!("../../../profiles/inverters/ruixu_rx12k_saj_h2.yaml");
+        let eg4 = include_str!("../../../profiles/inverters/eg4_12000xp_luxpower.yaml");
+        assert!(ProfileRegistry::validate_profile_yaml_ex(rx12k, true).is_ok());
+        assert!(ProfileRegistry::validate_profile_yaml_ex(eg4, true).is_ok());
     }
 
     #[test]

@@ -24,6 +24,12 @@ read_blocks:
     start: 512
     count: 40
 
+settings_blocks:
+  - name: srne_holding_settings
+    space: holding
+    start: 57860
+    count: 16
+
 metrics:
   - field: battery_soc
     space: holding

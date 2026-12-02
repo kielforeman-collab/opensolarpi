@@ -26,6 +26,16 @@ read_blocks:
     start: 33130
     count: 30
 
+settings_blocks:
+  - name: solis_battery_settings
+    space: holding
+    start: 43024
+    count: 8
+  - name: solis_storage_mode_settings
+    space: holding
+    start: 43110
+    count: 40
+
 metrics:
   - field: pv_voltage_1
     space: input
