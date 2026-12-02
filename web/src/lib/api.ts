@@ -580,3 +580,85 @@ export async function sendEvControl(params: {
   if (!res.ok) throw new Error(body.error || `EV control HTTP ${res.status}`);
   return body;
 }
+
+// --- Phase 5 Off-Grid Autonomy APIs ---
+
+export async function fetchOffGridStatus(): Promise<import('./types').OffGridDashboardResponse> {
+  const res = await apiFetch('/api/v1/offgrid/status');
+  if (!res.ok) throw new Error(`Off-grid status HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function saveOffGridConfig(
+  cfg: import('./types').OffGridConfig
+): Promise<import('./types').OffGridConfig> {
+  const res = await apiFetch('/api/v1/offgrid/config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(cfg)
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Save off-grid config HTTP ${res.status}`);
+  return body;
+}
+
+export async function sendAgsCommand(
+  command: 'start' | 'stop' | 'exercise' | 'auto' | 'log_oil_change' | 'log_fuel',
+  fuelUnits?: number
+): Promise<{ ok: boolean; message: string }> {
+  const res = await apiFetch('/api/v1/offgrid/ags/command', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ command, fuel_units: fuelUnits ?? null })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `AGS command HTTP ${res.status}`);
+  return body;
+}
+
+export async function sendLoadOverride(params: {
+  kind: 'shed' | 'dump';
+  id: string;
+  mode: 'shed' | 'restore' | 'force_on' | 'force_off' | 'auto';
+}): Promise<{ ok: boolean; message: string }> {
+  const res = await apiFetch('/api/v1/offgrid/loads/override', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params)
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Load override HTTP ${res.status}`);
+  return body;
+}
+
+export async function runEncryptedBackup(passphrase: string): Promise<{
+  ok: boolean;
+  path: string;
+  size_bytes: number;
+  sha256_hex: string;
+  files_included: string[];
+  message: string;
+}> {
+  const res = await apiFetch('/api/v1/offgrid/backup/run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ passphrase })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Backup HTTP ${res.status}`);
+  return body;
+}
+
+export async function verifyEncryptedBackupFile(
+  filename: string,
+  passphrase: string
+): Promise<{ ok: boolean; message: string; files_included: string[] }> {
+  const res = await apiFetch('/api/v1/offgrid/backup/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filename, passphrase })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Verify backup HTTP ${res.status}`);
+  return body;
+}

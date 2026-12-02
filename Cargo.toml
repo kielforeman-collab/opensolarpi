@@ -11,6 +11,7 @@ members = [
     "edge/crates/opensolar-tunnel",
     "edge/crates/opensolar-sys",
     "edge/crates/opensolar-plugins",
+    "edge/crates/opensolar-offgrid",
     "edge/crates/opensolar-api",
     "relay/opensolar-relay",
     "simulators/opensolar-sim",

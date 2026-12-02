@@ -4,8 +4,13 @@
 
 See [`plan.md`](./plan.md) for the full architecture and multi-phase roadmap.
 
-## Key Capabilities (Phase 0 – Phase 4 Complete)
+## Key Capabilities (Phase 0 – Phase 5 Complete)
 
+- **Off-Grid Autonomy & Zero-Internet Resilience (`opensolar-offgrid`):**
+  - **Smart Generator Auto-Start (AGS):** SOC/voltage/L1-L2 overload triggers, Quiet Hours with emergency SOC override, Bulk-Only Fuel Saver stop, warm-up/cool-down sequencing, exercise runs, oil-change hour-meter, and fuel `$/kWh` ledger.
+  - **Virtual Closed-Loop CAN-Bus BMS (`can0`) & Cold Guard:** Aggregates mixed RS485 BMS packs into standard Pylontech/Luxpower CAN frames (`0x351`/`0x355`/`0x356`/`0x359`/`0x35E`) with dynamic cell-level charge tapering (`3.45V–3.55V`), `< 2°C` cold charge lockout, and automated battery warming-pad hysteresis.
+  - **Tiered SOC Load Shedding, Split-Phase Balancing & Opportunity Dump Loads:** Priority shedding with compressor-safe dwell timers, L1/L2 overload guard, and automatic surplus PV diversion (`SOC ≥ 92%`) to water heaters/cistern pumps.
+  - **Days-of-Autonomy Forecaster, Hardware Diagnostics & Offline Encrypted Backups:** 48h projected SOC trajectory, cell sag/drift & MPPT string drop-off alerts, plus HMAC-SHA256 authenticated encrypted `.ospbak` snapshots (`SQLite VACUUM INTO` + config + `device.key`) to local USB/NAS.
 - **Raspberry Pi Zero 2 W – Pi 5 Ready:** Single Rust edge daemon (`opensolarpi`) using ~15–25 MB RAM with SD-card-safe 60s batched SQLite WAL persistence.
 - **17 Built-In Declarative YAML Hardware Profiles (`edge/profiles/`):**
   - **10 Inverter Families:** **RUiXU RX-12K** (SAJ H2), **EG4 12000XP**, **EG4 18kPV / 12kPV / FlexBOSS21 / 6000XP**, **Deye / SunSynk / Sol-Ark 15K**, **Growatt SPH/SPF**, **SRNE / PowMr / SunGoldPower**, **Voltronic / Axpert MAX**, **Solis S5/S6 Hybrid**, **GoodWe ET/EH/ES**, and **Victron Venus OS / Cerbo GX**.

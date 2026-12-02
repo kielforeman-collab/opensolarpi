@@ -414,20 +414,20 @@ opensolarpi/
 - [x] Add modular plugins for EU/AU dynamic spot tariffs (NordPool, EPEX, Octopus, Amber), Smart Meters (Shelly EM, Emporia Vue), and EV Chargers (OpenEVSE, OCPP, V2C).
 
 ### Phase 5: Off-Grid Autonomy, Generator Intelligence & Zero-Internet Resilience (Weeks 21–26)
-- [ ] **Smart Generator Auto-Start (AGS), Fuel & Maintenance Manager:**
+- [x] **Smart Generator Auto-Start (AGS), Fuel & Maintenance Manager:**
   - Multi-trigger AGS state machine: low battery SOC, under-load pack voltage, sustained L1/L2 overload assist, cold-weather charge assist, and scheduled exercise runs (e.g., 15 min every 14 days).
   - **Quiet Hours Enforcement** (hard block overnight with critical emergency SOC override), warm-up/cool-down sequencing, and **Bulk-Only Fuel Saver** (stop generator at 80–85% SOC so solar finishes slow LiFePO4 absorption).
   - Output control via inverter dry-contact Modbus registers (RUiXU RX-12K / EG4 12000XP / 18kPV / Deye) plus local Raspberry Pi GPIO / Shelly dry-contact relay support.
   - Runtime hour-meter, oil-change & filter maintenance countdowns, fuel consumption log, and generated `$/kWh` cost tracking.
-- [ ] **Virtual Closed-Loop CAN-Bus BMS Aggregator & Cold-Weather Battery Guard (`SocketCAN`):**
+- [x] **Virtual Closed-Loop CAN-Bus BMS Aggregator & Cold-Weather Battery Guard (`SocketCAN`):**
   - Aggregate heterogeneous RS485 BMS packs (RUiXU Lithi2-16, EG4 LL-S, JK BMS, Seplos, Pylontech, JBD/Daly) into a single virtual **Pylontech / Luxpower CAN (`can0`)** closed-loop feed to the inverter.
   - **Cell-Level Dynamic Charge Current Limiting (CCL/DCL):** Smoothly taper charge current & target voltage as any cell approaches `3.50 V` to prevent sudden off-grid BMS high-voltage disconnect (HVD) blackouts.
   - **Cold-Weather LiFePO4 Protection & Pad Heater Control:** Block charging below `2°C`, automatically energize 12V/48V/AC battery warming pads until `8°C`, and coordinate pre-heating before PV or generator bulk charge.
-- [ ] **Autonomous Off-Grid Load Shedding, Split-Phase Balancing & Opportunity Dump Loads:**
+- [x] **Autonomous Off-Grid Load Shedding, Split-Phase Balancing & Opportunity Dump Loads:**
   - **Tiered SOC Load Shedding:** Shed non-essential circuits (inverter Smart Load port + local Shelly/Tasmota/Modbus relays) across configurable SOC tiers (`40%` → `25%` → `15%`) with hysteresis and compressor-safe minimum on/off dwell timers.
   - **Split-Phase L1/L2 Imbalance & Overload Guard:** Detect single-leg overload (`|L1 − L2|` or leg > 90% rated capacity) and warn or shed heavy circuits before an off-grid inverter overload trip.
   - **Surplus PV Opportunity Dump Loads:** Automatically divert excess solar once `SOC ≥ 92%` into water heaters, cistern/well pumps, thermal storage, or EV charging instead of curtailing roof PV.
-- [ ] **Off-Grid Days-of-Autonomy Forecaster, Battery/MPPT Diagnostics & Offline USB Backups:**
+- [x] **Off-Grid Days-of-Autonomy Forecaster, Battery/MPPT Diagnostics & Offline USB Backups:**
   - **Days-of-Autonomy & Deficit Planner:** Combine rolling local load curves with clear-sky / Open-Meteo 48–72h PV forecasts to project *"Hours until Reserve SOC"* and *"Estimated next generator run"*.
   - **Off-Grid Hardware Health Diagnostics:** 30/90/365-day cell imbalance drift, cell voltage sag under heavy surge loads, real discharged Ah capacity calibration, MPPT string drop-off (MC4/fuse/shading) alerts, and heatsink thermal rise (clogged fan filter) alerts.
   - **100% Offline Encrypted USB/NAS Backups:** Scheduled `SQLite VACUUM INTO` + config + Ed25519 key snapshots written to a local USB thumb drive or LAN NAS with 1-click disaster restore onto a fresh SD card.

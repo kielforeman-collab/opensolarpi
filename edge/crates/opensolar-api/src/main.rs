@@ -1,5 +1,6 @@
 mod control;
 mod ecosystem;
+mod offgrid;
 mod poller;
 mod remote;
 mod system;
@@ -10,6 +11,12 @@ use ecosystem::{
     post_ev_charger_control, post_refresh_spot_tariffs, post_sys_hdmi, post_sys_ota_apply,
     post_sys_ota_rollback, post_sys_wifi_provision, put_plugins_config,
 };
+use offgrid::{
+    get_offgrid_status, load_ags_stats, post_ags_command, post_load_override,
+    post_offgrid_backup_run, post_offgrid_backup_verify, put_offgrid_config,
+    spawn_offgrid_supervisor,
+};
+use opensolar_offgrid::{AgsController, OffGridLoadManager, VirtualCanBmsEngine};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
@@ -169,6 +176,8 @@ async fn main() -> Result<()> {
         })
         .collect();
 
+    let initial_ags_stats = load_ags_stats(&storage);
+
     let state = Arc::new(SharedState {
         config: RwLock::new(config.clone()),
         profiles,
@@ -182,6 +191,9 @@ async fn main() -> Result<()> {
         automation_rules: RwLock::new(rules),
         forecast: RwLock::new(None),
         spot_schedule: RwLock::new(None),
+        offgrid_ags: RwLock::new(AgsController::new(initial_ags_stats)),
+        offgrid_can_bms: RwLock::new(VirtualCanBmsEngine::default()),
+        offgrid_loads: RwLock::new(OffGridLoadManager::default()),
         mqtt_pub_tx,
         tunnel_telemetry,
         data_dir,
@@ -211,6 +223,7 @@ async fn main() -> Result<()> {
     spawn_automation_loop(Arc::clone(&state));
     spawn_forecast_loop(Arc::clone(&state));
     spawn_edge_tunnel(Arc::clone(&state), identity, local_api_base);
+    spawn_offgrid_supervisor(Arc::clone(&state));
 
     let api_router = Router::new()
         .route("/api/v1/health", get(get_health))
@@ -264,6 +277,15 @@ async fn main() -> Result<()> {
         .route(
             "/api/v1/plugins/ev-charger/control",
             post(post_ev_charger_control),
+        )
+        .route("/api/v1/offgrid/status", get(get_offgrid_status))
+        .route("/api/v1/offgrid/config", put(put_offgrid_config))
+        .route("/api/v1/offgrid/ags/command", post(post_ags_command))
+        .route("/api/v1/offgrid/loads/override", post(post_load_override))
+        .route("/api/v1/offgrid/backup/run", post(post_offgrid_backup_run))
+        .route(
+            "/api/v1/offgrid/backup/verify",
+            post(post_offgrid_backup_verify),
         )
         .route("/api/v1/profiles", get(list_profiles))
         .route("/api/v1/config", get(get_config).put(put_config))

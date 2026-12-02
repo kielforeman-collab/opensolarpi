@@ -8,6 +8,7 @@
   import TotalsAndForecast from './lib/components/TotalsAndForecast.svelte';
   import RemotePortal from './lib/components/RemotePortal.svelte';
   import EcosystemAndSystem from './lib/components/EcosystemAndSystem.svelte';
+  import OffGridAutonomy from './lib/components/OffGridAutonomy.svelte';
   import { buildDownloadUrl, getActiveConnection } from './lib/connection';
   import {
     connectLiveStream,
@@ -38,6 +39,7 @@
     | 'charts'
     | 'totals'
     | 'battery'
+    | 'offgrid'
     | 'control'
     | 'automations'
     | 'remote'
@@ -281,6 +283,9 @@
     </button>
     <button class="nav-btn" class:active={activeTab === 'battery'} onclick={() => (activeTab = 'battery')}>
       Battery & Cells
+    </button>
+    <button class="nav-btn" class:active={activeTab === 'offgrid'} onclick={() => (activeTab = 'offgrid')}>
+      Off-Grid
     </button>
     <button
       class="nav-btn"
@@ -564,6 +569,8 @@
           </div>
         </section>
       {/each}
+    {:else if activeTab === 'offgrid'}
+      <OffGridAutonomy />
     {:else if activeTab === 'ecosystem'}
       <EcosystemAndSystem {config} onConfigUpdated={refreshAuxData} />
     {:else if activeTab === 'diagnostics'}

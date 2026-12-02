@@ -29,6 +29,8 @@ pub struct AppConfig {
     pub appliance: ApplianceConfig,
     #[serde(default)]
     pub plugins: PluginsConfig,
+    #[serde(default)]
+    pub offgrid: OffGridConfig,
 }
 
 fn default_tz_offset() -> i32 {
@@ -96,6 +98,7 @@ impl Default for AppConfig {
             alert_channels: Vec::new(),
             appliance: ApplianceConfig::default(),
             plugins: PluginsConfig::default(),
+            offgrid: OffGridConfig::default(),
         }
     }
 }
@@ -648,6 +651,451 @@ impl Default for EvChargerPluginConfig {
             max_charge_amps: default_ev_max_a(),
             line_voltage_v: default_ev_voltage(),
             export_buffer_w: default_ev_reserve_w(),
+        }
+    }
+}
+
+// --- Phase 5: Off-Grid Autonomy, Generator Intelligence & Zero-Internet Resilience ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OffGridConfig {
+    #[serde(default)]
+    pub ags: GeneratorAgsConfig,
+    #[serde(default)]
+    pub can_bms: VirtualCanBmsConfig,
+    #[serde(default)]
+    pub load_shedding: LoadSheddingConfig,
+    #[serde(default)]
+    pub backup: OfflineBackupConfig,
+    #[serde(default = "default_reserve_soc")]
+    pub autonomy_reserve_soc_pct: f64,
+    #[serde(default = "default_bank_kwh")]
+    pub battery_bank_capacity_kwh: f64,
+}
+
+impl Default for OffGridConfig {
+    fn default() -> Self {
+        Self {
+            ags: GeneratorAgsConfig::default(),
+            can_bms: VirtualCanBmsConfig::default(),
+            load_shedding: LoadSheddingConfig::default(),
+            backup: OfflineBackupConfig::default(),
+            autonomy_reserve_soc_pct: default_reserve_soc(),
+            battery_bank_capacity_kwh: default_bank_kwh(),
+        }
+    }
+}
+
+fn default_reserve_soc() -> f64 {
+    20.0
+}
+fn default_bank_kwh() -> f64 {
+    32.14 // 2x RUiXU Lithi2-16 (16.07 kWh each)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgsRelayMode {
+    /// Control inverter dry-contact / generator enable register via Modbus.
+    InverterDryContact,
+    /// Toggle Raspberry Pi GPIO pin (via gpiod / sysfs).
+    GpioPin,
+    /// Toggle local LAN Shelly/Tasmota dry-contact relay (`http://192.168.1.x`).
+    ShellyRelay,
+    /// Evaluate full AGS state machine without energizing physical relays.
+    #[default]
+    DryRun,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneratorAgsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub relay_mode: AgsRelayMode,
+    /// Inverter device_id (for InverterDryContact), GPIO pin number, or Shelly HTTP URL.
+    #[serde(default = "default_ags_target")]
+    pub relay_target: String,
+    #[serde(default = "default_ags_start_soc")]
+    pub start_soc_pct: f64,
+    /// Bulk-Only Fuel Saver stop SOC (e.g. 85% avoids wasting fuel during slow LFP absorption).
+    #[serde(default = "default_ags_stop_soc")]
+    pub stop_soc_pct: f64,
+    /// Critical SOC that overrides Quiet Hours to prevent a total off-grid blackout.
+    #[serde(default = "default_ags_emerg_soc")]
+    pub emergency_soc_pct: f64,
+    #[serde(default = "default_ags_start_v")]
+    pub start_voltage_v: f64,
+    /// Start generator for overload assist if house load exceeds this threshold for `overload_dwell_s`.
+    #[serde(default = "default_ags_overload_w")]
+    pub overload_assist_w: f64,
+    #[serde(default = "default_ags_overload_dwell")]
+    pub overload_dwell_s: u64,
+    /// Quiet hours window in local 24h hours (e.g., 22 to 7 = 10 PM – 7 AM).
+    #[serde(default = "default_quiet_start")]
+    pub quiet_hours_start: u8,
+    #[serde(default = "default_quiet_end")]
+    pub quiet_hours_end: u8,
+    #[serde(default = "default_warmup_s")]
+    pub warmup_seconds: u64,
+    #[serde(default = "default_cooldown_s")]
+    pub cooldown_seconds: u64,
+    #[serde(default = "default_true")]
+    pub exercise_enabled: bool,
+    #[serde(default = "default_ex_days")]
+    pub exercise_interval_days: u32,
+    #[serde(default = "default_ex_min")]
+    pub exercise_duration_min: u32,
+    #[serde(default = "default_gen_kw")]
+    pub rated_kw: f64,
+    /// Estimated fuel burn at full rated load (gallons/hr or liters/hr).
+    #[serde(default = "default_fuel_rate")]
+    pub fuel_rate_full_load_per_hr: f64,
+    #[serde(default = "default_fuel_price")]
+    pub fuel_price_per_unit: f64,
+    #[serde(default = "default_fuel_unit")]
+    pub fuel_unit: String,
+    #[serde(default = "default_oil_hours")]
+    pub oil_change_interval_hours: f64,
+}
+
+fn default_ags_target() -> String {
+    "inverter_2".into()
+}
+fn default_ags_start_soc() -> f64 {
+    20.0
+}
+fn default_ags_stop_soc() -> f64 {
+    85.0
+}
+fn default_ags_emerg_soc() -> f64 {
+    12.0
+}
+fn default_ags_start_v() -> f64 {
+    49.2
+}
+fn default_ags_overload_w() -> f64 {
+    9500.0
+}
+fn default_ags_overload_dwell() -> u64 {
+    45
+}
+fn default_quiet_start() -> u8 {
+    22
+}
+fn default_quiet_end() -> u8 {
+    7
+}
+fn default_warmup_s() -> u64 {
+    30
+}
+fn default_cooldown_s() -> u64 {
+    120
+}
+fn default_ex_days() -> u32 {
+    14
+}
+fn default_ex_min() -> u32 {
+    15
+}
+fn default_gen_kw() -> f64 {
+    7.5
+}
+fn default_fuel_rate() -> f64 {
+    0.85
+}
+fn default_fuel_price() -> f64 {
+    3.60
+}
+fn default_fuel_unit() -> String {
+    "gal".into()
+}
+fn default_oil_hours() -> f64 {
+    100.0
+}
+
+impl Default for GeneratorAgsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            relay_mode: AgsRelayMode::DryRun,
+            relay_target: default_ags_target(),
+            start_soc_pct: default_ags_start_soc(),
+            stop_soc_pct: default_ags_stop_soc(),
+            emergency_soc_pct: default_ags_emerg_soc(),
+            start_voltage_v: default_ags_start_v(),
+            overload_assist_w: default_ags_overload_w(),
+            overload_dwell_s: default_ags_overload_dwell(),
+            quiet_hours_start: default_quiet_start(),
+            quiet_hours_end: default_quiet_end(),
+            warmup_seconds: default_warmup_s(),
+            cooldown_seconds: default_cooldown_s(),
+            exercise_enabled: true,
+            exercise_interval_days: default_ex_days(),
+            exercise_duration_min: default_ex_min(),
+            rated_kw: default_gen_kw(),
+            fuel_rate_full_load_per_hr: default_fuel_rate(),
+            fuel_price_per_unit: default_fuel_price(),
+            fuel_unit: default_fuel_unit(),
+            oil_change_interval_hours: default_oil_hours(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanBmsProtocol {
+    #[default]
+    PylontechCan,
+    LuxpowerCan,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VirtualCanBmsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_can_iface")]
+    pub interface: String,
+    #[serde(default)]
+    pub protocol: CanBmsProtocol,
+    #[serde(default = "default_can_v")]
+    pub target_charge_voltage_v: f64,
+    #[serde(default = "default_can_ccl")]
+    pub max_charge_current_a: f64,
+    #[serde(default = "default_can_dcl")]
+    pub max_discharge_current_a: f64,
+    /// Start smoothly tapering charge current when highest cell reaches this mV.
+    #[serde(default = "default_taper_mv")]
+    pub cell_taper_start_mv: u16,
+    /// Drop CCL to 0A when highest cell reaches this mV (prevents harsh BMS HVD blackout).
+    #[serde(default = "default_cutoff_mv")]
+    pub cell_hard_cutoff_mv: u16,
+    /// Block charging below this temperature (°C) to protect LiFePO4 cells from lithium plating.
+    #[serde(default = "default_cold_c")]
+    pub cold_charge_cutoff_c: f64,
+    /// Energize battery warming pad below this temperature (°C).
+    #[serde(default = "default_heater_on_c")]
+    pub heater_on_c: f64,
+    /// Turn off battery warming pad once pack warms above this temperature (°C).
+    #[serde(default = "default_heater_off_c")]
+    pub heater_off_c: f64,
+    #[serde(default)]
+    pub heater_relay_endpoint: Option<String>,
+}
+
+fn default_can_iface() -> String {
+    "can0".into()
+}
+fn default_can_v() -> f64 {
+    55.8
+}
+fn default_can_ccl() -> f64 {
+    200.0
+}
+fn default_can_dcl() -> f64 {
+    250.0
+}
+fn default_taper_mv() -> u16 {
+    3450
+}
+fn default_cutoff_mv() -> u16 {
+    3550
+}
+fn default_cold_c() -> f64 {
+    2.0
+}
+fn default_heater_on_c() -> f64 {
+    2.0
+}
+fn default_heater_off_c() -> f64 {
+    8.0
+}
+
+impl Default for VirtualCanBmsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interface: default_can_iface(),
+            protocol: CanBmsProtocol::PylontechCan,
+            target_charge_voltage_v: default_can_v(),
+            max_charge_current_a: default_can_ccl(),
+            max_discharge_current_a: default_can_dcl(),
+            cell_taper_start_mv: default_taper_mv(),
+            cell_hard_cutoff_mv: default_cutoff_mv(),
+            cold_charge_cutoff_c: default_cold_c(),
+            heater_on_c: default_heater_on_c(),
+            heater_off_c: default_heater_off_c(),
+            heater_relay_endpoint: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoadShedTier {
+    pub id: String,
+    pub name: String,
+    pub priority: u8,
+    pub shed_below_soc_pct: f64,
+    pub restore_above_soc_pct: f64,
+    #[serde(default = "default_load_dwell")]
+    pub min_dwell_seconds: u64,
+    #[serde(default = "default_relay_kind")]
+    pub relay_kind: String,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub estimated_watts: f64,
+}
+
+fn default_load_dwell() -> u64 {
+    300
+}
+fn default_relay_kind() -> String {
+    "shelly_gen2".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DumpLoadConfig {
+    pub id: String,
+    pub name: String,
+    pub enable_above_soc_pct: f64,
+    pub disable_below_soc_pct: f64,
+    pub min_surplus_w: f64,
+    #[serde(default = "default_load_dwell")]
+    pub min_dwell_seconds: u64,
+    #[serde(default = "default_relay_kind")]
+    pub relay_kind: String,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub estimated_watts: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoadSheddingConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_imbalance_w")]
+    pub split_phase_max_imbalance_w: f64,
+    #[serde(default = "default_leg_overload_w")]
+    pub leg_overload_w: f64,
+    #[serde(default = "default_shed_tiers")]
+    pub tiers: Vec<LoadShedTier>,
+    #[serde(default = "default_dump_loads")]
+    pub dump_loads: Vec<DumpLoadConfig>,
+}
+
+fn default_imbalance_w() -> f64 {
+    3500.0
+}
+fn default_leg_overload_w() -> f64 {
+    5500.0
+}
+
+fn default_shed_tiers() -> Vec<LoadShedTier> {
+    vec![
+        LoadShedTier {
+            id: "tier_shop_hvac".into(),
+            name: "Workshop Mini-Split / Pool Pump".into(),
+            priority: 1,
+            shed_below_soc_pct: 40.0,
+            restore_above_soc_pct: 52.0,
+            min_dwell_seconds: 300,
+            relay_kind: "shelly_gen2".into(),
+            endpoint: "http://192.168.1.61".into(),
+            estimated_watts: 1800.0,
+        },
+        LoadShedTier {
+            id: "tier_water_heater".into(),
+            name: "Electric Water Heater / Smart Load".into(),
+            priority: 2,
+            shed_below_soc_pct: 28.0,
+            restore_above_soc_pct: 38.0,
+            min_dwell_seconds: 300,
+            relay_kind: "inverter_smart_load".into(),
+            endpoint: "inverter_2".into(),
+            estimated_watts: 3000.0,
+        },
+        LoadShedTier {
+            id: "tier_non_critical".into(),
+            name: "Laundry & Secondary Circuits".into(),
+            priority: 3,
+            shed_below_soc_pct: 18.0,
+            restore_above_soc_pct: 28.0,
+            min_dwell_seconds: 180,
+            relay_kind: "tasmota".into(),
+            endpoint: "http://192.168.1.62".into(),
+            estimated_watts: 1200.0,
+        },
+    ]
+}
+
+fn default_dump_loads() -> Vec<DumpLoadConfig> {
+    vec![
+        DumpLoadConfig {
+            id: "dump_dhw_tank".into(),
+            name: "Thermal Storage / Water Heater Boost".into(),
+            enable_above_soc_pct: 92.0,
+            disable_below_soc_pct: 86.0,
+            min_surplus_w: 1500.0,
+            min_dwell_seconds: 300,
+            relay_kind: "shelly_gen2".into(),
+            endpoint: "http://192.168.1.63".into(),
+            estimated_watts: 2200.0,
+        },
+        DumpLoadConfig {
+            id: "dump_cistern_pump".into(),
+            name: "Well Pump / Water Cistern Top-Off".into(),
+            enable_above_soc_pct: 95.0,
+            disable_below_soc_pct: 89.0,
+            min_surplus_w: 1200.0,
+            min_dwell_seconds: 300,
+            relay_kind: "shelly_gen2".into(),
+            endpoint: "http://192.168.1.64".into(),
+            estimated_watts: 1100.0,
+        },
+    ]
+}
+
+impl Default for LoadSheddingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            split_phase_max_imbalance_w: default_imbalance_w(),
+            leg_overload_w: default_leg_overload_w(),
+            tiers: default_shed_tiers(),
+            dump_loads: default_dump_loads(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OfflineBackupConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Local USB mount point (e.g. `/mnt/usb-backup`) or fallback `<data_dir>/backups`.
+    #[serde(default)]
+    pub target_dir: Option<String>,
+    #[serde(default = "default_keep_last")]
+    pub keep_last: usize,
+    #[serde(default = "default_backup_interval_h")]
+    pub interval_hours: u32,
+}
+
+fn default_keep_last() -> usize {
+    14
+}
+fn default_backup_interval_h() -> u32 {
+    24
+}
+
+impl Default for OfflineBackupConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            target_dir: None,
+            keep_last: default_keep_last(),
+            interval_hours: default_backup_interval_h(),
         }
     }
 }

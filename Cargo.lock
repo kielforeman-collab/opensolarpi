@@ -1170,6 +1170,7 @@ dependencies = [
  "opensolar-drivers",
  "opensolar-hal",
  "opensolar-mqtt",
+ "opensolar-offgrid",
  "opensolar-plugins",
  "opensolar-storage",
  "opensolar-sys",
@@ -1253,6 +1254,23 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "opensolar-offgrid"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "hmac",
+ "opensolar-core",
+ "opensolar-storage",
+ "rand 0.8.8",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

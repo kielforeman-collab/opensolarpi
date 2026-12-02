@@ -159,6 +159,44 @@ impl Storage {
         Ok(())
     }
 
+    pub fn load_kv(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT value FROM kv_config WHERE key = ?1")?;
+        let mut rows = stmt.query(params![key])?;
+        if let Some(row) = rows.next()? {
+            let val: String = row.get(0)?;
+            return Ok(Some(val));
+        }
+        Ok(None)
+    }
+
+    pub fn save_kv(&self, key: &str, value: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO kv_config (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![key, value, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    /// Creates a consistent, compacted standalone SQLite snapshot using `VACUUM INTO`
+    /// without blocking live readers (safe for WAL mode on Raspberry Pi).
+    pub fn backup_to_file(&self, dest: &Path) -> Result<()> {
+        if let Some(parent) = dest.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        if dest.exists() {
+            let _ = std::fs::remove_file(dest);
+        }
+        let conn = self.conn.lock().unwrap();
+        let escaped = dest.to_string_lossy().replace('\'', "''");
+        conn.execute(&format!("VACUUM INTO '{escaped}'"), [])?;
+        Ok(())
+    }
+
     /// Flush a batch of RAM-buffered snapshots in a single SQLite transaction (SD-card safe).
     pub fn flush_snapshots(&self, batch: &[SiteSnapshot]) -> Result<usize> {
         if batch.is_empty() {

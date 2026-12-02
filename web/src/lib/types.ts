@@ -661,3 +661,208 @@ export interface EvChargerStatus {
   timestamp: string;
   note: string;
 }
+
+// --- Phase 5 Off-Grid Autonomy, Generator AGS, CAN-BMS, Load Shedding & Offline Backups ---
+
+export interface OffGridConfig {
+  ags: {
+    enabled: boolean;
+    relay_mode: 'inverter_dry_contact' | 'gpio_pin' | 'shelly_relay' | 'dry_run';
+    relay_target: string;
+    start_soc_pct: number;
+    stop_soc_pct: number;
+    emergency_soc_pct: number;
+    start_voltage_v: number;
+    overload_assist_w: number;
+    overload_dwell_s: number;
+    quiet_hours_start: number;
+    quiet_hours_end: number;
+    warmup_seconds: number;
+    cooldown_seconds: number;
+    exercise_enabled: boolean;
+    exercise_interval_days: number;
+    exercise_duration_min: number;
+    rated_kw: number;
+    fuel_rate_full_load_per_hr: number;
+    fuel_price_per_unit: number;
+    fuel_unit: string;
+    oil_change_interval_hours: number;
+  };
+  can_bms: {
+    enabled: boolean;
+    interface: string;
+    protocol: 'pylontech_can' | 'luxpower_can';
+    target_charge_voltage_v: number;
+    max_charge_current_a: number;
+    max_discharge_current_a: number;
+    cell_taper_start_mv: number;
+    cell_hard_cutoff_mv: number;
+    cold_charge_cutoff_c: number;
+    heater_on_c: number;
+    heater_off_c: number;
+    heater_relay_endpoint: string | null;
+  };
+  load_shedding: {
+    enabled: boolean;
+    split_phase_max_imbalance_w: number;
+    leg_overload_w: number;
+    tiers: Array<{
+      id: string;
+      name: string;
+      priority: number;
+      shed_below_soc_pct: number;
+      restore_above_soc_pct: number;
+      min_dwell_seconds: number;
+      relay_kind: string;
+      endpoint: string;
+      estimated_watts: number;
+    }>;
+    dump_loads: Array<{
+      id: string;
+      name: string;
+      enable_above_soc_pct: number;
+      disable_below_soc_pct: number;
+      min_surplus_w: number;
+      min_dwell_seconds: number;
+      relay_kind: string;
+      endpoint: string;
+      estimated_watts: number;
+    }>;
+  };
+  backup: {
+    enabled: boolean;
+    target_dir: string | null;
+    keep_last: number;
+    interval_hours: number;
+  };
+  autonomy_reserve_soc_pct: number;
+  battery_bank_capacity_kwh: number;
+}
+
+export interface OffGridDashboardResponse {
+  config: OffGridConfig;
+  ags: {
+    enabled: boolean;
+    state: string;
+    relay_energized: boolean;
+    relay_mode: string;
+    active_reason: string;
+    quiet_hours_active: boolean;
+    manual_override: string | null;
+    current_run_minutes: number;
+    estimated_gen_power_w: number;
+    cost_per_kwh_usd: number;
+    hours_until_oil_change: number;
+    oil_change_due: boolean;
+    stats: {
+      total_runtime_hours: number;
+      hours_since_oil_change: number;
+      total_fuel_consumed: number;
+      total_kwh_generated: number;
+      total_starts: number;
+      last_exercise_utc: string | null;
+      last_oil_change_utc: string | null;
+    };
+  };
+  can_bms: {
+    enabled: boolean;
+    interface: string;
+    socketcan_present: boolean;
+    protocol: string;
+    aggregated_packs: number;
+    charge_voltage_limit_v: number;
+    charge_current_limit_a: number;
+    discharge_current_limit_a: number;
+    pack_soc_pct: number;
+    pack_soh_pct: number;
+    min_cell_mv: number;
+    max_cell_mv: number;
+    cell_delta_mv: number;
+    min_temp_c: number;
+    max_temp_c: number;
+    charge_blocked_cold: boolean;
+    cell_taper_active: boolean;
+    heater_pad_active: boolean;
+    derate_reason: string;
+    frames: Array<{
+      can_id_hex: string;
+      label: string;
+      payload_hex: string;
+    }>;
+  };
+  loads: {
+    enabled: boolean;
+    split_phase: {
+      load_l1_w: number;
+      load_l2_w: number;
+      imbalance_w: number;
+      imbalance_warning: boolean;
+      leg_overload_warning: boolean;
+      heavier_leg: string;
+      note: string;
+    };
+    shed_watts_total: number;
+    active_dump_watts_total: number;
+    tiers: Array<{
+      id: string;
+      name: string;
+      priority: number;
+      shed: boolean;
+      manual_override: string | null;
+      dwell_remaining_s: number;
+      reason: string;
+      estimated_watts: number;
+      endpoint: string;
+    }>;
+    dump_loads: Array<{
+      id: string;
+      name: string;
+      active: boolean;
+      manual_override: string | null;
+      dwell_remaining_s: number;
+      reason: string;
+      estimated_watts: number;
+      endpoint: string;
+    }>;
+  };
+  autonomy: {
+    current_soc_pct: number;
+    reserve_soc_pct: number;
+    usable_kwh_remaining: number;
+    avg_load_kw: number;
+    hours_until_reserve_no_solar: number;
+    days_of_autonomy_with_forecast: number;
+    min_projected_soc_48h: number;
+    next_generator_run_hint: string | null;
+    hourly_projection: Array<{
+      local_hour: string;
+      projected_soc_pct: number;
+      expected_pv_kw: number;
+      expected_load_kw: number;
+    }>;
+  };
+  diagnostics: {
+    generated_at: string;
+    overall_health: string;
+    cell_delta_avg_24h_mv: number;
+    cell_delta_max_24h_mv: number;
+    estimated_sag_mv_per_100a: number;
+    findings: Array<{
+      category: string;
+      severity: string;
+      title: string;
+      detail: string;
+    }>;
+  };
+  backups: {
+    target_dir: string;
+    keep_last: number;
+    backups: Array<{
+      filename: string;
+      path: string;
+      size_bytes: number;
+      created_at: string;
+      encrypted: boolean;
+    }>;
+  };
+}
