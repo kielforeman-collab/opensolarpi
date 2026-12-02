@@ -5,7 +5,13 @@ set -euo pipefail
 # Usage: ./deploy/build-deb.sh [VERSION] [ARCH] [BIN_DIR]
 # Example: ./deploy/build-deb.sh 0.4.0 arm64 target/aarch64-unknown-linux-gnu/release
 
-VERSION="${1:-0.4.0}"
+RAW_VERSION="${1:-0.1.0}"
+if [[ "${RAW_VERSION}" =~ ^[0-9] ]]; then
+  VERSION="${RAW_VERSION}"
+else
+  SHORT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
+  VERSION="0.1.0+${RAW_VERSION//[^a-zA-Z0-9.+~-]/}.${SHORT_SHA}"
+fi
 ARCH="${2:-$(dpkg --print-architecture 2>/dev/null || echo amd64)}"
 BIN_DIR="${3:-target/release}"
 OUT_DIR="dist"
@@ -30,8 +36,8 @@ fi
 
 cp -a web/build "${PKG_ROOT}/opt/opensolar/versions/${VERSION}/web/build"
 cp -a edge/profiles/* "${PKG_ROOT}/opt/opensolar/versions/${VERSION}/profiles/"
-cp deploy/systemd/opensolarpi.service "${PKG_ROOT}/etc/systemd/system/opensolarpi.service"
-cp deploy/udev/99-opensolarpi-rs485.rules "${PKG_ROOT}/etc/udev/rules.d/99-opensolarpi-rs485.rules"
+cp deploy/opensolarpi.service "${PKG_ROOT}/etc/systemd/system/opensolarpi.service"
+cp deploy/99-opensolarpi.rules "${PKG_ROOT}/etc/udev/rules.d/99-opensolarpi.rules"
 cp os-image/stage-opensolar/01-install-appliance/files/opensolar-avahi.service \
   "${PKG_ROOT}/etc/avahi/services/opensolar.service"
 cp os-image/stage-opensolar/01-install-appliance/files/journald-volatile.conf \
