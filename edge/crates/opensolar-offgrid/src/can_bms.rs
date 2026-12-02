@@ -135,11 +135,11 @@ impl VirtualCanBmsEngine {
             derate_reason = format!("BALANCE GUARD: cell delta {delta_mv}mV > 80mV -> CCL limited to {ccl:.0}A");
         }
 
-        // Low-cell discharge taper to prevent sudden LVD blackout
-        if min_cell_mv < 2950 {
-            dcl = (cfg.max_discharge_current_a * 0.25).round();
-        } else if min_cell_mv < 2800 {
+        // Low-cell discharge cutoff & taper to prevent sudden LVD blackout
+        if min_cell_mv < 2800 {
             dcl = 0.0;
+        } else if min_cell_mv < 2950 {
+            dcl = (cfg.max_discharge_current_a * 0.25).round();
         }
 
         let frames = encode_pylontech_can_frames(
@@ -361,5 +361,35 @@ mod tests {
         // Warmed above 8.0°C -> heater turns OFF
         let warm = engine.evaluate(&cfg, Some(&make_snap(3330, 8.5)));
         assert!(!warm.heater_pad_active);
+    }
+
+    #[test]
+    fn can_bms_cuts_discharge_to_zero_below_2800mv_and_tapers_below_2950mv() {
+        let cfg = VirtualCanBmsConfig::default();
+        let mut engine = VirtualCanBmsEngine::default();
+
+        // 2700 mV/cell -> hard discharge cutoff DCL = 0A
+        let mut low_snap = make_snap(3100, 22.0);
+        low_snap.battery_bank.cell_min_mv = Some(2700);
+        low_snap.battery_bank.packs[0].cell_min_mv = 2700;
+        low_snap.battery_bank.packs[0].cell_voltages_mv = vec![2700, 3100];
+
+        let cutoff = engine.evaluate(&cfg, Some(&low_snap));
+        assert_eq!(cutoff.discharge_current_limit_a, 0.0);
+        // Verify 0x351 bytes 4..6 (DCL in 0.1A LE) are also 0
+        assert_eq!(cutoff.frames[0].bytes[4], 0);
+        assert_eq!(cutoff.frames[0].bytes[5], 0);
+
+        // 2900 mV/cell -> 25% discharge taper
+        let mut taper_snap = make_snap(3100, 22.0);
+        taper_snap.battery_bank.cell_min_mv = Some(2900);
+        taper_snap.battery_bank.packs[0].cell_min_mv = 2900;
+        taper_snap.battery_bank.packs[0].cell_voltages_mv = vec![2900, 3100];
+
+        let tapered = engine.evaluate(&cfg, Some(&taper_snap));
+        assert_eq!(
+            tapered.discharge_current_limit_a,
+            (cfg.max_discharge_current_a * 0.25).round()
+        );
     }
 }
