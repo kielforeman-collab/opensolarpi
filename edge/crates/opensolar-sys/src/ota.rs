@@ -474,6 +474,9 @@ pub async fn apply_signed_ota_update_with_options(
                 opts.max_extract_bytes,
                 opts.max_entries,
             )?;
+            // Persist the verified archive alongside extracted files so rollback can verify
+            // both the signed SHA-256 digest and every extracted file on disk before activating.
+            std::fs::write(staging_dir.join("artifact.tar.gz"), &artifact_bytes)?;
         } else {
             let bin_path = staging_dir.join("opensolarpi");
             std::fs::write(&bin_path, &artifact_bytes)?;
@@ -543,6 +546,86 @@ pub async fn apply_signed_ota_update_with_options(
     })
 }
 
+/// Verifies on-disk slot payload integrity against the signed manifest's `sha256_hex`.
+fn verify_slot_artifacts(slot_dir: &Path, manifest: &OtaReleaseManifest) -> Result<()> {
+    let expected_sha = manifest.sha256_hex.trim().to_lowercase();
+    if manifest.artifact_url.ends_with(".tar.gz") || manifest.artifact_url.ends_with(".tgz") {
+        let archive_path = slot_dir.join("artifact.tar.gz");
+        let archive_bytes = std::fs::read(&archive_path).with_context(|| {
+            format!(
+                "Rollback slot {} is missing verified artifact.tar.gz — refusing rollback",
+                slot_dir.display()
+            )
+        })?;
+        let actual_sha = sha256_hex(&archive_bytes);
+        if actual_sha != expected_sha {
+            anyhow::bail!(
+                "Rollback slot artifact.tar.gz SHA-256 mismatch (expected {expected_sha}, got {actual_sha})"
+            );
+        }
+        // Re-verify every extracted regular file on disk against the signed archive contents.
+        let gz = GzDecoder::new(Cursor::new(&archive_bytes));
+        let mut archive = Archive::new(gz);
+        for entry_res in archive
+            .entries()
+            .context("Failed reading rollback archive entries")?
+        {
+            let mut entry = entry_res.context("Corrupt tar entry in rollback archive")?;
+            if entry.header().entry_type() != EntryType::Regular {
+                continue;
+            }
+            let raw_path = entry
+                .path()
+                .context("Invalid path in rollback archive")?
+                .into_owned();
+            let mut clean_rel = PathBuf::new();
+            for comp in raw_path.components() {
+                match comp {
+                    Component::Normal(part) => clean_rel.push(part),
+                    Component::CurDir => {}
+                    Component::RootDir | Component::Prefix(_) | Component::ParentDir => {
+                        anyhow::bail!(
+                            "Refusing unsafe path '{}' in rollback archive",
+                            raw_path.display()
+                        );
+                    }
+                }
+            }
+            let mut expected_bytes = Vec::new();
+            entry.read_to_end(&mut expected_bytes)?;
+            let disk_path = slot_dir.join(&clean_rel);
+            let disk_bytes = std::fs::read(&disk_path).with_context(|| {
+                format!(
+                    "Rollback slot missing extracted file '{}'",
+                    disk_path.display()
+                )
+            })?;
+            if sha256_hex(&disk_bytes) != sha256_hex(&expected_bytes) {
+                anyhow::bail!(
+                    "Rollback slot file '{}' failed integrity check against signed archive",
+                    clean_rel.display()
+                );
+            }
+        }
+        Ok(())
+    } else {
+        let bin_path = slot_dir.join("opensolarpi");
+        let bin_bytes = std::fs::read(&bin_path).with_context(|| {
+            format!(
+                "Rollback slot {} is missing opensolarpi binary — refusing rollback",
+                slot_dir.display()
+            )
+        })?;
+        let actual_sha = sha256_hex(&bin_bytes);
+        if actual_sha != expected_sha {
+            anyhow::bail!(
+                "Rollback slot binary SHA-256 mismatch (expected {expected_sha}, got {actual_sha})"
+            );
+        }
+        Ok(())
+    }
+}
+
 /// Called by the daemon after binding & passing startup checks to confirm an OTA boot succeeded.
 pub fn confirm_ota_boot_health(data_dir: &Path) -> Result<()> {
     let root = resolve_ota_root(data_dir);
@@ -593,7 +676,7 @@ pub fn enforce_ota_boot_watchdog(
 
 /// 1-click UI / watchdog rollback to the previous versioned release slot.
 /// Verifies the previous slot's Ed25519 manifest signature against the configured signing key
-/// before swapping the `current` symlink (fail-closed if key unset or signature invalid).
+/// AND verifies the on-disk slot payload SHA-256 before swapping the `current` symlink.
 pub fn rollback_ota_version(
     data_dir: &Path,
     public_key_encoded: Option<&str>,
@@ -620,7 +703,7 @@ pub fn rollback_ota_version(
         anyhow::bail!("Previous version directory {} not found", prev_dir.display());
     }
 
-    // Verify previous slot's signed manifest before rolling back
+    // Verify previous slot's signed manifest AND on-disk artifact hash before rolling back
     let prev_manifest_path = prev_dir.join("manifest.json");
     let manifest_raw = std::fs::read_to_string(&prev_manifest_path).with_context(|| {
         format!(
@@ -637,6 +720,7 @@ pub fn rollback_ota_version(
         );
     }
     verify_ota_manifest_signature(&prev_manifest, pk)?;
+    verify_slot_artifacts(&prev_dir, &prev_manifest)?;
 
     #[cfg(unix)]
     {
@@ -666,7 +750,7 @@ pub fn rollback_ota_version(
         verified_sha256: true,
         installed_bytes: 0,
         message: format!(
-            "Verified Ed25519 signature and restored previous version {prev_clean} (rolled back from {rolled_back_from})."
+            "Verified Ed25519 signature and SHA-256 digest and restored previous version {prev_clean} (rolled back from {rolled_back_from})."
         ),
     })
 }
@@ -932,6 +1016,132 @@ mod tests {
                 .await
                 .is_err(),
             "Non-semver version string must be rejected"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn ota_rejects_corrupted_artifact_tampered_url_and_tampered_rollback_slot() {
+        let tmp = std::env::temp_dir().join(format!(
+            "opensolar_ota_neg_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let signing_key = SigningKey::generate(&mut OsRng);
+        let pub_hex = hex_encode(signing_key.verifying_key().as_bytes());
+        let opts = OtaApplyOptions {
+            allow_offline_file: true,
+            ..Default::default()
+        };
+
+        // 1. Corrupted artifact bytes -> SHA-256 verification must fail
+        let good_payload = b"#!/bin/sh\necho v1\n";
+        let corrupted_file = tmp.join("corrupted.bin");
+        std::fs::write(&corrupted_file, b"#!/bin/sh\necho EVIL_TAMPERED\n").unwrap();
+        let mut corrupt_m = OtaReleaseManifest {
+            version: "3.0.0".into(),
+            channel: "stable".into(),
+            artifact_url: format!("file://{}", corrupted_file.display()),
+            sha256_hex: sha256_hex(good_payload),
+            released_at: Utc::now().to_rfc3339(),
+            release_notes: String::new(),
+            signature_b64: String::new(),
+        };
+        sign_ota_manifest(&mut corrupt_m, &signing_key);
+        let err_sha = apply_signed_ota_update_with_options(&tmp, &corrupt_m, Some(&pub_hex), &opts)
+            .await
+            .expect_err("Corrupted artifact must fail SHA-256 verification");
+        assert!(
+            err_sha.to_string().contains("SHA-256 mismatch"),
+            "Unexpected error: {err_sha}"
+        );
+
+        // 2. Tampered artifact_url after signing -> Ed25519 signature verification must fail
+        let valid_file = tmp.join("valid-v1.bin");
+        std::fs::write(&valid_file, good_payload).unwrap();
+        let mut tampered_url_m = OtaReleaseManifest {
+            version: "3.1.0".into(),
+            channel: "stable".into(),
+            artifact_url: format!("file://{}", valid_file.display()),
+            sha256_hex: sha256_hex(good_payload),
+            released_at: Utc::now().to_rfc3339(),
+            release_notes: String::new(),
+            signature_b64: String::new(),
+        };
+        sign_ota_manifest(&mut tampered_url_m, &signing_key);
+        tampered_url_m.artifact_url = format!("file://{}", corrupted_file.display());
+        let err_sig =
+            apply_signed_ota_update_with_options(&tmp, &tampered_url_m, Some(&pub_hex), &opts)
+                .await
+                .expect_err("Tampered artifact_url must fail Ed25519 signature verification");
+        assert!(
+            err_sig.to_string().to_lowercase().contains("signature"),
+            "Unexpected error: {err_sig}"
+        );
+
+        // 3. Install valid v3.1.0 (tar.gz) then v3.2.0 (binary), tamper with extracted file in v3.1.0 -> rollback must fail
+        let gz_v1 = craft_raw_tar_gz("bin/opensolarpi", b'0', b"clean-v310");
+        let gz_path = tmp.join("v310.tar.gz");
+        std::fs::write(&gz_path, &gz_v1).unwrap();
+        let mut m1 = OtaReleaseManifest {
+            version: "3.1.0".into(),
+            channel: "stable".into(),
+            artifact_url: format!("file://{}", gz_path.display()),
+            sha256_hex: sha256_hex(&gz_v1),
+            released_at: Utc::now().to_rfc3339(),
+            release_notes: String::new(),
+            signature_b64: String::new(),
+        };
+        sign_ota_manifest(&mut m1, &signing_key);
+        apply_signed_ota_update_with_options(&tmp, &m1, Some(&pub_hex), &opts)
+            .await
+            .unwrap();
+        confirm_ota_boot_health(&tmp).unwrap();
+
+        let bin_v2 = b"#!/bin/sh\necho v320\n";
+        let bin_v2_path = tmp.join("v320.bin");
+        std::fs::write(&bin_v2_path, bin_v2).unwrap();
+        let mut m2 = OtaReleaseManifest {
+            version: "3.2.0".into(),
+            channel: "stable".into(),
+            artifact_url: format!("file://{}", bin_v2_path.display()),
+            sha256_hex: sha256_hex(bin_v2),
+            released_at: Utc::now().to_rfc3339(),
+            release_notes: String::new(),
+            signature_b64: String::new(),
+        };
+        sign_ota_manifest(&mut m2, &signing_key);
+        apply_signed_ota_update_with_options(&tmp, &m2, Some(&pub_hex), &opts)
+            .await
+            .unwrap();
+
+        // Tamper with the extracted binary inside the previous slot (3.1.0)
+        let prev_extracted = resolve_ota_root(&tmp).join("3.1.0/bin/opensolarpi");
+        std::fs::write(&prev_extracted, b"backdoored-binary").unwrap();
+        let rb_err = rollback_ota_version(&tmp, Some(&pub_hex))
+            .expect_err("Rollback must fail when previous slot extracted binary is tampered");
+        assert!(
+            rb_err.to_string().contains("integrity check"),
+            "Unexpected rollback error: {rb_err}"
+        );
+
+        // Restore extracted file -> rollback succeeds; then install v3.3.0 and tamper single-binary slot 3.2.0
+        std::fs::write(&prev_extracted, b"clean-v310").unwrap();
+        assert_eq!(
+            rollback_ota_version(&tmp, Some(&pub_hex))
+                .unwrap()
+                .active_version,
+            "3.1.0"
+        );
+        // Previous slot is now single-binary 3.2.0; tamper with its binary and verify rollback refuses
+        let prev_bin = resolve_ota_root(&tmp).join("3.2.0/opensolarpi");
+        std::fs::write(&prev_bin, b"corrupted-320").unwrap();
+        let rb_bin_err = rollback_ota_version(&tmp, Some(&pub_hex))
+            .expect_err("Rollback must fail when previous single-binary slot is tampered");
+        assert!(
+            rb_bin_err.to_string().contains("SHA-256 mismatch"),
+            "Unexpected rollback binary error: {rb_bin_err}"
         );
 
         let _ = std::fs::remove_dir_all(&tmp);

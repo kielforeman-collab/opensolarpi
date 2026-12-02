@@ -20,11 +20,11 @@ static SERIAL_POOL: ConnPool<SerialStream> = OnceLock::new();
 static MODBUS_TX_ID: AtomicU16 = AtomicU16::new(1);
 
 fn next_tx_id() -> u16 {
-    let v = MODBUS_TX_ID.fetch_add(1, Ordering::Relaxed);
-    if v == 0 {
-        MODBUS_TX_ID.fetch_add(1, Ordering::Relaxed)
-    } else {
-        v
+    loop {
+        let v = MODBUS_TX_ID.fetch_add(1, Ordering::Relaxed);
+        if v != 0 {
+            return v;
+        }
     }
 }
 
@@ -191,7 +191,9 @@ async fn serial_rtu_exchange(
     Ok((resp[1..resp.len() - 2].to_vec(), resp))
 }
 
-/// Execute a Modbus TCP transaction over a persistent pooled socket, reconnecting once on error.
+/// Execute a Modbus TCP transaction over a persistent pooled socket.
+/// Only retries on a stale socket when `allow_retry_on_error` is true (idempotent reads);
+/// writes drop the broken socket and surface the error without risking double-execution.
 async fn execute_persistent_modbus_tcp(
     host: &str,
     port: u16,
@@ -199,6 +201,7 @@ async fn execute_persistent_modbus_tcp(
     pdu: &[u8],
     io_timeout: Duration,
     quiet_delay_ms: u64,
+    allow_retry_on_error: bool,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let addr = format!("{host}:{port}");
     let slot = tcp_pool_slot(&format!("tcp:{addr}"));
@@ -221,10 +224,10 @@ async fn execute_persistent_modbus_tcp(
         Ok(res) => Ok(res),
         Err(first_err) => {
             *guard = None;
-            if !reused {
+            if !reused || !allow_retry_on_error {
                 return Err(first_err);
             }
-            // Cached socket went stale — reconnect once and retry cleanly
+            // Cached socket went stale on an idempotent read — reconnect once and retry cleanly
             let mut fresh = connect_tcp(&addr, "Modbus TCP", io_timeout).await?;
             match modbus_tcp_exchange(&mut fresh, unit_id, pdu, io_timeout, quiet_delay_ms).await {
                 Ok(res) => {
@@ -237,7 +240,8 @@ async fn execute_persistent_modbus_tcp(
     }
 }
 
-/// Execute an RTU-over-TCP transaction over a persistent pooled socket, reconnecting once on error.
+/// Execute an RTU-over-TCP transaction over a persistent pooled socket.
+/// Only retries on error when `allow_retry_on_error` is true (idempotent reads).
 async fn execute_persistent_rtu_over_tcp(
     host: &str,
     port: u16,
@@ -246,6 +250,7 @@ async fn execute_persistent_rtu_over_tcp(
     expected_resp_pdu_len: usize,
     io_timeout: Duration,
     quiet_delay_ms: u64,
+    allow_retry_on_error: bool,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let addr = format!("{host}:{port}");
     let slot = tcp_pool_slot(&format!("rtu_tcp:{addr}"));
@@ -269,7 +274,7 @@ async fn execute_persistent_rtu_over_tcp(
         Ok(res) => Ok(res),
         Err(first_err) => {
             *guard = None;
-            if !reused {
+            if !reused || !allow_retry_on_error {
                 return Err(first_err);
             }
             let mut fresh = connect_tcp(&addr, "RTU-over-TCP", io_timeout).await?;
@@ -293,7 +298,9 @@ async fn execute_persistent_rtu_over_tcp(
     }
 }
 
-/// Execute a Modbus RTU transaction over a persistent pooled serial handle, reopening once on error.
+/// Execute a Modbus RTU transaction over a persistent pooled serial handle.
+/// Only retries on error when `allow_retry_on_error` is true (idempotent reads).
+#[allow(clippy::too_many_arguments)]
 async fn execute_persistent_serial_rtu(
     port: &str,
     baud_rate: u32,
@@ -302,6 +309,7 @@ async fn execute_persistent_serial_rtu(
     expected_resp_pdu_len: usize,
     io_timeout: Duration,
     quiet_delay_ms: u64,
+    allow_retry_on_error: bool,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let slot = serial_pool_slot(&format!("serial:{port}:{baud_rate}"));
     let mut guard = slot.lock().await;
@@ -332,7 +340,7 @@ async fn execute_persistent_serial_rtu(
         Ok(res) => Ok(res),
         Err(first_err) => {
             *guard = None;
-            if !reused {
+            if !reused || !allow_retry_on_error {
                 return Err(first_err);
             }
             let mut fresh = open_port()?;
@@ -389,7 +397,8 @@ pub async fn read_registers(
             unit_id,
         } => {
             let (resp_pdu, raw) =
-                execute_persistent_modbus_tcp(host, *port, *unit_id, &pdu, io_timeout, 0).await?;
+                execute_persistent_modbus_tcp(host, *port, *unit_id, &pdu, io_timeout, 0, true)
+                    .await?;
             let regs = parse_read_pdu(fc, count, &resp_pdu)?;
             Ok((regs, raw))
         }
@@ -406,6 +415,7 @@ pub async fn read_registers(
                 expected_resp_pdu_len,
                 io_timeout,
                 quiet_delay_ms,
+                true,
             )
             .await?;
             let regs = parse_read_pdu(fc, count, &resp_pdu)?;
@@ -424,6 +434,7 @@ pub async fn read_registers(
                 expected_resp_pdu_len,
                 io_timeout,
                 quiet_delay_ms,
+                true,
             )
             .await?;
             let regs = parse_read_pdu(fc, count, &resp_pdu)?;
@@ -506,6 +517,7 @@ async fn send_write_pdu(
                 pdu,
                 io_timeout,
                 quiet_delay_ms,
+                false,
             )
             .await?;
             Ok(resp_pdu)
@@ -523,6 +535,7 @@ async fn send_write_pdu(
                 expected_resp_pdu_len,
                 io_timeout,
                 quiet_delay_ms,
+                false,
             )
             .await?;
             Ok(resp_pdu)
@@ -540,6 +553,7 @@ async fn send_write_pdu(
                 expected_resp_pdu_len,
                 io_timeout,
                 quiet_delay_ms,
+                false,
             )
             .await?;
             Ok(resp_pdu)
@@ -889,6 +903,93 @@ mod tests {
             accepts.load(Ordering::SeqCst),
             2,
             "Dropped persistent connection must reconnect transparently on next read"
+        );
+    }
+
+    #[test]
+    fn next_tx_id_skips_zero_on_wraparound() {
+        MODBUS_TX_ID.store(u16::MAX, Ordering::SeqCst);
+        let ids: Vec<u16> = (0..5).map(|_| next_tx_id()).collect();
+        assert!(
+            ids.iter().all(|&id| id != 0),
+            "next_tx_id must never return 0 across u16::MAX wraparound, got {ids:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn modbus_tcp_write_does_not_replay_after_response_drop() {
+        let bank = Arc::new(RwLock::new(RegisterBank::default()));
+        bank.write().await.holding.insert(10, 100);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let writes_received = Arc::new(AtomicUsize::new(0));
+        let writes_srv = Arc::clone(&writes_received);
+        let srv_bank = Arc::clone(&bank);
+
+        // Server handles reads normally (warming the persistent TCP pool), then on a write
+        // PDU (FC 0x06) commits the write and drops the socket without sending a reply.
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let writes = Arc::clone(&writes_srv);
+                let bank = Arc::clone(&srv_bank);
+                tokio::spawn(async move {
+                    let mut mbap = [0u8; 7];
+                    while socket.read_exact(&mut mbap).await.is_ok() {
+                        let tx_id = u16::from_be_bytes([mbap[0], mbap[1]]);
+                        let length = u16::from_be_bytes([mbap[4], mbap[5]]) as usize;
+                        let unit_id = mbap[6];
+                        let mut pdu = vec![0u8; length - 1];
+                        if socket.read_exact(&mut pdu).await.is_err() {
+                            break;
+                        }
+                        if pdu[0] == 0x06 || pdu[0] == 0x10 {
+                            writes.fetch_add(1, Ordering::SeqCst);
+                            let _ = handle_server_pdu(&pdu, &bank).await;
+                            // Drop socket without replying — simulates inverter committing write
+                            // before a network hiccup/timeout.
+                            let _ = socket.shutdown().await;
+                            break;
+                        }
+                        let resp_pdu = handle_server_pdu(&pdu, &bank).await;
+                        let resp_len = (resp_pdu.len() + 1) as u16;
+                        let mut frame = Vec::with_capacity(7 + resp_pdu.len());
+                        frame.extend_from_slice(&tx_id.to_be_bytes());
+                        frame.extend_from_slice(&0u16.to_be_bytes());
+                        frame.extend_from_slice(&resp_len.to_be_bytes());
+                        frame.push(unit_id);
+                        frame.extend_from_slice(&resp_pdu);
+                        if socket.write_all(&frame).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let transport = TransportConfig::ModbusTcp {
+            host: "127.0.0.1".into(),
+            port,
+            unit_id: 1,
+        };
+
+        // Warm persistent TCP socket so `reused == true` on the write call
+        let (regs, _) = read_registers(&transport, RegisterSpace::Holding, 10, 1, 500, 0)
+            .await
+            .unwrap();
+        assert_eq!(regs, vec![100]);
+
+        // Write fails because server closed without replying — MUST NOT replay a second time!
+        let err = write_holding_register(&transport, 10, 200, 500, 0).await;
+        assert!(err.is_err());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(
+            writes_received.load(Ordering::SeqCst),
+            1,
+            "Modbus write must NOT be replayed after socket drop/timeout"
         );
     }
 }

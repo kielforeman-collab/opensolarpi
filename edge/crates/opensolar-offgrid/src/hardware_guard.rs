@@ -359,7 +359,9 @@ impl HardwareGuardEngine {
                         }
                     }
                 }
-                self.can_tx_count += 1;
+                if sent_kernel {
+                    self.can_tx_count += 1;
+                }
                 if self.sniffer.len() >= 25 {
                     self.sniffer.pop_back();
                 }
@@ -501,8 +503,10 @@ mod tests {
 
         let t0 = Utc::now();
         let s1 = engine.tick(&cfg, "can0", &frames, Some(&snap), None, t0);
-        assert_eq!(s1.can_tx_count, 5);
+        // Without a real kernel can0 interface, can_tx_count must stay 0 (honest delivery count)
+        assert_eq!(s1.can_tx_count, 0);
         assert_eq!(s1.sniffer_frames.len(), 5);
+        assert!(s1.sniffer_frames.iter().all(|f| !f.delivered_to_kernel));
         assert_eq!(s1.low_voltage_countdown_s, Some(60));
         // Missing /dev/watchdog must NOT falsely report pets
         assert!(!s1.watchdog_device_present);
