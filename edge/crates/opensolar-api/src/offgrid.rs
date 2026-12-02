@@ -38,17 +38,28 @@ pub fn save_ags_stats(storage: &opensolar_storage::Storage, stats: &AgsPersisted
     }
 }
 
+/// Dedicated Modbus setting key required on an inverter profile for `AgsRelayMode::InverterDryContact`.
+/// We intentionally NEVER fall back to `ac_charge_enable` (which enables grid/AC charging, not a generator starter).
+const GENERATOR_DRY_CONTACT_SETTING_KEY: &str = "generator_dry_contact_enable";
+const ACTUATION_ALERT_FAILURE_THRESHOLD: u32 = 3;
+
 /// 5-second background off-grid supervisor loop:
-/// Evaluates AND actuates Generator AGS (Shelly / Pi GPIO / Inverter Modbus dry-contact),
+/// Evaluates AND actuates Generator AGS (Shelly / Pi GPIO / dedicated Inverter dry-contact),
 /// Virtual CAN-BMS (`can0` TX + battery warming-pad relay), hardware watchdog & LVD WAL checkpoint,
 /// and cistern-gated load shedding / opportunity dump loads on state edge transitions.
+///
+/// Safety invariant: `last_*` desired states are ONLY updated when actuation succeeds;
+/// failures remain un-acknowledged so the supervisor retries on the next tick and alerts after N failures.
 pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick_count: u64 = 0;
         let mut last_ags_relay: Option<bool> = None;
         let mut last_heater_state: Option<bool> = None;
+        let mut heater_failures: u32 = 0;
         let mut last_tier_shed: HashMap<String, bool> = HashMap::new();
+        let mut tier_failures: HashMap<String, u32> = HashMap::new();
         let mut last_dump_active: HashMap<String, bool> = HashMap::new();
+        let mut dump_failures: HashMap<String, u32> = HashMap::new();
 
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -58,58 +69,141 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
             let snap = state.latest.read().await.clone();
             let now = Utc::now();
 
-            // 1. Generator Auto-Start (AGS) evaluation & multi-mode actuation
+            // Poll homestead sensors first so fuel level & ambient/inverter temp feed AGS interlocks
+            let homestead =
+                poll_homestead_sensors(&cfg.offgrid.homestead, &cfg.offgrid.ags, None, None).await;
+            let fuel_pct = if cfg.offgrid.homestead.enabled
+                && cfg
+                    .offgrid
+                    .homestead
+                    .fuel_tank_endpoint
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+            {
+                Some(homestead.fuel_tank_pct)
+            } else {
+                None
+            };
+            let max_inv_temp_c = snap.as_ref().and_then(|s| {
+                s.inverters
+                    .iter()
+                    .filter(|i| i.online)
+                    .map(|i| i.inverter_temp_c)
+                    .fold(None, |acc: Option<f64>, t| {
+                        Some(acc.map_or(t, |a| a.max(t)))
+                    })
+            });
+
+            // 1. Generator Auto-Start (AGS) evaluation (with hard safety interlocks) & actuation
             let (ags_status, stats_snapshot) = {
                 let mut ags = state.offgrid_ags.write().await;
-                let st = ags.evaluate(&cfg.offgrid.ags, snap.as_ref(), cfg.tz_offset_hours, now);
+                let st = ags.evaluate_with_interlocks(
+                    &cfg.offgrid.ags,
+                    snap.as_ref(),
+                    cfg.tz_offset_hours,
+                    now,
+                    fuel_pct,
+                    max_inv_temp_c,
+                );
                 (st, ags.stats.clone())
             };
 
             if cfg.offgrid.ags.enabled && last_ags_relay != Some(ags_status.relay_energized) {
-                match cfg.offgrid.ags.relay_mode {
+                let (ok, detail) = match cfg.offgrid.ags.relay_mode {
                     AgsRelayMode::ShellyRelay => {
                         let ok = dispatch_shelly_relay(
                             &cfg.offgrid.ags.relay_target,
                             ags_status.relay_energized,
                         )
                         .await;
-                        tracing::info!(
-                            "AGS Shelly relay {} -> on={} (ok={ok})",
-                            cfg.offgrid.ags.relay_target,
-                            ags_status.relay_energized
-                        );
+                        (
+                            ok,
+                            format!(
+                                "AGS Shelly relay {} -> on={} (ok={ok})",
+                                cfg.offgrid.ags.relay_target, ags_status.relay_energized
+                            ),
+                        )
                     }
                     AgsRelayMode::GpioPin => {
                         let ok = dispatch_gpio_pin(
                             &cfg.offgrid.ags.relay_target,
                             ags_status.relay_energized,
                         );
-                        tracing::info!(
-                            "AGS GPIO pin {} -> on={} (ok={ok})",
-                            cfg.offgrid.ags.relay_target,
-                            ags_status.relay_energized
-                        );
+                        (
+                            ok,
+                            format!(
+                                "AGS GPIO pin {} -> on={} (ok={ok})",
+                                cfg.offgrid.ags.relay_target, ags_status.relay_energized
+                            ),
+                        )
                     }
                     AgsRelayMode::InverterDryContact => {
-                        let req = WriteRequest {
-                            device_id: cfg.offgrid.ags.relay_target.clone(),
-                            setting_key: "ac_charge_enable".into(),
-                            value: if ags_status.relay_energized { 1.0 } else { 0.0 },
-                            source: WriteSource::Automation,
-                            dry_run: false,
-                            reason: Some(format!("AGS: {}", ags_status.active_reason)),
-                        };
-                        let res = execute_audited_write(&state, req).await;
-                        tracing::info!(
-                            "AGS InverterDryContact {} -> {:?}: {}",
-                            cfg.offgrid.ags.relay_target,
-                            res.status,
-                            res.message
+                        // Require an explicit `generator_dry_contact_enable` setting on the target profile.
+                        let has_gen_reg = cfg
+                            .devices
+                            .iter()
+                            .find(|d| d.id == cfg.offgrid.ags.relay_target)
+                            .and_then(|d| state.profiles.get(&d.profile_id))
+                            .map(|p| {
+                                p.settings
+                                    .iter()
+                                    .any(|s| s.key == GENERATOR_DRY_CONTACT_SETTING_KEY)
+                            })
+                            .unwrap_or(false);
+                        if !has_gen_reg {
+                            (
+                                false,
+                                format!(
+                                    "Inverter `{}` profile does not declare `{GENERATOR_DRY_CONTACT_SETTING_KEY}`; refusing to toggle AC charging — configure ShellyRelay or GpioPin instead",
+                                    cfg.offgrid.ags.relay_target
+                                ),
+                            )
+                        } else {
+                            let req = WriteRequest {
+                                device_id: cfg.offgrid.ags.relay_target.clone(),
+                                setting_key: GENERATOR_DRY_CONTACT_SETTING_KEY.into(),
+                                value: if ags_status.relay_energized { 1.0 } else { 0.0 },
+                                source: WriteSource::Automation,
+                                dry_run: false,
+                                reason: Some(format!("AGS: {}", ags_status.active_reason)),
+                            };
+                            let res = execute_audited_write(&state, req).await;
+                            let ok = matches!(
+                                res.status,
+                                opensolar_core::WriteStatus::Applied
+                                    | opensolar_core::WriteStatus::Unchanged
+                            );
+                            (
+                                ok,
+                                format!(
+                                    "AGS InverterDryContact {} -> {:?}: {}",
+                                    cfg.offgrid.ags.relay_target, res.status, res.message
+                                ),
+                            )
+                        }
+                    }
+                    AgsRelayMode::DryRun => (true, "AGS DryRun mode".into()),
+                };
+
+                if ok {
+                    tracing::info!("{detail}");
+                    last_ags_relay = Some(ags_status.relay_energized);
+                    let mut ags = state.offgrid_ags.write().await;
+                    ags.record_actuation_result(true, &detail, now);
+                } else {
+                    tracing::error!("AGS actuation FAILED (will retry next tick): {detail}");
+                    let should_alert = {
+                        let mut ags = state.offgrid_ags.write().await;
+                        ags.record_actuation_result(false, &detail, now)
+                    };
+                    if should_alert {
+                        let _ = state.storage.record_alert(
+                            "critical",
+                            "AGS Generator Actuation Fault",
+                            &detail,
                         );
                     }
-                    AgsRelayMode::DryRun => {}
                 }
-                last_ags_relay = Some(ags_status.relay_energized);
             }
 
             // 2. Virtual CAN-BMS evaluation + live SocketCAN TX + battery heater pad relay
@@ -127,12 +221,28 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
             {
                 if last_heater_state != Some(can_status.heater_pad_active) {
                     let ok = dispatch_shelly_relay(heater_ep, can_status.heater_pad_active).await;
-                    tracing::info!(
-                        "Battery warming pad {} -> on={} (ok={ok})",
-                        heater_ep,
-                        can_status.heater_pad_active
-                    );
-                    last_heater_state = Some(can_status.heater_pad_active);
+                    if ok {
+                        tracing::info!(
+                            "Battery warming pad {} -> on={}",
+                            heater_ep,
+                            can_status.heater_pad_active
+                        );
+                        last_heater_state = Some(can_status.heater_pad_active);
+                        heater_failures = 0;
+                    } else {
+                        heater_failures = heater_failures.saturating_add(1);
+                        tracing::error!(
+                            "Battery warming pad {} actuation FAILED (attempt #{heater_failures})",
+                            heater_ep
+                        );
+                        if heater_failures == ACTUATION_ALERT_FAILURE_THRESHOLD {
+                            let _ = state.storage.record_alert(
+                                "critical",
+                                "Battery Heater Relay Failure",
+                                &format!("Failed actuating battery warming pad at {heater_ep} {heater_failures} times"),
+                            );
+                        }
+                    }
                 }
             }
 
@@ -149,8 +259,6 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
             }
 
             // 3. Homestead cistern gate + Load Shedding & Opportunity Dump Load actuation
-            let homestead =
-                poll_homestead_sensors(&cfg.offgrid.homestead, &cfg.offgrid.ags, None, None).await;
             let load_status = {
                 let mut loads = state.offgrid_loads.write().await;
                 loads.evaluate_with_cistern(
@@ -165,7 +273,7 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                 for tier in &load_status.tiers {
                     if last_tier_shed.get(&tier.id).copied() != Some(tier.shed) {
                         let energized = !tier.shed;
-                        if tier.relay_kind == "inverter_smart_load" {
+                        let ok = if tier.relay_kind == "inverter_smart_load" {
                             let req = WriteRequest {
                                 device_id: tier.endpoint.clone(),
                                 setting_key: "smart_load_enable".into(),
@@ -174,33 +282,74 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                                 dry_run: false,
                                 reason: Some(format!("LoadShed tier `{}`: {}", tier.id, tier.reason)),
                             };
-                            let _ = execute_audited_write(&state, req).await;
+                            let res = execute_audited_write(&state, req).await;
+                            matches!(
+                                res.status,
+                                opensolar_core::WriteStatus::Applied
+                                    | opensolar_core::WriteStatus::Unchanged
+                            )
                         } else {
-                            let ok =
-                                actuate_circuit_relay(&tier.relay_kind, &tier.endpoint, energized)
-                                    .await;
+                            actuate_circuit_relay(&tier.relay_kind, &tier.endpoint, energized).await
+                        };
+                        if ok {
                             tracing::info!(
-                                "LoadShed tier {} ({} {}) -> powered={energized} (ok={ok})",
+                                "LoadShed tier {} ({} {}) -> powered={energized}",
                                 tier.id,
                                 tier.relay_kind,
                                 tier.endpoint
                             );
+                            last_tier_shed.insert(tier.id.clone(), tier.shed);
+                            tier_failures.remove(&tier.id);
+                        } else {
+                            let cnt = tier_failures.entry(tier.id.clone()).or_insert(0);
+                            *cnt = cnt.saturating_add(1);
+                            tracing::error!(
+                                "LoadShed tier {} ({} {}) actuation FAILED (attempt #{cnt}, will retry)",
+                                tier.id,
+                                tier.relay_kind,
+                                tier.endpoint
+                            );
+                            if *cnt == ACTUATION_ALERT_FAILURE_THRESHOLD {
+                                let _ = state.storage.record_alert(
+                                    "warning",
+                                    "Load Shedding Relay Failure",
+                                    &format!("Tier `{}` failed actuation {cnt} times", tier.id),
+                                );
+                            }
                         }
-                        last_tier_shed.insert(tier.id.clone(), tier.shed);
                     }
                 }
                 for dl in &load_status.dump_loads {
                     if last_dump_active.get(&dl.id).copied() != Some(dl.active) {
                         let ok =
                             actuate_circuit_relay(&dl.relay_kind, &dl.endpoint, dl.active).await;
-                        tracing::info!(
-                            "DumpLoad {} ({} {}) -> active={} (ok={ok})",
-                            dl.id,
-                            dl.relay_kind,
-                            dl.endpoint,
-                            dl.active
-                        );
-                        last_dump_active.insert(dl.id.clone(), dl.active);
+                        if ok {
+                            tracing::info!(
+                                "DumpLoad {} ({} {}) -> active={}",
+                                dl.id,
+                                dl.relay_kind,
+                                dl.endpoint,
+                                dl.active
+                            );
+                            last_dump_active.insert(dl.id.clone(), dl.active);
+                            dump_failures.remove(&dl.id);
+                        } else {
+                            let cnt = dump_failures.entry(dl.id.clone()).or_insert(0);
+                            *cnt = cnt.saturating_add(1);
+                            tracing::error!(
+                                "DumpLoad {} ({} {}) actuation FAILED (attempt #{cnt}, will retry)",
+                                dl.id,
+                                dl.relay_kind,
+                                dl.endpoint
+                            );
+                            if *cnt == ACTUATION_ALERT_FAILURE_THRESHOLD {
+                                let _ = state.storage.record_alert(
+                                    "warning",
+                                    "Dump Load Relay Failure",
+                                    &format!("Dump load `{}` failed actuation {cnt} times", dl.id),
+                                );
+                            }
+                        }
                     }
                 }
             }

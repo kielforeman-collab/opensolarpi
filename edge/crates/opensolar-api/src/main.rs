@@ -9,7 +9,7 @@ mod system;
 use anyhow::Result;
 use auth::{
     build_cors_layer, get_auth_status, post_auth_login, post_auth_logout, post_auth_refresh,
-    post_auth_setup, require_edge_auth, EdgeAuthManager, SESSION_COOKIE_NAME,
+    post_auth_setup, require_edge_auth, EdgeAuthManager,
 };
 use ecosystem::{
     get_ev_charger_status, get_smart_meter_status, get_spot_tariffs, get_sys_ota, get_sys_status,
@@ -1188,6 +1188,7 @@ fn seed_demo_data_if_empty(storage: &Storage) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::SESSION_COOKIE_NAME;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::{header as ws_header, HeaderValue};
     use tokio_tungstenite::tungstenite::{Error as WsError, Message as ClientWsMsg};

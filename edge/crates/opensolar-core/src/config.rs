@@ -876,6 +876,15 @@ pub struct GeneratorAgsConfig {
     pub fuel_unit: String,
     #[serde(default = "default_oil_hours")]
     pub oil_change_interval_hours: f64,
+    /// Hard safety cap on continuous generator runtime (minutes); forces CoolDown even under force_start.
+    #[serde(default = "default_max_run_minutes")]
+    pub max_run_minutes: u32,
+    /// Minimum fuel tank level (%) below which AGS forces CoolDown and blocks start.
+    #[serde(default = "default_min_fuel_cutoff_pct")]
+    pub min_fuel_cutoff_pct: f64,
+    /// Maximum generator/inverter temperature (°C) above which AGS forces CoolDown even under force_start.
+    #[serde(default = "default_max_temp_cutoff_c")]
+    pub max_temp_cutoff_c: f64,
 }
 
 fn default_ags_target() -> String {
@@ -932,6 +941,15 @@ fn default_fuel_unit() -> String {
 fn default_oil_hours() -> f64 {
     100.0
 }
+fn default_max_run_minutes() -> u32 {
+    480
+}
+fn default_min_fuel_cutoff_pct() -> f64 {
+    10.0
+}
+fn default_max_temp_cutoff_c() -> f64 {
+    95.0
+}
 
 impl Default for GeneratorAgsConfig {
     fn default() -> Self {
@@ -957,6 +975,9 @@ impl Default for GeneratorAgsConfig {
             fuel_price_per_unit: default_fuel_price(),
             fuel_unit: default_fuel_unit(),
             oil_change_interval_hours: default_oil_hours(),
+            max_run_minutes: default_max_run_minutes(),
+            min_fuel_cutoff_pct: default_min_fuel_cutoff_pct(),
+            max_temp_cutoff_c: default_max_temp_cutoff_c(),
         }
     }
 }
