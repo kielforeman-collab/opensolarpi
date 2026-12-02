@@ -94,7 +94,7 @@ impl AgsController {
     }
 
     /// Records the outcome of a physical AGS actuation attempt.
-    /// Returns `true` when consecutive failures reach the alert threshold (`>= 3`).
+    /// Returns `true` ONCE when consecutive failures first reach the alert threshold (`== 3`).
     pub fn record_actuation_result(&mut self, ok: bool, detail: &str, now: DateTime<Utc>) -> bool {
         if ok {
             self.actuation_failures = 0;
@@ -114,7 +114,26 @@ impl AgsController {
                     now,
                 );
             }
-            self.actuation_failures >= 3
+            self.actuation_failures == 3
+        }
+    }
+
+    /// Records a permanent configuration refusal (e.g., `InverterDryContact` configured on a
+    /// profile with no `generator_dry_contact_enable` register) so it faults clearly once.
+    pub fn record_unsupported_mode(&mut self, detail: &str, now: DateTime<Utc>) {
+        self.fault_reason = Some(detail.to_string());
+        self.manual_override = None;
+        if matches!(
+            self.state,
+            AgsRunState::WarmingUp | AgsRunState::Running | AgsRunState::ExerciseRun
+        ) {
+            self.transition(
+                AgsRunState::CoolingDown,
+                format!("AGS UNSUPPORTED: {detail}"),
+                now,
+            );
+        } else {
+            self.active_reason = format!("AGS UNSUPPORTED: {detail}");
         }
     }
 

@@ -2086,5 +2086,72 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn ags_unsupported_dry_contact_refuses_once_without_alert_loop() {
+        let dir = std::env::temp_dir().join(format!("osp_ags_drycontact_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+
+        // Configure AGS enabled in InverterDryContact mode targeting a profile without generator_dry_contact_enable
+        let mut cfg = state.config.read().await.clone();
+        cfg.offgrid.ags.enabled = true;
+        cfg.offgrid.ags.relay_mode = opensolar_core::AgsRelayMode::InverterDryContact;
+        cfg.offgrid.ags.relay_target = "inverter_1".into();
+        let snap = state.latest.read().await.clone();
+        let now = Utc::now();
+
+        let ags_status = {
+            let mut ags = state.offgrid_ags.write().await;
+            ags.apply_manual_command("start", None, now);
+            ags.evaluate(&cfg.offgrid.ags, snap.as_ref(), cfg.tz_offset_hours, now)
+        };
+
+        let mut last_ags_relay: Option<bool> = None;
+        let mut unsupported_latched: Option<String> = None;
+
+        // Run 6 consecutive supervisor ticks — must refuse ONCE and record ONLY 1 alert (no loop!)
+        for tick in 0..6 {
+            offgrid::run_ags_actuation_tick(
+                &state,
+                &cfg,
+                &ags_status,
+                now + chrono::Duration::seconds(tick * 5),
+                &mut last_ags_relay,
+                &mut unsupported_latched,
+            )
+            .await;
+        }
+
+        let alerts = state.storage.recent_alerts(20).unwrap();
+        assert_eq!(
+            alerts.len(),
+            1,
+            "Unsupported InverterDryContact must emit exactly 1 refusal alert, not loop (got {})",
+            alerts.len()
+        );
+        assert!(alerts[0].message.contains("generator_dry_contact_enable"));
+
+        let fault = state.offgrid_ags.read().await.fault_reason.clone();
+        assert!(
+            fault
+                .as_deref()
+                .is_some_and(|r| r.contains("InverterDryContact")),
+            "AGS fault_reason must clearly explain InverterDryContact refusal"
+        );
+
+        // PUT /api/v1/offgrid/config also rejects enabling unsupported InverterDryContact with 400
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (tok, _) = state.auth.issue_session_token().unwrap();
+        let resp = reqwest::Client::new()
+            .put(format!("http://{addr}/api/v1/offgrid/config"))
+            .bearer_auth(&tok)
+            .json(&cfg.offgrid)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 

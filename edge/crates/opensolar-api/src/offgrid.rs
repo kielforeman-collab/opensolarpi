@@ -43,17 +43,166 @@ pub fn save_ags_stats(storage: &opensolar_storage::Storage, stats: &AgsPersisted
 const GENERATOR_DRY_CONTACT_SETTING_KEY: &str = "generator_dry_contact_enable";
 const ACTUATION_ALERT_FAILURE_THRESHOLD: u32 = 3;
 
+/// Validates whether the configured AGS relay mode is supported by the target device's profile.
+/// Returns `Err(reason)` if `AgsRelayMode::InverterDryContact` is enabled for a device whose
+/// profile does not declare an explicit `generator_dry_contact_enable` register.
+pub fn validate_ags_relay_support(
+    cfg: &opensolar_core::AppConfig,
+    profiles: &ProfileRegistry,
+) -> Result<(), String> {
+    if !cfg.offgrid.ags.enabled || cfg.offgrid.ags.relay_mode != AgsRelayMode::InverterDryContact {
+        return Ok(());
+    }
+    let has_gen_reg = cfg
+        .devices
+        .iter()
+        .find(|d| d.id == cfg.offgrid.ags.relay_target)
+        .and_then(|d| profiles.get(&d.profile_id))
+        .map(|p| {
+            p.settings
+                .iter()
+                .any(|s| s.key == GENERATOR_DRY_CONTACT_SETTING_KEY)
+        })
+        .unwrap_or(false);
+    if has_gen_reg {
+        Ok(())
+    } else {
+        Err(format!(
+            "Inverter `{}` profile does not declare `{GENERATOR_DRY_CONTACT_SETTING_KEY}`; InverterDryContact mode is unsupported on this profile — configure `shelly_relay` or `gpio_pin` instead",
+            cfg.offgrid.ags.relay_target
+        ))
+    }
+}
+
+/// Execute one AGS actuation step with one-shot refusal latching for unsupported `InverterDryContact`
+/// configs (fails once with a clear fault + single alert, never loops alerts every 5s).
+pub(crate) async fn run_ags_actuation_tick(
+    state: &SharedState,
+    cfg: &opensolar_core::AppConfig,
+    ags_status: &AgsStatus,
+    now: chrono::DateTime<Utc>,
+    last_ags_relay: &mut Option<bool>,
+    unsupported_dry_contact_latched: &mut Option<String>,
+) {
+    if !cfg.offgrid.ags.enabled {
+        *unsupported_dry_contact_latched = None;
+        return;
+    }
+
+    if let Err(refusal) = validate_ags_relay_support(cfg, &state.profiles) {
+        if unsupported_dry_contact_latched.as_deref() == Some(cfg.offgrid.ags.relay_target.as_str())
+        {
+            // Already refused and alerted once for this unsupported target — do not loop alerts
+            return;
+        }
+        *unsupported_dry_contact_latched = Some(cfg.offgrid.ags.relay_target.clone());
+        tracing::error!("AGS configuration unsupported (refusing once): {refusal}");
+        {
+            let mut ags = state.offgrid_ags.write().await;
+            ags.record_unsupported_mode(&refusal, now);
+        }
+        let storage = Arc::clone(&state.storage);
+        let msg = refusal.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            storage.record_alert("warning", "AGS InverterDryContact Unsupported", &msg)
+        })
+        .await;
+        return;
+    }
+    *unsupported_dry_contact_latched = None;
+
+    if *last_ags_relay == Some(ags_status.relay_energized) {
+        return;
+    }
+
+    let (ok, detail) = match cfg.offgrid.ags.relay_mode {
+        AgsRelayMode::ShellyRelay => {
+            let ok = dispatch_shelly_relay(
+                &cfg.offgrid.ags.relay_target,
+                ags_status.relay_energized,
+            )
+            .await;
+            (
+                ok,
+                format!(
+                    "AGS Shelly relay {} -> on={} (ok={ok})",
+                    cfg.offgrid.ags.relay_target, ags_status.relay_energized
+                ),
+            )
+        }
+        AgsRelayMode::GpioPin => {
+            let target = cfg.offgrid.ags.relay_target.clone();
+            let energized = ags_status.relay_energized;
+            let ok = tokio::task::spawn_blocking(move || dispatch_gpio_pin(&target, energized))
+                .await
+                .unwrap_or(false);
+            (
+                ok,
+                format!(
+                    "AGS GPIO pin {} -> on={} (ok={ok})",
+                    cfg.offgrid.ags.relay_target, ags_status.relay_energized
+                ),
+            )
+        }
+        AgsRelayMode::InverterDryContact => {
+            let req = WriteRequest {
+                device_id: cfg.offgrid.ags.relay_target.clone(),
+                setting_key: GENERATOR_DRY_CONTACT_SETTING_KEY.into(),
+                value: if ags_status.relay_energized { 1.0 } else { 0.0 },
+                source: WriteSource::Automation,
+                dry_run: false,
+                reason: Some(format!("AGS: {}", ags_status.active_reason)),
+            };
+            let res = execute_audited_write(state, req).await;
+            let ok = matches!(
+                res.status,
+                opensolar_core::WriteStatus::Applied | opensolar_core::WriteStatus::Unchanged
+            );
+            (
+                ok,
+                format!(
+                    "AGS InverterDryContact {} -> {:?}: {}",
+                    cfg.offgrid.ags.relay_target, res.status, res.message
+                ),
+            )
+        }
+        AgsRelayMode::DryRun => (true, "AGS DryRun mode".into()),
+    };
+
+    if ok {
+        tracing::info!("{detail}");
+        *last_ags_relay = Some(ags_status.relay_energized);
+        let mut ags = state.offgrid_ags.write().await;
+        ags.record_actuation_result(true, &detail, now);
+    } else {
+        tracing::error!("AGS actuation FAILED (will retry next tick): {detail}");
+        let should_alert = {
+            let mut ags = state.offgrid_ags.write().await;
+            ags.record_actuation_result(false, &detail, now)
+        };
+        if should_alert {
+            let storage = Arc::clone(&state.storage);
+            let msg = detail.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                storage.record_alert("critical", "AGS Generator Actuation Fault", &msg)
+            })
+            .await;
+        }
+    }
+}
+
 /// 5-second background off-grid supervisor loop:
 /// Evaluates AND actuates Generator AGS (Shelly / Pi GPIO / dedicated Inverter dry-contact),
 /// Virtual CAN-BMS (`can0` TX + battery warming-pad relay), hardware watchdog & LVD WAL checkpoint,
 /// and cistern-gated load shedding / opportunity dump loads on state edge transitions.
 ///
 /// Safety invariant: `last_*` desired states are ONLY updated when actuation succeeds;
-/// failures remain un-acknowledged so the supervisor retries on the next tick and alerts after N failures.
+/// failures remain un-acknowledged so the supervisor retries on the next tick and alerts once at N failures.
 pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick_count: u64 = 0;
         let mut last_ags_relay: Option<bool> = None;
+        let mut unsupported_dry_contact_latched: Option<String> = None;
         let mut last_heater_state: Option<bool> = None;
         let mut heater_failures: u32 = 0;
         let mut last_tier_shed: HashMap<String, bool> = HashMap::new();
@@ -108,107 +257,15 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                 (st, ags.stats.clone())
             };
 
-            if cfg.offgrid.ags.enabled && last_ags_relay != Some(ags_status.relay_energized) {
-                let (ok, detail) = match cfg.offgrid.ags.relay_mode {
-                    AgsRelayMode::ShellyRelay => {
-                        let ok = dispatch_shelly_relay(
-                            &cfg.offgrid.ags.relay_target,
-                            ags_status.relay_energized,
-                        )
-                        .await;
-                        (
-                            ok,
-                            format!(
-                                "AGS Shelly relay {} -> on={} (ok={ok})",
-                                cfg.offgrid.ags.relay_target, ags_status.relay_energized
-                            ),
-                        )
-                    }
-                    AgsRelayMode::GpioPin => {
-                        let target = cfg.offgrid.ags.relay_target.clone();
-                        let energized = ags_status.relay_energized;
-                        let ok = tokio::task::spawn_blocking(move || {
-                            dispatch_gpio_pin(&target, energized)
-                        })
-                        .await
-                        .unwrap_or(false);
-                        (
-                            ok,
-                            format!(
-                                "AGS GPIO pin {} -> on={} (ok={ok})",
-                                cfg.offgrid.ags.relay_target, ags_status.relay_energized
-                            ),
-                        )
-                    }
-                    AgsRelayMode::InverterDryContact => {
-                        // Require an explicit `generator_dry_contact_enable` setting on the target profile.
-                        let has_gen_reg = cfg
-                            .devices
-                            .iter()
-                            .find(|d| d.id == cfg.offgrid.ags.relay_target)
-                            .and_then(|d| state.profiles.get(&d.profile_id))
-                            .map(|p| {
-                                p.settings
-                                    .iter()
-                                    .any(|s| s.key == GENERATOR_DRY_CONTACT_SETTING_KEY)
-                            })
-                            .unwrap_or(false);
-                        if !has_gen_reg {
-                            (
-                                false,
-                                format!(
-                                    "Inverter `{}` profile does not declare `{GENERATOR_DRY_CONTACT_SETTING_KEY}`; refusing to toggle AC charging — configure ShellyRelay or GpioPin instead",
-                                    cfg.offgrid.ags.relay_target
-                                ),
-                            )
-                        } else {
-                            let req = WriteRequest {
-                                device_id: cfg.offgrid.ags.relay_target.clone(),
-                                setting_key: GENERATOR_DRY_CONTACT_SETTING_KEY.into(),
-                                value: if ags_status.relay_energized { 1.0 } else { 0.0 },
-                                source: WriteSource::Automation,
-                                dry_run: false,
-                                reason: Some(format!("AGS: {}", ags_status.active_reason)),
-                            };
-                            let res = execute_audited_write(&state, req).await;
-                            let ok = matches!(
-                                res.status,
-                                opensolar_core::WriteStatus::Applied
-                                    | opensolar_core::WriteStatus::Unchanged
-                            );
-                            (
-                                ok,
-                                format!(
-                                    "AGS InverterDryContact {} -> {:?}: {}",
-                                    cfg.offgrid.ags.relay_target, res.status, res.message
-                                ),
-                            )
-                        }
-                    }
-                    AgsRelayMode::DryRun => (true, "AGS DryRun mode".into()),
-                };
-
-                if ok {
-                    tracing::info!("{detail}");
-                    last_ags_relay = Some(ags_status.relay_energized);
-                    let mut ags = state.offgrid_ags.write().await;
-                    ags.record_actuation_result(true, &detail, now);
-                } else {
-                    tracing::error!("AGS actuation FAILED (will retry next tick): {detail}");
-                    let should_alert = {
-                        let mut ags = state.offgrid_ags.write().await;
-                        ags.record_actuation_result(false, &detail, now)
-                    };
-                    if should_alert {
-                        let storage = Arc::clone(&state.storage);
-                        let msg = detail.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            storage.record_alert("critical", "AGS Generator Actuation Fault", &msg)
-                        })
-                        .await;
-                    }
-                }
-            }
+            run_ags_actuation_tick(
+                &state,
+                &cfg,
+                &ags_status,
+                now,
+                &mut last_ags_relay,
+                &mut unsupported_dry_contact_latched,
+            )
+            .await;
 
             // 2. Virtual CAN-BMS evaluation + live SocketCAN TX + battery heater pad relay
             let can_status = {
@@ -485,8 +542,17 @@ pub async fn put_offgrid_config(
 ) -> impl IntoResponse {
     let updated_cfg = {
         let mut cfg = state.config.write().await;
-        cfg.offgrid = offgrid.clone();
-        cfg.clone()
+        let mut candidate = cfg.clone();
+        candidate.offgrid = offgrid.clone();
+        if let Err(reason) = validate_ags_relay_support(&candidate, &state.profiles) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": reason })),
+            )
+                .into_response();
+        }
+        *cfg = candidate.clone();
+        candidate
     };
     let storage = Arc::clone(&state.storage);
     match tokio::task::spawn_blocking(move || storage.save_config(&updated_cfg)).await {
