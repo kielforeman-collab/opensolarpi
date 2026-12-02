@@ -53,7 +53,10 @@ use opensolar_mqtt::{
 };
 use opensolar_storage::{HistoryPoint, Storage};
 use opensolar_tunnel::{generate_claim_code, DeviceIdentity, TunnelTelemetry};
-use poller::{spawn_poller, SharedState};
+use poller::{
+    refresh_settings_cache, spawn_poller, spawn_settings_cache_refresher,
+    spawn_telemetry_retention_loop, SharedState,
+};
 use remote::{
     get_pairing_qr_svg, get_remote_status, post_cloudflare_connect, post_rotate_claim_code,
     post_tailscale_connect, spawn_edge_tunnel,
@@ -62,7 +65,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
@@ -186,12 +189,20 @@ async fn main() -> Result<()> {
     let initial_ags_stats = load_ags_stats(&storage);
     let auth = Arc::new(EdgeAuthManager::load_or_init(&data_dir, &storage)?);
 
+    let http_client = Arc::new(
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .pool_idle_timeout(std::time::Duration::from_secs(60))
+            .build()?,
+    );
+
     let state = Arc::new(SharedState {
         config: RwLock::new(config.clone()),
         profiles,
         storage,
         latest: RwLock::new(None),
         live_ring: RwLock::new(VecDeque::with_capacity(1800)),
+        settings_cache: RwLock::new(None),
         tx: tx.clone(),
         mqtt_connected: Arc::clone(&mqtt_connected),
         write_pipeline,
@@ -203,9 +214,10 @@ async fn main() -> Result<()> {
         offgrid_can_bms: RwLock::new(VirtualCanBmsEngine::default()),
         offgrid_loads: RwLock::new(OffGridLoadManager::default()),
         offgrid_local_alerts: RwLock::new(LocalAlertManager::default()),
-        offgrid_hw_guard: RwLock::new(HardwareGuardEngine::default()),
+        offgrid_hw_guard: Arc::new(StdMutex::new(HardwareGuardEngine::default())),
         mqtt_pub_tx,
         tunnel_telemetry,
+        http_client,
         auth,
         data_dir,
     });
@@ -220,6 +232,8 @@ async fn main() -> Result<()> {
     let local_api_base = format!("http://127.0.0.1:{local_port}");
 
     spawn_poller(Arc::clone(&state));
+    spawn_settings_cache_refresher(Arc::clone(&state));
+    spawn_telemetry_retention_loop(Arc::clone(&state));
     spawn_mqtt_publisher(
         config.mqtt.clone(),
         config.site_id.clone(),
@@ -429,28 +443,47 @@ struct HistoryQuery {
     step: Option<i64>,
 }
 
+const MAX_HISTORY_SPAN_S: i64 = 7 * 86_400;
+const MAX_HISTORY_POINTS: usize = 5_000;
+
+fn clamp_history_window(q_from: Option<i64>, q_to: Option<i64>, q_step: Option<i64>, default_span_s: i64) -> (i64, i64, i64) {
+    let now = Utc::now().timestamp();
+    let to = q_to.unwrap_or(now);
+    let mut from = q_from.unwrap_or(to - default_span_s);
+    if from > to {
+        from = to - default_span_s.min(MAX_HISTORY_SPAN_S);
+    }
+    if to.saturating_sub(from) > MAX_HISTORY_SPAN_S {
+        from = to.saturating_sub(MAX_HISTORY_SPAN_S);
+    }
+    let span = (to - from).max(1);
+    let default_step = if span <= 3600 {
+        10
+    } else if span <= 86400 {
+        120
+    } else {
+        900
+    };
+    let min_step_for_cap = (span + MAX_HISTORY_POINTS as i64 - 1) / MAX_HISTORY_POINTS as i64;
+    let step = q_step
+        .unwrap_or(default_step)
+        .max(min_step_for_cap)
+        .max(1);
+    (from, to, step)
+}
+
 async fn get_history(
     State(state): State<Arc<SharedState>>,
     Query(q): Query<HistoryQuery>,
 ) -> Response {
-    let now = Utc::now().timestamp();
-    let to = q.to.unwrap_or(now);
-    let from = q.from.unwrap_or(to - 6 * 3600);
-    let step = q.step.unwrap_or_else(|| {
-        let span = (to - from).max(60);
-        if span <= 3600 {
-            10
-        } else if span <= 86400 {
-            120
-        } else {
-            900
-        }
-    });
+    let (from, to, step) = clamp_history_window(q.from, q.to, q.step, 6 * 3600);
 
-    let mut points: Vec<HistoryPoint> = state
-        .storage
-        .query_history(from, to, step)
-        .unwrap_or_default();
+    let storage = Arc::clone(&state.storage);
+    let mut points: Vec<HistoryPoint> = tokio::task::spawn_blocking(move || {
+        storage.query_history(from, to, step).unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default();
 
     // Append recent in-memory ring points not yet flushed to SQLite for seamless live charts
     let last_db_ts = points.last().map(|p| p.ts).unwrap_or(0);
@@ -475,6 +508,12 @@ async fn get_history(
         }
     }
 
+    // Hard server-side point count cap (<= 5,000 points)
+    if points.len() > MAX_HISTORY_POINTS {
+        let start = points.len() - MAX_HISTORY_POINTS;
+        points.drain(0..start);
+    }
+
     Json(serde_json::json!({
         "from": from,
         "to": to,
@@ -488,13 +527,11 @@ async fn export_history_csv(
     State(state): State<Arc<SharedState>>,
     Query(q): Query<HistoryQuery>,
 ) -> Response {
-    let now = Utc::now().timestamp();
-    let to = q.to.unwrap_or(now);
-    let from = q.from.unwrap_or(to - 24 * 3600);
-    let step = q.step.unwrap_or(60);
+    let (from, to, step) = clamp_history_window(q.from, q.to, q.step.or(Some(60)), 24 * 3600);
+    let storage = Arc::clone(&state.storage);
 
-    match state.storage.export_history_csv(from, to, step) {
-        Ok(csv) => (
+    match tokio::task::spawn_blocking(move || storage.export_history_csv(from, to, step)).await {
+        Ok(Ok(csv)) => (
             [
                 (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
                 (
@@ -503,6 +540,11 @@ async fn export_history_csv(
                 ),
             ],
             csv,
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
         )
             .into_response(),
         Err(e) => (
@@ -515,7 +557,12 @@ async fn export_history_csv(
 
 async fn get_totals(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
     let cfg = state.config.read().await.clone();
-    let all_days = state.storage.query_daily_totals(400).unwrap_or_default();
+    let storage = Arc::clone(&state.storage);
+    let all_days = tokio::task::spawn_blocking(move || {
+        storage.query_daily_totals(400).unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default();
     let analytics = compute_totals_analytics(&all_days, Utc::now(), cfg.tz_offset_hours, &cfg.tariff);
     Json(analytics)
 }
@@ -638,23 +685,11 @@ async fn post_refresh_forecast(State(state): State<Arc<SharedState>>) -> impl In
 
 async fn get_settings(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
     let cfg = state.config.read().await.clone();
-    let mut all_settings: Vec<DeviceSettingState> = Vec::new();
-    for dev in &cfg.devices {
-        if !dev.enabled {
-            continue;
-        }
-        let Some(profile) = state.profiles.get(&dev.profile_id) else {
-            continue;
-        };
-        if profile.settings.is_empty() {
-            continue;
-        }
-        let mut dev_settings = state
-            .write_pipeline
-            .read_device_settings(dev, profile, &cfg)
-            .await;
-        all_settings.append(&mut dev_settings);
-    }
+    let cached = state.settings_cache.read().await.clone();
+    let all_settings: Vec<DeviceSettingState> = match cached {
+        Some(list) => list,
+        None => refresh_settings_cache(&state).await,
+    };
     Json(serde_json::json!({
         "read_only_mode": cfg.read_only_mode,
         "control": cfg.control,
@@ -705,7 +740,12 @@ async fn put_device_setting(
 }
 
 async fn get_settings_audit(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let audits = state.storage.recent_write_audits(100).unwrap_or_default();
+    let storage = Arc::clone(&state.storage);
+    let audits = tokio::task::spawn_blocking(move || {
+        storage.recent_write_audits(100).unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default();
     Json(audits)
 }
 
@@ -892,14 +932,27 @@ async fn put_config(
                 .into_response();
         }
     }
-    if let Err(e) = state.storage.save_config(&new_cfg) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e.to_string()})),
-        )
-            .into_response();
+    let storage = Arc::clone(&state.storage);
+    let cfg_to_save = new_cfg.clone();
+    match tokio::task::spawn_blocking(move || storage.save_config(&cfg_to_save)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            )
+                .into_response();
+        }
     }
     *state.config.write().await = new_cfg.clone();
+    *state.settings_cache.write().await = None;
     Json(new_cfg.to_redacted_json()).into_response()
 }
 
@@ -1224,6 +1277,7 @@ mod tests {
                 active_tou_rate_usd: None,
             })),
             live_ring: RwLock::new(VecDeque::with_capacity(16)),
+            settings_cache: RwLock::new(None),
             tx,
             mqtt_connected: Arc::new(AtomicBool::new(false)),
             write_pipeline: WritePipeline::new(BusArbitrator::new()),
@@ -1235,9 +1289,10 @@ mod tests {
             offgrid_can_bms: RwLock::new(VirtualCanBmsEngine::default()),
             offgrid_loads: RwLock::new(OffGridLoadManager::default()),
             offgrid_local_alerts: RwLock::new(LocalAlertManager::default()),
-            offgrid_hw_guard: RwLock::new(HardwareGuardEngine::default()),
+            offgrid_hw_guard: Arc::new(StdMutex::new(HardwareGuardEngine::default())),
             mqtt_pub_tx,
             tunnel_telemetry: Arc::new(TunnelTelemetry::default()),
+            http_client: Arc::new(reqwest::Client::new()),
             auth,
             data_dir: dir.to_path_buf(),
         })
@@ -1690,6 +1745,137 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn get_history_caps_span_to_7_days_and_5000_points() {
+        let dir = std::env::temp_dir().join(format!("osp_hist_cap_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        let now_ts = Utc::now().timestamp();
+
+        // Seed 6,000 raw 1-second points within a 2-hour window
+        let mut batch = Vec::with_capacity(6_000);
+        for i in 0..6_000i64 {
+            batch.push(SiteSnapshot {
+                site_id: "test-site".into(),
+                site_name: "Test Site".into(),
+                timestamp: chrono::DateTime::<Utc>::from_timestamp(now_ts - 6_000 + i, 0).unwrap(),
+                totals: opensolar_core::TotalsMetrics {
+                    pv_power_w: 1500.0,
+                    load_power_w: 900.0,
+                    battery_soc_pct: 80.0,
+                    battery_voltage_v: 53.0,
+                    ..Default::default()
+                },
+                inverters: vec![],
+                battery_bank: Default::default(),
+                system: Default::default(),
+                active_tou_tier: None,
+                active_tou_rate_usd: None,
+            });
+        }
+        state.storage.flush_snapshots(&batch).unwrap();
+
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+
+        // 1. Requesting a 30-day window with step=1 must be clamped to <= 7 days and step >= ceil(7d/5000)
+        let resp_wide = client
+            .get(format!(
+                "http://{addr}/api/v1/history?from={}&to={}&step=1",
+                now_ts - 30 * 86_400,
+                now_ts
+            ))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp_wide.status(), StatusCode::OK);
+        let wide_json: serde_json::Value = resp_wide.json().await.unwrap();
+        let wide_span =
+            wide_json["to"].as_i64().unwrap() - wide_json["from"].as_i64().unwrap();
+        assert!(
+            wide_span <= 7 * 86_400,
+            "GET /history must clamp span to <= 7 days, got {wide_span}s"
+        );
+        assert!(wide_json["step"].as_i64().unwrap() >= 121);
+        assert!(wide_json["points"].as_array().unwrap().len() <= 5_000);
+
+        // 2. Requesting 6,000 points at step=1 must still return <= 5,000 points
+        let resp_dense = client
+            .get(format!(
+                "http://{addr}/api/v1/history?from={}&to={}&step=1",
+                now_ts - 6_000,
+                now_ts
+            ))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp_dense.status(), StatusCode::OK);
+        let dense_json: serde_json::Value = resp_dense.json().await.unwrap();
+        let pts = dense_json["points"].as_array().unwrap();
+        assert!(
+            pts.len() <= 5_000,
+            "GET /history must cap returned points to <= 5,000, got {}",
+            pts.len()
+        );
+        assert!(!pts.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn get_settings_serves_cached_copy_without_blocking_on_modbus() {
+        let dir = std::env::temp_dir().join(format!("osp_settings_cache_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+
+        // Populate warm settings cache with a known setting snapshot
+        *state.settings_cache.write().await = Some(vec![DeviceSettingState {
+            device_id: "inv_cached".into(),
+            device_name: "Cached Inverter".into(),
+            profile_id: "ruixu_rx12k_saj_h2".into(),
+            key: "work_mode".into(),
+            label: "Work Mode".into(),
+            category: "Mode".into(),
+            unit: None,
+            description: Some("Cached setting".into()),
+            address: 13824,
+            current_value: Some(2.0),
+            current_label: Some("Backup".into()),
+            min: Some(0.0),
+            max: Some(2.0),
+            scale: 1.0,
+            enum_values: Default::default(),
+            eeprom_cooldown_s: 60,
+            cooldown_remaining_s: 0,
+            writes_today: 0,
+            daily_write_limit: 20,
+            writable: false,
+        }]);
+
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+
+        let t0 = std::time::Instant::now();
+        let resp = client
+            .get(format!("http://{addr}/api/v1/settings"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(200),
+            "Cached GET /settings must return immediately without Modbus roundtrip"
+        );
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["settings"][0]["device_id"], "inv_cached");
+        assert_eq!(body["settings"][0]["current_value"], 2.0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

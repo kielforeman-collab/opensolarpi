@@ -3,7 +3,6 @@ use chrono::{DateTime, Utc};
 use opensolar_core::{GeneratorAgsConfig, HomesteadSensorsConfig};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HomesteadSensorSnapshot {
@@ -85,16 +84,13 @@ pub async fn poll_homestead_sensors(
     manual_fuel_pct: Option<f64>,
 ) -> HomesteadSensorSnapshot {
     let now = Utc::now();
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .ok();
+    let http = crate::shared_http_client();
 
     // 1. Cistern Water Level
     let (cistern_pct, cistern_src) = if let Some(ov) = manual_cistern_pct {
         (ov.clamp(0.0, 100.0), "manual-override".to_string())
-    } else if let (Some(client), Some(ep)) = (http.as_ref(), cfg.cistern_endpoint.as_deref()) {
-        if let Some(val) = poll_esphome_value(client, ep).await {
+    } else if let Some(ep) = cfg.cistern_endpoint.as_deref() {
+        if let Some(val) = poll_esphome_value(&http, ep).await {
             (val.clamp(0.0, 100.0), "live:esphome-ultrasonic".to_string())
         } else {
             (74.0, "offline-estimate".to_string())
@@ -106,8 +102,8 @@ pub async fn poll_homestead_sensors(
     // 2. Fuel Tank Level (Propane / Diesel)
     let (fuel_pct, fuel_src) = if let Some(ov) = manual_fuel_pct {
         (ov.clamp(0.0, 100.0), "manual-override".to_string())
-    } else if let (Some(client), Some(ep)) = (http.as_ref(), cfg.fuel_tank_endpoint.as_deref()) {
-        if let Some(val) = poll_esphome_value(client, ep).await {
+    } else if let Some(ep) = cfg.fuel_tank_endpoint.as_deref() {
+        if let Some(val) = poll_esphome_value(&http, ep).await {
             (val.clamp(0.0, 100.0), "live:esphome-tank".to_string())
         } else {
             (62.0, "offline-estimate".to_string())
@@ -134,8 +130,8 @@ pub async fn poll_homestead_sensors(
     };
 
     // 4. Barometer / Weather
-    let baro_hpa = if let (Some(client), Some(ep)) = (http.as_ref(), cfg.barometer_endpoint.as_deref()) {
-        poll_esphome_value(client, ep).await.unwrap_or(1014.2)
+    let baro_hpa = if let Some(ep) = cfg.barometer_endpoint.as_deref() {
+        poll_esphome_value(&http, ep).await.unwrap_or(1014.2)
     } else {
         1014.2
     };

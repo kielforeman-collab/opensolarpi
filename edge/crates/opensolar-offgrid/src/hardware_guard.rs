@@ -89,8 +89,134 @@ impl Drop for WatchdogHandle {
     }
 }
 
+/// Encodes a `CanFrameSummary` into the 16-byte Linux kernel `struct can_frame` ABI layout:
+/// `[can_id: u32 (native endian), can_dlc: u8, pad(3), data: [u8; 8]]`.
+pub fn encode_socketcan_frame(frame: &CanFrameSummary) -> Option<[u8; 16]> {
+    let hex = frame
+        .can_id_hex
+        .trim()
+        .trim_start_matches("0x")
+        .trim_start_matches("0X");
+    let raw_id = u32::from_str_radix(hex, 16).ok()?;
+    let can_id = if raw_id > 0x7FF {
+        // Extended 29-bit frame identifier flag (`CAN_EFF_FLAG`)
+        (raw_id & 0x1FFF_FFFF) | 0x8000_0000
+    } else {
+        raw_id
+    };
+    let mut out = [0u8; 16];
+    out[0..4].copy_from_slice(&can_id.to_ne_bytes());
+    out[4] = frame.bytes.len().min(8) as u8;
+    out[8..16].copy_from_slice(&frame.bytes);
+    Some(out)
+}
+
+/// Persistent native Linux `AF_CAN` (`SOCK_RAW`, `CAN_RAW`) socket handle.
+/// Avoids spawning `cansend` subprocesses on every CAN frame.
+#[derive(Debug)]
+struct SocketCanHandle {
+    interface: String,
+    #[cfg(target_os = "linux")]
+    fd: libc::c_int,
+}
+
+impl SocketCanHandle {
+    #[cfg(target_os = "linux")]
+    fn open(interface: &str) -> std::io::Result<Self> {
+        use std::ffi::CString;
+        const CAN_RAW: libc::c_int = 1;
+
+        #[repr(C)]
+        struct SockAddrCan {
+            can_family: libc::sa_family_t,
+            can_ifindex: libc::c_int,
+            rx_id: u32,
+            tx_id: u32,
+        }
+
+        let c_iface = CString::new(interface).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid CAN interface")
+        })?;
+        // Resolve interface index cleanly via POSIX `if_nametoindex`
+        let ifindex = unsafe { libc::if_nametoindex(c_iface.as_ptr()) };
+        if ifindex == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        let fd = unsafe { libc::socket(libc::AF_CAN, libc::SOCK_RAW | libc::SOCK_CLOEXEC, CAN_RAW) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        let addr = SockAddrCan {
+            can_family: libc::AF_CAN as libc::sa_family_t,
+            can_ifindex: ifindex as libc::c_int,
+            rx_id: 0,
+            tx_id: 0,
+        };
+        let rc = unsafe {
+            libc::bind(
+                fd,
+                (&addr as *const SockAddrCan).cast::<libc::sockaddr>(),
+                std::mem::size_of::<SockAddrCan>() as libc::socklen_t,
+            )
+        };
+        if rc < 0 {
+            let err = std::io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            return Err(err);
+        }
+
+        Ok(Self {
+            interface: interface.to_string(),
+            fd,
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn open(_interface: &str) -> std::io::Result<Self> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "SocketCAN is only supported on Linux",
+        ))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn send_frame(&self, frame_bytes: &[u8; 16]) -> std::io::Result<()> {
+        let written = unsafe {
+            libc::write(
+                self.fd,
+                frame_bytes.as_ptr().cast::<libc::c_void>(),
+                frame_bytes.len(),
+            )
+        };
+        if written == frame_bytes.len() as isize {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn send_frame(&self, _frame_bytes: &[u8; 16]) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "SocketCAN is only supported on Linux",
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for SocketCanHandle {
+    fn drop(&mut self) {
+        unsafe {
+            libc::close(self.fd);
+        }
+    }
+}
+
 /// Manages Raspberry Pi hardware resilience:
-/// 1. Live `SocketCAN` (`can0`) frame transmission + 25-frame CAN bus sniffer ring buffer
+/// 1. Live `SocketCAN` (`can0`) native `AF_CAN` frame transmission + 25-frame CAN bus sniffer ring buffer
 /// 2. Real Broadcom BCM2835 / Linux Hardware Watchdog (`/dev/watchdog`) keepalive + magic-close
 /// 3. Critical Low-Voltage Safe Shutdown (`PRAGMA wal_checkpoint(TRUNCATE)` + clean poweroff)
 #[derive(Debug)]
@@ -103,6 +229,7 @@ pub struct HardwareGuardEngine {
     pub low_voltage_since: Option<DateTime<Utc>>,
     watchdog_path: PathBuf,
     watchdog_handle: Option<WatchdogHandle>,
+    socketcan_handle: Option<SocketCanHandle>,
 }
 
 impl Default for HardwareGuardEngine {
@@ -122,6 +249,7 @@ impl HardwareGuardEngine {
             low_voltage_since: None,
             watchdog_path,
             watchdog_handle: None,
+            socketcan_handle: None,
         }
     }
 
@@ -182,9 +310,10 @@ impl HardwareGuardEngine {
         }
     }
 
-    /// Records and (when `can0` & `cansend` exist on Linux) transmits the Pylontech/Luxpower CAN frames
-    /// to the kernel `AF_CAN` interface. Also opens and pets `/dev/watchdog` on each tick (only
-    /// incrementing `watchdog_pets` when a real keepalive write succeeds) and evaluates critical LVD.
+    /// Records and (when `can0` exists on Linux) transmits the Pylontech/Luxpower CAN frames
+    /// over a persistent native `AF_CAN` (`SOCK_RAW`) socket — zero subprocess forks.
+    /// Also opens and pets `/dev/watchdog` on each tick (only incrementing `watchdog_pets`
+    /// when a real keepalive write succeeds) and evaluates critical LVD.
     pub fn tick(
         &mut self,
         cfg: &HardwareGuardConfig,
@@ -197,16 +326,35 @@ impl HardwareGuardEngine {
         let kernel_can_present = Path::new("/sys/class/net").join(can_iface).exists();
 
         if cfg.socketcan_tx_enabled {
+            if kernel_can_present {
+                let need_reopen = self
+                    .socketcan_handle
+                    .as_ref()
+                    .map(|h| h.interface != can_iface)
+                    .unwrap_or(true);
+                if need_reopen {
+                    self.socketcan_handle = SocketCanHandle::open(can_iface).ok();
+                }
+            } else {
+                self.socketcan_handle = None;
+            }
+
             for f in frames {
                 let mut sent_kernel = false;
                 if kernel_can_present {
-                    // Standard Linux can-utils `cansend can0 351#2E02D007...`
-                    let id_clean = f.can_id_hex.trim_start_matches("0x");
-                    let hex_compact: String = f.bytes.iter().map(|b| format!("{b:02X}")).collect();
-                    let arg = format!("{id_clean}#{hex_compact}");
-                    if let Ok(st) = Command::new("cansend").args([can_iface, &arg]).status() {
-                        sent_kernel = st.success();
-                        if !sent_kernel {
+                    if let Some(raw_frame) = encode_socketcan_frame(f) {
+                        if let Some(handle) = self.socketcan_handle.as_ref() {
+                            if handle.send_frame(&raw_frame).is_ok() {
+                                sent_kernel = true;
+                            } else {
+                                // Reopen once on bus error
+                                self.can_bus_recoveries += 1;
+                                self.socketcan_handle = SocketCanHandle::open(can_iface).ok();
+                                if let Some(reopened) = self.socketcan_handle.as_ref() {
+                                    sent_kernel = reopened.send_frame(&raw_frame).is_ok();
+                                }
+                            }
+                        } else {
                             self.can_bus_recoveries += 1;
                         }
                     }
@@ -224,6 +372,8 @@ impl HardwareGuardEngine {
                     delivered_to_kernel: sent_kernel,
                 });
             }
+        } else if self.socketcan_handle.is_some() {
+            self.socketcan_handle = None;
         }
 
         // Real Linux Hardware Watchdog: open once, set timeout via ioctl, write keepalive byte,
@@ -414,5 +564,37 @@ mod tests {
             "Expected 3 keepalive bytes followed by Linux magic-close 'V'"
         );
         let _ = std::fs::remove_file(&tmp_wd);
+    }
+
+    #[test]
+    fn socketcan_frame_encoding_matches_linux_can_frame_abi() {
+        let frames = encode_pylontech_can_frames(
+            55.8, 120.0, 200.0, 46.4, 80.0, 99.0, 52.8, 10.0, 24.0, false, false,
+        );
+        let f351 = &frames[0];
+        assert_eq!(f351.can_id_hex, "0x351");
+
+        let raw = encode_socketcan_frame(f351).expect("0x351 must encode");
+        assert_eq!(raw.len(), 16);
+        assert_eq!(u32::from_ne_bytes([raw[0], raw[1], raw[2], raw[3]]), 0x351);
+        assert_eq!(raw[4], 8, "DLC must be 8 bytes");
+        assert_eq!(&raw[5..8], &[0, 0, 0], "padding bytes must be zero");
+        assert_eq!(&raw[8..16], &f351.bytes);
+
+        // Extended 29-bit CAN ID sets CAN_EFF_FLAG (0x8000_0000)
+        let ext = CanFrameSummary {
+            can_id_hex: "0x18FF50E5".into(),
+            label: "ext".into(),
+            bytes: [1, 2, 3, 4, 5, 6, 7, 8],
+            payload_hex: "01 02 03 04 05 06 07 08".into(),
+        };
+        let ext_raw = encode_socketcan_frame(&ext).unwrap();
+        assert_eq!(
+            u32::from_ne_bytes([ext_raw[0], ext_raw[1], ext_raw[2], ext_raw[3]]),
+            0x18FF_50E5 | 0x8000_0000
+        );
+
+        // Missing kernel interface fails cleanly via native syscall (no subprocess)
+        assert!(SocketCanHandle::open("osp_nonexistent_can99").is_err());
     }
 }

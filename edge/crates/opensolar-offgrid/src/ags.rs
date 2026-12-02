@@ -1,7 +1,6 @@
 use chrono::{DateTime, Duration, Timelike, Utc};
 use opensolar_core::{AgsRelayMode, GeneratorAgsConfig, SiteSnapshot};
 use serde::{Deserialize, Serialize};
-use std::time::Duration as StdDuration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -460,12 +459,7 @@ pub async fn dispatch_shelly_relay(endpoint: &str, turn_on: bool) -> bool {
     if !base.starts_with("http://") && !base.starts_with("https://") {
         return false;
     }
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(StdDuration::from_secs(2))
-        .build()
-    else {
-        return false;
-    };
+    let client = crate::shared_http_client();
     let on_str = if turn_on { "true" } else { "false" };
     let url = format!("{base}/rpc/Switch.Set?id=0&on={on_str}");
     client

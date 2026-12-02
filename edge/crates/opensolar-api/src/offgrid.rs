@@ -125,10 +125,13 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                         )
                     }
                     AgsRelayMode::GpioPin => {
-                        let ok = dispatch_gpio_pin(
-                            &cfg.offgrid.ags.relay_target,
-                            ags_status.relay_energized,
-                        );
+                        let target = cfg.offgrid.ags.relay_target.clone();
+                        let energized = ags_status.relay_energized;
+                        let ok = tokio::task::spawn_blocking(move || {
+                            dispatch_gpio_pin(&target, energized)
+                        })
+                        .await
+                        .unwrap_or(false);
                         (
                             ok,
                             format!(
@@ -197,11 +200,12 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                         ags.record_actuation_result(false, &detail, now)
                     };
                     if should_alert {
-                        let _ = state.storage.record_alert(
-                            "critical",
-                            "AGS Generator Actuation Fault",
-                            &detail,
-                        );
+                        let storage = Arc::clone(&state.storage);
+                        let msg = detail.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            storage.record_alert("critical", "AGS Generator Actuation Fault", &msg)
+                        })
+                        .await;
                     }
                 }
             }
@@ -236,26 +240,43 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                             heater_ep
                         );
                         if heater_failures == ACTUATION_ALERT_FAILURE_THRESHOLD {
-                            let _ = state.storage.record_alert(
-                                "critical",
-                                "Battery Heater Relay Failure",
-                                &format!("Failed actuating battery warming pad at {heater_ep} {heater_failures} times"),
+                            let storage = Arc::clone(&state.storage);
+                            let msg = format!(
+                                "Failed actuating battery warming pad at {heater_ep} {heater_failures} times"
                             );
+                            let _ = tokio::task::spawn_blocking(move || {
+                                storage.record_alert(
+                                    "critical",
+                                    "Battery Heater Relay Failure",
+                                    &msg,
+                                )
+                            })
+                            .await;
                         }
                     }
                 }
             }
 
             {
-                let mut hw = state.offgrid_hw_guard.write().await;
-                let _ = hw.tick(
-                    &cfg.offgrid.hardware_guard,
-                    &cfg.offgrid.can_bms.interface,
-                    &can_status.frames,
-                    snap.as_ref(),
-                    Some(&state.storage),
-                    now,
-                );
+                let hw_lock = Arc::clone(&state.offgrid_hw_guard);
+                let hw_cfg = cfg.offgrid.hardware_guard.clone();
+                let can_iface = cfg.offgrid.can_bms.interface.clone();
+                let frames = can_status.frames.clone();
+                let snap_clone = snap.clone();
+                let storage = Arc::clone(&state.storage);
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Ok(mut hw) = hw_lock.lock() {
+                        let _ = hw.tick(
+                            &hw_cfg,
+                            &can_iface,
+                            &frames,
+                            snap_clone.as_ref(),
+                            Some(&storage),
+                            now,
+                        );
+                    }
+                })
+                .await;
             }
 
             // 3. Homestead cistern gate + Load Shedding & Opportunity Dump Load actuation
@@ -310,11 +331,16 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                                 tier.endpoint
                             );
                             if *cnt == ACTUATION_ALERT_FAILURE_THRESHOLD {
-                                let _ = state.storage.record_alert(
-                                    "warning",
-                                    "Load Shedding Relay Failure",
-                                    &format!("Tier `{}` failed actuation {cnt} times", tier.id),
-                                );
+                                let storage = Arc::clone(&state.storage);
+                                let msg = format!("Tier `{}` failed actuation {cnt} times", tier.id);
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    storage.record_alert(
+                                        "warning",
+                                        "Load Shedding Relay Failure",
+                                        &msg,
+                                    )
+                                })
+                                .await;
                             }
                         }
                     }
@@ -343,11 +369,13 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                                 dl.endpoint
                             );
                             if *cnt == ACTUATION_ALERT_FAILURE_THRESHOLD {
-                                let _ = state.storage.record_alert(
-                                    "warning",
-                                    "Dump Load Relay Failure",
-                                    &format!("Dump load `{}` failed actuation {cnt} times", dl.id),
-                                );
+                                let storage = Arc::clone(&state.storage);
+                                let msg =
+                                    format!("Dump load `{}` failed actuation {cnt} times", dl.id);
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    storage.record_alert("warning", "Dump Load Relay Failure", &msg)
+                                })
+                                .await;
                             }
                         }
                     }
@@ -355,8 +383,10 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
             }
 
             // Persist AGS runtime/fuel/oil counters every 60s (12 ticks)
-            if tick_count % 12 == 0 {
-                save_ags_stats(&state.storage, &stats_snapshot);
+            if tick_count.is_multiple_of(12) {
+                let storage = Arc::clone(&state.storage);
+                let _ = tokio::task::spawn_blocking(move || save_ags_stats(&storage, &stats_snapshot))
+                    .await;
             }
         }
     })
@@ -384,14 +414,18 @@ pub async fn get_offgrid_status(State(state): State<Arc<SharedState>>) -> impl I
     let forecast = state.forecast.read().await.clone();
     let now = Utc::now();
 
-    let history = state
-        .storage
-        .query_history(
-            (now - chrono::Duration::hours(24)).timestamp(),
-            now.timestamp(),
-            60,
-        )
-        .unwrap_or_default();
+    let storage = Arc::clone(&state.storage);
+    let from_24h = (now - chrono::Duration::hours(24)).timestamp();
+    let to_now = now.timestamp();
+    let data_dir = state.data_dir.clone();
+    let backup_cfg = cfg.offgrid.backup.clone();
+    let (history, backups) = tokio::task::spawn_blocking(move || {
+        let hist = storage.query_history(from_24h, to_now, 60).unwrap_or_default();
+        let bks = list_backups(&data_dir, &backup_cfg);
+        (hist, bks)
+    })
+    .await
+    .unwrap_or_else(|_| (Vec::new(), list_backups(&state.data_dir, &cfg.offgrid.backup)));
 
     let ags = {
         let a = state.offgrid_ags.read().await;
@@ -412,7 +446,6 @@ pub async fn get_offgrid_status(State(state): State<Arc<SharedState>>) -> impl I
         forecast.as_ref(),
     );
     let diagnostics = evaluate_offgrid_diagnostics(snap.as_ref(), &history, now);
-    let backups = list_backups(&state.data_dir, &cfg.offgrid.backup);
     let parallel_stack = evaluate_parallel_stack(&cfg.offgrid.shunt, snap.as_ref(), now);
     let homestead =
         poll_homestead_sensors(&cfg.offgrid.homestead, &cfg.offgrid.ags, None, None).await;
@@ -421,7 +454,7 @@ pub async fn get_offgrid_status(State(state): State<Arc<SharedState>>) -> impl I
         la.status(&cfg.offgrid.local_alerts)
     };
     let hardware_guard = {
-        let hw = state.offgrid_hw_guard.read().await;
+        let hw = state.offgrid_hw_guard.lock().unwrap();
         hw.status(
             &cfg.offgrid.hardware_guard,
             &cfg.offgrid.can_bms.interface,
@@ -450,16 +483,25 @@ pub async fn put_offgrid_config(
     State(state): State<Arc<SharedState>>,
     Json(offgrid): Json<OffGridConfig>,
 ) -> impl IntoResponse {
-    let mut cfg = state.config.write().await;
-    cfg.offgrid = offgrid.clone();
-    if let Err(e) = state.storage.save_config(&cfg) {
-        return (
+    let updated_cfg = {
+        let mut cfg = state.config.write().await;
+        cfg.offgrid = offgrid.clone();
+        cfg.clone()
+    };
+    let storage = Arc::clone(&state.storage);
+    match tokio::task::spawn_blocking(move || storage.save_config(&updated_cfg)).await {
+        Ok(Ok(())) => Json(offgrid).into_response(),
+        Ok(Err(e)) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
         )
-            .into_response();
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
-    Json(offgrid).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -483,7 +525,10 @@ pub async fn post_ags_command(
         let st = ags.evaluate(&cfg.offgrid.ags, snap.as_ref(), cfg.tz_offset_hours, now);
         (msg, st, ags.stats.clone())
     };
-    save_ags_stats(&state.storage, &stats);
+    {
+        let storage = Arc::clone(&state.storage);
+        let _ = tokio::task::spawn_blocking(move || save_ags_stats(&storage, &stats)).await;
+    }
 
     Json(serde_json::json!({
         "ok": true,
@@ -535,10 +580,22 @@ pub async fn post_offgrid_backup_run(
     Json(body): Json<RunBackupBody>,
 ) -> impl IntoResponse {
     let cfg = state.config.read().await.clone();
-    match create_encrypted_backup(&state.storage, &state.data_dir, &cfg, &body.passphrase) {
-        Ok(res) => Json(res).into_response(),
-        Err(e) => (
+    let storage = Arc::clone(&state.storage);
+    let data_dir = state.data_dir.clone();
+    let passphrase = body.passphrase;
+    match tokio::task::spawn_blocking(move || {
+        create_encrypted_backup(&storage, &data_dir, &cfg, &passphrase)
+    })
+    .await
+    {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => (
             StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
         )
             .into_response(),
@@ -565,10 +622,16 @@ pub async fn post_offgrid_backup_verify(
     let cfg = state.config.read().await.clone();
     let dir = opensolar_offgrid::resolve_backup_dir(&state.data_dir, &cfg.offgrid.backup);
     let path: PathBuf = dir.join(&body.filename);
-    match verify_encrypted_backup(&path, &body.passphrase) {
-        Ok(res) => Json(res).into_response(),
-        Err(e) => (
+    let passphrase = body.passphrase;
+    match tokio::task::spawn_blocking(move || verify_encrypted_backup(&path, &passphrase)).await {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => (
             StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
         )
             .into_response(),
@@ -598,10 +661,21 @@ pub async fn post_offgrid_backup_restore(
     let dir = opensolar_offgrid::resolve_backup_dir(&state.data_dir, &cfg.offgrid.backup);
     let path: PathBuf = dir.join(&body.filename);
     let stage_dir = state.data_dir.join("restored");
-    match restore_encrypted_backup(&path, &body.passphrase, &stage_dir, body.dry_run) {
-        Ok(res) => Json(res).into_response(),
-        Err(e) => (
+    let passphrase = body.passphrase;
+    let dry_run = body.dry_run;
+    match tokio::task::spawn_blocking(move || {
+        restore_encrypted_backup(&path, &passphrase, &stage_dir, dry_run)
+    })
+    .await
+    {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => (
             StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
         )
             .into_response(),

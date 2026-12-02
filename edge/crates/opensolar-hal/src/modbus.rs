@@ -3,13 +3,46 @@ use anyhow::{anyhow, bail, Context, Result};
 use opensolar_core::{RegisterSpace, TransportConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, RwLock};
 use tokio::time::timeout;
-use tokio_serial::SerialPortBuilderExt;
+use tokio_serial::{SerialPortBuilderExt, SerialStream};
+
+type ConnSlot<T> = Arc<AsyncMutex<Option<T>>>;
+type ConnPool<T> = OnceLock<StdMutex<HashMap<String, ConnSlot<T>>>>;
+
+static TCP_POOL: ConnPool<TcpStream> = OnceLock::new();
+static SERIAL_POOL: ConnPool<SerialStream> = OnceLock::new();
+static MODBUS_TX_ID: AtomicU16 = AtomicU16::new(1);
+
+fn next_tx_id() -> u16 {
+    let v = MODBUS_TX_ID.fetch_add(1, Ordering::Relaxed);
+    if v == 0 {
+        MODBUS_TX_ID.fetch_add(1, Ordering::Relaxed)
+    } else {
+        v
+    }
+}
+
+fn tcp_pool_slot(key: &str) -> Arc<AsyncMutex<Option<TcpStream>>> {
+    let map_lock = TCP_POOL.get_or_init(|| StdMutex::new(HashMap::new()));
+    let mut map = map_lock.lock().unwrap();
+    map.entry(key.to_string())
+        .or_insert_with(|| Arc::new(AsyncMutex::new(None)))
+        .clone()
+}
+
+fn serial_pool_slot(key: &str) -> Arc<AsyncMutex<Option<SerialStream>>> {
+    let map_lock = SERIAL_POOL.get_or_init(|| StdMutex::new(HashMap::new()));
+    let mut map = map_lock.lock().unwrap();
+    map.entry(key.to_string())
+        .or_insert_with(|| Arc::new(AsyncMutex::new(None)))
+        .clone()
+}
 
 /// Quiet-line bus arbitrator that serializes Modbus reads and verified writes per physical bus
 /// (RS485 serial device or TCP gateway endpoint) to prevent bus collisions.
@@ -55,8 +88,277 @@ pub struct ModbusScanResult {
     pub raw_hex: String,
 }
 
+async fn connect_tcp(addr: &str, label: &str, io_timeout: Duration) -> Result<TcpStream> {
+    let stream = timeout(io_timeout, TcpStream::connect(addr))
+        .await
+        .with_context(|| format!("Timeout connecting {label} {addr}"))?
+        .with_context(|| format!("Failed connecting {label} {addr}"))?;
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
+}
+
+async fn modbus_tcp_exchange(
+    stream: &mut TcpStream,
+    unit_id: u8,
+    pdu: &[u8],
+    io_timeout: Duration,
+    quiet_delay_ms: u64,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    let tx_id = next_tx_id();
+    let remaining = (1 + pdu.len()) as u16;
+    let mut req = Vec::with_capacity(7 + pdu.len());
+    req.extend_from_slice(&tx_id.to_be_bytes());
+    req.extend_from_slice(&0u16.to_be_bytes());
+    req.extend_from_slice(&remaining.to_be_bytes());
+    req.push(unit_id);
+    req.extend_from_slice(pdu);
+
+    if quiet_delay_ms > 0 {
+        tokio::time::sleep(Duration::from_millis(quiet_delay_ms)).await;
+    }
+    timeout(io_timeout, stream.write_all(&req)).await??;
+
+    let mut mbap = [0u8; 7];
+    timeout(io_timeout, stream.read_exact(&mut mbap)).await??;
+    let resp_tx_id = u16::from_be_bytes([mbap[0], mbap[1]]);
+    if resp_tx_id != tx_id {
+        bail!("Modbus TCP transaction ID mismatch: expected {tx_id}, got {resp_tx_id}");
+    }
+    let length = u16::from_be_bytes([mbap[4], mbap[5]]) as usize;
+    if !(2..=260).contains(&length) {
+        bail!("Invalid Modbus TCP response length: {length}");
+    }
+    let mut resp_pdu = vec![0u8; length - 1];
+    timeout(io_timeout, stream.read_exact(&mut resp_pdu)).await??;
+
+    let mut raw = mbap.to_vec();
+    raw.extend_from_slice(&resp_pdu);
+    Ok((resp_pdu, raw))
+}
+
+async fn rtu_over_tcp_exchange(
+    stream: &mut TcpStream,
+    unit_id: u8,
+    pdu: &[u8],
+    expected_resp_pdu_len: usize,
+    io_timeout: Duration,
+    quiet_delay_ms: u64,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    let mut req = Vec::with_capacity(1 + pdu.len() + 2);
+    req.push(unit_id);
+    req.extend_from_slice(pdu);
+    append_crc16(&mut req);
+
+    if quiet_delay_ms > 0 {
+        tokio::time::sleep(Duration::from_millis(quiet_delay_ms)).await;
+    }
+    timeout(io_timeout, stream.write_all(&req)).await??;
+
+    let expected_len = 1 + expected_resp_pdu_len + 2;
+    let mut resp = vec![0u8; expected_len];
+    timeout(io_timeout, stream.read_exact(&mut resp)).await??;
+    if !verify_crc16(&resp) {
+        bail!("Modbus RTU-over-TCP CRC mismatch");
+    }
+    Ok((resp[1..resp.len() - 2].to_vec(), resp))
+}
+
+async fn serial_rtu_exchange(
+    serial: &mut SerialStream,
+    port: &str,
+    unit_id: u8,
+    pdu: &[u8],
+    expected_resp_pdu_len: usize,
+    io_timeout: Duration,
+    quiet_delay_ms: u64,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    let mut req = Vec::with_capacity(1 + pdu.len() + 2);
+    req.push(unit_id);
+    req.extend_from_slice(pdu);
+    append_crc16(&mut req);
+
+    if quiet_delay_ms > 0 {
+        tokio::time::sleep(Duration::from_millis(quiet_delay_ms)).await;
+    }
+    timeout(io_timeout, serial.write_all(&req)).await??;
+
+    let expected_len = 1 + expected_resp_pdu_len + 2;
+    let mut resp = vec![0u8; expected_len];
+    timeout(io_timeout, serial.read_exact(&mut resp)).await??;
+    if !verify_crc16(&resp) {
+        bail!("Modbus RTU CRC mismatch on {port}");
+    }
+    Ok((resp[1..resp.len() - 2].to_vec(), resp))
+}
+
+/// Execute a Modbus TCP transaction over a persistent pooled socket, reconnecting once on error.
+async fn execute_persistent_modbus_tcp(
+    host: &str,
+    port: u16,
+    unit_id: u8,
+    pdu: &[u8],
+    io_timeout: Duration,
+    quiet_delay_ms: u64,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    let addr = format!("{host}:{port}");
+    let slot = tcp_pool_slot(&format!("tcp:{addr}"));
+    let mut guard = slot.lock().await;
+
+    let reused = guard.is_some();
+    if guard.is_none() {
+        *guard = Some(connect_tcp(&addr, "Modbus TCP", io_timeout).await?);
+    }
+
+    match modbus_tcp_exchange(
+        guard.as_mut().unwrap(),
+        unit_id,
+        pdu,
+        io_timeout,
+        quiet_delay_ms,
+    )
+    .await
+    {
+        Ok(res) => Ok(res),
+        Err(first_err) => {
+            *guard = None;
+            if !reused {
+                return Err(first_err);
+            }
+            // Cached socket went stale — reconnect once and retry cleanly
+            let mut fresh = connect_tcp(&addr, "Modbus TCP", io_timeout).await?;
+            match modbus_tcp_exchange(&mut fresh, unit_id, pdu, io_timeout, quiet_delay_ms).await {
+                Ok(res) => {
+                    *guard = Some(fresh);
+                    Ok(res)
+                }
+                Err(e) => Err(e),
+            }
+        }
+    }
+}
+
+/// Execute an RTU-over-TCP transaction over a persistent pooled socket, reconnecting once on error.
+async fn execute_persistent_rtu_over_tcp(
+    host: &str,
+    port: u16,
+    unit_id: u8,
+    pdu: &[u8],
+    expected_resp_pdu_len: usize,
+    io_timeout: Duration,
+    quiet_delay_ms: u64,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    let addr = format!("{host}:{port}");
+    let slot = tcp_pool_slot(&format!("rtu_tcp:{addr}"));
+    let mut guard = slot.lock().await;
+
+    let reused = guard.is_some();
+    if guard.is_none() {
+        *guard = Some(connect_tcp(&addr, "RTU-over-TCP", io_timeout).await?);
+    }
+
+    match rtu_over_tcp_exchange(
+        guard.as_mut().unwrap(),
+        unit_id,
+        pdu,
+        expected_resp_pdu_len,
+        io_timeout,
+        quiet_delay_ms,
+    )
+    .await
+    {
+        Ok(res) => Ok(res),
+        Err(first_err) => {
+            *guard = None;
+            if !reused {
+                return Err(first_err);
+            }
+            let mut fresh = connect_tcp(&addr, "RTU-over-TCP", io_timeout).await?;
+            match rtu_over_tcp_exchange(
+                &mut fresh,
+                unit_id,
+                pdu,
+                expected_resp_pdu_len,
+                io_timeout,
+                quiet_delay_ms,
+            )
+            .await
+            {
+                Ok(res) => {
+                    *guard = Some(fresh);
+                    Ok(res)
+                }
+                Err(e) => Err(e),
+            }
+        }
+    }
+}
+
+/// Execute a Modbus RTU transaction over a persistent pooled serial handle, reopening once on error.
+async fn execute_persistent_serial_rtu(
+    port: &str,
+    baud_rate: u32,
+    unit_id: u8,
+    pdu: &[u8],
+    expected_resp_pdu_len: usize,
+    io_timeout: Duration,
+    quiet_delay_ms: u64,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    let slot = serial_pool_slot(&format!("serial:{port}:{baud_rate}"));
+    let mut guard = slot.lock().await;
+
+    let open_port = || {
+        tokio_serial::new(port, baud_rate)
+            .timeout(io_timeout)
+            .open_native_async()
+            .with_context(|| format!("Failed opening serial port {port} at {baud_rate} baud"))
+    };
+
+    let reused = guard.is_some();
+    if guard.is_none() {
+        *guard = Some(open_port()?);
+    }
+
+    match serial_rtu_exchange(
+        guard.as_mut().unwrap(),
+        port,
+        unit_id,
+        pdu,
+        expected_resp_pdu_len,
+        io_timeout,
+        quiet_delay_ms,
+    )
+    .await
+    {
+        Ok(res) => Ok(res),
+        Err(first_err) => {
+            *guard = None;
+            if !reused {
+                return Err(first_err);
+            }
+            let mut fresh = open_port()?;
+            match serial_rtu_exchange(
+                &mut fresh,
+                port,
+                unit_id,
+                pdu,
+                expected_resp_pdu_len,
+                io_timeout,
+                quiet_delay_ms,
+            )
+            .await
+            {
+                Ok(res) => {
+                    *guard = Some(fresh);
+                    Ok(res)
+                }
+                Err(e) => Err(e),
+            }
+        }
+    }
+}
+
 /// Read a contiguous block of Modbus holding (FC 0x03) or input (FC 0x04) registers
-/// over Modbus TCP, RTU-over-TCP (Waveshare transparent), or direct USB-RS485 serial.
+/// over persistent Modbus TCP, RTU-over-TCP (Waveshare transparent), or direct USB-RS485 serial.
 pub async fn read_registers(
     transport: &TransportConfig,
     space: RegisterSpace,
@@ -74,45 +376,21 @@ pub async fn read_registers(
     };
     let io_timeout = Duration::from_millis(timeout_ms.max(200));
 
+    let mut pdu = Vec::with_capacity(5);
+    pdu.push(fc);
+    pdu.extend_from_slice(&start.to_be_bytes());
+    pdu.extend_from_slice(&count.to_be_bytes());
+    let expected_resp_pdu_len = 2 + (count as usize * 2);
+
     match transport {
         TransportConfig::ModbusTcp {
             host,
             port,
             unit_id,
         } => {
-            let addr = format!("{host}:{port}");
-            let mut stream = timeout(io_timeout, TcpStream::connect(&addr))
-                .await
-                .with_context(|| format!("Timeout connecting Modbus TCP {addr}"))?
-                .with_context(|| format!("Failed connecting Modbus TCP {addr}"))?;
-
-            // Build MBAP header (7 bytes) + PDU (5 bytes)
-            let tx_id: u16 = 0x0001;
-            let mut req = Vec::with_capacity(12);
-            req.extend_from_slice(&tx_id.to_be_bytes());
-            req.extend_from_slice(&0u16.to_be_bytes()); // protocol ID = 0
-            req.extend_from_slice(&6u16.to_be_bytes()); // remaining length = unit(1) + pdu(5)
-            req.push(*unit_id);
-            req.push(fc);
-            req.extend_from_slice(&start.to_be_bytes());
-            req.extend_from_slice(&count.to_be_bytes());
-
-            timeout(io_timeout, stream.write_all(&req)).await??;
-
-            // Read 7-byte MBAP header
-            let mut mbap = [0u8; 7];
-            timeout(io_timeout, stream.read_exact(&mut mbap)).await??;
-            let length = u16::from_be_bytes([mbap[4], mbap[5]]) as usize;
-            if !(2..=260).contains(&length) {
-                bail!("Invalid Modbus TCP response length: {length}");
-            }
-            let pdu_len = length - 1; // unit_id already in mbap[6]
-            let mut pdu = vec![0u8; pdu_len];
-            timeout(io_timeout, stream.read_exact(&mut pdu)).await??;
-
-            let mut raw = mbap.to_vec();
-            raw.extend_from_slice(&pdu);
-            let regs = parse_read_pdu(fc, count, &pdu)?;
+            let (resp_pdu, raw) =
+                execute_persistent_modbus_tcp(host, *port, *unit_id, &pdu, io_timeout, 0).await?;
+            let regs = parse_read_pdu(fc, count, &resp_pdu)?;
             Ok((regs, raw))
         }
         TransportConfig::RtuOverTcp {
@@ -120,65 +398,40 @@ pub async fn read_registers(
             port,
             unit_id,
         } => {
-            let addr = format!("{host}:{port}");
-            let mut stream = timeout(io_timeout, TcpStream::connect(&addr))
-                .await
-                .with_context(|| format!("Timeout connecting RTU-over-TCP {addr}"))?
-                .with_context(|| format!("Failed connecting RTU-over-TCP {addr}"))?;
-
-            let mut req = vec![*unit_id, fc];
-            req.extend_from_slice(&start.to_be_bytes());
-            req.extend_from_slice(&count.to_be_bytes());
-            append_crc16(&mut req);
-
-            if quiet_delay_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(quiet_delay_ms)).await;
-            }
-            timeout(io_timeout, stream.write_all(&req)).await??;
-
-            let expected_len = 3 + (count as usize * 2) + 2;
-            let mut resp = vec![0u8; expected_len];
-            timeout(io_timeout, stream.read_exact(&mut resp)).await??;
-            if !verify_crc16(&resp) {
-                bail!("Modbus RTU-over-TCP CRC mismatch");
-            }
-            let regs = parse_read_pdu(fc, count, &resp[1..resp.len() - 2])?;
-            Ok((regs, resp))
+            let (resp_pdu, raw) = execute_persistent_rtu_over_tcp(
+                host,
+                *port,
+                *unit_id,
+                &pdu,
+                expected_resp_pdu_len,
+                io_timeout,
+                quiet_delay_ms,
+            )
+            .await?;
+            let regs = parse_read_pdu(fc, count, &resp_pdu)?;
+            Ok((regs, raw))
         }
         TransportConfig::ModbusRtu {
             port,
             baud_rate,
             unit_id,
         } => {
-            let mut serial = tokio_serial::new(port, *baud_rate)
-                .timeout(io_timeout)
-                .open_native_async()
-                .with_context(|| format!("Failed opening serial port {port} at {baud_rate} baud"))?;
-
-            let mut req = vec![*unit_id, fc];
-            req.extend_from_slice(&start.to_be_bytes());
-            req.extend_from_slice(&count.to_be_bytes());
-            append_crc16(&mut req);
-
-            if quiet_delay_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(quiet_delay_ms)).await;
-            }
-            timeout(io_timeout, serial.write_all(&req)).await??;
-
-            let expected_len = 3 + (count as usize * 2) + 2;
-            let mut resp = vec![0u8; expected_len];
-            timeout(io_timeout, serial.read_exact(&mut resp)).await??;
-            if !verify_crc16(&resp) {
-                bail!("Modbus RTU CRC mismatch on {port}");
-            }
-            let regs = parse_read_pdu(fc, count, &resp[1..resp.len() - 2])?;
-            Ok((regs, resp))
+            let (resp_pdu, raw) = execute_persistent_serial_rtu(
+                port,
+                *baud_rate,
+                *unit_id,
+                &pdu,
+                expected_resp_pdu_len,
+                io_timeout,
+                quiet_delay_ms,
+            )
+            .await?;
+            let regs = parse_read_pdu(fc, count, &resp_pdu)?;
+            Ok((regs, raw))
         }
-        TransportConfig::PassiveRs485 { .. } => {
-            Err(anyhow!(
-                "Passive RS485 mode listens for factory dongle frames rather than active polling"
-            ))
-        }
+        TransportConfig::PassiveRs485 { .. } => Err(anyhow!(
+            "Passive RS485 mode listens for factory dongle frames rather than active polling"
+        )),
     }
 }
 
@@ -246,34 +499,15 @@ async fn send_write_pdu(
             port,
             unit_id,
         } => {
-            let addr = format!("{host}:{port}");
-            let mut stream = timeout(io_timeout, TcpStream::connect(&addr))
-                .await
-                .with_context(|| format!("Timeout connecting Modbus TCP {addr}"))?
-                .with_context(|| format!("Failed connecting Modbus TCP {addr}"))?;
-
-            let tx_id: u16 = 0x0002;
-            let remaining = (1 + pdu.len()) as u16;
-            let mut req = Vec::with_capacity(7 + pdu.len());
-            req.extend_from_slice(&tx_id.to_be_bytes());
-            req.extend_from_slice(&0u16.to_be_bytes());
-            req.extend_from_slice(&remaining.to_be_bytes());
-            req.push(*unit_id);
-            req.extend_from_slice(pdu);
-
-            if quiet_delay_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(quiet_delay_ms)).await;
-            }
-            timeout(io_timeout, stream.write_all(&req)).await??;
-
-            let mut mbap = [0u8; 7];
-            timeout(io_timeout, stream.read_exact(&mut mbap)).await??;
-            let length = u16::from_be_bytes([mbap[4], mbap[5]]) as usize;
-            if !(2..=260).contains(&length) {
-                bail!("Invalid Modbus TCP write response length: {length}");
-            }
-            let mut resp_pdu = vec![0u8; length - 1];
-            timeout(io_timeout, stream.read_exact(&mut resp_pdu)).await??;
+            let (resp_pdu, _) = execute_persistent_modbus_tcp(
+                host,
+                *port,
+                *unit_id,
+                pdu,
+                io_timeout,
+                quiet_delay_ms,
+            )
+            .await?;
             Ok(resp_pdu)
         }
         TransportConfig::RtuOverTcp {
@@ -281,61 +515,38 @@ async fn send_write_pdu(
             port,
             unit_id,
         } => {
-            let addr = format!("{host}:{port}");
-            let mut stream = timeout(io_timeout, TcpStream::connect(&addr))
-                .await
-                .with_context(|| format!("Timeout connecting RTU-over-TCP {addr}"))?
-                .with_context(|| format!("Failed connecting RTU-over-TCP {addr}"))?;
-
-            let mut req = Vec::with_capacity(1 + pdu.len() + 2);
-            req.push(*unit_id);
-            req.extend_from_slice(pdu);
-            append_crc16(&mut req);
-
-            if quiet_delay_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(quiet_delay_ms)).await;
-            }
-            timeout(io_timeout, stream.write_all(&req)).await??;
-
-            let mut resp = vec![0u8; 1 + expected_resp_pdu_len + 2];
-            timeout(io_timeout, stream.read_exact(&mut resp)).await??;
-            if !verify_crc16(&resp) {
-                bail!("Modbus RTU-over-TCP write CRC mismatch");
-            }
-            Ok(resp[1..resp.len() - 2].to_vec())
+            let (resp_pdu, _) = execute_persistent_rtu_over_tcp(
+                host,
+                *port,
+                *unit_id,
+                pdu,
+                expected_resp_pdu_len,
+                io_timeout,
+                quiet_delay_ms,
+            )
+            .await?;
+            Ok(resp_pdu)
         }
         TransportConfig::ModbusRtu {
             port,
             baud_rate,
             unit_id,
         } => {
-            let mut serial = tokio_serial::new(port, *baud_rate)
-                .timeout(io_timeout)
-                .open_native_async()
-                .with_context(|| format!("Failed opening serial port {port} at {baud_rate} baud"))?;
-
-            let mut req = Vec::with_capacity(1 + pdu.len() + 2);
-            req.push(*unit_id);
-            req.extend_from_slice(pdu);
-            append_crc16(&mut req);
-
-            if quiet_delay_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(quiet_delay_ms)).await;
-            }
-            timeout(io_timeout, serial.write_all(&req)).await??;
-
-            let mut resp = vec![0u8; 1 + expected_resp_pdu_len + 2];
-            timeout(io_timeout, serial.read_exact(&mut resp)).await??;
-            if !verify_crc16(&resp) {
-                bail!("Modbus RTU write CRC mismatch on {port}");
-            }
-            Ok(resp[1..resp.len() - 2].to_vec())
+            let (resp_pdu, _) = execute_persistent_serial_rtu(
+                port,
+                *baud_rate,
+                *unit_id,
+                pdu,
+                expected_resp_pdu_len,
+                io_timeout,
+                quiet_delay_ms,
+            )
+            .await?;
+            Ok(resp_pdu)
         }
-        TransportConfig::PassiveRs485 { .. } => {
-            Err(anyhow!(
-                "Writes are prohibited on Passive RS485 bus-sniffer transports"
-            ))
-        }
+        TransportConfig::PassiveRs485 { .. } => Err(anyhow!(
+            "Writes are prohibited on Passive RS485 bus-sniffer transports"
+        )),
     }
 }
 
@@ -425,8 +636,9 @@ fn parse_read_pdu(expected_fc: u8, count: u16, pdu: &[u8]) -> Result<Vec<u16>> {
         );
     }
     let mut regs = Vec::with_capacity(count as usize);
-    for chunk in pdu[2..2 + byte_count].chunks_exact(2) {
-        regs.push(u16::from_be_bytes([chunk[0], chunk[1]]));
+    let (chunks, _) = pdu[2..2 + byte_count].as_chunks::<2>();
+    for chunk in chunks {
+        regs.push(u16::from_be_bytes(*chunk));
     }
     Ok(regs)
 }
@@ -521,8 +733,9 @@ async fn handle_server_pdu(pdu: &[u8], bank: &Arc<RwLock<RegisterBank>>) -> Vec<
                 return vec![fc | 0x80, 0x03];
             }
             let mut guard = bank.write().await;
-            for (idx, chunk) in pdu[6..6 + byte_count].chunks_exact(2).enumerate() {
-                let val = u16::from_be_bytes([chunk[0], chunk[1]]);
+            let (chunks, _) = pdu[6..6 + byte_count].as_chunks::<2>();
+            for (idx, chunk) in chunks.iter().enumerate() {
+                let val = u16::from_be_bytes(*chunk);
                 guard.holding.insert(start.wrapping_add(idx as u16), val);
             }
             pdu[..5].to_vec()
@@ -534,6 +747,7 @@ async fn handle_server_pdu(pdu: &[u8], bank: &Arc<RwLock<RegisterBank>>) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     #[tokio::test]
     async fn modbus_tcp_roundtrip_client_and_server() {
@@ -592,5 +806,89 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(verify2, vec![0x0001, 0x2345]);
+    }
+
+    #[tokio::test]
+    async fn modbus_tcp_reuses_persistent_connection_and_reconnects_on_drop() {
+        let bank = Arc::new(RwLock::new(RegisterBank::default()));
+        bank.write().await.holding.insert(10, 4242);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = Arc::clone(&accepts);
+        let srv_bank = Arc::clone(&bank);
+
+        // First connection serves 3 requests then closes; second serves indefinitely.
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let conn_num = accepts_srv.fetch_add(1, Ordering::SeqCst) + 1;
+                let bank = Arc::clone(&srv_bank);
+                tokio::spawn(async move {
+                    let mut served = 0usize;
+                    let mut mbap = [0u8; 7];
+                    while socket.read_exact(&mut mbap).await.is_ok() {
+                        let tx_id = u16::from_be_bytes([mbap[0], mbap[1]]);
+                        let length = u16::from_be_bytes([mbap[4], mbap[5]]) as usize;
+                        let unit_id = mbap[6];
+                        let mut pdu = vec![0u8; length - 1];
+                        if socket.read_exact(&mut pdu).await.is_err() {
+                            break;
+                        }
+                        let resp_pdu = handle_server_pdu(&pdu, &bank).await;
+                        let resp_len = (resp_pdu.len() + 1) as u16;
+                        let mut frame = Vec::with_capacity(7 + resp_pdu.len());
+                        frame.extend_from_slice(&tx_id.to_be_bytes());
+                        frame.extend_from_slice(&0u16.to_be_bytes());
+                        frame.extend_from_slice(&resp_len.to_be_bytes());
+                        frame.push(unit_id);
+                        frame.extend_from_slice(&resp_pdu);
+                        if socket.write_all(&frame).await.is_err() {
+                            break;
+                        }
+                        served += 1;
+                        if conn_num == 1 && served >= 3 {
+                            // Force-close after 3rd response to exercise automatic reconnect
+                            let _ = socket.shutdown().await;
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let transport = TransportConfig::ModbusTcp {
+            host: "127.0.0.1".into(),
+            port,
+            unit_id: 1,
+        };
+
+        // 3 reads must reuse a single persistent TCP connection
+        for _ in 0..3 {
+            let (regs, _) = read_registers(&transport, RegisterSpace::Holding, 10, 1, 1000, 0)
+                .await
+                .unwrap();
+            assert_eq!(regs, vec![4242]);
+        }
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            1,
+            "3 sequential Modbus TCP reads must reuse 1 persistent TCP connection"
+        );
+
+        // Give server a moment to close socket 1, then next read must transparently reconnect once
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let (regs, _) = read_registers(&transport, RegisterSpace::Holding, 10, 1, 1000, 0)
+            .await
+            .unwrap();
+        assert_eq!(regs, vec![4242]);
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            2,
+            "Dropped persistent connection must reconnect transparently on next read"
+        );
     }
 }

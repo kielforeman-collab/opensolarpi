@@ -30,7 +30,9 @@ pub async fn execute_audited_write(state: &SharedState, req: WriteRequest) -> Wr
             source: req.source,
             latency_ms: 0,
         };
-        let _ = state.storage.record_write_audit(&res);
+        let storage = Arc::clone(&state.storage);
+        let res_clone = res.clone();
+        let _ = tokio::task::spawn_blocking(move || storage.record_write_audit(&res_clone)).await;
         return res;
     };
 
@@ -49,7 +51,9 @@ pub async fn execute_audited_write(state: &SharedState, req: WriteRequest) -> Wr
             source: req.source,
             latency_ms: 0,
         };
-        let _ = state.storage.record_write_audit(&res);
+        let storage = Arc::clone(&state.storage);
+        let res_clone = res.clone();
+        let _ = tokio::task::spawn_blocking(move || storage.record_write_audit(&res_clone)).await;
         return res;
     };
 
@@ -58,26 +62,45 @@ pub async fn execute_audited_write(state: &SharedState, req: WriteRequest) -> Wr
         .execute_write(&req, &cfg, dev, profile)
         .await;
 
-    if let Err(e) = state.storage.record_write_audit(&res) {
-        tracing::error!("Failed persisting write audit log: {e}");
+    {
+        let storage = Arc::clone(&state.storage);
+        let res_clone = res.clone();
+        if let Ok(Err(e)) =
+            tokio::task::spawn_blocking(move || storage.record_write_audit(&res_clone)).await
+        {
+            tracing::error!("Failed persisting write audit log: {e}");
+        }
     }
 
     if res.status == WriteStatus::Applied {
-        let state_payload = res
-            .verified_value
-            .map(|v| {
-                // Publish enum label if setting is enum-backed so HA `select` updates cleanly
-                if let Some(s) = profile.settings.iter().find(|s| s.key == res.setting_key) {
-                    let raw = (v / s.scale).round() as i64;
-                    if (0..=u16::MAX as i64).contains(&raw) {
-                        if let Some(lbl) = s.enum_values.get(&(raw as u16)) {
-                            return lbl.clone();
-                        }
-                    }
+        let verified_val = res.verified_value.unwrap_or(res.requested_value);
+        let enum_label = profile
+            .settings
+            .iter()
+            .find(|s| s.key == res.setting_key)
+            .and_then(|s| {
+                let raw = (verified_val / s.scale).round() as i64;
+                if (0..=u16::MAX as i64).contains(&raw) {
+                    s.enum_values.get(&(raw as u16)).cloned()
+                } else {
+                    None
                 }
-                v.to_string()
-            })
-            .unwrap_or_else(|| res.requested_value.to_string());
+            });
+
+        // Update cached settings in-place so GET /api/v1/settings reflects the new value immediately
+        if let Some(cache) = state.settings_cache.write().await.as_mut() {
+            if let Some(entry) = cache
+                .iter_mut()
+                .find(|s| s.device_id == res.device_id && s.key == res.setting_key)
+            {
+                entry.current_value = Some(verified_val);
+                entry.current_label = enum_label.clone();
+                entry.writes_today = entry.writes_today.saturating_add(1);
+                entry.cooldown_remaining_s = entry.eeprom_cooldown_s;
+            }
+        }
+
+        let state_payload = enum_label.unwrap_or_else(|| verified_val.to_string());
 
         let _ = state.mqtt_pub_tx.try_send(MqttPublishCommand {
             topic: format!("{}/{}/state", res.device_id, res.setting_key),
@@ -124,7 +147,9 @@ pub fn spawn_mqtt_set_handler(
                         source: WriteSource::Mqtt,
                         latency_ms: 0,
                     };
-                    let _ = state.storage.record_write_audit(&r);
+                    let storage = Arc::clone(&state.storage);
+                    let r_clone = r.clone();
+                    let _ = tokio::task::spawn_blocking(move || storage.record_write_audit(&r_clone)).await;
                     r
                 }
             };
@@ -213,9 +238,16 @@ pub fn spawn_automation_loop(state: Arc<SharedState>) -> tokio::task::JoinHandle
                         }
                         let summary = format!("{reason} => {}", outcomes.join("; "));
                         let kind = if dry_run { "dry_run" } else { "triggered" };
-                        let _ = state
-                            .storage
-                            .record_automation_audit(&rule_id, &rule_name, kind, &summary);
+                        {
+                            let storage = Arc::clone(&state.storage);
+                            let rid = rule_id.clone();
+                            let rname = rule_name.clone();
+                            let sum = summary.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                storage.record_automation_audit(&rid, &rname, kind, &sum)
+                            })
+                            .await;
+                        }
                         state
                             .automation_engine
                             .write()
@@ -233,12 +265,18 @@ pub fn spawn_automation_loop(state: Arc<SharedState>) -> tokio::task::JoinHandle
                                 dispatch_to_channels(&state, &cfg, &severity, &title, &message).await;
                             }
                         }
-                        let _ = state.storage.record_automation_audit(
-                            &rule_id,
-                            &rule_name,
-                            "cleared",
-                            "Rule condition cleared",
-                        );
+                        let storage = Arc::clone(&state.storage);
+                        let rid = rule_id.clone();
+                        let rname = rule_name.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            storage.record_automation_audit(
+                                &rid,
+                                &rname,
+                                "cleared",
+                                "Rule condition cleared",
+                            )
+                        })
+                        .await;
                     }
                 }
             }
@@ -295,28 +333,20 @@ async fn execute_rule_action(
             if dry_run {
                 format!("would POST webhook {url}")
             } else {
-                let client = reqwest::Client::builder()
-                    .timeout(Duration::from_secs(8))
-                    .build();
-                match client {
-                    Ok(c) => {
-                        let mut req = c.post(&url).json(&serde_json::json!({
-                            "source": "opensolarpi_automation",
-                            "rule": rule_name,
-                            "note": payload_note,
-                            "timestamp": Utc::now().to_rfc3339(),
-                        }));
-                        if let Some(tok) = token {
-                            if !tok.is_empty() {
-                                req = req.bearer_auth(tok);
-                            }
-                        }
-                        match req.send().await {
-                            Ok(r) => format!("webhook {url} -> HTTP {}", r.status()),
-                            Err(e) => format!("webhook {url} failed: {e}"),
-                        }
+                let mut req = state.http_client.post(&url).json(&serde_json::json!({
+                    "source": "opensolarpi_automation",
+                    "rule": rule_name,
+                    "note": payload_note,
+                    "timestamp": Utc::now().to_rfc3339(),
+                }));
+                if let Some(tok) = token {
+                    if !tok.is_empty() {
+                        req = req.bearer_auth(tok);
                     }
-                    Err(e) => format!("webhook client error: {e}"),
+                }
+                match req.send().await {
+                    Ok(r) => format!("webhook {url} -> HTTP {}", r.status()),
+                    Err(e) => format!("webhook {url} failed: {e}"),
                 }
             }
         }
@@ -342,7 +372,13 @@ async fn dispatch_to_channels(
     title: &str,
     message: &str,
 ) {
-    let _ = state.storage.record_alert(severity, title, message);
+    {
+        let storage = Arc::clone(&state.storage);
+        let sev = severity.to_string();
+        let tit = title.to_string();
+        let msg = message.to_string();
+        let _ = tokio::task::spawn_blocking(move || storage.record_alert(&sev, &tit, &msg)).await;
+    }
     for ch in &cfg.alert_channels {
         if ch.enabled {
             if let Err(e) = send_alert(ch, title, message, severity).await {

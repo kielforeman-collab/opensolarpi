@@ -463,12 +463,7 @@ pub async fn actuate_circuit_relay(relay_kind: &str, endpoint: &str, energized: 
             if !ep.starts_with("http://") && !ep.starts_with("https://") {
                 return false;
             }
-            let Ok(client) = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(2))
-                .build()
-            else {
-                return false;
-            };
+            let client = crate::shared_http_client();
             let turn = if energized { "on" } else { "off" };
             client
                 .get(format!("{ep}/relay/0?turn={turn}"))
@@ -481,12 +476,7 @@ pub async fn actuate_circuit_relay(relay_kind: &str, endpoint: &str, energized: 
             if !ep.starts_with("http://") && !ep.starts_with("https://") {
                 return false;
             }
-            let Ok(client) = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(2))
-                .build()
-            else {
-                return false;
-            };
+            let client = crate::shared_http_client();
             let cmd = if energized { "On" } else { "Off" };
             client
                 .get(format!("{ep}/cm?cmnd=Power%20{cmd}"))

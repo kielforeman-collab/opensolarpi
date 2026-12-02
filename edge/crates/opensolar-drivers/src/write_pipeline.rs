@@ -71,22 +71,24 @@ impl WritePipeline {
             && dev.allow_writes
             && (profile.register_map_verified || cfg.control.allow_unverified_register_writes);
 
-        let _bus_guard = self.arbitrator.lock_bus(&dev.transport).await;
-
         for s in &profile.settings {
             let reg_count = register_width(s.data_type);
-            let current_value = match read_registers(
-                &dev.transport,
-                RegisterSpace::Holding,
-                s.address,
-                reg_count,
-                profile.transport_defaults.timeout_ms,
-                profile.transport_defaults.inter_frame_delay_ms.min(20),
-            )
-            .await
-            {
-                Ok((regs, _)) => decode_setting_value(s, &regs),
-                Err(_) => None,
+            let current_value = {
+                // Acquire physical bus lock per Modbus transaction only so polling can interleave.
+                let _bus_guard = self.arbitrator.lock_bus(&dev.transport).await;
+                match read_registers(
+                    &dev.transport,
+                    RegisterSpace::Holding,
+                    s.address,
+                    reg_count,
+                    profile.transport_defaults.timeout_ms,
+                    profile.transport_defaults.inter_frame_delay_ms.min(20),
+                )
+                .await
+                {
+                    Ok((regs, _)) => decode_setting_value(s, &regs),
+                    Err(_) => None,
+                }
             };
 
             let current_label = current_value.and_then(|v| {
@@ -292,30 +294,30 @@ impl WritePipeline {
             );
         }
 
-        // 4. Acquire exclusive physical bus lock (prevents collisions with poller)
-        let _bus_guard = self.arbitrator.lock_bus(&dev.transport).await;
+        // 4-5. Read current value for write-only-on-change diffing (lock held for this transaction only)
         let reg_count = register_width(setting.data_type);
-
-        // 5. Read current value for write-only-on-change diffing
-        let current_regs = match read_registers(
-            &dev.transport,
-            RegisterSpace::Holding,
-            setting.address,
-            reg_count,
-            profile.transport_defaults.timeout_ms,
-            profile.transport_defaults.inter_frame_delay_ms,
-        )
-        .await
-        {
-            Ok((regs, _)) => regs,
-            Err(e) => {
-                return make_result(
-                    setting.address,
-                    None,
-                    None,
-                    WriteStatus::TransportError,
-                    format!("Pre-write read failed: {e}"),
-                );
+        let current_regs = {
+            let _bus_guard = self.arbitrator.lock_bus(&dev.transport).await;
+            match read_registers(
+                &dev.transport,
+                RegisterSpace::Holding,
+                setting.address,
+                reg_count,
+                profile.transport_defaults.timeout_ms,
+                profile.transport_defaults.inter_frame_delay_ms,
+            )
+            .await
+            {
+                Ok((regs, _)) => regs,
+                Err(e) => {
+                    return make_result(
+                        setting.address,
+                        None,
+                        None,
+                        WriteStatus::TransportError,
+                        format!("Pre-write read failed: {e}"),
+                    );
+                }
             }
         };
         let previous_value = decode_setting_value(setting, &current_regs);
@@ -408,23 +410,26 @@ impl WritePipeline {
             }
         }
 
-        // 8. Execute Modbus holding register write
-        if let Err(e) = write_holding_registers(
-            &dev.transport,
-            setting.address,
-            &encoded_regs,
-            profile.transport_defaults.timeout_ms,
-            profile.transport_defaults.inter_frame_delay_ms,
-        )
-        .await
+        // 8. Execute Modbus holding register write (lock held for write transaction only)
         {
-            return make_result(
+            let _bus_guard = self.arbitrator.lock_bus(&dev.transport).await;
+            if let Err(e) = write_holding_registers(
+                &dev.transport,
                 setting.address,
-                previous_value,
-                None,
-                WriteStatus::TransportError,
-                format!("Modbus write failed: {e}"),
-            );
+                &encoded_regs,
+                profile.transport_defaults.timeout_ms,
+                profile.transport_defaults.inter_frame_delay_ms,
+            )
+            .await
+            {
+                return make_result(
+                    setting.address,
+                    previous_value,
+                    None,
+                    WriteStatus::TransportError,
+                    format!("Modbus write failed: {e}"),
+                );
+            }
         }
 
         // Record EEPROM write immediately after transmission
@@ -440,30 +445,33 @@ impl WritePipeline {
                 .or_insert(0) += 1;
         }
 
-        // 9. Settle delay & verified read-back
+        // 9. Settle delay (bus unlocked so polling can run) & verified read-back
         if setting.verify_delay_ms > 0 {
             tokio::time::sleep(Duration::from_millis(setting.verify_delay_ms)).await;
         }
 
-        let verified_regs = match read_registers(
-            &dev.transport,
-            RegisterSpace::Holding,
-            setting.address,
-            reg_count,
-            profile.transport_defaults.timeout_ms,
-            profile.transport_defaults.inter_frame_delay_ms,
-        )
-        .await
-        {
-            Ok((regs, _)) => regs,
-            Err(e) => {
-                return make_result(
-                    setting.address,
-                    previous_value,
-                    None,
-                    WriteStatus::TransportError,
-                    format!("Write transmitted, but verification read-back failed: {e}"),
-                );
+        let verified_regs = {
+            let _bus_guard = self.arbitrator.lock_bus(&dev.transport).await;
+            match read_registers(
+                &dev.transport,
+                RegisterSpace::Holding,
+                setting.address,
+                reg_count,
+                profile.transport_defaults.timeout_ms,
+                profile.transport_defaults.inter_frame_delay_ms,
+            )
+            .await
+            {
+                Ok((regs, _)) => regs,
+                Err(e) => {
+                    return make_result(
+                        setting.address,
+                        previous_value,
+                        None,
+                        WriteStatus::TransportError,
+                        format!("Write transmitted, but verification read-back failed: {e}"),
+                    );
+                }
             }
         };
 
@@ -698,5 +706,77 @@ mod tests {
         let res_cool = pipeline.execute_write(&req_flip, &cfg, &dev, &profile).await;
         assert_eq!(res_cool.status, WriteStatus::CooldownBlocked);
         assert_eq!(bank.read().await.holding.get(&13824), Some(&1));
+    }
+
+    #[tokio::test]
+    async fn execute_write_releases_bus_lock_during_verify_settle_delay() {
+        let bank = Arc::new(RwLock::new(RegisterBank::default()));
+        bank.write().await.holding.insert(13824, 0);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let bind = format!("127.0.0.1:{port}");
+        let srv_bank = Arc::clone(&bank);
+        tokio::spawn(async move {
+            let _ = serve_modbus_tcp(&bind, srv_bank).await;
+        });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        let reg = ProfileRegistry::load(None).unwrap();
+        let mut profile = reg.get("ruixu_rx12k_saj_h2").unwrap().clone();
+        for s in &mut profile.settings {
+            s.verify_delay_ms = 300; // deliberate settle sleep to test bus lock release
+            s.eeprom_cooldown_s = 0;
+        }
+        let dev = DeviceConfig {
+            id: "inverter_1".into(),
+            name: "RUiXU RX-12K".into(),
+            profile_id: profile.id.clone(),
+            enabled: true,
+            allow_writes: true,
+            transport: TransportConfig::ModbusTcp {
+                host: "127.0.0.1".into(),
+                port,
+                unit_id: 1,
+            },
+        };
+        let mut cfg = AppConfig::default();
+        cfg.read_only_mode = false;
+        cfg.control.allow_unverified_register_writes = true;
+
+        let arb = BusArbitrator::new();
+        let pipeline = WritePipeline::new(arb.clone());
+        let req = WriteRequest {
+            device_id: "inverter_1".into(),
+            setting_key: "work_mode".into(),
+            value: 1.0,
+            source: WriteSource::Ui,
+            dry_run: false,
+            reason: None,
+        };
+
+        let p2 = pipeline.clone();
+        let dev2 = dev.clone();
+        let write_task = tokio::spawn(async move {
+            p2.execute_write(&req, &cfg, &dev2, &profile).await
+        });
+
+        // Wait 40ms so the write transaction completes and enters the 300ms settle delay
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        // Bus lock MUST be acquirable well before the 300ms settle finishes
+        let t0 = Instant::now();
+        let guard = tokio::time::timeout(
+            Duration::from_millis(120),
+            arb.lock_bus(&dev.transport),
+        )
+        .await
+        .expect("Bus lock must NOT be held across verify_delay_ms settle sleep");
+        drop(guard);
+        assert!(t0.elapsed() < Duration::from_millis(120));
+
+        let res = write_task.await.unwrap();
+        assert_eq!(res.status, WriteStatus::Applied);
     }
 }

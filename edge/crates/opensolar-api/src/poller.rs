@@ -1,14 +1,17 @@
 use crate::auth::EdgeAuthManager;
 use crate::system::read_system_metrics;
 use chrono::Utc;
+use futures_util::future::join_all;
 use opensolar_automation::AutomationEngine;
 use opensolar_core::{
-    active_tou_rate, AppConfig, AutomationRule, BatteryBankMetrics, BatteryPackMetrics, DeviceKind,
-    EnergyIntegrator, ForecastReport, InverterMetrics, SiteSnapshot, TotalsMetrics,
+    active_tou_rate, AppConfig, AutomationRule, BatteryBankMetrics, BatteryPackMetrics,
+    DeviceConfig, DeviceKind, DeviceSettingState, EnergyIntegrator, ForecastReport,
+    InverterMetrics, SiteSnapshot, TotalsMetrics,
 };
 use opensolar_drivers::{
     poll_battery_bms_with_bus, poll_inverter_with_bus, ProfileRegistry, WritePipeline,
 };
+use opensolar_hal::BusArbitrator;
 use opensolar_mqtt::MqttPublishCommand;
 use opensolar_offgrid::{
     AgsController, HardwareGuardEngine, LocalAlertManager, OffGridLoadManager, VirtualCanBmsEngine,
@@ -16,10 +19,10 @@ use opensolar_offgrid::{
 use opensolar_plugins::SpotTariffSchedule;
 use opensolar_storage::Storage;
 use opensolar_tunnel::TunnelTelemetry;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, RwLock};
 
@@ -29,6 +32,7 @@ pub struct SharedState {
     pub storage: Arc<Storage>,
     pub latest: RwLock<Option<SiteSnapshot>>,
     pub live_ring: RwLock<VecDeque<SiteSnapshot>>,
+    pub settings_cache: RwLock<Option<Vec<DeviceSettingState>>>,
     pub tx: broadcast::Sender<SiteSnapshot>,
     pub mqtt_connected: Arc<AtomicBool>,
     pub write_pipeline: WritePipeline,
@@ -40,11 +44,170 @@ pub struct SharedState {
     pub offgrid_can_bms: RwLock<VirtualCanBmsEngine>,
     pub offgrid_loads: RwLock<OffGridLoadManager>,
     pub offgrid_local_alerts: RwLock<LocalAlertManager>,
-    pub offgrid_hw_guard: RwLock<HardwareGuardEngine>,
+    pub offgrid_hw_guard: Arc<StdMutex<HardwareGuardEngine>>,
     pub mqtt_pub_tx: mpsc::Sender<MqttPublishCommand>,
     pub tunnel_telemetry: Arc<TunnelTelemetry>,
+    pub http_client: Arc<reqwest::Client>,
     pub auth: Arc<EdgeAuthManager>,
     pub data_dir: PathBuf,
+}
+
+/// Group enabled devices by physical bus key and poll distinct buses concurrently.
+/// Devices sharing the same physical RS485 or TCP gateway bus are polled sequentially
+/// in config order, while devices on separate buses run in parallel.
+pub(crate) async fn poll_devices_concurrent_by_bus(
+    devices: &[DeviceConfig],
+    profiles: &ProfileRegistry,
+    arb: &BusArbitrator,
+) -> (Vec<InverterMetrics>, Vec<BatteryPackMetrics>, Option<f64>) {
+    let mut bus_groups: BTreeMap<String, Vec<(usize, &DeviceConfig, &opensolar_core::DeviceProfile)>> =
+        BTreeMap::new();
+
+    for (idx, dev) in devices.iter().enumerate() {
+        if !dev.enabled {
+            continue;
+        }
+        let Some(profile) = profiles.get(&dev.profile_id) else {
+            tracing::warn!("Unknown profile '{}' for device '{}'", dev.profile_id, dev.id);
+            continue;
+        };
+        let key = BusArbitrator::bus_key(&dev.transport);
+        bus_groups.entry(key).or_default().push((idx, dev, profile));
+    }
+
+    enum DevicePollOut {
+        Inverter(usize, Box<InverterMetrics>),
+        BatteryBms(usize, Box<BatteryPackMetrics>),
+        SmartMeter(Option<f64>),
+    }
+
+    let bus_futs = bus_groups.into_values().map(|group| async move {
+        let mut results = Vec::with_capacity(group.len());
+        for (idx, dev, profile) in group {
+            match profile.kind {
+                DeviceKind::Inverter => {
+                    let m = poll_inverter_with_bus(dev, profile, Some(arb)).await;
+                    results.push(DevicePollOut::Inverter(idx, Box::new(m)));
+                }
+                DeviceKind::BatteryBms => {
+                    let b = poll_battery_bms_with_bus(dev, profile, Some(arb)).await;
+                    results.push(DevicePollOut::BatteryBms(idx, Box::new(b)));
+                }
+                DeviceKind::SmartMeter => {
+                    let meter = poll_inverter_with_bus(dev, profile, Some(arb)).await;
+                    let grid_w = if meter.online {
+                        Some(meter.grid_power_w)
+                    } else {
+                        None
+                    };
+                    results.push(DevicePollOut::SmartMeter(grid_w));
+                }
+            }
+        }
+        results
+    });
+
+    let all_bus_results = join_all(bus_futs).await;
+
+    let mut inv_indexed: Vec<(usize, InverterMetrics)> = Vec::new();
+    let mut bms_indexed: Vec<(usize, BatteryPackMetrics)> = Vec::new();
+    let mut smart_meter_grid_w: Option<f64> = None;
+
+    for group_res in all_bus_results {
+        for item in group_res {
+            match item {
+                DevicePollOut::Inverter(idx, m) => inv_indexed.push((idx, *m)),
+                DevicePollOut::BatteryBms(idx, b) => bms_indexed.push((idx, *b)),
+                DevicePollOut::SmartMeter(Some(w)) => {
+                    smart_meter_grid_w = Some(smart_meter_grid_w.unwrap_or(0.0) + w);
+                }
+                DevicePollOut::SmartMeter(None) => {}
+            }
+        }
+    }
+
+    inv_indexed.sort_by_key(|(idx, _)| *idx);
+    bms_indexed.sort_by_key(|(idx, _)| *idx);
+
+    (
+        inv_indexed.into_iter().map(|(_, m)| m).collect(),
+        bms_indexed.into_iter().map(|(_, b)| b).collect(),
+        smart_meter_grid_w,
+    )
+}
+
+/// Refresh cached device settings across all enabled devices (locking per Modbus transaction only).
+pub async fn refresh_settings_cache(state: &SharedState) -> Vec<DeviceSettingState> {
+    let cfg = state.config.read().await.clone();
+    let mut all_settings: Vec<DeviceSettingState> = Vec::new();
+    for dev in &cfg.devices {
+        if !dev.enabled {
+            continue;
+        }
+        let Some(profile) = state.profiles.get(&dev.profile_id) else {
+            continue;
+        };
+        if profile.settings.is_empty() {
+            continue;
+        }
+        let mut dev_settings = state
+            .write_pipeline
+            .read_device_settings(dev, profile, &cfg)
+            .await;
+        all_settings.append(&mut dev_settings);
+    }
+    *state.settings_cache.write().await = Some(all_settings.clone());
+    all_settings
+}
+
+/// Spawn a 30-second background settings refresher so `GET /api/v1/settings` serves cached state immediately.
+pub fn spawn_settings_cache_refresher(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        // Brief startup delay so initial telemetry poll completes first
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let mut interval = tokio::time::interval(Duration::from_secs(30));
+        loop {
+            interval.tick().await;
+            let _ = refresh_settings_cache(&state).await;
+        }
+    })
+}
+
+/// Spawn a daily SQLite telemetry retention job:
+/// keeps raw 2-second telemetry for 30 days, downsamples older rows into 5-minute buckets,
+/// deletes raw rows older than 30 days, and runs periodic `VACUUM` every 7 days.
+pub fn spawn_telemetry_retention_loop(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        const RAW_KEEP_DAYS: i64 = 30;
+        let mut run_count: u64 = 0;
+        // Wait 5 minutes after boot before first pass, then run every 24h
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        let mut interval = tokio::time::interval(Duration::from_secs(86_400));
+        loop {
+            interval.tick().await;
+            run_count = run_count.saturating_add(1);
+            let run_vacuum = run_count == 1 || run_count.is_multiple_of(7);
+            let storage = Arc::clone(&state.storage);
+            let now_ts = Utc::now().timestamp();
+            match tokio::task::spawn_blocking(move || {
+                storage.run_telemetry_retention(now_ts, RAW_KEEP_DAYS, run_vacuum)
+            })
+            .await
+            {
+                Ok(Ok(rep)) if rep.raw_deleted > 0 => {
+                    tracing::info!(
+                        "Telemetry retention complete: deleted {} raw rows, inserted {} 5-min buckets (vacuumed={})",
+                        rep.raw_deleted,
+                        rep.downsampled_inserted,
+                        rep.vacuumed
+                    );
+                }
+                Ok(Err(e)) => tracing::error!("Telemetry retention failed: {e}"),
+                Err(e) => tracing::error!("Telemetry retention task join failed: {e}"),
+                _ => {}
+            }
+        }
+    })
 }
 
 /// Spawn the core 1-2s polling, hybrid battery fusion, energy integration,
@@ -55,8 +218,11 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
         let initial_tz = state.config.read().await.tz_offset_hours;
         let mut integrator = EnergyIntegrator::new(now, initial_tz);
 
-        // Restore today's kWh totals from SQLite if restarting mid-day
-        if let Ok(days) = state.storage.query_daily_totals(1) {
+        // Restore today's kWh totals from SQLite via spawn_blocking if restarting mid-day
+        let storage_init = Arc::clone(&state.storage);
+        if let Ok(Ok(days)) =
+            tokio::task::spawn_blocking(move || storage_init.query_daily_totals(1)).await
+        {
             if let Some(last_day) = days.into_iter().last() {
                 integrator.restore_today(last_day);
             }
@@ -71,35 +237,9 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
             let flush_interval = Duration::from_secs(cfg.storage_flush_interval_s.clamp(5, 300));
             let tick_start = Instant::now();
 
-            let mut inverters: Vec<InverterMetrics> = Vec::new();
-            let mut bms_packs: Vec<BatteryPackMetrics> = Vec::new();
-            let mut smart_meter_grid_w: Option<f64> = None;
             let arb = state.write_pipeline.arbitrator();
-
-            for dev in &cfg.devices {
-                if !dev.enabled {
-                    continue;
-                }
-                let Some(profile) = state.profiles.get(&dev.profile_id) else {
-                    tracing::warn!("Unknown profile '{}' for device '{}'", dev.profile_id, dev.id);
-                    continue;
-                };
-                match profile.kind {
-                    DeviceKind::Inverter => {
-                        inverters.push(poll_inverter_with_bus(dev, profile, Some(arb)).await);
-                    }
-                    DeviceKind::BatteryBms => {
-                        bms_packs.push(poll_battery_bms_with_bus(dev, profile, Some(arb)).await);
-                    }
-                    DeviceKind::SmartMeter => {
-                        let meter = poll_inverter_with_bus(dev, profile, Some(arb)).await;
-                        if meter.online {
-                            smart_meter_grid_w =
-                                Some(smart_meter_grid_w.unwrap_or(0.0) + meter.grid_power_w);
-                        }
-                    }
-                }
-            }
+            let (inverters, bms_packs, smart_meter_grid_w) =
+                poll_devices_concurrent_by_bus(&cfg.devices, &state.profiles, arb).await;
 
             let ts = Utc::now();
             let battery_bank = fuse_battery_bank(
@@ -119,7 +259,11 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
             if let Some(completed_day) =
                 integrator.update(ts, pv_w, grid_w, load_w, batt_w, gen_w, &cfg.tariff)
             {
-                let _ = state.storage.upsert_daily_totals(&completed_day);
+                let storage = Arc::clone(&state.storage);
+                let _ = tokio::task::spawn_blocking(move || {
+                    storage.upsert_daily_totals(&completed_day)
+                })
+                .await;
             }
             let today = integrator.totals();
 
@@ -148,13 +292,20 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
             };
 
             let tunnel_snap = state.tunnel_telemetry.snapshot().await;
-            let system = read_system_metrics(
-                &state.data_dir,
-                state.mqtt_connected.load(Ordering::Relaxed),
-                &cfg.remote,
-                tunnel_snap.connected,
-                tunnel_snap.rtt_ms,
-            );
+            let data_dir = state.data_dir.clone();
+            let mqtt_ok = state.mqtt_connected.load(Ordering::Relaxed);
+            let remote_cfg = cfg.remote.clone();
+            let system = tokio::task::spawn_blocking(move || {
+                read_system_metrics(
+                    &data_dir,
+                    mqtt_ok,
+                    &remote_cfg,
+                    tunnel_snap.connected,
+                    tunnel_snap.rtt_ms,
+                )
+            })
+            .await
+            .unwrap_or_default();
 
             let snap = SiteSnapshot {
                 site_id: cfg.site_id.clone(),
@@ -179,16 +330,30 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
             }
             let _ = state.tx.send(snap.clone());
 
-            // SD-safe batched persistence
+            // SD-safe batched persistence on blocking worker pool
             pending_flush.push(snap);
             if last_flush.elapsed() >= flush_interval || pending_flush.len() >= 30 {
-                if let Err(e) = state.storage.flush_snapshots(&pending_flush) {
-                    tracing::error!("Failed flushing telemetry batch to SQLite: {e}");
+                let batch = std::mem::take(&mut pending_flush);
+                let today_totals = integrator.totals().clone();
+                let storage = Arc::clone(&state.storage);
+                match tokio::task::spawn_blocking(move || {
+                    let r1 = storage.flush_snapshots(&batch);
+                    let r2 = storage.upsert_daily_totals(&today_totals);
+                    (r1, r2)
+                })
+                .await
+                {
+                    Ok((Err(e), _)) => {
+                        tracing::error!("Failed flushing telemetry batch to SQLite: {e}");
+                    }
+                    Ok((_, Err(e))) => {
+                        tracing::error!("Failed updating daily energy totals: {e}");
+                    }
+                    Err(e) => {
+                        tracing::error!("Storage flush blocking task panicked: {e}");
+                    }
+                    Ok((Ok(_), Ok(_))) => {}
                 }
-                if let Err(e) = state.storage.upsert_daily_totals(integrator.totals()) {
-                    tracing::error!("Failed updating daily energy totals: {e}");
-                }
-                pending_flush.clear();
                 last_flush = Instant::now();
             }
 
@@ -331,5 +496,111 @@ fn fuse_battery_bank(
         max_temp_c: max_temp,
         estimated_runtime_min,
         packs,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opensolar_core::TransportConfig;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_delayed_modbus_tcp(first_req_delay: Duration) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut first = true;
+                    let mut mbap = [0u8; 7];
+                    while sock.read_exact(&mut mbap).await.is_ok() {
+                        let tx_id = u16::from_be_bytes([mbap[0], mbap[1]]);
+                        let len = u16::from_be_bytes([mbap[4], mbap[5]]) as usize;
+                        let unit_id = mbap[6];
+                        if !(2..=260).contains(&len) {
+                            break;
+                        }
+                        let mut pdu = vec![0u8; len - 1];
+                        if sock.read_exact(&mut pdu).await.is_err() {
+                            break;
+                        }
+                        if first {
+                            first = false;
+                            tokio::time::sleep(first_req_delay).await;
+                        }
+                        let fc = pdu[0];
+                        let count = u16::from_be_bytes([pdu[3], pdu[4]]) as usize;
+                        let mut resp_pdu = Vec::with_capacity(2 + count * 2);
+                        resp_pdu.push(fc);
+                        resp_pdu.push((count * 2) as u8);
+                        resp_pdu.resize(2 + count * 2, 0);
+                        let resp_len = (resp_pdu.len() + 1) as u16;
+                        let mut frame = Vec::with_capacity(7 + resp_pdu.len());
+                        frame.extend_from_slice(&tx_id.to_be_bytes());
+                        frame.extend_from_slice(&0u16.to_be_bytes());
+                        frame.extend_from_slice(&resp_len.to_be_bytes());
+                        frame.push(unit_id);
+                        frame.extend_from_slice(&resp_pdu);
+                        if sock.write_all(&frame).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn poll_devices_runs_distinct_buses_concurrently() {
+        let port1 = spawn_delayed_modbus_tcp(Duration::from_millis(160)).await;
+        let port2 = spawn_delayed_modbus_tcp(Duration::from_millis(160)).await;
+        let profiles = ProfileRegistry::load(None).unwrap();
+        let arb = BusArbitrator::new();
+
+        let devices = vec![
+            DeviceConfig {
+                id: "inv_bus_1".into(),
+                name: "Inverter 1".into(),
+                profile_id: "ruixu_rx12k_saj_h2".into(),
+                enabled: true,
+                allow_writes: false,
+                transport: TransportConfig::ModbusTcp {
+                    host: "127.0.0.1".into(),
+                    port: port1,
+                    unit_id: 1,
+                },
+            },
+            DeviceConfig {
+                id: "inv_bus_2".into(),
+                name: "Inverter 2".into(),
+                profile_id: "ruixu_rx12k_saj_h2".into(),
+                enabled: true,
+                allow_writes: false,
+                transport: TransportConfig::ModbusTcp {
+                    host: "127.0.0.1".into(),
+                    port: port2,
+                    unit_id: 1,
+                },
+            },
+        ];
+
+        let t0 = Instant::now();
+        let (invs, _, _) = poll_devices_concurrent_by_bus(&devices, &profiles, &arb).await;
+        let elapsed = t0.elapsed();
+
+        assert_eq!(invs.len(), 2);
+        assert_eq!(invs[0].id, "inv_bus_1");
+        assert_eq!(invs[1].id, "inv_bus_2");
+        assert!(invs[0].online && invs[1].online);
+        assert!(
+            elapsed < Duration::from_millis(290),
+            "Two distinct buses with 160ms latency each must poll concurrently (<290ms), took {:?}",
+            elapsed
+        );
     }
 }
