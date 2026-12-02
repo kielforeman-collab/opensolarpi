@@ -507,6 +507,22 @@ fn extract_token_from_headers(headers: &HeaderMap) -> Option<String> {
             }
         }
     }
+    // Browser WebSocket API cannot set custom Authorization headers and drops Secure cookies
+    // on plain HTTP LANs; accept the Bearer token via the `Sec-WebSocket-Protocol` request header
+    // (`opensolar.v1, opensolar-auth.<token>`) without ever exposing it in a URL query string.
+    if let Some(ws_proto) = headers
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|v| v.to_str().ok())
+    {
+        for proto in ws_proto.split(',') {
+            if let Some(tok) = proto.trim().strip_prefix("opensolar-auth.") {
+                let trimmed = tok.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
     None
 }
 

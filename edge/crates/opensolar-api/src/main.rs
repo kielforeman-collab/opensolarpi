@@ -295,9 +295,10 @@ async fn main() -> Result<()> {
         api_router
     };
 
-    // NOTE: In-process TLS is intentionally out of scope here. For LAN/remote browser sessions
-    // (required by the `__Host-` + `Secure` session cookie), terminate TLS in front of this listener
-    // using a reverse proxy such as Caddy or nginx bound to 443 -> 127.0.0.1:8080.
+    // NOTE: In-process TLS is intentionally out of scope here. For HTTPS + `__Host-` Secure cookies
+    // on the LAN, terminate TLS in front of this listener using `deploy/Caddyfile.edge` (Caddy)
+    // or nginx bound to 443 -> 127.0.0.1:8080. Over plain HTTP LANs, the PWA uses the Bearer token
+    // returned in the login/refresh JSON body (`Authorization: Bearer` + `Sec-WebSocket-Protocol`).
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;
     if !rolled_back_on_boot {
         if let Err(e) = opensolar_sys::confirm_ota_boot_health(&state.data_dir) {
@@ -1097,6 +1098,15 @@ async fn ws_stream(
             .into_response();
     }
     let filter = q.topics.unwrap_or_else(|| "*".into());
+    let has_v1_subprotocol = headers
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|raw| raw.split(',').any(|p| p.trim() == "opensolar.v1"));
+    let ws = if has_v1_subprotocol {
+        ws.protocols(["opensolar.v1"])
+    } else {
+        ws
+    };
     ws.on_upgrade(move |socket| handle_ws(socket, state, filter))
         .into_response()
 }
@@ -1982,6 +1992,88 @@ mod tests {
         let st = opensolar_sys::get_ota_state(&dir, 60).unwrap();
         assert_eq!(st.active_version, "0.1.0");
         assert!(!st.pending_health_confirm);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn edge_plain_http_login_refresh_and_ws_subprotocol_auth() {
+        let dir = std::env::temp_dir().join(format!("osp_plain_http_pwa_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        // Plain HTTP client with NO cookie jar — mirrors a browser on http://<pi-ip>:8080
+        // dropping the `Secure` `__Host-osp_session` cookie.
+        let client = reqwest::Client::new();
+
+        // 1. Setup admin password using bootstrap token
+        let boot_tok = state.auth.bootstrap_token().to_string();
+        let setup_resp = client
+            .post(format!("http://{addr}/api/v1/auth/setup"))
+            .json(&serde_json::json!({
+                "password": "LanPlainHttpPass2026!",
+                "bootstrap_token": boot_tok,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(setup_resp.status(), StatusCode::OK);
+
+        // 2. Plain HTTP login returns Bearer token in JSON body
+        let login_resp = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({"password": "LanPlainHttpPass2026!"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), StatusCode::OK);
+        let login_json: serde_json::Value = login_resp.json().await.unwrap();
+        let tok1 = login_json["token"].as_str().unwrap().to_string();
+
+        // 3. Protected REST call works over plain HTTP via Authorization: Bearer (no cookies)
+        let cfg_resp = client
+            .get(format!("http://{addr}/api/v1/config"))
+            .bearer_auth(&tok1)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cfg_resp.status(), StatusCode::OK);
+
+        // 4. Plain HTTP refresh rotates token via Authorization: Bearer (no cookies)
+        let ref_resp = client
+            .post(format!("http://{addr}/api/v1/auth/refresh"))
+            .bearer_auth(&tok1)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ref_resp.status(), StatusCode::OK);
+        let tok2 = ref_resp.json::<serde_json::Value>().await.unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(tok1, tok2);
+
+        // 5. Plain HTTP browser WebSocket authenticates via Sec-WebSocket-Protocol header
+        // (no cookies, no ?token= query string) and server echoes only `opensolar.v1`
+        let ws_url = format!("ws://{addr}/api/v1/ws/stream");
+        let mut ws_req = ws_url.into_client_request().unwrap();
+        ws_req.headers_mut().insert(
+            ws_header::SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_str(&format!("opensolar.v1, opensolar-auth.{tok2}")).unwrap(),
+        );
+        let (mut ws, resp) = tokio_tungstenite::connect_async(ws_req)
+            .await
+            .expect("Plain HTTP WS with Sec-WebSocket-Protocol Bearer token must upgrade");
+        assert_eq!(
+            resp.headers()
+                .get(ws_header::SEC_WEBSOCKET_PROTOCOL)
+                .and_then(|v| v.to_str().ok()),
+            Some("opensolar.v1"),
+            "Server must negotiate only opensolar.v1 and never echo back the auth token"
+        );
+        let msg = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let env: serde_json::Value = serde_json::from_str(&msg).unwrap();
+        assert_eq!(env["kind"], "snapshot");
+        let _ = ws.close(None).await;
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,4 +1,9 @@
-import { apiFetch, buildStreamWsUrl, type RelaySession } from './connection';
+import {
+  apiFetch,
+  buildStreamWsProtocols,
+  buildStreamWsUrl,
+  type RelaySession
+} from './connection';
 import type {
   AppConfig,
   AutomationAuditRecord,
@@ -435,7 +440,8 @@ export function connectLiveStream(
   const connect = () => {
     if (closed) return;
     const url = buildStreamWsUrl('/api/v1/ws/stream');
-    ws = new WebSocket(url);
+    const protocols = buildStreamWsProtocols();
+    ws = protocols.length > 0 ? new WebSocket(url, protocols) : new WebSocket(url);
 
     ws.onopen = () => onStatus(true);
     ws.onmessage = (ev) => {
@@ -759,6 +765,20 @@ export async function loginEdgeAdmin(
   });
   const body = await res.json();
   if (!res.ok) throw new Error(body.error || `Login HTTP ${res.status}`);
+  return body;
+}
+
+export async function refreshEdgeAdmin(): Promise<{
+  ok: boolean;
+  authenticated: boolean;
+  token: string;
+  expires_at: string;
+}> {
+  const res = await apiFetch('/api/v1/auth/refresh', {
+    method: 'POST'
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Refresh HTTP ${res.status}`);
   return body;
 }
 

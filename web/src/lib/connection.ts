@@ -202,6 +202,24 @@ export function buildStreamWsUrl(path: string = '/api/v1/ws/stream'): string {
   return `${proto}//${window.location.host}${path}`;
 }
 
+/**
+ * Build WebSocket subprotocols carrying the Edge Bearer token in the `Sec-WebSocket-Protocol`
+ * request header (`opensolar.v1`, `opensolar-auth.<token>`) so browser WebSocket clients work
+ * over plain HTTP LANs (where Secure cookies are not sent) without putting tokens in URLs.
+ */
+export function buildStreamWsProtocols(): string[] {
+  const conn = getActiveConnection();
+  if (conn.transport === 'lan') {
+    const edgeTok = loadEdgeToken();
+    if (edgeTok) {
+      return ['opensolar.v1', `opensolar-auth.${edgeTok}`];
+    }
+  } else if (conn.transport === 'relay' && conn.bearerToken) {
+    return ['opensolar.v1', `opensolar-auth.${conn.bearerToken}`];
+  }
+  return [];
+}
+
 /** Build a download link URL (injects `?token=` when downloading CSVs through Relay). */
 export function buildDownloadUrl(path: string): string {
   const conn = getActiveConnection();
