@@ -347,7 +347,6 @@ pub fn is_public_route(method: &Method, path: &str) -> bool {
                 | "/api/v1/profiles"
                 | "/api/v1/tariffs"
                 | "/api/v1/tariffs/presets"
-                | "/api/v1/ws/stream"
         );
     }
     false
@@ -609,6 +608,7 @@ mod tests {
         assert!(!is_public_route(&Method::POST, "/api/v1/sys/ota/apply"));
         assert!(!is_public_route(&Method::POST, "/api/v1/sys/wifi/provision"));
         assert!(!is_public_route(&Method::POST, "/api/v1/offgrid/ags/command"));
+        assert!(!is_public_route(&Method::GET, "/api/v1/ws/stream"));
 
         // Verify strict CORS defaults
         assert!(is_allowed_default_origin("http://localhost:5173"));

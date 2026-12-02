@@ -236,7 +236,36 @@ async fn main() -> Result<()> {
     spawn_edge_tunnel(Arc::clone(&state), identity, local_api_base);
     spawn_offgrid_supervisor(Arc::clone(&state));
 
-    let api_router = Router::new()
+    let api_router = build_api_router(Arc::clone(&state));
+
+    let app = if args.web_dir.exists() {
+        let index_file = args.web_dir.join("index.html");
+        tracing::info!(
+            "Serving bundled PWA frontend from {}",
+            args.web_dir.display()
+        );
+        api_router.fallback_service(
+            ServeDir::new(&args.web_dir).not_found_service(ServeFile::new(index_file)),
+        )
+    } else {
+        tracing::warn!(
+            "Web build dir {} not found — running API-only mode",
+            args.web_dir.display()
+        );
+        api_router
+    };
+
+    let listener = tokio::net::TcpListener::bind(&args.bind).await?;
+    if let Err(e) = opensolar_sys::confirm_ota_boot_health(&state.data_dir) {
+        tracing::warn!("OTA boot health confirmation check warning: {e}");
+    }
+    tracing::info!("OpenSolarPi listening on http://{}", args.bind);
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
+    Router::new()
         .route("/api/v1/health", get(get_health))
         .route("/api/v1/auth/status", get(get_auth_status))
         .route("/api/v1/auth/setup", post(post_auth_setup))
@@ -332,32 +361,7 @@ async fn main() -> Result<()> {
             require_edge_auth,
         ))
         .layer(build_cors_layer())
-        .with_state(Arc::clone(&state));
-
-    let app = if args.web_dir.exists() {
-        let index_file = args.web_dir.join("index.html");
-        tracing::info!(
-            "Serving bundled PWA frontend from {}",
-            args.web_dir.display()
-        );
-        api_router.fallback_service(
-            ServeDir::new(&args.web_dir).not_found_service(ServeFile::new(index_file)),
-        )
-    } else {
-        tracing::warn!(
-            "Web build dir {} not found — running API-only mode",
-            args.web_dir.display()
-        );
-        api_router
-    };
-
-    let listener = tokio::net::TcpListener::bind(&args.bind).await?;
-    if let Err(e) = opensolar_sys::confirm_ota_boot_health(&state.data_dir) {
-        tracing::warn!("OTA boot health confirmation check warning: {e}");
-    }
-    tracing::info!("OpenSolarPi listening on http://{}", args.bind);
-    axum::serve(listener, app).await?;
-    Ok(())
+        .with_state(state)
 }
 
 async fn get_health(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
@@ -913,12 +917,27 @@ enum WsClientCommand {
 }
 
 async fn ws_stream(
+    headers: axum::http::HeaderMap,
     ws: WebSocketUpgrade,
     State(state): State<Arc<SharedState>>,
     Query(q): Query<WsQuery>,
-) -> impl IntoResponse {
+) -> Response {
+    // Defense-in-depth: require Edge auth headers/cookie BEFORE upgrading.
+    // Query `?token=` is intentionally NOT accepted on the Edge API.
+    if !state.auth.is_request_authenticated(&headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer realm=\"OpenSolarPi\"")],
+            Json(serde_json::json!({
+                "error": "Authentication required for WebSocket stream",
+                "auth_required": true,
+            })),
+        )
+            .into_response();
+    }
     let filter = q.topics.unwrap_or_else(|| "*".into());
     ws.on_upgrade(move |socket| handle_ws(socket, state, filter))
+        .into_response()
 }
 
 #[derive(Serialize)]
@@ -1085,3 +1104,145 @@ fn seed_demo_data_if_empty(storage: &Storage) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::{header as ws_header, HeaderValue};
+    use tokio_tungstenite::tungstenite::{Error as WsError, Message as ClientWsMsg};
+
+    pub(crate) fn make_test_state(dir: &std::path::Path) -> Arc<SharedState> {
+        std::fs::create_dir_all(dir).unwrap();
+        let storage = Arc::new(Storage::open(&dir.join("test.db")).unwrap());
+        let cfg = AppConfig::default();
+        storage.save_config(&cfg).unwrap();
+        let profiles = Arc::new(ProfileRegistry::load(None).unwrap());
+        let auth = Arc::new(EdgeAuthManager::load_or_init(dir, &storage).unwrap());
+        let (tx, _) = broadcast::channel::<SiteSnapshot>(16);
+        let (mqtt_pub_tx, _mqtt_pub_rx) = mpsc::channel::<MqttPublishCommand>(16);
+        Arc::new(SharedState {
+            config: RwLock::new(cfg),
+            profiles,
+            storage,
+            latest: RwLock::new(Some(SiteSnapshot {
+                site_id: "test-site".into(),
+                site_name: "Test Site".into(),
+                timestamp: Utc::now(),
+                totals: opensolar_core::TotalsMetrics {
+                    battery_soc_pct: 64.0,
+                    battery_voltage_v: 52.8,
+                    pv_power_w: 2400.0,
+                    load_power_w: 1100.0,
+                    ..Default::default()
+                },
+                inverters: vec![],
+                battery_bank: Default::default(),
+                system: Default::default(),
+                active_tou_tier: None,
+                active_tou_rate_usd: None,
+            })),
+            live_ring: RwLock::new(VecDeque::with_capacity(16)),
+            tx,
+            mqtt_connected: Arc::new(AtomicBool::new(false)),
+            write_pipeline: WritePipeline::new(BusArbitrator::new()),
+            automation_engine: RwLock::new(AutomationEngine::new()),
+            automation_rules: RwLock::new(vec![]),
+            forecast: RwLock::new(None),
+            spot_schedule: RwLock::new(None),
+            offgrid_ags: RwLock::new(AgsController::new(Default::default())),
+            offgrid_can_bms: RwLock::new(VirtualCanBmsEngine::default()),
+            offgrid_loads: RwLock::new(OffGridLoadManager::default()),
+            offgrid_local_alerts: RwLock::new(LocalAlertManager::default()),
+            offgrid_hw_guard: RwLock::new(HardwareGuardEngine::default()),
+            mqtt_pub_tx,
+            tunnel_telemetry: Arc::new(TunnelTelemetry::default()),
+            auth,
+            data_dir: dir.to_path_buf(),
+        })
+    }
+
+    async fn spawn_test_server(state: Arc<SharedState>) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = build_api_router(state);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn ws_stream_rejects_unauthenticated_and_allows_authenticated_set_setting() {
+        let dir = std::env::temp_dir().join(format!("osp_ws_auth_test_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (session_tok, _) = state.auth.issue_session_token().unwrap();
+        let boot_tok = state.auth.bootstrap_token().to_string();
+
+        // 1. Unauthenticated WS attempt -> must fail with HTTP 401 (no upgrade, no snapshot)
+        let unauth_url = format!("ws://{addr}/api/v1/ws/stream");
+        let err = tokio_tungstenite::connect_async(&unauth_url)
+            .await
+            .expect_err("Unauthenticated WS must be rejected");
+        match err {
+            WsError::Http(resp) => assert_eq!(resp.status(), 401),
+            other => panic!("Expected HTTP 401 on unauthenticated WS, got {other:?}"),
+        }
+
+        // 2. Query ?token=<valid> MUST also be rejected with HTTP 401 on Edge API
+        let query_tok_url = format!("ws://{addr}/api/v1/ws/stream?token={boot_tok}");
+        let err_q = tokio_tungstenite::connect_async(&query_tok_url)
+            .await
+            .expect_err("Query ?token= WS must be rejected on Edge API");
+        match err_q {
+            WsError::Http(resp) => assert_eq!(resp.status(), 401),
+            other => panic!("Expected HTTP 401 on query-token WS, got {other:?}"),
+        }
+
+        // 3. Authenticated WS with Authorization: Bearer -> receives snapshot and executes SetSetting
+        let mut req = unauth_url.clone().into_client_request().unwrap();
+        req.headers_mut().insert(
+            ws_header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {session_tok}")).unwrap(),
+        );
+        let (mut ws, _) = tokio_tungstenite::connect_async(req)
+            .await
+            .expect("Authenticated Bearer WS must upgrade");
+
+        let first_msg = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let first_json: serde_json::Value = serde_json::from_str(&first_msg).unwrap();
+        assert_eq!(first_json["kind"], "snapshot");
+
+        let cmd = serde_json::json!({
+            "kind": "set_setting",
+            "device_id": "inverter_1",
+            "setting_key": "work_mode",
+            "value": 1.0,
+            "dry_run": true
+        });
+        ws.send(ClientWsMsg::Text(cmd.to_string())).await.unwrap();
+        let reply_txt = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let reply_json: serde_json::Value = serde_json::from_str(&reply_txt).unwrap();
+        assert_eq!(reply_json["kind"], "write_result");
+        assert_eq!(reply_json["result"]["source"], "web_socket");
+        let _ = ws.close(None).await;
+
+        // 4. Authenticated WS via osp_session cookie -> upgrades and receives snapshot
+        let mut cookie_req = unauth_url.into_client_request().unwrap();
+        cookie_req.headers_mut().insert(
+            ws_header::COOKIE,
+            HeaderValue::from_str(&format!("osp_session={session_tok}")).unwrap(),
+        );
+        let (mut ws_cookie, _) = tokio_tungstenite::connect_async(cookie_req)
+            .await
+            .expect("Authenticated cookie WS must upgrade");
+        let snap_txt = ws_cookie.next().await.unwrap().unwrap().into_text().unwrap();
+        let snap_json: serde_json::Value = serde_json::from_str(&snap_txt).unwrap();
+        assert_eq!(snap_json["kind"], "snapshot");
+        let _ = ws_cookie.close(None).await;
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
