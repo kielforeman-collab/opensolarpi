@@ -10,7 +10,9 @@ use opensolar_drivers::{
 };
 use opensolar_mqtt::MqttPublishCommand;
 use opensolar_storage::Storage;
+use opensolar_tunnel::TunnelTelemetry;
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,6 +31,8 @@ pub struct SharedState {
     pub automation_rules: RwLock<Vec<AutomationRule>>,
     pub forecast: RwLock<Option<ForecastReport>>,
     pub mqtt_pub_tx: mpsc::Sender<MqttPublishCommand>,
+    pub tunnel_telemetry: Arc<TunnelTelemetry>,
+    pub data_dir: PathBuf,
 }
 
 /// Spawn the core 1-2s polling, hybrid battery fusion, energy integration,
@@ -119,9 +123,12 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
                 estimated_savings_today_usd: today.estimated_savings_usd,
             };
 
+            let tunnel_snap = state.tunnel_telemetry.snapshot().await;
             let system = read_system_metrics(
                 state.mqtt_connected.load(Ordering::Relaxed),
                 &cfg.remote,
+                tunnel_snap.connected,
+                tunnel_snap.rtt_ms,
             );
 
             let snap = SiteSnapshot {

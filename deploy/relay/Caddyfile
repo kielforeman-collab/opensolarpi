@@ -1,0 +1,3 @@
+{$RELAY_DOMAIN} {
+    reverse_proxy opensolar-relay:8443
+}

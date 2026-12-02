@@ -1,0 +1,205 @@
+use anyhow::{anyhow, bail, Result};
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::Argon2;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use chrono::Utc;
+use hmac::{Hmac, Mac};
+use rand::rngs::OsRng;
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use sha1::Sha1;
+use sha2::Sha256;
+
+type HmacSha256 = Hmac<Sha256>;
+type HmacSha1 = Hmac<Sha1>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JwtClaims {
+    pub sub: String,
+    pub email: String,
+    pub exp: i64,
+    pub iat: i64,
+}
+
+pub fn hash_password(password: &str) -> Result<String> {
+    if password.len() < 8 {
+        bail!("Password must be at least 8 characters");
+    }
+    let salt = SaltString::generate(&mut OsRng);
+    let hash = Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|e| anyhow!("Argon2 hash failed: {e}"))?
+        .to_string();
+    Ok(hash)
+}
+
+pub fn verify_password(password: &str, phc_hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(phc_hash) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+/// Issue an HS256-signed JWT valid for `ttl_seconds`.
+pub fn issue_jwt(user_id: &str, email: &str, secret: &[u8], ttl_seconds: i64) -> Result<String> {
+    let now = Utc::now().timestamp();
+    let header_b64 = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+    let claims = JwtClaims {
+        sub: user_id.to_string(),
+        email: email.to_string(),
+        iat: now,
+        exp: now + ttl_seconds,
+    };
+    let payload_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims)?);
+    let signing_input = format!("{header_b64}.{payload_b64}");
+
+    let mut mac = HmacSha256::new_from_slice(secret)?;
+    mac.update(signing_input.as_bytes());
+    let sig_b64 = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+    Ok(format!("{signing_input}.{sig_b64}"))
+}
+
+/// Verify an HS256 JWT signature and expiration.
+pub fn verify_jwt(token: &str, secret: &[u8]) -> Result<JwtClaims> {
+    let parts: Vec<&str> = token.split('.').collect();
+    if parts.len() != 3 {
+        bail!("Malformed JWT");
+    }
+    let signing_input = format!("{}.{}", parts[0], parts[1]);
+    let sig = URL_SAFE_NO_PAD
+        .decode(parts[2])
+        .map_err(|_| anyhow!("Invalid JWT signature encoding"))?;
+    let mut mac = HmacSha256::new_from_slice(secret)?;
+    mac.update(signing_input.as_bytes());
+    mac.verify_slice(&sig)
+        .map_err(|_| anyhow!("Invalid JWT signature"))?;
+
+    let payload_bytes = URL_SAFE_NO_PAD
+        .decode(parts[1])
+        .map_err(|_| anyhow!("Invalid JWT payload encoding"))?;
+    let claims: JwtClaims = serde_json::from_slice(&payload_bytes)?;
+    if Utc::now().timestamp() > claims.exp {
+        bail!("JWT token expired");
+    }
+    Ok(claims)
+}
+
+/// Generate a Base32 RFC 4648 TOTP secret (20 random bytes -> 32 Base32 chars).
+pub fn generate_totp_secret() -> String {
+    let mut raw = [0u8; 20];
+    OsRng.fill(&mut raw);
+    base32_encode(&raw)
+}
+
+pub fn totp_otpauth_uri(email: &str, secret_b32: &str) -> String {
+    format!("otpauth://totp/OpenSolarPi:{email}?secret={secret_b32}&issuer=OpenSolarPi&digits=6&period=30")
+}
+
+/// Compute 6-digit RFC 6238 TOTP code for a given 30-second step.
+pub fn totp_code_for_step(secret_b32: &str, step: u64) -> Result<String> {
+    let key = base32_decode(secret_b32)?;
+    let mut mac = HmacSha1::new_from_slice(&key)?;
+    mac.update(&step.to_be_bytes());
+    let hash = mac.finalize().into_bytes();
+    let offset = (hash[19] & 0x0f) as usize;
+    let bin_code = (((hash[offset] & 0x7f) as u32) << 24)
+        | ((hash[offset + 1] as u32) << 16)
+        | ((hash[offset + 2] as u32) << 8)
+        | (hash[offset + 3] as u32);
+    Ok(format!("{:06}", bin_code % 1_000_000))
+}
+
+/// Verify a 6-digit TOTP code allowing ±1 time step (30s clock skew tolerance).
+pub fn verify_totp(secret_b32: &str, code: &str) -> bool {
+    let cleaned = code.trim();
+    if cleaned.len() != 6 {
+        return false;
+    }
+    let now_step = (Utc::now().timestamp().max(0) as u64) / 30;
+    for delta in [-1i64, 0, 1] {
+        let step = (now_step as i64 + delta).max(0) as u64;
+        if let Ok(expected) = totp_code_for_step(secret_b32, step) {
+            if expected == cleaned {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn random_challenge_b64() -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn base32_encode(data: &[u8]) -> String {
+    const ALPH: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut out = String::new();
+    let mut bits = 0u32;
+    let mut bit_count = 0u8;
+    for &b in data {
+        bits = (bits << 8) | (b as u32);
+        bit_count += 8;
+        while bit_count >= 5 {
+            bit_count -= 5;
+            out.push(ALPH[((bits >> bit_count) & 0x1F) as usize] as char);
+        }
+    }
+    if bit_count > 0 {
+        out.push(ALPH[((bits << (5 - bit_count)) & 0x1F) as usize] as char);
+    }
+    out
+}
+
+fn base32_decode(s: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut bits = 0u32;
+    let mut bit_count = 0u8;
+    for ch in s.trim().bytes() {
+        if ch == b'=' || ch == b' ' || ch == b'-' {
+            continue;
+        }
+        let val = match ch.to_ascii_uppercase() {
+            b'A'..=b'Z' => ch.to_ascii_uppercase() - b'A',
+            b'2'..=b'7' => ch - b'2' + 26,
+            _ => bail!("Invalid base32 character"),
+        };
+        bits = (bits << 5) | (val as u32);
+        bit_count += 5;
+        if bit_count >= 8 {
+            bit_count -= 8;
+            out.push(((bits >> bit_count) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn argon2_jwt_and_totp_roundtrip() {
+        let hash = hash_password("solar-secret-42").unwrap();
+        assert!(verify_password("solar-secret-42", &hash));
+        assert!(!verify_password("wrong-pass", &hash));
+
+        let secret = b"super-secret-relay-key";
+        let jwt = issue_jwt("u1", "owner@example.com", secret, 3600).unwrap();
+        let claims = verify_jwt(&jwt, secret).unwrap();
+        assert_eq!(claims.sub, "u1");
+        assert_eq!(claims.email, "owner@example.com");
+        assert!(verify_jwt(&jwt, b"wrong-secret").is_err());
+
+        let totp_secret = generate_totp_secret();
+        let step = (Utc::now().timestamp() as u64) / 30;
+        let code = totp_code_for_step(&totp_secret, step).unwrap();
+        assert_eq!(code.len(), 6);
+        assert!(verify_totp(&totp_secret, &code));
+        assert!(!verify_totp(&totp_secret, "000000"));
+    }
+}

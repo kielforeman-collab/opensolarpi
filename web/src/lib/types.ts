@@ -139,6 +139,7 @@ export interface SystemMetrics {
   mqtt_connected: boolean;
   remote_mode: string;
   remote_connected: boolean;
+  tunnel_rtt_ms: number | null;
 }
 
 export interface HistoryPoint {
@@ -282,12 +283,101 @@ export interface AppConfig {
     relay_url: string;
     device_public_key: string;
     claim_code: string;
+    lan_hint: string | null;
+    ssh_enabled: boolean;
+    ssh_port: number;
     tailscale_enabled: boolean;
+    tailscale_login_server: string | null;
     cloudflare_tunnel_configured: boolean;
   };
   tariff: TariffConfig;
   forecast: ForecastConfig;
   alert_channels: any[];
+}
+
+// --- Phase 3 Hybrid Remote Access, Multi-Site & RBAC Types ---
+
+export type SiteRole = 'viewer' | 'admin' | 'owner';
+
+export interface SiteLivePill {
+  soc_pct: number | null;
+  pv_power_w: number | null;
+  load_power_w: number | null;
+  grid_power_w: number | null;
+  online_inverters: number;
+  read_only_mode: boolean;
+}
+
+export interface RelaySiteItem {
+  site_id: string;
+  site_name: string;
+  online: boolean;
+  role: SiteRole;
+  ssh_enabled: boolean;
+  pi_ssh_enabled: boolean;
+  lan_hint: string | null;
+  version: string;
+  last_seen_at: string | null;
+  connected_since: string | null;
+  live_pill: SiteLivePill | null;
+}
+
+export interface RelayMember {
+  site_id: string;
+  user_id: string;
+  email: string;
+  role: SiteRole;
+  ssh_enabled: boolean;
+}
+
+export interface RelayAlert {
+  id: number;
+  timestamp: string;
+  site_id: string;
+  severity: string;
+  title: string;
+  message: string;
+}
+
+export interface RemoteStatusResponse {
+  mode: 'local_only' | 'open_relay' | 'tailscale' | 'cloudflare_tunnel';
+  relay_url: string;
+  device_public_key: string;
+  claim_code: string;
+  lan_hint: string | null;
+  ssh_enabled: boolean;
+  ssh_port: number;
+  tunnel: {
+    connected: boolean;
+    claimed: boolean;
+    rtt_ms: number | null;
+    assigned_site_id: string | null;
+    last_error: string | null;
+  };
+  pairing_qr_svg: string;
+  tailscale: {
+    installed: boolean;
+    running: boolean;
+    ip_addresses: string[];
+    dns_name: string | null;
+    detail: string;
+  };
+  cloudflare: {
+    installed: boolean;
+    token_configured: boolean;
+    running: boolean;
+    detail: string;
+  };
+}
+
+export interface ActiveConnectionInfo {
+  transport: 'lan' | 'relay';
+  baseUrl: string;
+  siteId: string | null;
+  siteName: string;
+  role: SiteRole;
+  probeRttMs: number | null;
+  bearerToken: string | null;
 }
 
 // --- Phase 2 Control & Automation Types ---

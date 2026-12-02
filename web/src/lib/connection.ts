@@ -1,0 +1,182 @@
+import type { ActiveConnectionInfo, RelaySiteItem } from './types';
+
+const STORAGE_KEY = 'opensolarpi_relay_session_v1';
+
+export interface RelaySession {
+  relayUrl: string;
+  token: string;
+  email: string;
+}
+
+let activeConn: ActiveConnectionInfo = {
+  transport: 'lan',
+  baseUrl: '',
+  siteId: null,
+  siteName: 'Local Raspberry Pi',
+  role: 'owner',
+  probeRttMs: null,
+  bearerToken: null
+};
+
+const listeners = new Set<(info: ActiveConnectionInfo) => void>();
+
+export function getActiveConnection(): ActiveConnectionInfo {
+  return activeConn;
+}
+
+export function setActiveConnection(next: ActiveConnectionInfo) {
+  activeConn = next;
+  for (const fn of listeners) {
+    fn(next);
+  }
+}
+
+export function onConnectionChange(fn: (info: ActiveConnectionInfo) => void): () => void {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+export function loadRelaySession(): RelaySession | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.relayUrl && parsed?.token) return parsed;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveRelaySession(session: RelaySession | null) {
+  try {
+    if (!session) {
+      localStorage.removeItem(STORAGE_KEY);
+    } else {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+/**
+ * Automatic LAN ↔ Relay failover probe (Section 2.3):
+ * Races a fast 400ms local probe against the site's LAN endpoint; if reachable and matching
+ * site_id, routes directly over LAN for zero-latency offline resilience; otherwise seamlessly
+ * fails over to the authenticated zero-storage OpenSolarPi Relay tunnel.
+ */
+export async function connectToSiteWithFailover(
+  site: RelaySiteItem,
+  session: RelaySession
+): Promise<ActiveConnectionInfo> {
+  const lanCandidates: string[] = [];
+  if (site.lan_hint) {
+    lanCandidates.push(site.lan_hint.replace(/\/+$/, ''));
+  }
+  // If browser is currently served directly from a local Pi, probe current origin too
+  if (typeof window !== 'undefined' && window.location.origin.startsWith('http')) {
+    const origin = window.location.origin.replace(/\/+$/, '');
+    if (!lanCandidates.includes(origin)) {
+      lanCandidates.push(origin);
+    }
+  }
+
+  for (const candidate of lanCandidates) {
+    const t0 = performance.now();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 400);
+    try {
+      const resp = await fetch(`${candidate}/api/v1/health`, {
+        signal: ctrl.signal,
+        mode: 'cors'
+      });
+      clearTimeout(timer);
+      if (resp.ok) {
+        const health = await resp.json();
+        if (health?.site_id === site.site_id) {
+          const info: ActiveConnectionInfo = {
+            transport: 'lan',
+            baseUrl: candidate === window.location.origin ? '' : candidate,
+            siteId: site.site_id,
+            siteName: site.site_name,
+            role: site.role,
+            probeRttMs: Math.max(1, Math.round(performance.now() - t0)),
+            bearerToken: null
+          };
+          setActiveConnection(info);
+          return info;
+        }
+      }
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+
+  // LAN unreachable within 400ms -> automatic failover to Relay Tunnel
+  const relayBase = session.relayUrl.replace(/\/+$/, '');
+  const info: ActiveConnectionInfo = {
+    transport: 'relay',
+    baseUrl: `${relayBase}/proxy/${encodeURIComponent(site.site_id)}`,
+    siteId: site.site_id,
+    siteName: site.site_name,
+    role: site.role,
+    probeRttMs: null,
+    bearerToken: session.token
+  };
+  setActiveConnection(info);
+  return info;
+}
+
+export function resetToLocalLan() {
+  setActiveConnection({
+    transport: 'lan',
+    baseUrl: '',
+    siteId: null,
+    siteName: 'Local Raspberry Pi',
+    role: 'owner',
+    probeRttMs: null,
+    bearerToken: null
+  });
+}
+
+/** Unified fetch wrapper routing seamlessly to either Local LAN Pi or Relay Proxy with Bearer JWT. */
+export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const conn = getActiveConnection();
+  const headers = new Headers(init.headers ?? {});
+  if (conn.transport === 'relay' && conn.bearerToken) {
+    headers.set('Authorization', `Bearer ${conn.bearerToken}`);
+  }
+  return fetch(`${conn.baseUrl}${path}`, { ...init, headers });
+}
+
+/** Build a WebSocket stream URL for the active connection (Direct LAN or Relay Proxy). */
+export function buildStreamWsUrl(path: string = '/api/v1/ws/stream'): string {
+  const conn = getActiveConnection();
+  if (conn.transport === 'relay') {
+    const wsBase = conn.baseUrl
+      .replace(/^https:\/\//, 'wss://')
+      .replace(/^http:\/\//, 'ws://');
+    const sep = path.includes('?') ? '&' : '?';
+    const tok = conn.bearerToken ? `${sep}token=${encodeURIComponent(conn.bearerToken)}` : '';
+    return `${wsBase}${path}${tok}`;
+  }
+  if (conn.baseUrl) {
+    const wsBase = conn.baseUrl
+      .replace(/^https:\/\//, 'wss://')
+      .replace(/^http:\/\//, 'ws://');
+    return `${wsBase}${path}`;
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}${path}`;
+}
+
+/** Build a download link URL (injects `?token=` when downloading CSVs through Relay). */
+export function buildDownloadUrl(path: string): string {
+  const conn = getActiveConnection();
+  if (conn.transport === 'relay' && conn.bearerToken) {
+    const sep = path.includes('?') ? '&' : '?';
+    return `${conn.baseUrl}${path}${sep}token=${encodeURIComponent(conn.bearerToken)}`;
+  }
+  return `${conn.baseUrl}${path}`;
+}

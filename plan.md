@@ -402,10 +402,10 @@ opensolarpi/
 - [x] Enable opt-in MQTT `/set` and REST/WebSocket control endpoints.
 
 ### Phase 3: Hybrid Remote Access, Multi-Site Portal & PWA Remote App (Weeks 11–14)
-- [ ] Build self-hostable **OpenSolarPi Relay Server** (outbound mTLS tunnel, zero-storage HTTP/WS/SSH proxy, Postgres Auth/Passkeys/2FA/RBAC, multi-site directory, Pi offline heartbeat alerts, Web Push).
-- [ ] Implement Pi QR/claim-code pairing and **1-click Tailscale & Cloudflare Tunnel** UI integration.
-- [ ] Implement automatic **LAN ↔ Relay failover** in the SvelteKit PWA and Multi-Site Switcher (`Owner` / `Admin` / `Viewer` / `SSH`).
-- [ ] Ship `oscli` remote commands (`sites`, `metrics --watch`, `set`, and E2EE `ssh` `ProxyCommand`).
+- [x] Build self-hostable **OpenSolarPi Relay Server** (outbound mTLS tunnel, zero-storage HTTP/WS/SSH proxy, Postgres Auth/Passkeys/2FA/RBAC, multi-site directory, Pi offline heartbeat alerts, Web Push).
+- [x] Implement Pi QR/claim-code pairing and **1-click Tailscale & Cloudflare Tunnel** UI integration.
+- [x] Implement automatic **LAN ↔ Relay failover** in the SvelteKit PWA and Multi-Site Switcher (`Owner` / `Admin` / `Viewer` / `SSH`).
+- [x] Ship `oscli` remote commands (`sites`, `metrics --watch`, `set`, and E2EE `ssh` `ProxyCommand`).
 
 ### Phase 4: Native Mobile App, Flashable Pi OS Image & Ecosystem Expansion (Weeks 15–20)
 - [ ] Package **Capacitor iOS & Android App** with native APNs/FCM push, local mDNS Pi discovery, BLE Wi-Fi provisioning, and home-screen widgets.

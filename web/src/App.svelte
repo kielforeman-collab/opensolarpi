@@ -6,6 +6,8 @@
   import PowerManagement from './lib/components/PowerManagement.svelte';
   import AutomationBuilder from './lib/components/AutomationBuilder.svelte';
   import TotalsAndForecast from './lib/components/TotalsAndForecast.svelte';
+  import RemotePortal from './lib/components/RemotePortal.svelte';
+  import { buildDownloadUrl, getActiveConnection } from './lib/connection';
   import {
     connectLiveStream,
     fetchConfig,
@@ -21,6 +23,7 @@
     testAlertChannel
   } from './lib/api';
   import type {
+    ActiveConnectionInfo,
     AppConfig,
     DeviceProfileSummary,
     HistoryPoint,
@@ -29,9 +32,10 @@
     TotalsResponse
   } from './lib/types';
 
-  type Tab = 'overview' | 'charts' | 'totals' | 'battery' | 'control' | 'automations' | 'diagnostics' | 'settings';
+  type Tab = 'overview' | 'charts' | 'totals' | 'battery' | 'control' | 'automations' | 'remote' | 'diagnostics' | 'settings';
 
   let activeTab = $state<Tab>('overview');
+  let activeConn = $state<ActiveConnectionInfo>(getActiveConnection());
   let dark = $state(true);
   let wsConnected = $state(false);
   let snap = $state<SiteSnapshot | null>(null);
@@ -167,8 +171,8 @@
     }
   }
 
-  onMount(() => {
-    document.documentElement.setAttribute('data-theme', 'dark');
+  function restartLiveStream() {
+    stopStream?.();
     stopStream = connectLiveStream(
       (s) => {
         snap = s;
@@ -177,6 +181,19 @@
         wsConnected = c;
       }
     );
+  }
+
+  function handleConnectionSwitched(info: ActiveConnectionInfo) {
+    activeConn = info;
+    snap = null;
+    restartLiveStream();
+    loadHistory(historyHours);
+    refreshAuxData();
+  }
+
+  onMount(() => {
+    document.documentElement.setAttribute('data-theme', 'dark');
+    restartLiveStream();
     loadHistory(6);
     refreshAuxData();
   });
@@ -196,7 +213,7 @@
         </svg>
       </div>
       <div>
-        <h1 class="brand-title">{snap?.site_name ?? 'OpenSolarPi'}</h1>
+        <h1 class="brand-title">{snap?.site_name ?? activeConn.siteName ?? 'OpenSolarPi'}</h1>
         <div class="brand-sub">
           Local-First Raspberry Pi Solar Monitor · {snap?.system.arch ?? 'linux'} · v{snap?.system.version ?? '0.1.0'}
         </div>
@@ -204,6 +221,14 @@
     </div>
 
     <div class="topbar-meta">
+      <button
+        class="status-chip mono"
+        style="cursor:pointer; border-color:{activeConn.transport === 'relay' ? 'var(--grid)' : 'var(--border)'};"
+        onclick={() => (activeTab = 'remote')}
+        title="Click to switch sites or configure LAN ↔ Relay failover"
+      >
+        {activeConn.transport === 'relay' ? `Relay · ${activeConn.role}` : 'Direct LAN'}
+      </button>
       {#if snap?.active_tou_tier}
         <span class="status-chip mono">
           TOU: {snap.active_tou_tier} (${snap.active_tou_rate_usd?.toFixed(2)}/kWh)
@@ -259,6 +284,16 @@
     <button class="nav-btn" class:active={activeTab === 'automations'} onclick={() => (activeTab = 'automations')}>
       Automations
     </button>
+    <button
+      class="nav-btn"
+      class:active={activeTab === 'remote'}
+      onclick={() => {
+        activeTab = 'remote';
+        refreshAuxData();
+      }}
+    >
+      Remote & Sites
+    </button>
     <button class="nav-btn" class:active={activeTab === 'diagnostics'} onclick={() => (activeTab = 'diagnostics')}>
       Modbus Scanner
     </button>
@@ -270,16 +305,22 @@
         refreshAuxData();
       }}
     >
-      Config & Remote
+      Config
     </button>
   </nav>
 
   <main class="main">
-    {#if !snap}
+    {#if activeTab === 'remote'}
+      <RemotePortal
+        {config}
+        onConfigUpdated={(c) => (config = c)}
+        onConnectionSwitched={handleConnectionSwitched}
+      />
+    {:else if !snap}
       <section class="panel">
         <h2 class="panel-title">Connecting to OpenSolarPi Daemon...</h2>
         <p class="panel-sub">
-          Waiting for live 2-second telemetry over WebSocket. Ensure your inverters or virtual Modbus simulators are running.
+          Waiting for live 2-second telemetry over WebSocket. Ensure your inverters or virtual Modbus simulators are running, or open <strong>Remote & Sites</strong> to connect via your Relay.
         </p>
       </section>
     {:else if activeTab === 'overview'}
@@ -420,7 +461,7 @@
                 </button>
               {/each}
             </div>
-            <a class="btn sm" href="/api/v1/history/export.csv" download="opensolarpi-history.csv">
+            <a class="btn sm" href={buildDownloadUrl('/api/v1/history/export.csv')} download="opensolarpi-history.csv">
               Export CSV
             </a>
           </div>

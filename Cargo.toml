@@ -8,7 +8,9 @@ members = [
     "edge/crates/opensolar-automation",
     "edge/crates/opensolar-mqtt",
     "edge/crates/opensolar-alerts",
+    "edge/crates/opensolar-tunnel",
     "edge/crates/opensolar-api",
+    "relay/opensolar-relay",
     "simulators/opensolar-sim",
     "cli/oscli",
 ]
@@ -17,25 +19,32 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/opensolarpi/opensolarpi"
 
 [workspace.dependencies]
 anyhow = "1.0"
+argon2 = "0.5"
 async-trait = "0.1"
 axum = { version = "0.7", features = ["ws"] }
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive", "env"] }
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
 futures-util = "0.3"
+hmac = "0.12"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rumqttc = "0.24"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml = "0.9"
+sha1 = "0.10"
+sha2 = "0.10"
 thiserror = "2.0"
 tokio = { version = "1.42", features = ["full"] }
 tokio-serial = "5.4"
-tokio-tungstenite = "0.24"
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 tower-http = { version = "0.6", features = ["fs", "cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

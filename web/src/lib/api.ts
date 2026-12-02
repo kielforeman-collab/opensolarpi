@@ -1,3 +1,4 @@
+import { apiFetch, buildStreamWsUrl, type RelaySession } from './connection';
 import type {
   AppConfig,
   AutomationAuditRecord,
@@ -6,31 +7,32 @@ import type {
   ForecastReport,
   HistoryPoint,
   ModbusScanResult,
+  RelayAlert,
+  RelayMember,
+  RelaySiteItem,
+  RemoteStatusResponse,
   RuleEvalPreview,
   RuleRuntimeState,
   SettingsResponse,
+  SiteRole,
   SiteSnapshot,
   TariffConfig,
   TotalsResponse,
   WriteResult
 } from './types';
 
-export function getApiBase(): string {
-  return '';
-}
-
 export async function fetchHistory(hours: number): Promise<HistoryPoint[]> {
   const now = Math.floor(Date.now() / 1000);
   const from = now - hours * 3600;
   const step = hours <= 1 ? 10 : hours <= 6 ? 60 : hours <= 12 ? 120 : 300;
-  const res = await fetch(`${getApiBase()}/api/v1/history?from=${from}&to=${now}&step=${step}`);
+  const res = await apiFetch(`/api/v1/history?from=${from}&to=${now}&step=${step}`);
   if (!res.ok) throw new Error(`History HTTP ${res.status}`);
   const data = await res.json();
   return data.points ?? [];
 }
 
 export async function fetchTotals(): Promise<TotalsResponse> {
-  const res = await fetch(`${getApiBase()}/api/v1/totals`);
+  const res = await apiFetch('/api/v1/totals');
   if (!res.ok) throw new Error(`Totals HTTP ${res.status}`);
   return res.json();
 }
@@ -40,7 +42,7 @@ export async function resampleTotals(): Promise<{
   samples_processed: number;
   days_updated: number;
 }> {
-  const res = await fetch(`${getApiBase()}/api/v1/totals/resample`, {
+  const res = await apiFetch('/api/v1/totals/resample', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({})
@@ -50,13 +52,13 @@ export async function resampleTotals(): Promise<{
 }
 
 export async function fetchTariffPresets(): Promise<TariffConfig[]> {
-  const res = await fetch(`${getApiBase()}/api/v1/tariffs/presets`);
+  const res = await apiFetch('/api/v1/tariffs/presets');
   if (!res.ok) throw new Error(`Presets HTTP ${res.status}`);
   return res.json();
 }
 
 export async function saveTariff(tariff: TariffConfig): Promise<TariffConfig> {
-  const res = await fetch(`${getApiBase()}/api/v1/tariffs`, {
+  const res = await apiFetch('/api/v1/tariffs', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(tariff)
@@ -66,19 +68,19 @@ export async function saveTariff(tariff: TariffConfig): Promise<TariffConfig> {
 }
 
 export async function fetchForecast(): Promise<ForecastReport> {
-  const res = await fetch(`${getApiBase()}/api/v1/forecast`);
+  const res = await apiFetch('/api/v1/forecast');
   if (!res.ok) throw new Error(`Forecast HTTP ${res.status}`);
   return res.json();
 }
 
 export async function refreshForecast(): Promise<ForecastReport> {
-  const res = await fetch(`${getApiBase()}/api/v1/forecast/refresh`, { method: 'POST' });
+  const res = await apiFetch('/api/v1/forecast/refresh', { method: 'POST' });
   if (!res.ok) throw new Error(`Refresh forecast HTTP ${res.status}`);
   return res.json();
 }
 
 export async function fetchSettings(): Promise<SettingsResponse> {
-  const res = await fetch(`${getApiBase()}/api/v1/settings`);
+  const res = await apiFetch('/api/v1/settings');
   if (!res.ok) throw new Error(`Settings HTTP ${res.status}`);
   return res.json();
 }
@@ -90,7 +92,7 @@ export async function writeSetting(params: {
   dry_run?: boolean;
   reason?: string;
 }): Promise<WriteResult> {
-  const res = await fetch(`${getApiBase()}/api/v1/settings/write`, {
+  const res = await apiFetch('/api/v1/settings/write', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -106,7 +108,7 @@ export async function writeSetting(params: {
 }
 
 export async function fetchSettingsAudit(): Promise<WriteResult[]> {
-  const res = await fetch(`${getApiBase()}/api/v1/settings/audit`);
+  const res = await apiFetch('/api/v1/settings/audit');
   if (!res.ok) throw new Error(`Settings audit HTTP ${res.status}`);
   return res.json();
 }
@@ -115,13 +117,13 @@ export async function fetchAutomations(): Promise<{
   rules: AutomationRule[];
   states: RuleRuntimeState[];
 }> {
-  const res = await fetch(`${getApiBase()}/api/v1/automations`);
+  const res = await apiFetch('/api/v1/automations');
   if (!res.ok) throw new Error(`Automations HTTP ${res.status}`);
   return res.json();
 }
 
 export async function saveAutomation(rule: AutomationRule): Promise<AutomationRule> {
-  const res = await fetch(`${getApiBase()}/api/v1/automations`, {
+  const res = await apiFetch('/api/v1/automations', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(rule)
@@ -131,7 +133,7 @@ export async function saveAutomation(rule: AutomationRule): Promise<AutomationRu
 }
 
 export async function deleteAutomation(id: string): Promise<void> {
-  const res = await fetch(`${getApiBase()}/api/v1/automations/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/v1/automations/${encodeURIComponent(id)}`, {
     method: 'DELETE'
   });
   if (!res.ok) throw new Error(`Delete automation HTTP ${res.status}`);
@@ -141,25 +143,25 @@ export async function evaluateAutomations(): Promise<{
   evaluated_at: string;
   previews: RuleEvalPreview[];
 }> {
-  const res = await fetch(`${getApiBase()}/api/v1/automations/evaluate`, { method: 'POST' });
+  const res = await apiFetch('/api/v1/automations/evaluate', { method: 'POST' });
   if (!res.ok) throw new Error(`Evaluate HTTP ${res.status}`);
   return res.json();
 }
 
 export async function fetchAutomationsAudit(): Promise<AutomationAuditRecord[]> {
-  const res = await fetch(`${getApiBase()}/api/v1/automations/audit`);
+  const res = await apiFetch('/api/v1/automations/audit');
   if (!res.ok) throw new Error(`Automations audit HTTP ${res.status}`);
   return res.json();
 }
 
 export async function fetchConfig(): Promise<AppConfig> {
-  const res = await fetch(`${getApiBase()}/api/v1/config`);
+  const res = await apiFetch('/api/v1/config');
   if (!res.ok) throw new Error(`Config HTTP ${res.status}`);
   return res.json();
 }
 
 export async function saveConfig(cfg: AppConfig): Promise<AppConfig> {
-  const res = await fetch(`${getApiBase()}/api/v1/config`, {
+  const res = await apiFetch('/api/v1/config', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(cfg)
@@ -169,13 +171,13 @@ export async function saveConfig(cfg: AppConfig): Promise<AppConfig> {
 }
 
 export async function fetchProfiles(): Promise<DeviceProfileSummary[]> {
-  const res = await fetch(`${getApiBase()}/api/v1/profiles`);
+  const res = await apiFetch('/api/v1/profiles');
   if (!res.ok) throw new Error(`Profiles HTTP ${res.status}`);
   return res.json();
 }
 
 export async function fetchMqttBridge(): Promise<string> {
-  const res = await fetch(`${getApiBase()}/api/v1/integrations/mqtt-bridge`);
+  const res = await apiFetch('/api/v1/integrations/mqtt-bridge');
   if (!res.ok) throw new Error(`Bridge HTTP ${res.status}`);
   const data = await res.json();
   return data.mosquitto_bridge_conf;
@@ -184,7 +186,7 @@ export async function fetchMqttBridge(): Promise<string> {
 export async function fetchSerialPorts(): Promise<
   Array<{ path: string; persistent_by_id: string | null; description: string }>
 > {
-  const res = await fetch(`${getApiBase()}/api/v1/discovery/serial`);
+  const res = await apiFetch('/api/v1/discovery/serial');
   if (!res.ok) return [];
   return res.json();
 }
@@ -197,7 +199,7 @@ export async function runModbusScan(params: {
   start: number;
   count: number;
 }): Promise<ModbusScanResult> {
-  const res = await fetch(`${getApiBase()}/api/v1/diagnostics/modbus-scan`, {
+  const res = await apiFetch('/api/v1/diagnostics/modbus-scan', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -227,7 +229,7 @@ export async function testAlertChannel(channel: {
   token_or_secret: string | null;
   enabled: boolean;
 }): Promise<{ ok: boolean; error?: string }> {
-  const res = await fetch(`${getApiBase()}/api/v1/alerts/test`, {
+  const res = await apiFetch('/api/v1/alerts/test', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ channel })
@@ -235,7 +237,193 @@ export async function testAlertChannel(channel: {
   return res.json();
 }
 
-/** Connect to the live 1-2s WebSocket telemetry stream with automatic reconnect. */
+// --- Phase 3 Pi Remote Access APIs ---
+
+export async function fetchRemoteStatus(): Promise<RemoteStatusResponse> {
+  const res = await apiFetch('/api/v1/remote/status');
+  if (!res.ok) throw new Error(`Remote status HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function rotateClaimCode(): Promise<{
+  claim_code: string;
+  pairing_qr_svg: string;
+}> {
+  const res = await apiFetch('/api/v1/remote/pairing/rotate', { method: 'POST' });
+  if (!res.ok) throw new Error(`Rotate claim code HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function connectTailscale(params: {
+  auth_key: string;
+  login_server?: string;
+}): Promise<{ ok: boolean; message: string; command_hint?: string }> {
+  const res = await apiFetch('/api/v1/remote/tailscale/connect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params)
+  });
+  return res.json();
+}
+
+export async function connectCloudflare(
+  tunnel_token: string
+): Promise<{ ok: boolean; message: string; command_hint?: string }> {
+  const res = await apiFetch('/api/v1/remote/cloudflare/connect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tunnel_token })
+  });
+  return res.json();
+}
+
+// --- Phase 3 Self-Hosted Relay Portal & Multi-Site RBAC APIs ---
+
+function relayBase(url: string): string {
+  return url.trim().replace(/\/+$/, '');
+}
+
+export async function relayAuthenticate(params: {
+  relayUrl: string;
+  email: string;
+  password: string;
+  totpCode?: string;
+  register?: boolean;
+}): Promise<RelaySession> {
+  const path = params.register ? '/api/v1/auth/register' : '/api/v1/auth/login';
+  const res = await fetch(`${relayBase(params.relayUrl)}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: params.email,
+      password: params.password,
+      totp_code: params.totpCode || null
+    })
+  });
+  const body = await res.json();
+  if (!res.ok) {
+    throw new Error(body.error || `Relay auth HTTP ${res.status}`);
+  }
+  return {
+    relayUrl: relayBase(params.relayUrl),
+    token: body.token,
+    email: body.user?.email ?? params.email
+  };
+}
+
+export async function relayFetchSites(session: RelaySession): Promise<RelaySiteItem[]> {
+  const res = await fetch(`${relayBase(session.relayUrl)}/api/v1/sites`, {
+    headers: { Authorization: `Bearer ${session.token}` }
+  });
+  if (!res.ok) throw new Error(`Relay sites HTTP ${res.status}`);
+  const data = await res.json();
+  return data.sites ?? [];
+}
+
+export async function relayClaimSite(
+  session: RelaySession,
+  claimCode: string,
+  siteName?: string
+): Promise<{ ok: boolean; site: any }> {
+  const res = await fetch(`${relayBase(session.relayUrl)}/api/v1/sites/claim`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${session.token}`
+    },
+    body: JSON.stringify({
+      claim_code: claimCode,
+      site_name: siteName || null
+    })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Claim HTTP ${res.status}`);
+  return body;
+}
+
+export async function relayFetchMembers(
+  session: RelaySession,
+  siteId: string
+): Promise<{ caller_role: SiteRole; members: RelayMember[] }> {
+  const res = await fetch(
+    `${relayBase(session.relayUrl)}/api/v1/sites/${encodeURIComponent(siteId)}/members`,
+    { headers: { Authorization: `Bearer ${session.token}` } }
+  );
+  if (!res.ok) throw new Error(`Members HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function relayUpsertMember(
+  session: RelaySession,
+  siteId: string,
+  email: string,
+  role: SiteRole,
+  ssh_enabled: boolean
+): Promise<RelayMember[]> {
+  const res = await fetch(
+    `${relayBase(session.relayUrl)}/api/v1/sites/${encodeURIComponent(siteId)}/members`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.token}`
+      },
+      body: JSON.stringify({ email, role, ssh_enabled })
+    }
+  );
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Upsert member HTTP ${res.status}`);
+  return body.members ?? [];
+}
+
+export async function relayRemoveMember(
+  session: RelaySession,
+  siteId: string,
+  email: string
+): Promise<void> {
+  const res = await fetch(
+    `${relayBase(session.relayUrl)}/api/v1/sites/${encodeURIComponent(siteId)}/members/${encodeURIComponent(email)}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${session.token}` }
+    }
+  );
+  if (!res.ok) throw new Error(`Remove member HTTP ${res.status}`);
+}
+
+export async function relaySetupTotp(
+  session: RelaySession
+): Promise<{ secret: string; otpauth_uri: string }> {
+  const res = await fetch(`${relayBase(session.relayUrl)}/api/v1/auth/totp/setup`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${session.token}` }
+  });
+  if (!res.ok) throw new Error(`TOTP setup HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function relayEnableTotp(session: RelaySession, code: string): Promise<void> {
+  const res = await fetch(`${relayBase(session.relayUrl)}/api/v1/auth/totp/enable`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${session.token}`
+    },
+    body: JSON.stringify({ code })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Enable TOTP HTTP ${res.status}`);
+}
+
+export async function relayFetchAlerts(session: RelaySession): Promise<RelayAlert[]> {
+  const res = await fetch(`${relayBase(session.relayUrl)}/api/v1/alerts`, {
+    headers: { Authorization: `Bearer ${session.token}` }
+  });
+  if (!res.ok) return [];
+  return res.json();
+}
+
+/** Connect to the live 1-2s WebSocket telemetry stream (automatically uses LAN or Relay proxy). */
 export function connectLiveStream(
   onSnapshot: (snap: SiteSnapshot) => void,
   onStatus: (connected: boolean) => void
@@ -246,8 +434,7 @@ export function connectLiveStream(
 
   const connect = () => {
     if (closed) return;
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${proto}//${window.location.host}/api/v1/ws/stream`;
+    const url = buildStreamWsUrl('/api/v1/ws/stream');
     ws = new WebSocket(url);
 
     ws.onopen = () => onStatus(true);

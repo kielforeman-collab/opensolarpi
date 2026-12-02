@@ -21,6 +21,7 @@ opensolar-drivers = { path = "../opensolar-drivers" }
 opensolar-hal = { path = "../opensolar-hal" }
 opensolar-mqtt = { path = "../opensolar-mqtt" }
 opensolar-storage = { path = "../opensolar-storage" }
+opensolar-tunnel = { path = "../opensolar-tunnel" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -220,6 +220,8 @@ pub struct SystemMetrics {
     pub mqtt_connected: bool,
     pub remote_mode: String,
     pub remote_connected: bool,
+    #[serde(default)]
+    pub tunnel_rtt_ms: Option<u64>,
 }
 
 impl SiteSnapshot {

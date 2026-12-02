@@ -1,0 +1,10 @@
+.git
+target
+web/node_modules
+web/build
+web/dist
+*.db
+*.db-wal
+*.db-shm
+.env
+.DS_Store

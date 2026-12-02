@@ -1,0 +1,34 @@
+services:
+  opensolar-relay:
+    build:
+      context: ../..
+      dockerfile: deploy/relay/Dockerfile
+    restart: unless-stopped
+    environment:
+      RELAY_BIND: 0.0.0.0:8443
+      RELAY_DB: /data/relay.db
+      RELAY_JWT_SECRET: ${RELAY_JWT_SECRET:?Set a strong random RELAY_JWT_SECRET}
+      RELAY_OFFLINE_ALERT_S: ${RELAY_OFFLINE_ALERT_S:-120}
+      RELAY_ALERT_WEBHOOK: ${RELAY_ALERT_WEBHOOK:-}
+    volumes:
+      - relay_data:/data
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      RELAY_DOMAIN: ${RELAY_DOMAIN:?Set RELAY_DOMAIN (e.g. relay.example.com)}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - opensolar-relay
+
+volumes:
+  relay_data:
+  caddy_data:
+  caddy_config:

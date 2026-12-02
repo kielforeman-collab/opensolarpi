@@ -2,7 +2,12 @@ use opensolar_core::{RemoteConfig, RemoteMode, SystemMetrics};
 use std::fs;
 
 /// Collect Raspberry Pi / Linux host system health and SD-card write metrics.
-pub fn read_system_metrics(mqtt_connected: bool, remote: &RemoteConfig) -> SystemMetrics {
+pub fn read_system_metrics(
+    mqtt_connected: bool,
+    remote: &RemoteConfig,
+    tunnel_connected: bool,
+    tunnel_rtt_ms: Option<u64>,
+) -> SystemMetrics {
     let hostname = fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "opensolarpi".into());
@@ -35,6 +40,13 @@ pub fn read_system_metrics(mqtt_connected: bool, remote: &RemoteConfig) -> Syste
     }
     .to_string();
 
+    let remote_connected = match remote.mode {
+        RemoteMode::LocalOnly => false,
+        RemoteMode::OpenRelay => tunnel_connected,
+        RemoteMode::Tailscale => remote.tailscale_enabled,
+        RemoteMode::CloudflareTunnel => remote.cloudflare_tunnel_configured,
+    };
+
     SystemMetrics {
         hostname,
         arch: std::env::consts::ARCH.into(),
@@ -48,7 +60,8 @@ pub fn read_system_metrics(mqtt_connected: bool, remote: &RemoteConfig) -> Syste
         uptime_seconds,
         mqtt_connected,
         remote_mode,
-        remote_connected: remote.mode != RemoteMode::LocalOnly,
+        remote_connected,
+        tunnel_rtt_ms,
     }
 }
 

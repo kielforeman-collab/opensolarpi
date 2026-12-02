@@ -203,8 +203,20 @@ pub struct RemoteConfig {
     pub relay_url: String,
     pub device_public_key: String,
     pub claim_code: String,
+    #[serde(default)]
+    pub lan_hint: Option<String>,
+    #[serde(default)]
+    pub ssh_enabled: bool,
+    #[serde(default = "default_ssh_port")]
+    pub ssh_port: u16,
     pub tailscale_enabled: bool,
+    #[serde(default)]
+    pub tailscale_login_server: Option<String>,
     pub cloudflare_tunnel_configured: bool,
+}
+
+fn default_ssh_port() -> u16 {
+    22
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,7 +235,11 @@ impl Default for RemoteConfig {
             relay_url: "wss://relay.opensolarpi.org".into(),
             device_public_key: "ed25519:uninitialized".into(),
             claim_code: "OSP-4829-RX12".into(),
+            lan_hint: Some("http://opensolar.local:8080".into()),
+            ssh_enabled: false, // Disabled by default per Section 9.2 security policy
+            ssh_port: 22,
             tailscale_enabled: false,
+            tailscale_login_server: None,
             cloudflare_tunnel_configured: false,
         }
     }

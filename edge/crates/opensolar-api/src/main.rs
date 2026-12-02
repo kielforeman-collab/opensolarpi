@@ -1,5 +1,6 @@
 mod control;
 mod poller;
+mod remote;
 mod system;
 
 use anyhow::Result;
@@ -30,7 +31,12 @@ use opensolar_mqtt::{
     MqttSettingMeta,
 };
 use opensolar_storage::{HistoryPoint, Storage};
+use opensolar_tunnel::{generate_claim_code, DeviceIdentity, TunnelTelemetry};
 use poller::{spawn_poller, SharedState};
+use remote::{
+    get_pairing_qr_svg, get_remote_status, post_cloudflare_connect, post_rotate_claim_code,
+    post_tailscale_connect, spawn_edge_tunnel,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -73,8 +79,15 @@ async fn main() -> Result<()> {
 
     let args = Args::parse();
 
+    let data_dir = args
+        .db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("./data"));
+
     let storage = Arc::new(Storage::open(&args.db_path)?);
-    let config = match storage.load_config()? {
+    let mut config = match storage.load_config()? {
         Some(c) => c,
         None => {
             let default_cfg = AppConfig::default();
@@ -82,6 +95,22 @@ async fn main() -> Result<()> {
             default_cfg
         }
     };
+
+    // Load or generate persistent Ed25519 device keypair under <data_dir>/keys/device.key
+    let key_path = data_dir.join("keys").join("device.key");
+    let identity = DeviceIdentity::load_or_generate(&key_path)?;
+    let mut cfg_dirty = false;
+    if config.remote.device_public_key != identity.public_key_str {
+        config.remote.device_public_key = identity.public_key_str.clone();
+        cfg_dirty = true;
+    }
+    if config.remote.claim_code.trim().is_empty() || config.remote.claim_code == "OSP-4829-RX12" {
+        config.remote.claim_code = generate_claim_code();
+        cfg_dirty = true;
+    }
+    if cfg_dirty {
+        storage.save_config(&config)?;
+    }
 
     if args.seed_demo_history {
         seed_demo_data_if_empty(&storage)?;
@@ -111,6 +140,7 @@ async fn main() -> Result<()> {
     let mqtt_connected = Arc::new(AtomicBool::new(false));
     let (mqtt_set_tx, mqtt_set_rx) = mpsc::channel::<MqttSetCommand>(64);
     let (mqtt_pub_tx, mqtt_pub_rx) = mpsc::channel::<MqttPublishCommand>(128);
+    let tunnel_telemetry = Arc::new(TunnelTelemetry::default());
 
     let writable_settings: Vec<MqttSettingMeta> = config
         .devices
@@ -146,7 +176,18 @@ async fn main() -> Result<()> {
         automation_rules: RwLock::new(rules),
         forecast: RwLock::new(None),
         mqtt_pub_tx,
+        tunnel_telemetry,
+        data_dir,
     });
+
+    // Derive local loopback URL for reverse-tunnel HTTP/WS forwarding
+    let local_port = args
+        .bind
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(8080);
+    let local_api_base = format!("http://127.0.0.1:{local_port}");
 
     spawn_poller(Arc::clone(&state));
     spawn_mqtt_publisher(
@@ -162,6 +203,7 @@ async fn main() -> Result<()> {
     spawn_mqtt_set_handler(Arc::clone(&state), mqtt_set_rx);
     spawn_automation_loop(Arc::clone(&state));
     spawn_forecast_loop(Arc::clone(&state));
+    spawn_edge_tunnel(Arc::clone(&state), identity, local_api_base);
 
     let api_router = Router::new()
         .route("/api/v1/health", get(get_health))
@@ -193,6 +235,11 @@ async fn main() -> Result<()> {
         )
         .route("/api/v1/automations/evaluate", post(post_evaluate_automations))
         .route("/api/v1/automations/audit", get(get_automations_audit))
+        .route("/api/v1/remote/status", get(get_remote_status))
+        .route("/api/v1/remote/pairing-qr.svg", get(get_pairing_qr_svg))
+        .route("/api/v1/remote/pairing/rotate", post(post_rotate_claim_code))
+        .route("/api/v1/remote/tailscale/connect", post(post_tailscale_connect))
+        .route("/api/v1/remote/cloudflare/connect", post(post_cloudflare_connect))
         .route("/api/v1/profiles", get(list_profiles))
         .route("/api/v1/config", get(get_config).put(put_config))
         .route("/api/v1/discovery/serial", get(get_serial_ports))
