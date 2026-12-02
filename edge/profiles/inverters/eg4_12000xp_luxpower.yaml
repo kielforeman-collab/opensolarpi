@@ -190,25 +190,184 @@ metrics:
     scale: 0.1
 
 settings:
+  - key: work_mode
+    label: Inverter Operating Mode
+    category: mode
+    description: Off-Grid Solar/Battery priority, AC First bypass, TOU AC Charge, or Backup Reserve
+    address: 20
+    data_type: u16
+    enum_values:
+      0: Solar + Battery (Off-Grid)
+      1: AC First (Grid Bypass)
+      2: TOU Scheduled Charge
+      3: Backup Reserve
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
   - key: ac_charge_enable
     label: AC Grid Charge Enable
+    category: charging
+    description: Enable battery charging from AC utility input
     address: 21
     data_type: u16
     enum_values:
       0: Disabled
       1: Enabled
     eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: max_charge_current_a
+    label: Max Combined Charge Current
+    category: charging
+    unit: A
+    description: Maximum combined Solar + AC battery charge current (0-250A)
+    address: 64
+    data_type: u16
+    min: 0
+    max: 250
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: max_discharge_current_a
+    label: Max Battery Discharge Current
+    category: charging
+    unit: A
+    description: Maximum battery discharge current (10-250A)
+    address: 65
+    data_type: u16
+    min: 10
+    max: 250
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
   - key: max_ac_charge_current_a
-    label: Max AC Charge Current (A)
+    label: Max AC Charge Current
+    category: charging
+    unit: A
+    description: Maximum DC battery charge current drawn from AC input (0-250A)
     address: 66
     data_type: u16
     min: 0
     max: 250
     eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
   - key: ac_charge_soc_limit
-    label: AC Charge Stop SOC (%)
+    label: AC Charge Stop SOC
+    category: charging
+    unit: "%"
+    description: Stop AC grid charging once battery reaches this SOC
     address: 67
     data_type: u16
     min: 10
     max: 100
     eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: on_grid_cut_off_soc
+    label: On-Grid EOD Cutoff SOC
+    category: charging
+    unit: "%"
+    description: Switch to grid bypass when battery discharges to this SOC
+    address: 68
+    data_type: u16
+    min: 10
+    max: 90
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: off_grid_cut_off_soc
+    label: Off-Grid Cutoff SOC
+    category: charging
+    unit: "%"
+    description: Minimum battery discharge SOC during utility grid outage
+    address: 69
+    data_type: u16
+    min: 5
+    max: 80
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: tou_ac_charge_start_hour
+    label: TOU AC Charge Start Hour
+    category: tou
+    unit: hr
+    description: Local hour (0-23) to begin scheduled AC charging
+    address: 74
+    data_type: u16
+    min: 0
+    max: 23
+    eeprom_cooldown_s: 30
+    daily_write_limit: 16
+
+  - key: tou_ac_charge_end_hour
+    label: TOU AC Charge End Hour
+    category: tou
+    unit: hr
+    description: Local hour (0-23) to end scheduled AC charging
+    address: 75
+    data_type: u16
+    min: 0
+    max: 23
+    eeprom_cooldown_s: 30
+    daily_write_limit: 16
+
+  - key: gen_start_soc
+    label: Generator Auto-Start SOC
+    category: generator
+    unit: "%"
+    description: Start generator dry-contact relay when battery drops below SOC
+    address: 78
+    data_type: u16
+    min: 5
+    max: 60
+    eeprom_cooldown_s: 60
+    daily_write_limit: 12
+
+  - key: gen_stop_soc
+    label: Generator Auto-Stop SOC
+    category: generator
+    unit: "%"
+    description: Stop generator once battery charges to this SOC
+    address: 79
+    data_type: u16
+    min: 30
+    max: 100
+    eeprom_cooldown_s: 60
+    daily_write_limit: 12
+
+  - key: smart_load_enable
+    label: Smart Load Port Enable
+    category: smart_load
+    description: Enable or disable the auxiliary Smart Load breaker output
+    address: 70
+    data_type: u16
+    enum_values:
+      0: Disabled
+      1: Enabled
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: smart_load_start_soc
+    label: Smart Load Start SOC
+    category: smart_load
+    unit: "%"
+    description: Energize Smart Load port when battery SOC is at or above threshold
+    address: 71
+    data_type: u16
+    min: 30
+    max: 100
+    eeprom_cooldown_s: 30
+    daily_write_limit: 20
+
+  - key: smart_load_end_soc
+    label: Smart Load End SOC
+    category: smart_load
+    unit: "%"
+    description: Shed Smart Load port when battery SOC drops below threshold
+    address: 72
+    data_type: u16
+    min: 10
+    max: 90
+    eeprom_cooldown_s: 30
+    daily_write_limit: 20

@@ -12,6 +12,8 @@ pub struct AppConfig {
     pub storage_flush_interval_s: u64,
     #[serde(default)]
     pub read_only_mode: bool,
+    #[serde(default)]
+    pub control: ControlConfig,
     pub devices: Vec<DeviceConfig>,
     #[serde(default)]
     pub mqtt: MqttConfig,
@@ -19,6 +21,8 @@ pub struct AppConfig {
     pub remote: RemoteConfig,
     #[serde(default)]
     pub tariff: TariffConfig,
+    #[serde(default)]
+    pub forecast: ForecastConfig,
     #[serde(default)]
     pub alert_channels: Vec<AlertChannelConfig>,
 }
@@ -41,13 +45,15 @@ impl Default for AppConfig {
             tz_offset_hours: -8,
             poll_interval_ms: 2000,
             storage_flush_interval_s: 60,
-            read_only_mode: true, // Phase 1 safety default
+            read_only_mode: true, // Safety default until user explicitly opts in
+            control: ControlConfig::default(),
             devices: vec![
                 DeviceConfig {
                     id: "inverter_1".into(),
                     name: "RUiXU RX-12K".into(),
                     profile_id: "ruixu_rx12k_saj_h2".into(),
                     enabled: true,
+                    allow_writes: true,
                     transport: TransportConfig::ModbusTcp {
                         host: "127.0.0.1".into(),
                         port: 15020,
@@ -59,6 +65,7 @@ impl Default for AppConfig {
                     name: "EG4 12000XP".into(),
                     profile_id: "eg4_12000xp_luxpower".into(),
                     enabled: true,
+                    allow_writes: true,
                     transport: TransportConfig::ModbusTcp {
                         host: "127.0.0.1".into(),
                         port: 15021,
@@ -70,6 +77,7 @@ impl Default for AppConfig {
                     name: "RUiXU Lithi2-16 Pack 1".into(),
                     profile_id: "ruixu_lithi2_16".into(),
                     enabled: true,
+                    allow_writes: false,
                     transport: TransportConfig::ModbusTcp {
                         host: "127.0.0.1".into(),
                         port: 15022,
@@ -80,7 +88,39 @@ impl Default for AppConfig {
             mqtt: MqttConfig::default(),
             remote: RemoteConfig::default(),
             tariff: TariffConfig::default(),
+            forecast: ForecastConfig::default(),
             alert_channels: Vec::new(),
+        }
+    }
+}
+
+/// Phase 2 bidirectional control & EEPROM wear guard settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlConfig {
+    #[serde(default = "default_true")]
+    pub allow_ui_writes: bool,
+    #[serde(default = "default_true")]
+    pub allow_rest_writes: bool,
+    #[serde(default = "default_true")]
+    pub allow_automation_writes: bool,
+    #[serde(default)]
+    pub global_dry_run: bool,
+    #[serde(default = "default_daily_device_cap")]
+    pub default_daily_write_cap: u32,
+}
+
+fn default_daily_device_cap() -> u32 {
+    60
+}
+
+impl Default for ControlConfig {
+    fn default() -> Self {
+        Self {
+            allow_ui_writes: true,
+            allow_rest_writes: true,
+            allow_automation_writes: true,
+            global_dry_run: false,
+            default_daily_write_cap: default_daily_device_cap(),
         }
     }
 }
@@ -92,6 +132,8 @@ pub struct DeviceConfig {
     pub profile_id: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub allow_writes: bool,
     pub transport: TransportConfig,
 }
 
@@ -187,12 +229,28 @@ impl Default for RemoteConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NemMode {
+    /// Separate import rate and export/NEM 3.0 credit rate.
+    #[default]
+    NetBilling,
+    /// 1:1 Net Metering (export credited at active import rate).
+    NetMetering1To1,
+    /// Zero-export / non-export interconnection (no export credit).
+    ZeroExport,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TariffConfig {
     pub plan_name: String,
     pub currency: String,
     pub default_import_rate_usd: f64,
     pub default_export_rate_usd: f64,
+    #[serde(default)]
+    pub fixed_daily_charge_usd: f64,
+    #[serde(default)]
+    pub nem_mode: NemMode,
     pub periods: Vec<TouPeriod>,
 }
 
@@ -202,6 +260,9 @@ pub struct TouPeriod {
     pub start_hour: u8,
     pub end_hour: u8,
     pub weekdays_only: bool,
+    /// Optional 1-based month filter (e.g. [6,7,8,9] for Summer). Empty = all year.
+    #[serde(default)]
+    pub months: Vec<u8>,
     pub import_rate_usd: f64,
     pub export_rate_usd: f64,
 }
@@ -213,12 +274,15 @@ impl Default for TariffConfig {
             currency: "USD".into(),
             default_import_rate_usd: 0.16,
             default_export_rate_usd: 0.08,
+            fixed_daily_charge_usd: 0.40,
+            nem_mode: NemMode::NetBilling,
             periods: vec![
                 TouPeriod {
                     name: "Peak".into(),
                     start_hour: 16,
                     end_hour: 21,
                     weekdays_only: true,
+                    months: vec![],
                     import_rate_usd: 0.48,
                     export_rate_usd: 0.14,
                 },
@@ -227,10 +291,98 @@ impl Default for TariffConfig {
                     start_hour: 0,
                     end_hour: 6,
                     weekdays_only: false,
+                    months: vec![],
                     import_rate_usd: 0.11,
                     export_rate_usd: 0.05,
                 },
             ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForecastProvider {
+    #[default]
+    OpenMeteo,
+    Solcast,
+    ClearSkyOffline,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PvArrayConfig {
+    pub name: String,
+    pub kwp: f64,
+    pub tilt_deg: f64,
+    /// Compass azimuth in degrees (180 = due South in Northern Hemisphere, 90 = East, 270 = West).
+    pub azimuth_deg: f64,
+    #[serde(default = "default_array_eff")]
+    pub efficiency: f64,
+}
+
+fn default_array_eff() -> f64 {
+    0.85
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForecastConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub provider: ForecastProvider,
+    #[serde(default = "default_lat")]
+    pub latitude: f64,
+    #[serde(default = "default_lon")]
+    pub longitude: f64,
+    #[serde(default)]
+    pub solcast_api_key: Option<String>,
+    #[serde(default)]
+    pub solcast_resource_id: Option<String>,
+    #[serde(default = "default_forecast_refresh")]
+    pub refresh_interval_min: u32,
+    #[serde(default = "default_pv_arrays")]
+    pub arrays: Vec<PvArrayConfig>,
+}
+
+fn default_lat() -> f64 {
+    37.7749
+}
+fn default_lon() -> f64 {
+    -122.4194
+}
+fn default_forecast_refresh() -> u32 {
+    60
+}
+fn default_pv_arrays() -> Vec<PvArrayConfig> {
+    vec![
+        PvArrayConfig {
+            name: "South Roof MPPT 1-2".into(),
+            kwp: 6.4,
+            tilt_deg: 22.0,
+            azimuth_deg: 180.0,
+            efficiency: 0.86,
+        },
+        PvArrayConfig {
+            name: "West Roof MPPT 3-4".into(),
+            kwp: 4.8,
+            tilt_deg: 22.0,
+            azimuth_deg: 255.0,
+            efficiency: 0.84,
+        },
+    ]
+}
+
+impl Default for ForecastConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            provider: ForecastProvider::OpenMeteo,
+            latitude: default_lat(),
+            longitude: default_lon(),
+            solcast_api_key: None,
+            solcast_resource_id: None,
+            refresh_interval_min: default_forecast_refresh(),
+            arrays: default_pv_arrays(),
         }
     }
 }

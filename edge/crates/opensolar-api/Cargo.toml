@@ -15,11 +15,13 @@ chrono.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 opensolar-alerts = { path = "../opensolar-alerts" }
+opensolar-automation = { path = "../opensolar-automation" }
 opensolar-core = { path = "../opensolar-core" }
 opensolar-drivers = { path = "../opensolar-drivers" }
 opensolar-hal = { path = "../opensolar-hal" }
 opensolar-mqtt = { path = "../opensolar-mqtt" }
 opensolar-storage = { path = "../opensolar-storage" }
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

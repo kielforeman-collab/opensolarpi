@@ -3,6 +3,9 @@
   import PowerFlow from './lib/components/PowerFlow.svelte';
   import UplotChart from './lib/components/UplotChart.svelte';
   import CellChart from './lib/components/CellChart.svelte';
+  import PowerManagement from './lib/components/PowerManagement.svelte';
+  import AutomationBuilder from './lib/components/AutomationBuilder.svelte';
+  import TotalsAndForecast from './lib/components/TotalsAndForecast.svelte';
   import {
     connectLiveStream,
     fetchConfig,
@@ -26,7 +29,7 @@
     TotalsResponse
   } from './lib/types';
 
-  type Tab = 'overview' | 'charts' | 'totals' | 'battery' | 'diagnostics' | 'settings';
+  type Tab = 'overview' | 'charts' | 'totals' | 'battery' | 'control' | 'automations' | 'diagnostics' | 'settings';
 
   let activeTab = $state<Tab>('overview');
   let dark = $state(true);
@@ -181,10 +184,6 @@
   onDestroy(() => {
     stopStream?.();
   });
-
-  const maxDailyKwh = $derived(
-    totals ? Math.max(10, ...totals.days.map((d) => Math.max(d.pv_kwh, d.load_kwh))) : 60
-  );
 </script>
 
 <div class="shell">
@@ -242,10 +241,23 @@
         refreshAuxData();
       }}
     >
-      Totals & TOU
+      Totals & Forecast
     </button>
     <button class="nav-btn" class:active={activeTab === 'battery'} onclick={() => (activeTab = 'battery')}>
       Battery & Cells
+    </button>
+    <button
+      class="nav-btn"
+      class:active={activeTab === 'control'}
+      onclick={() => {
+        activeTab = 'control';
+        refreshAuxData();
+      }}
+    >
+      Power & Control
+    </button>
+    <button class="nav-btn" class:active={activeTab === 'automations'} onclick={() => (activeTab = 'automations')}>
+      Automations
     </button>
     <button class="nav-btn" class:active={activeTab === 'diagnostics'} onclick={() => (activeTab = 'diagnostics')}>
       Modbus Scanner
@@ -305,7 +317,10 @@
         <div class="panel-header">
           <div>
             <h2 class="panel-title">Live Power Flow</h2>
-            <div class="panel-sub">Updated {new Date(snap.timestamp).toLocaleTimeString()} · Read-Only Safety Mode Active</div>
+            <div class="panel-sub">
+              Updated {new Date(snap.timestamp).toLocaleTimeString()} ·
+              {config?.read_only_mode === false ? 'Verified Control Active (EEPROM Guard On)' : 'Read-Only Safety Mode Active'}
+            </div>
           </div>
           <div class="status-chip mono">
             Cell Δ: {snap.battery_bank.cell_delta_mv !== null ? `${snap.battery_bank.cell_delta_mv} mV` : 'Closed-Loop'}
@@ -423,86 +438,16 @@
         <UplotChart points={historyPoints} mode="battery" {dark} />
       </section>
     {:else if activeTab === 'totals'}
-      {#if totals}
-        <section class="kpi-grid">
-          <div class="kpi">
-            <div class="kpi-label"><span>PV Generated (30d)</span></div>
-            <div class="kpi-value mono c-solar">{totals.summary_30d.pv_kwh.toFixed(1)} kWh</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label"><span>Home Load (30d)</span></div>
-            <div class="kpi-value mono c-load">{totals.summary_30d.load_kwh.toFixed(1)} kWh</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label"><span>Self-Sufficiency</span></div>
-            <div class="kpi-value mono c-battery">{totals.summary_30d.self_sufficiency_pct.toFixed(1)}%</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label"><span>Est. US TOU Savings</span></div>
-            <div class="kpi-value mono c-battery">${totals.summary_30d.estimated_savings_usd.toFixed(2)}</div>
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">Daily Energy Totals (PV vs Home Load)</h2>
-              <div class="panel-sub">{config?.tariff.plan_name ?? 'US Utility TOU Schedule'}</div>
-            </div>
-          </div>
-          <div class="totals-bars">
-            {#each totals.days as d}
-              <div class="day-col">
-                <div class="day-pair">
-                  <div
-                    class="day-bar"
-                    style="height:{Math.max(4, (d.pv_kwh / maxDailyKwh) * 140)}px; background:var(--solar);"
-                    title="PV: {d.pv_kwh} kWh"
-                  ></div>
-                  <div
-                    class="day-bar"
-                    style="height:{Math.max(4, (d.load_kwh / maxDailyKwh) * 140)}px; background:var(--load);"
-                    title="Load: {d.load_kwh} kWh"
-                  ></div>
-                </div>
-                <span class="mono" style="font-size:10px; color:var(--text-muted);">{d.date.slice(5)}</span>
-              </div>
-            {/each}
-          </div>
-        </section>
-
-        <section class="panel">
-          <h3 class="panel-title" style="margin-bottom:12px;">Daily Energy & Cost Ledger</h3>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>PV (kWh)</th>
-                  <th>Load (kWh)</th>
-                  <th>Grid Import</th>
-                  <th>Grid Export</th>
-                  <th>Batt Chg/Dis</th>
-                  <th>Est. Savings</th>
-                </tr>
-              </thead>
-              <tbody class="mono">
-                {#each [...totals.days].reverse() as d}
-                  <tr>
-                    <td>{d.date}</td>
-                    <td class="c-solar">{d.pv_kwh.toFixed(2)}</td>
-                    <td class="c-load">{d.load_kwh.toFixed(2)}</td>
-                    <td class="c-grid">{d.grid_import_kwh.toFixed(2)}</td>
-                    <td>{d.grid_export_kwh.toFixed(2)}</td>
-                    <td>{d.battery_charge_kwh.toFixed(1)} / {d.battery_discharge_kwh.toFixed(1)}</td>
-                    <td class="c-battery">${d.estimated_savings_usd.toFixed(2)}</td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      {/if}
+      <TotalsAndForecast
+        {totals}
+        {config}
+        onTotalsRefresh={refreshAuxData}
+        onConfigUpdated={(c) => (config = c)}
+      />
+    {:else if activeTab === 'control' && config}
+      <PowerManagement {config} onConfigUpdated={(c) => (config = c)} />
+    {:else if activeTab === 'automations'}
+      <AutomationBuilder />
     {:else if activeTab === 'battery'}
       <section class="kpi-grid">
         <div class="kpi">
@@ -754,9 +699,10 @@
             </div>
           </div>
 
-          <div style="display:flex; gap:16px; margin-bottom:12px; font-size:13px;">
+          <div style="display:flex; gap:16px; margin-bottom:12px; font-size:13px; flex-wrap:wrap;">
             <label><input type="checkbox" bind:checked={config.mqtt.enabled} /> Enable MQTT</label>
             <label><input type="checkbox" bind:checked={config.mqtt.ha_discovery} /> HA Discovery</label>
+            <label><input type="checkbox" bind:checked={config.mqtt.allow_setting_writes} /> Allow /set Writes</label>
           </div>
 
           <pre class="codebox">{mqttBridgeConf}</pre>
@@ -835,32 +781,3 @@
     {/if}
   </main>
 </div>
-
-<style>
-  .totals-bars {
-    display: flex;
-    align-items: flex-end;
-    gap: 10px;
-    overflow-x: auto;
-    padding: 12px 4px 4px;
-    min-height: 175px;
-  }
-  .day-col {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 6px;
-    flex: 1;
-    min-width: 34px;
-  }
-  .day-pair {
-    display: flex;
-    align-items: flex-end;
-    gap: 3px;
-    height: 145px;
-  }
-  .day-bar {
-    width: 11px;
-    border-radius: 3px 3px 0 0;
-  }
-</style>

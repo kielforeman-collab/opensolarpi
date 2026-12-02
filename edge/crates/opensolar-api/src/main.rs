@@ -1,23 +1,34 @@
+mod control;
 mod poller;
 mod system;
 
 use anyhow::Result;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
 use clap::Parser;
-use opensolar_alerts::send_alert;
-use opensolar_core::{
-    topic_matches, AlertChannelConfig, AppConfig, DailyEnergyTotals, RegisterSpace, SiteSnapshot,
-    TransportConfig,
+use control::{
+    execute_audited_write, spawn_automation_loop, spawn_forecast_loop, spawn_mqtt_set_handler,
 };
-use opensolar_drivers::ProfileRegistry;
-use opensolar_hal::{discover_serial_ports, scan_registers};
-use opensolar_mqtt::{generate_mosquitto_bridge_config, spawn_mqtt_publisher};
+use futures_util::{SinkExt, StreamExt};
+use opensolar_alerts::send_alert;
+use opensolar_automation::{default_demo_rules, fetch_pv_forecast, AutomationEngine};
+use opensolar_core::{
+    compute_totals_analytics, resample_daily_totals, topic_matches, us_tariff_presets,
+    AlertChannelConfig, AppConfig, AutomationRule, DailyEnergyTotals, DeviceSettingState,
+    RegisterSpace, SiteSnapshot, TariffConfig, TransportConfig, WriteRequest, WriteSource,
+    WriteStatus,
+};
+use opensolar_drivers::{ProfileRegistry, WritePipeline};
+use opensolar_hal::{discover_serial_ports, scan_registers, BusArbitrator};
+use opensolar_mqtt::{
+    generate_mosquitto_bridge_config, spawn_mqtt_publisher, MqttPublishCommand, MqttSetCommand,
+    MqttSettingMeta,
+};
 use opensolar_storage::{HistoryPoint, Storage};
 use poller::{spawn_poller, SharedState};
 use serde::{Deserialize, Serialize};
@@ -25,9 +36,10 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{broadcast, mpsc, RwLock};
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
+use uuid::Uuid;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -52,8 +64,10 @@ struct Args {
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "opensolar_api=info,opensolar_hal=info,opensolar_mqtt=info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                "opensolar_api=info,opensolar_hal=info,opensolar_mqtt=info,opensolar_automation=info"
+                    .into()
+            }),
         )
         .init();
 
@@ -73,6 +87,14 @@ async fn main() -> Result<()> {
         seed_demo_data_if_empty(&storage)?;
     }
 
+    let mut rules = storage.load_automation_rules()?;
+    if rules.is_empty() && args.seed_demo_history {
+        for r in default_demo_rules() {
+            storage.upsert_automation_rule(&r)?;
+        }
+        rules = storage.load_automation_rules()?;
+    }
+
     let profiles = Arc::new(ProfileRegistry::load(args.profiles_dir.as_deref())?);
     tracing::info!(
         "Loaded {} hardware profiles: {:?}",
@@ -80,8 +102,36 @@ async fn main() -> Result<()> {
         profiles.list().iter().map(|p| &p.id).collect::<Vec<_>>()
     );
 
+    let write_pipeline = WritePipeline::new(BusArbitrator::new());
+    if let Ok(counts) = storage.today_eeprom_write_counts() {
+        write_pipeline.seed_daily_write_counts(counts);
+    }
+
     let (tx, _) = broadcast::channel::<SiteSnapshot>(64);
     let mqtt_connected = Arc::new(AtomicBool::new(false));
+    let (mqtt_set_tx, mqtt_set_rx) = mpsc::channel::<MqttSetCommand>(64);
+    let (mqtt_pub_tx, mqtt_pub_rx) = mpsc::channel::<MqttPublishCommand>(128);
+
+    let writable_settings: Vec<MqttSettingMeta> = config
+        .devices
+        .iter()
+        .filter(|d| d.enabled)
+        .flat_map(|dev| {
+            profiles
+                .get(&dev.profile_id)
+                .map(|prof| {
+                    prof.settings
+                        .iter()
+                        .map(|s| MqttSettingMeta {
+                            device_id: dev.id.clone(),
+                            device_name: dev.name.clone(),
+                            setting: s.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+        .collect();
 
     let state = Arc::new(SharedState {
         config: RwLock::new(config.clone()),
@@ -91,6 +141,11 @@ async fn main() -> Result<()> {
         live_ring: RwLock::new(VecDeque::with_capacity(1800)),
         tx: tx.clone(),
         mqtt_connected: Arc::clone(&mqtt_connected),
+        write_pipeline,
+        automation_engine: RwLock::new(AutomationEngine::new()),
+        automation_rules: RwLock::new(rules),
+        forecast: RwLock::new(None),
+        mqtt_pub_tx,
     });
 
     spawn_poller(Arc::clone(&state));
@@ -100,7 +155,13 @@ async fn main() -> Result<()> {
         config.site_name.clone(),
         tx.subscribe(),
         mqtt_connected,
+        Some(mqtt_set_tx),
+        Some(mqtt_pub_rx),
+        writable_settings,
     );
+    spawn_mqtt_set_handler(Arc::clone(&state), mqtt_set_rx);
+    spawn_automation_loop(Arc::clone(&state));
+    spawn_forecast_loop(Arc::clone(&state));
 
     let api_router = Router::new()
         .route("/api/v1/health", get(get_health))
@@ -109,6 +170,29 @@ async fn main() -> Result<()> {
         .route("/api/v1/history", get(get_history))
         .route("/api/v1/history/export.csv", get(export_history_csv))
         .route("/api/v1/totals", get(get_totals))
+        .route("/api/v1/totals/resample", post(post_resample_totals))
+        .route("/api/v1/totals/export.csv", get(export_totals_csv))
+        .route("/api/v1/tariffs", get(get_tariffs).put(put_tariffs))
+        .route("/api/v1/tariffs/presets", get(get_tariff_presets))
+        .route("/api/v1/forecast", get(get_forecast))
+        .route("/api/v1/forecast/refresh", post(post_refresh_forecast))
+        .route("/api/v1/settings", get(get_settings))
+        .route("/api/v1/settings/write", post(post_write_setting))
+        .route(
+            "/api/v1/settings/:device_id/:key",
+            put(put_device_setting),
+        )
+        .route("/api/v1/settings/audit", get(get_settings_audit))
+        .route(
+            "/api/v1/automations",
+            get(get_automations).post(post_automation),
+        )
+        .route(
+            "/api/v1/automations/:id",
+            put(put_automation).delete(delete_automation),
+        )
+        .route("/api/v1/automations/evaluate", post(post_evaluate_automations))
+        .route("/api/v1/automations/audit", get(get_automations_audit))
         .route("/api/v1/profiles", get(list_profiles))
         .route("/api/v1/config", get(get_config).put(put_config))
         .route("/api/v1/discovery/serial", get(get_serial_ports))
@@ -122,7 +206,10 @@ async fn main() -> Result<()> {
 
     let app = if args.web_dir.exists() {
         let index_file = args.web_dir.join("index.html");
-        tracing::info!("Serving bundled PWA frontend from {}", args.web_dir.display());
+        tracing::info!(
+            "Serving bundled PWA frontend from {}",
+            args.web_dir.display()
+        );
         api_router.fallback_service(
             ServeDir::new(&args.web_dir).not_found_service(ServeFile::new(index_file)),
         )
@@ -149,6 +236,7 @@ async fn get_health(State(state): State<Arc<SharedState>>) -> impl IntoResponse 
         "site_id": cfg.site_id,
         "site_name": cfg.site_name,
         "read_only_mode": cfg.read_only_mode,
+        "global_dry_run": cfg.control.global_dry_run,
         "telemetry_ready": has_snap,
         "timestamp": Utc::now().to_rfc3339(),
     }))
@@ -284,28 +372,292 @@ async fn export_history_csv(
 }
 
 async fn get_totals(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let daily = state.storage.query_daily_totals(30).unwrap_or_default();
-    let total_pv: f64 = daily.iter().map(|d| d.pv_kwh).sum();
-    let total_load: f64 = daily.iter().map(|d| d.load_kwh).sum();
-    let total_import: f64 = daily.iter().map(|d| d.grid_import_kwh).sum();
-    let total_export: f64 = daily.iter().map(|d| d.grid_export_kwh).sum();
-    let total_savings: f64 = daily.iter().map(|d| d.estimated_savings_usd).sum();
-    let self_sufficiency_pct = if total_load > 0.01 {
-        ((1.0 - (total_import / total_load)).clamp(0.0, 1.0) * 1000.0).round() / 10.0
-    } else {
-        100.0
+    let cfg = state.config.read().await.clone();
+    let all_days = state.storage.query_daily_totals(400).unwrap_or_default();
+    let analytics = compute_totals_analytics(&all_days, Utc::now(), cfg.tz_offset_hours, &cfg.tariff);
+    Json(analytics)
+}
+
+#[derive(Deserialize, Default)]
+struct ResampleRequest {
+    from: Option<i64>,
+    to: Option<i64>,
+}
+
+async fn post_resample_totals(
+    State(state): State<Arc<SharedState>>,
+    body: Option<Json<ResampleRequest>>,
+) -> Response {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let cfg = state.config.read().await.clone();
+    let samples = match state
+        .storage
+        .query_telemetry_for_resample(req.from, req.to)
+    {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    let recomputed = resample_daily_totals(&samples, cfg.tz_offset_hours, &cfg.tariff);
+    let updated_days = match state.storage.upsert_daily_totals_batch(&recomputed) {
+        Ok(n) => n,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            )
+                .into_response();
+        }
     };
     Json(serde_json::json!({
-        "days": daily,
-        "summary_30d": {
-            "pv_kwh": (total_pv * 100.0).round() / 100.0,
-            "load_kwh": (total_load * 100.0).round() / 100.0,
-            "grid_import_kwh": (total_import * 100.0).round() / 100.0,
-            "grid_export_kwh": (total_export * 100.0).round() / 100.0,
-            "estimated_savings_usd": (total_savings * 100.0).round() / 100.0,
-            "self_sufficiency_pct": self_sufficiency_pct,
-        }
+        "ok": true,
+        "samples_processed": samples.len(),
+        "days_updated": updated_days,
+        "days": recomputed,
     }))
+    .into_response()
+}
+
+async fn export_totals_csv(State(state): State<Arc<SharedState>>) -> Response {
+    match state.storage.export_daily_totals_csv(365) {
+        Ok(csv) => (
+            [
+                (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"opensolarpi-totals.csv\"",
+                ),
+            ],
+            csv,
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_tariffs(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    Json(cfg.tariff.clone())
+}
+
+async fn put_tariffs(
+    State(state): State<Arc<SharedState>>,
+    Json(new_tariff): Json<TariffConfig>,
+) -> Response {
+    let mut cfg = state.config.write().await;
+    cfg.tariff = new_tariff.clone();
+    if let Err(e) = state.storage.save_config(&cfg) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response();
+    }
+    Json(new_tariff).into_response()
+}
+
+async fn get_tariff_presets() -> impl IntoResponse {
+    Json(us_tariff_presets())
+}
+
+async fn get_forecast(State(state): State<Arc<SharedState>>) -> Response {
+    if let Some(fc) = state.forecast.read().await.clone() {
+        return Json(fc).into_response();
+    }
+    let (fc_cfg, tz) = {
+        let cfg = state.config.read().await;
+        (cfg.forecast.clone(), cfg.tz_offset_hours)
+    };
+    let report = fetch_pv_forecast(&fc_cfg, tz).await;
+    *state.forecast.write().await = Some(report.clone());
+    Json(report).into_response()
+}
+
+async fn post_refresh_forecast(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let (fc_cfg, tz) = {
+        let cfg = state.config.read().await;
+        (cfg.forecast.clone(), cfg.tz_offset_hours)
+    };
+    let report = fetch_pv_forecast(&fc_cfg, tz).await;
+    *state.forecast.write().await = Some(report.clone());
+    Json(report)
+}
+
+// --- Phase 2: Verified Settings Control Endpoints ---
+
+async fn get_settings(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await.clone();
+    let mut all_settings: Vec<DeviceSettingState> = Vec::new();
+    for dev in &cfg.devices {
+        if !dev.enabled {
+            continue;
+        }
+        let Some(profile) = state.profiles.get(&dev.profile_id) else {
+            continue;
+        };
+        if profile.settings.is_empty() {
+            continue;
+        }
+        let mut dev_settings = state
+            .write_pipeline
+            .read_device_settings(dev, profile, &cfg)
+            .await;
+        all_settings.append(&mut dev_settings);
+    }
+    Json(serde_json::json!({
+        "read_only_mode": cfg.read_only_mode,
+        "control": cfg.control,
+        "mqtt_allow_setting_writes": cfg.mqtt.allow_setting_writes,
+        "settings": all_settings,
+    }))
+}
+
+async fn post_write_setting(
+    State(state): State<Arc<SharedState>>,
+    Json(req): Json<WriteRequest>,
+) -> Response {
+    let res = execute_audited_write(&state, req).await;
+    let status_code = match res.status {
+        WriteStatus::Applied | WriteStatus::Unchanged | WriteStatus::DryRun => StatusCode::OK,
+        WriteStatus::Rejected => StatusCode::FORBIDDEN,
+        WriteStatus::CooldownBlocked | WriteStatus::DailyCapBlocked => StatusCode::TOO_MANY_REQUESTS,
+        WriteStatus::Mismatch | WriteStatus::TransportError => StatusCode::BAD_GATEWAY,
+    };
+    (status_code, Json(res)).into_response()
+}
+
+#[derive(Deserialize)]
+struct PutSettingBody {
+    value: f64,
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    source: Option<WriteSource>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+async fn put_device_setting(
+    State(state): State<Arc<SharedState>>,
+    Path((device_id, key)): Path<(String, String)>,
+    Json(body): Json<PutSettingBody>,
+) -> Response {
+    let req = WriteRequest {
+        device_id,
+        setting_key: key,
+        value: body.value,
+        source: body.source.unwrap_or(WriteSource::Rest),
+        dry_run: body.dry_run,
+        reason: body.reason,
+    };
+    post_write_setting(State(state), Json(req)).await
+}
+
+async fn get_settings_audit(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let audits = state.storage.recent_write_audits(100).unwrap_or_default();
+    Json(audits)
+}
+
+// --- Phase 2: Local Automation Rule Engine Endpoints ---
+
+async fn get_automations(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let rules = state.automation_rules.read().await.clone();
+    let states = state.automation_engine.read().await.runtime_states();
+    Json(serde_json::json!({
+        "rules": rules,
+        "states": states,
+    }))
+}
+
+async fn post_automation(
+    State(state): State<Arc<SharedState>>,
+    Json(mut rule): Json<AutomationRule>,
+) -> Response {
+    if rule.id.trim().is_empty() {
+        rule.id = format!("rule-{}", &Uuid::new_v4().to_string()[..8]);
+    }
+    if let Err(e) = state.storage.upsert_automation_rule(&rule) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response();
+    }
+    if let Ok(reloaded) = state.storage.load_automation_rules() {
+        *state.automation_rules.write().await = reloaded;
+    }
+    Json(rule).into_response()
+}
+
+async fn put_automation(
+    State(state): State<Arc<SharedState>>,
+    Path(id): Path<String>,
+    Json(mut rule): Json<AutomationRule>,
+) -> Response {
+    rule.id = id;
+    post_automation(State(state), Json(rule)).await
+}
+
+async fn delete_automation(
+    State(state): State<Arc<SharedState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.storage.delete_automation_rule(&id) {
+        Ok(deleted) => {
+            if let Ok(reloaded) = state.storage.load_automation_rules() {
+                *state.automation_rules.write().await = reloaded;
+            }
+            Json(serde_json::json!({ "deleted": deleted, "id": id })).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+async fn post_evaluate_automations(State(state): State<Arc<SharedState>>) -> Response {
+    let Some(snap) = state.latest.read().await.clone() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "Waiting for first hardware poll"})),
+        )
+            .into_response();
+    };
+    let cfg = state.config.read().await.clone();
+    let rules = state.automation_rules.read().await.clone();
+    let forecast = state.forecast.read().await.clone();
+    let previews = state.automation_engine.read().await.preview(
+        Utc::now(),
+        &rules,
+        &snap,
+        forecast.as_ref(),
+        &cfg.tariff,
+        cfg.tz_offset_hours,
+    );
+    Json(serde_json::json!({
+        "evaluated_at": Utc::now().to_rfc3339(),
+        "previews": previews,
+    }))
+    .into_response()
+}
+
+async fn get_automations_audit(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let audits = state
+        .storage
+        .recent_automation_audits(100)
+        .unwrap_or_default();
+    Json(audits)
 }
 
 async fn list_profiles(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
@@ -414,6 +766,18 @@ struct WsQuery {
     topics: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WsClientCommand {
+    SetSetting {
+        device_id: String,
+        setting_key: String,
+        value: f64,
+        #[serde(default)]
+        dry_run: bool,
+    },
+}
+
 async fn ws_stream(
     ws: WebSocketUpgrade,
     State(state): State<Arc<SharedState>>,
@@ -429,61 +793,90 @@ struct WsEnvelope<'a> {
     snapshot: &'a SiteSnapshot,
 }
 
-async fn handle_ws(mut socket: WebSocket, state: Arc<SharedState>, filter: String) {
+fn format_ws_snapshot(snap: &SiteSnapshot, filter: &str) -> Option<String> {
+    if filter == "*" {
+        serde_json::to_string(&WsEnvelope {
+            kind: "snapshot",
+            snapshot: snap,
+        })
+        .ok()
+    } else {
+        let topics: serde_json::Map<String, serde_json::Value> = snap
+            .to_topic_map()
+            .into_iter()
+            .filter(|(k, _)| topic_matches(filter, k))
+            .collect();
+        serde_json::to_string(&serde_json::json!({
+            "kind": "topics",
+            "timestamp": snap.timestamp,
+            "topics": topics
+        }))
+        .ok()
+    }
+}
+
+async fn handle_ws(socket: WebSocket, state: Arc<SharedState>, filter: String) {
+    let (mut sender, mut receiver) = socket.split();
+
     // Send immediate latest snapshot on connect
     if let Some(latest) = state.latest.read().await.clone() {
-        let payload = if filter == "*" {
-            serde_json::to_string(&WsEnvelope {
-                kind: "snapshot",
-                snapshot: &latest,
-            })
-        } else {
-            let topics: serde_json::Map<String, serde_json::Value> = latest
-                .to_topic_map()
-                .into_iter()
-                .filter(|(k, _)| topic_matches(&filter, k))
-                .collect();
-            serde_json::to_string(&serde_json::json!({
-                "kind": "topics",
-                "timestamp": latest.timestamp,
-                "topics": topics
-            }))
-        };
-        if let Ok(text) = payload {
-            if socket.send(Message::Text(text)).await.is_err() {
+        if let Some(text) = format_ws_snapshot(&latest, &filter) {
+            if sender.send(Message::Text(text)).await.is_err() {
                 return;
             }
         }
     }
 
     let mut rx = state.tx.subscribe();
-    while let Ok(snap) = rx.recv().await {
-        let payload = if filter == "*" {
-            serde_json::to_string(&WsEnvelope {
-                kind: "snapshot",
-                snapshot: &snap,
-            })
-        } else {
-            let topics: serde_json::Map<String, serde_json::Value> = snap
-                .to_topic_map()
-                .into_iter()
-                .filter(|(k, _)| topic_matches(&filter, k))
-                .collect();
-            serde_json::to_string(&serde_json::json!({
-                "kind": "topics",
-                "timestamp": snap.timestamp,
-                "topics": topics
-            }))
-        };
-        if let Ok(text) = payload {
-            if socket.send(Message::Text(text)).await.is_err() {
-                break;
+    loop {
+        tokio::select! {
+            snap_res = rx.recv() => {
+                match snap_res {
+                    Ok(snap) => {
+                        if let Some(text) = format_ws_snapshot(&snap, &filter) {
+                            if sender.send(Message::Text(text)).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            ws_msg = receiver.next() => {
+                match ws_msg {
+                    Some(Ok(Message::Text(txt))) => {
+                        if let Ok(WsClientCommand::SetSetting { device_id, setting_key, value, dry_run }) =
+                            serde_json::from_str::<WsClientCommand>(&txt)
+                        {
+                            let res = execute_audited_write(&state, WriteRequest {
+                                device_id,
+                                setting_key,
+                                value,
+                                source: WriteSource::WebSocket,
+                                dry_run,
+                                reason: Some("WebSocket control command".into()),
+                            }).await;
+                            let reply = serde_json::json!({
+                                "kind": "write_result",
+                                "result": res,
+                            });
+                            if let Ok(out) = serde_json::to_string(&reply) {
+                                if sender.send(Message::Text(out)).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    _ => {}
+                }
             }
         }
     }
 }
 
-/// Seeds 14 days of realistic daily energy totals & 12 hours of 5-minute history
+/// Seeds 45 days of realistic daily energy totals & 12 hours of 5-minute history
 /// when `--seed-demo-history` is enabled and the DB is brand new.
 fn seed_demo_data_if_empty(storage: &Storage) -> Result<()> {
     let now = Utc::now();
@@ -534,11 +927,11 @@ fn seed_demo_data_if_empty(storage: &Storage) -> Result<()> {
     storage.flush_snapshots(&batch)?;
 
     let today_date = (now - chrono::Duration::hours(8)).date_naive();
-    for days_ago in (1..=14).rev() {
+    for days_ago in (1..=45).rev() {
         let d = today_date - chrono::Duration::days(days_ago);
-        let factor = 0.78 + ((days_ago as f64 * 1.1).sin().abs()) * 0.35;
+        let factor = 0.78 + ((days_ago as f64 * 0.85).sin().abs()) * 0.35;
         let pv = (56.0 * factor * 10.0).round() / 10.0;
-        let load = (41.0 + (days_ago % 4) as f64 * 2.8 * 10.0 / 10.0).round();
+        let load = (41.0 + (days_ago % 4) as f64 * 2.8).round();
         let grid_imp = ((load - pv * 0.82).max(2.4) * 10.0).round() / 10.0;
         let grid_exp = ((pv - load * 0.90).max(0.0) * 10.0).round() / 10.0;
         let savings = (load - grid_imp).max(0.0) * 0.28 + grid_exp * 0.09;

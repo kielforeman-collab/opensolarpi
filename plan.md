@@ -381,25 +381,25 @@ opensolarpi/
 ## 12. Phased Implementation Roadmap
 
 ### Phase 0: Foundation, Canonical Schema & Hardware Simulators (Weeks 1–2)
-- [ ] Initialize Rust Cargo workspace, SvelteKit web workspace, and cross-compilation CI (`x86_64` + `aarch64` Raspberry Pi).
-- [ ] Finalize canonical split-phase/3-phase telemetry schema and YAML Modbus profile specification (`opensolar-core`).
-- [ ] Build **Virtual Hardware Simulators** (`ruixu-rx12k-sim`, `eg4-12000xp-sim`, `lfp-16s-bms-sim`) over virtual serial PTY + Modbus TCP so end-to-end testing runs locally and in CI without physical hardware.
+- [x] Initialize Rust Cargo workspace, SvelteKit web workspace, and cross-compilation CI (`x86_64` + `aarch64` Raspberry Pi).
+- [x] Finalize canonical split-phase/3-phase telemetry schema and YAML Modbus profile specification (`opensolar-core`).
+- [x] Build **Virtual Hardware Simulators** (`ruixu-rx12k-sim`, `eg4-12000xp-sim`, `lfp-16s-bms-sim`) over virtual serial PTY + Modbus TCP so end-to-end testing runs locally and in CI without physical hardware.
 
 ### Phase 1: MVP Read-Only Edge Appliance for RUiXU RX-12K & EG4 12000XP (Weeks 3–6)
-- [ ] Build HAL transports: USB-RS485 (persistent `/dev/serial/by-id`), Waveshare RS485-to-Ethernet (Modbus TCP & RTU-over-TCP), passive RS485 bus sniffer, and Luxpower local LAN dongle TCP.
-- [ ] Ship verified read-only profiles for **RUiXU RX-12K** and **EG4 12000XP** (split-phase L1/L2, 2–4 MPPTs, grid/gen/smart-load, closed-loop battery) + direct BMS drivers (**RUiXU Lithi2-16**, **EG4 LL-S**, **Pylontech**, **JK BMS**).
-- [ ] Ship `oscli modbus-scan` and Web UI **Diagnostic Register Dumper** to safely capture and verify live register maps on real RX-12K / 12000XP firmware.
-- [ ] Implement RAM ring buffer, 60s batched SQLite WAL + Gorilla TSDB, trapezoidal energy integrator, and SD wear counter.
-- [ ] Implement embedded Mosquitto **MQTT + Home Assistant Auto-Discovery** (+ bridge config generator) and self-hosted alert channels (`ntfy`, Gotify, Telegram, Discord, SMTP, Webhook).
-- [ ] Build MVP SvelteKit PWA: Live Split-Phase Power Flow Dashboard, uPlot interactive charts (drag-to-inspect min/avg/max + kWh), Battery Cell Inspector, and Hardware Configuration UI.
-- [ ] Ship **Docker Compose** and **`.deb` package** verified on a Raspberry Pi Zero 2 W (512 MB RAM) and Pi 4/5.
+- [x] Build HAL transports: USB-RS485 (persistent `/dev/serial/by-id`), Waveshare RS485-to-Ethernet (Modbus TCP & RTU-over-TCP), passive RS485 bus sniffer, and Luxpower local LAN dongle TCP.
+- [x] Ship verified read-only profiles for **RUiXU RX-12K** and **EG4 12000XP** (split-phase L1/L2, 2–4 MPPTs, grid/gen/smart-load, closed-loop battery) + direct BMS drivers (**RUiXU Lithi2-16**, **EG4 LL-S**, **Pylontech**, **JK BMS**).
+- [x] Ship `oscli modbus-scan` and Web UI **Diagnostic Register Dumper** to safely capture and verify live register maps on real RX-12K / 12000XP firmware.
+- [x] Implement RAM ring buffer, 60s batched SQLite WAL + Gorilla TSDB, trapezoidal energy integrator, and SD wear counter.
+- [x] Implement embedded Mosquitto **MQTT + Home Assistant Auto-Discovery** (+ bridge config generator) and self-hosted alert channels (`ntfy`, Gotify, Telegram, Discord, SMTP, Webhook).
+- [x] Build MVP SvelteKit PWA: Live Split-Phase Power Flow Dashboard, uPlot interactive charts (drag-to-inspect min/avg/max + kWh), Battery Cell Inspector, and Hardware Configuration UI.
+- [x] Ship **Docker Compose** and **`.deb` package** verified on a Raspberry Pi Zero 2 W (512 MB RAM) and Pi 4/5.
 
 ### Phase 2: Verified Bidirectional Control, Automations, US TOU & Forecasting (Weeks 7–10)
-- [ ] Implement Verified Settings Write Pipeline (opt-in safety lock, EEPROM wear guard, quiet-line bus arbitration, write-then-read verification, audit log).
-- [ ] Add writable setting definitions for **RUiXU RX-12K** and **EG4 12000XP** (work modes, grid/solar charge limits, TOU timer schedules, generator/smart-load thresholds).
-- [ ] Build Power Management UI and Local **Automation Rule Table Engine** (hysteresis, dwell timers, dry-run mode).
-- [ ] Add **US Utility TOU & Net-Metering** tariff engine, **Open-Meteo / Solcast** per-MPPT PV forecasting, full Totals/Comparison analytics, Resample Totals, and CSV export.
-- [ ] Enable opt-in MQTT `/set` and REST/WebSocket control endpoints.
+- [x] Implement Verified Settings Write Pipeline (opt-in safety lock, EEPROM wear guard, quiet-line bus arbitration, write-then-read verification, audit log).
+- [x] Add writable setting definitions for **RUiXU RX-12K** and **EG4 12000XP** (work modes, grid/solar charge limits, TOU timer schedules, generator/smart-load thresholds).
+- [x] Build Power Management UI and Local **Automation Rule Table Engine** (hysteresis, dwell timers, dry-run mode).
+- [x] Add **US Utility TOU & Net-Metering** tariff engine, **Open-Meteo / Solcast** per-MPPT PV forecasting, full Totals/Comparison analytics, Resample Totals, and CSV export.
+- [x] Enable opt-in MQTT `/set` and REST/WebSocket control endpoints.
 
 ### Phase 3: Hybrid Remote Access, Multi-Site Portal & PWA Remote App (Weeks 11–14)
 - [ ] Build self-hostable **OpenSolarPi Relay Server** (outbound mTLS tunnel, zero-storage HTTP/WS/SSH proxy, Postgres Auth/Passkeys/2FA/RBAC, multi-site directory, Pi offline heartbeat alerts, Web Push).

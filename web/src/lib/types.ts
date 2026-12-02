@@ -168,16 +168,31 @@ export interface DailyTotals {
   estimated_savings_usd: number;
 }
 
+export interface PeriodSummary {
+  label: string;
+  days_count: number;
+  pv_kwh: number;
+  load_kwh: number;
+  grid_import_kwh: number;
+  grid_export_kwh: number;
+  battery_charge_kwh: number;
+  battery_discharge_kwh: number;
+  grid_import_cost_usd: number;
+  grid_export_credit_usd: number;
+  fixed_meter_charges_usd: number;
+  estimated_net_bill_usd: number;
+  estimated_savings_usd: number;
+  self_sufficiency_pct: number;
+}
+
 export interface TotalsResponse {
   days: DailyTotals[];
-  summary_30d: {
-    pv_kwh: number;
-    load_kwh: number;
-    grid_import_kwh: number;
-    grid_export_kwh: number;
-    estimated_savings_usd: number;
-    self_sufficiency_pct: number;
-  };
+  weekly: PeriodSummary[];
+  monthly: PeriodSummary[];
+  summary_30d: PeriodSummary;
+  mtd: PeriodSummary;
+  prev_mtd: PeriodSummary;
+  ytd: PeriodSummary;
 }
 
 export interface ModbusScanResult {
@@ -198,6 +213,53 @@ export interface DeviceProfileSummary {
   wiring_notes: string;
 }
 
+export interface ControlConfig {
+  allow_ui_writes: boolean;
+  allow_rest_writes: boolean;
+  allow_automation_writes: boolean;
+  global_dry_run: boolean;
+  default_daily_write_cap: number;
+}
+
+export interface TouPeriod {
+  name: string;
+  start_hour: number;
+  end_hour: number;
+  weekdays_only: boolean;
+  months: number[];
+  import_rate_usd: number;
+  export_rate_usd: number;
+}
+
+export interface TariffConfig {
+  plan_name: string;
+  currency: string;
+  default_import_rate_usd: number;
+  default_export_rate_usd: number;
+  fixed_daily_charge_usd: number;
+  nem_mode: 'net_billing' | 'net_metering1_to1' | 'zero_export';
+  periods: TouPeriod[];
+}
+
+export interface PvArrayConfig {
+  name: string;
+  kwp: number;
+  tilt_deg: number;
+  azimuth_deg: number;
+  efficiency: number;
+}
+
+export interface ForecastConfig {
+  enabled: boolean;
+  provider: 'open_meteo' | 'solcast' | 'clear_sky_offline';
+  latitude: number;
+  longitude: number;
+  solcast_api_key: string | null;
+  solcast_resource_id: string | null;
+  refresh_interval_min: number;
+  arrays: PvArrayConfig[];
+}
+
 export interface AppConfig {
   site_id: string;
   site_name: string;
@@ -205,6 +267,7 @@ export interface AppConfig {
   poll_interval_ms: number;
   storage_flush_interval_s: number;
   read_only_mode: boolean;
+  control: ControlConfig;
   devices: any[];
   mqtt: {
     enabled: boolean;
@@ -222,12 +285,154 @@ export interface AppConfig {
     tailscale_enabled: boolean;
     cloudflare_tunnel_configured: boolean;
   };
-  tariff: {
-    plan_name: string;
-    currency: string;
-    default_import_rate_usd: number;
-    default_export_rate_usd: number;
-    periods: any[];
-  };
+  tariff: TariffConfig;
+  forecast: ForecastConfig;
   alert_channels: any[];
+}
+
+// --- Phase 2 Control & Automation Types ---
+
+export interface DeviceSettingState {
+  device_id: string;
+  device_name: string;
+  profile_id: string;
+  key: string;
+  label: string;
+  category: string;
+  unit: string | null;
+  description: string | null;
+  address: number;
+  current_value: number | null;
+  current_label: string | null;
+  min: number | null;
+  max: number | null;
+  scale: number;
+  enum_values: Record<string, string>;
+  eeprom_cooldown_s: number;
+  cooldown_remaining_s: number;
+  writes_today: number;
+  daily_write_limit: number;
+  writable: boolean;
+}
+
+export interface SettingsResponse {
+  read_only_mode: boolean;
+  control: ControlConfig;
+  mqtt_allow_setting_writes: boolean;
+  settings: DeviceSettingState[];
+}
+
+export interface WriteResult {
+  id: string;
+  timestamp: string;
+  device_id: string;
+  setting_key: string;
+  address: number;
+  previous_value: number | null;
+  requested_value: number;
+  verified_value: number | null;
+  status:
+    | 'APPLIED'
+    | 'UNCHANGED'
+    | 'DRY_RUN'
+    | 'REJECTED'
+    | 'COOLDOWN_BLOCKED'
+    | 'DAILY_CAP_BLOCKED'
+    | 'MISMATCH'
+    | 'TRANSPORT_ERROR';
+  message: string;
+  source: string;
+  latency_ms: number;
+}
+
+export type CompareOp = 'lt' | 'lte' | 'gt' | 'gte' | 'eq' | 'neq';
+
+export type RuleCondition =
+  | { type: 'time_window'; start_hour: number; end_hour: number; weekdays_only: boolean }
+  | { type: 'tou_period'; period_name: string; negate: boolean }
+  | { type: 'battery_soc'; op: CompareOp; value: number; hysteresis: number }
+  | { type: 'battery_voltage'; op: CompareOp; value: number; hysteresis: number }
+  | { type: 'battery_temp'; op: CompareOp; value: number; hysteresis: number }
+  | { type: 'pv_power'; op: CompareOp; value: number; hysteresis: number }
+  | { type: 'load_power'; op: CompareOp; value: number; hysteresis: number }
+  | { type: 'load_l1_power'; op: CompareOp; value: number; hysteresis: number }
+  | { type: 'load_l2_power'; op: CompareOp; value: number; hysteresis: number }
+  | { type: 'grid_present'; expected: boolean }
+  | { type: 'forecast_remaining_today_kwh'; op: CompareOp; value: number; hysteresis: number }
+  | { type: 'forecast_tomorrow_kwh'; op: CompareOp; value: number; hysteresis: number };
+
+export type RuleAction =
+  | { type: 'set_inverter_setting'; device_id: string; setting_key: string; value: number }
+  | { type: 'send_alert'; severity: string; title: string; message: string; notify_on_clear: boolean }
+  | { type: 'webhook'; url: string; token?: string | null; payload_note?: string | null }
+  | { type: 'mqtt_publish'; topic: string; payload: string };
+
+export interface AutomationRule {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  priority: number;
+  logic: 'and' | 'or';
+  conditions: RuleCondition[];
+  actions: RuleAction[];
+  min_dwell_s: number;
+  cooldown_s: number;
+  dry_run: boolean;
+}
+
+export interface RuleRuntimeState {
+  rule_id: string;
+  condition_met: boolean;
+  condition_since: string | null;
+  dwell_elapsed_s: number;
+  active: boolean;
+  last_triggered: string | null;
+  last_cleared: string | null;
+  trigger_count: number;
+  last_outcome: string | null;
+}
+
+export interface RuleEvalPreview {
+  rule_id: string;
+  rule_name: string;
+  enabled: boolean;
+  priority: number;
+  matched: boolean;
+  condition_details: string[];
+  planned_actions: string[];
+  would_trigger: boolean;
+  reason: string;
+}
+
+export interface AutomationAuditRecord {
+  id: number;
+  timestamp: string;
+  rule_id: string;
+  rule_name: string;
+  event_kind: string;
+  summary: string;
+}
+
+export interface ForecastHour {
+  timestamp: string;
+  local_hour: string;
+  expected_kw: number;
+  expected_kwh: number;
+  irradiance_w_m2: number;
+  cloud_cover_pct: number;
+}
+
+export interface ForecastReport {
+  provider_used: string;
+  generated_at: string;
+  latitude: number;
+  longitude: number;
+  total_array_kwp: number;
+  remaining_today_kwh: number;
+  today_total_kwh: number;
+  tomorrow_total_kwh: number;
+  peak_kw_today: number;
+  hours: ForecastHour[];
+  note: string | null;
 }

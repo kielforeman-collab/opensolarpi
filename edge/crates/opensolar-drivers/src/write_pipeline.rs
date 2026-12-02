@@ -1,0 +1,682 @@
+use chrono::Utc;
+use opensolar_core::{
+    AppConfig, DataType, DeviceConfig, DeviceProfile, DeviceSettingState, RegisterSpace,
+    SettingBinding, WriteRequest, WriteResult, WriteSource, WriteStatus,
+};
+use opensolar_hal::{read_registers, write_holding_registers, BusArbitrator};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+#[derive(Default)]
+struct EepromGuardState {
+    /// (device_id, setting_key) -> last actual hardware write Instant
+    last_write: HashMap<(String, String), Instant>,
+    /// (date_yyyy_mm_dd, device_id, setting_key) -> writes executed today
+    daily_setting_writes: HashMap<(String, String, String), u32>,
+    /// (date_yyyy_mm_dd, device_id) -> total writes executed today across device
+    daily_device_writes: HashMap<(String, String), u32>,
+}
+
+/// Phase 2 Verified Settings Write Pipeline:
+/// 1. Opt-in safety gate (global read_only_mode + per-device + per-interface checks)
+/// 2. Profile bounds & enum validation
+/// 3. Exclusive quiet-line BusArbitrator lock (shared with poller)
+/// 4. Read-before-write diffing (skips EEPROM write when register already matches)
+/// 5. EEPROM wear guard (per-register cooldown + daily register & device write caps)
+/// 6. Write holding register(s) -> settle delay -> verified read-back
+#[derive(Clone, Default)]
+pub struct WritePipeline {
+    arbitrator: BusArbitrator,
+    guard: Arc<Mutex<EepromGuardState>>,
+}
+
+impl WritePipeline {
+    pub fn new(arbitrator: BusArbitrator) -> Self {
+        Self {
+            arbitrator,
+            guard: Arc::new(Mutex::new(EepromGuardState::default())),
+        }
+    }
+
+    pub fn arbitrator(&self) -> &BusArbitrator {
+        &self.arbitrator
+    }
+
+    /// Seed today's daily write counts from persisted SQLite audit history on startup.
+    pub fn seed_daily_write_counts(&self, counts: Vec<(String, String, u32)>) {
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let mut g = self.guard.lock().unwrap();
+        for (dev_id, key, cnt) in counts {
+            *g.daily_setting_writes
+                .entry((today.clone(), dev_id.clone(), key))
+                .or_insert(0) += cnt;
+            *g.daily_device_writes
+                .entry((today.clone(), dev_id))
+                .or_insert(0) += cnt;
+        }
+    }
+
+    /// Read live holding register values and EEPROM guard metadata for every writable setting on a device.
+    pub async fn read_device_settings(
+        &self,
+        dev: &DeviceConfig,
+        profile: &DeviceProfile,
+        cfg: &AppConfig,
+    ) -> Vec<DeviceSettingState> {
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let mut out = Vec::with_capacity(profile.settings.len());
+        let writable = !cfg.read_only_mode && dev.allow_writes;
+
+        let _bus_guard = self.arbitrator.lock_bus(&dev.transport).await;
+
+        for s in &profile.settings {
+            let reg_count = register_width(s.data_type);
+            let current_value = match read_registers(
+                &dev.transport,
+                RegisterSpace::Holding,
+                s.address,
+                reg_count,
+                profile.transport_defaults.timeout_ms,
+                profile.transport_defaults.inter_frame_delay_ms.min(20),
+            )
+            .await
+            {
+                Ok((regs, _)) => decode_setting_value(s, &regs),
+                Err(_) => None,
+            };
+
+            let current_label = current_value.and_then(|v| {
+                let raw_key = (v / s.scale).round() as i64;
+                if (0..=u16::MAX as i64).contains(&raw_key) {
+                    s.enum_values.get(&(raw_key as u16)).cloned()
+                } else {
+                    None
+                }
+            });
+
+            let (cooldown_remaining_s, writes_today) = {
+                let g = self.guard.lock().unwrap();
+                let rem = g
+                    .last_write
+                    .get(&(dev.id.clone(), s.key.clone()))
+                    .map(|inst| {
+                        let elapsed = inst.elapsed().as_secs();
+                        s.eeprom_cooldown_s.saturating_sub(elapsed)
+                    })
+                    .unwrap_or(0);
+                let cnt = g
+                    .daily_setting_writes
+                    .get(&(today.clone(), dev.id.clone(), s.key.clone()))
+                    .copied()
+                    .unwrap_or(0);
+                (rem, cnt)
+            };
+
+            out.push(DeviceSettingState {
+                device_id: dev.id.clone(),
+                device_name: dev.name.clone(),
+                profile_id: profile.id.clone(),
+                key: s.key.clone(),
+                label: s.label.clone(),
+                category: s.category.clone(),
+                unit: s.unit.clone(),
+                description: s.description.clone(),
+                address: s.address,
+                current_value,
+                current_label,
+                min: s.min,
+                max: s.max,
+                scale: s.scale,
+                enum_values: s.enum_values.clone(),
+                eeprom_cooldown_s: s.eeprom_cooldown_s,
+                cooldown_remaining_s,
+                writes_today,
+                daily_write_limit: s.daily_write_limit,
+                writable,
+            });
+        }
+
+        out
+    }
+
+    /// Execute a full safety-gated, EEPROM-protected, read-verified setting write.
+    pub async fn execute_write(
+        &self,
+        req: &WriteRequest,
+        cfg: &AppConfig,
+        dev: &DeviceConfig,
+        profile: &DeviceProfile,
+    ) -> WriteResult {
+        let t0 = Instant::now();
+        let effective_dry_run = req.dry_run || cfg.control.global_dry_run;
+
+        let make_result = |addr: u16,
+                           prev: Option<f64>,
+                           verified: Option<f64>,
+                           status: WriteStatus,
+                           message: String| WriteResult {
+            id: Uuid::new_v4().to_string(),
+            timestamp: Utc::now(),
+            device_id: req.device_id.clone(),
+            setting_key: req.setting_key.clone(),
+            address: addr,
+            previous_value: prev,
+            requested_value: req.value,
+            verified_value: verified,
+            status,
+            message,
+            source: req.source,
+            latency_ms: t0.elapsed().as_millis() as u64,
+        };
+
+        // 1. Lookup setting binding in YAML profile
+        let Some(setting) = profile.settings.iter().find(|s| s.key == req.setting_key) else {
+            return make_result(
+                0,
+                None,
+                None,
+                WriteStatus::Rejected,
+                format!(
+                    "Unknown writable setting '{}' on profile '{}'",
+                    req.setting_key, profile.id
+                ),
+            );
+        };
+
+        // 2. Safety & opt-in interface gating (dry-run is allowed to validate & diff safely)
+        if !effective_dry_run {
+            if cfg.read_only_mode {
+                return make_result(
+                    setting.address,
+                    None,
+                    None,
+                    WriteStatus::Rejected,
+                    "Read-only safety mode is active. Opt in to bidirectional control in Power & Control settings first.".into(),
+                );
+            }
+            if !dev.allow_writes {
+                return make_result(
+                    setting.address,
+                    None,
+                    None,
+                    WriteStatus::Rejected,
+                    format!("Writes are disabled for device '{}'", dev.name),
+                );
+            }
+            let interface_allowed = match req.source {
+                WriteSource::Ui => cfg.control.allow_ui_writes,
+                WriteSource::Rest | WriteSource::WebSocket | WriteSource::Cli => {
+                    cfg.control.allow_rest_writes
+                }
+                WriteSource::Automation => cfg.control.allow_automation_writes,
+                WriteSource::Mqtt => cfg.mqtt.allow_setting_writes,
+            };
+            if !interface_allowed {
+                return make_result(
+                    setting.address,
+                    None,
+                    None,
+                    WriteStatus::Rejected,
+                    format!(
+                        "Writes from '{}' interface are disabled by policy",
+                        req.source.as_str()
+                    ),
+                );
+            }
+        }
+
+        // 3. Validate bounds & enum membership against YAML profile
+        if !req.value.is_finite() {
+            return make_result(
+                setting.address,
+                None,
+                None,
+                WriteStatus::Rejected,
+                "Requested value must be finite".into(),
+            );
+        }
+        if let Some(min) = setting.min {
+            if req.value < min - 1e-9 {
+                return make_result(
+                    setting.address,
+                    None,
+                    None,
+                    WriteStatus::Rejected,
+                    format!("Requested value {} is below minimum {}", req.value, min),
+                );
+            }
+        }
+        if let Some(max) = setting.max {
+            if req.value > max + 1e-9 {
+                return make_result(
+                    setting.address,
+                    None,
+                    None,
+                    WriteStatus::Rejected,
+                    format!("Requested value {} exceeds maximum {}", req.value, max),
+                );
+            }
+        }
+        let encoded_regs = match encode_setting_value(setting, req.value) {
+            Ok(r) => r,
+            Err(msg) => {
+                return make_result(setting.address, None, None, WriteStatus::Rejected, msg);
+            }
+        };
+        if !setting.enum_values.is_empty() && !setting.enum_values.contains_key(&encoded_regs[0]) {
+            return make_result(
+                setting.address,
+                None,
+                None,
+                WriteStatus::Rejected,
+                format!(
+                    "Raw value {} is not an allowed enum option for '{}'",
+                    encoded_regs[0], setting.key
+                ),
+            );
+        }
+
+        // 4. Acquire exclusive physical bus lock (prevents collisions with poller)
+        let _bus_guard = self.arbitrator.lock_bus(&dev.transport).await;
+        let reg_count = register_width(setting.data_type);
+
+        // 5. Read current value for write-only-on-change diffing
+        let current_regs = match read_registers(
+            &dev.transport,
+            RegisterSpace::Holding,
+            setting.address,
+            reg_count,
+            profile.transport_defaults.timeout_ms,
+            profile.transport_defaults.inter_frame_delay_ms,
+        )
+        .await
+        {
+            Ok((regs, _)) => regs,
+            Err(e) => {
+                return make_result(
+                    setting.address,
+                    None,
+                    None,
+                    WriteStatus::TransportError,
+                    format!("Pre-write read failed: {e}"),
+                );
+            }
+        };
+        let previous_value = decode_setting_value(setting, &current_regs);
+
+        if current_regs == encoded_regs {
+            return make_result(
+                setting.address,
+                previous_value,
+                previous_value,
+                WriteStatus::Unchanged,
+                "Inverter register already matches requested value (EEPROM write skipped)".into(),
+            );
+        }
+
+        // 6. Dry-run exit before any EEPROM write
+        if effective_dry_run {
+            let why = if cfg.control.global_dry_run && !req.dry_run {
+                "Global dry-run simulation mode active"
+            } else {
+                "Dry-run preview"
+            };
+            return make_result(
+                setting.address,
+                previous_value,
+                None,
+                WriteStatus::DryRun,
+                format!(
+                    "{why}: would write {:?} to holding register {} (0x{:04X})",
+                    encoded_regs, setting.address, setting.address
+                ),
+            );
+        }
+
+        // 7. EEPROM Wear Guard: per-register cooldown & daily write caps
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        {
+            let g = self.guard.lock().unwrap();
+            if let Some(last) = g
+                .last_write
+                .get(&(dev.id.clone(), setting.key.clone()))
+            {
+                let elapsed = last.elapsed().as_secs();
+                if elapsed < setting.eeprom_cooldown_s {
+                    let rem = setting.eeprom_cooldown_s - elapsed;
+                    return make_result(
+                        setting.address,
+                        previous_value,
+                        None,
+                        WriteStatus::CooldownBlocked,
+                        format!(
+                            "EEPROM cooldown active for '{}': wait {}s before writing again",
+                            setting.key, rem
+                        ),
+                    );
+                }
+            }
+            let setting_today = g
+                .daily_setting_writes
+                .get(&(today.clone(), dev.id.clone(), setting.key.clone()))
+                .copied()
+                .unwrap_or(0);
+            if setting_today >= setting.daily_write_limit {
+                return make_result(
+                    setting.address,
+                    previous_value,
+                    None,
+                    WriteStatus::DailyCapBlocked,
+                    format!(
+                        "Daily EEPROM write cap reached for '{}' ({}/{})",
+                        setting.key, setting_today, setting.daily_write_limit
+                    ),
+                );
+            }
+            let dev_today = g
+                .daily_device_writes
+                .get(&(today.clone(), dev.id.clone()))
+                .copied()
+                .unwrap_or(0);
+            if dev_today >= cfg.control.default_daily_write_cap {
+                return make_result(
+                    setting.address,
+                    previous_value,
+                    None,
+                    WriteStatus::DailyCapBlocked,
+                    format!(
+                        "Daily device EEPROM write cap reached for '{}' ({}/{})",
+                        dev.id, dev_today, cfg.control.default_daily_write_cap
+                    ),
+                );
+            }
+        }
+
+        // 8. Execute Modbus holding register write
+        if let Err(e) = write_holding_registers(
+            &dev.transport,
+            setting.address,
+            &encoded_regs,
+            profile.transport_defaults.timeout_ms,
+            profile.transport_defaults.inter_frame_delay_ms,
+        )
+        .await
+        {
+            return make_result(
+                setting.address,
+                previous_value,
+                None,
+                WriteStatus::TransportError,
+                format!("Modbus write failed: {e}"),
+            );
+        }
+
+        // Record EEPROM write immediately after transmission
+        {
+            let mut g = self.guard.lock().unwrap();
+            g.last_write
+                .insert((dev.id.clone(), setting.key.clone()), Instant::now());
+            *g.daily_setting_writes
+                .entry((today.clone(), dev.id.clone(), setting.key.clone()))
+                .or_insert(0) += 1;
+            *g.daily_device_writes
+                .entry((today, dev.id.clone()))
+                .or_insert(0) += 1;
+        }
+
+        // 9. Settle delay & verified read-back
+        if setting.verify_delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(setting.verify_delay_ms)).await;
+        }
+
+        let verified_regs = match read_registers(
+            &dev.transport,
+            RegisterSpace::Holding,
+            setting.address,
+            reg_count,
+            profile.transport_defaults.timeout_ms,
+            profile.transport_defaults.inter_frame_delay_ms,
+        )
+        .await
+        {
+            Ok((regs, _)) => regs,
+            Err(e) => {
+                return make_result(
+                    setting.address,
+                    previous_value,
+                    None,
+                    WriteStatus::TransportError,
+                    format!("Write transmitted, but verification read-back failed: {e}"),
+                );
+            }
+        };
+
+        let verified_value = decode_setting_value(setting, &verified_regs);
+        if verified_regs == encoded_regs {
+            make_result(
+                setting.address,
+                previous_value,
+                verified_value,
+                WriteStatus::Applied,
+                format!(
+                    "Verified register {} (0x{:04X}) updated to {}",
+                    setting.address,
+                    setting.address,
+                    verified_value.unwrap_or(req.value)
+                ),
+            )
+        } else {
+            make_result(
+                setting.address,
+                previous_value,
+                verified_value,
+                WriteStatus::Mismatch,
+                format!(
+                    "Read-back mismatch on register {}: wrote {:?}, read {:?}",
+                    setting.address, encoded_regs, verified_regs
+                ),
+            )
+        }
+    }
+}
+
+fn register_width(dt: DataType) -> u16 {
+    match dt {
+        DataType::U16 | DataType::I16 => 1,
+        DataType::U32Be | DataType::I32Be | DataType::U32Le | DataType::I32Le => 2,
+    }
+}
+
+fn decode_setting_value(setting: &SettingBinding, regs: &[u16]) -> Option<f64> {
+    let base: f64 = match setting.data_type {
+        DataType::U16 => *regs.first()? as f64,
+        DataType::I16 => (*regs.first()? as i16) as f64,
+        DataType::U32Be => {
+            if regs.len() < 2 {
+                return None;
+            }
+            (((regs[0] as u32) << 16) | (regs[1] as u32)) as f64
+        }
+        DataType::I32Be => {
+            if regs.len() < 2 {
+                return None;
+            }
+            ((((regs[0] as u32) << 16) | (regs[1] as u32)) as i32) as f64
+        }
+        DataType::U32Le => {
+            if regs.len() < 2 {
+                return None;
+            }
+            (((regs[1] as u32) << 16) | (regs[0] as u32)) as f64
+        }
+        DataType::I32Le => {
+            if regs.len() < 2 {
+                return None;
+            }
+            ((((regs[1] as u32) << 16) | (regs[0] as u32)) as i32) as f64
+        }
+    };
+    Some((base * setting.scale * 1000.0).round() / 1000.0)
+}
+
+fn encode_setting_value(setting: &SettingBinding, value: f64) -> Result<Vec<u16>, String> {
+    if setting.scale.abs() < 1e-12 {
+        return Err("Invalid setting scale factor 0".into());
+    }
+    let scaled = (value / setting.scale).round();
+    match setting.data_type {
+        DataType::U16 => {
+            if scaled < 0.0 || scaled > u16::MAX as f64 {
+                return Err(format!("Scaled value {scaled} out of u16 range"));
+            }
+            Ok(vec![scaled as u16])
+        }
+        DataType::I16 => {
+            if scaled < i16::MIN as f64 || scaled > i16::MAX as f64 {
+                return Err(format!("Scaled value {scaled} out of i16 range"));
+            }
+            Ok(vec![(scaled as i16) as u16])
+        }
+        DataType::U32Be => {
+            if scaled < 0.0 || scaled > u32::MAX as f64 {
+                return Err(format!("Scaled value {scaled} out of u32 range"));
+            }
+            let raw = scaled as u32;
+            Ok(vec![(raw >> 16) as u16, (raw & 0xFFFF) as u16])
+        }
+        DataType::I32Be => {
+            if scaled < i32::MIN as f64 || scaled > i32::MAX as f64 {
+                return Err(format!("Scaled value {scaled} out of i32 range"));
+            }
+            let raw = (scaled as i32) as u32;
+            Ok(vec![(raw >> 16) as u16, (raw & 0xFFFF) as u16])
+        }
+        DataType::U32Le => {
+            if scaled < 0.0 || scaled > u32::MAX as f64 {
+                return Err(format!("Scaled value {scaled} out of u32 range"));
+            }
+            let raw = scaled as u32;
+            Ok(vec![(raw & 0xFFFF) as u16, (raw >> 16) as u16])
+        }
+        DataType::I32Le => {
+            if scaled < i32::MIN as f64 || scaled > i32::MAX as f64 {
+                return Err(format!("Scaled value {scaled} out of i32 range"));
+            }
+            let raw = (scaled as i32) as u32;
+            Ok(vec![(raw & 0xFFFF) as u16, (raw >> 16) as u16])
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ProfileRegistry;
+    use opensolar_core::TransportConfig;
+    use opensolar_hal::{serve_modbus_tcp, RegisterBank};
+    use tokio::net::TcpListener;
+    use tokio::sync::RwLock;
+
+    #[tokio::test]
+    async fn verified_write_pipeline_enforces_safety_diff_and_eeprom_cooldown() {
+        let bank = Arc::new(RwLock::new(RegisterBank::default()));
+        {
+            let mut b = bank.write().await;
+            b.holding.insert(13824, 0); // work_mode = Self-Use
+            b.holding.insert(13830, 80); // max_grid_charge_current_a = 80 A
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let bind = format!("127.0.0.1:{port}");
+        let srv_bank = Arc::clone(&bank);
+        tokio::spawn(async move {
+            let _ = serve_modbus_tcp(&bind, srv_bank).await;
+        });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        let reg = ProfileRegistry::load(None).unwrap();
+        let mut profile = reg.get("ruixu_rx12k_saj_h2").unwrap().clone();
+        for s in &mut profile.settings {
+            s.verify_delay_ms = 10; // fast tests
+            s.eeprom_cooldown_s = 60;
+        }
+
+        let dev = DeviceConfig {
+            id: "inverter_1".into(),
+            name: "RUiXU RX-12K".into(),
+            profile_id: profile.id.clone(),
+            enabled: true,
+            allow_writes: true,
+            transport: TransportConfig::ModbusTcp {
+                host: "127.0.0.1".into(),
+                port,
+                unit_id: 1,
+            },
+        };
+
+        let mut cfg = AppConfig::default();
+        cfg.read_only_mode = true;
+
+        let pipeline = WritePipeline::new(BusArbitrator::new());
+
+        // 1. Rejected when read_only_mode = true
+        let req = WriteRequest {
+            device_id: "inverter_1".into(),
+            setting_key: "work_mode".into(),
+            value: 1.0,
+            source: WriteSource::Ui,
+            dry_run: false,
+            reason: None,
+        };
+        let res = pipeline.execute_write(&req, &cfg, &dev, &profile).await;
+        assert_eq!(res.status, WriteStatus::Rejected);
+
+        // 2. Dry-run succeeds even when read_only_mode = true without writing register
+        let dry_req = WriteRequest {
+            dry_run: true,
+            ..req.clone()
+        };
+        let res_dry = pipeline.execute_write(&dry_req, &cfg, &dev, &profile).await;
+        assert_eq!(res_dry.status, WriteStatus::DryRun);
+        assert_eq!(res_dry.previous_value, Some(0.0));
+        assert_eq!(bank.read().await.holding.get(&13824), Some(&0));
+
+        // 3. Opt in to bidirectional control
+        cfg.read_only_mode = false;
+
+        // 4. Out-of-bounds rejected
+        let bad_req = WriteRequest {
+            setting_key: "max_grid_charge_current_a".into(),
+            value: 999.0,
+            ..req.clone()
+        };
+        assert_eq!(
+            pipeline.execute_write(&bad_req, &cfg, &dev, &profile).await.status,
+            WriteStatus::Rejected
+        );
+
+        // 5. Verified write applies and reads back cleanly
+        let res_ok = pipeline.execute_write(&req, &cfg, &dev, &profile).await;
+        assert_eq!(res_ok.status, WriteStatus::Applied);
+        assert_eq!(res_ok.previous_value, Some(0.0));
+        assert_eq!(res_ok.verified_value, Some(1.0));
+        assert_eq!(bank.read().await.holding.get(&13824), Some(&1));
+
+        // 6. Writing same value again skips EEPROM (Unchanged)
+        let res_same = pipeline.execute_write(&req, &cfg, &dev, &profile).await;
+        assert_eq!(res_same.status, WriteStatus::Unchanged);
+
+        // 7. Writing different value immediately hits EEPROM cooldown
+        let req_flip = WriteRequest {
+            value: 2.0,
+            ..req.clone()
+        };
+        let res_cool = pipeline.execute_write(&req_flip, &cfg, &dev, &profile).await;
+        assert_eq!(res_cool.status, WriteStatus::CooldownBlocked);
+        assert_eq!(bank.read().await.holding.get(&13824), Some(&1));
+    }
+}

@@ -1,6 +1,9 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use opensolar_core::{AppConfig, DailyEnergyTotals, SiteSnapshot};
+use opensolar_core::{
+    AppConfig, AutomationAuditRecord, AutomationRule, DailyEnergyTotals, SiteSnapshot, WriteResult,
+    WriteSource, WriteStatus,
+};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -92,6 +95,40 @@ impl Storage {
                  title TEXT NOT NULL,
                  message TEXT NOT NULL,
                  resolved INTEGER NOT NULL DEFAULT 0
+             );
+
+             CREATE TABLE IF NOT EXISTS write_audit_log (
+                 id TEXT PRIMARY KEY,
+                 timestamp TEXT NOT NULL,
+                 date_utc TEXT NOT NULL,
+                 device_id TEXT NOT NULL,
+                 setting_key TEXT NOT NULL,
+                 address INTEGER NOT NULL,
+                 previous_value REAL,
+                 requested_value REAL NOT NULL,
+                 verified_value REAL,
+                 status TEXT NOT NULL,
+                 message TEXT NOT NULL,
+                 source TEXT NOT NULL,
+                 latency_ms INTEGER NOT NULL
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_write_audit_ts ON write_audit_log(timestamp DESC);
+
+             CREATE TABLE IF NOT EXISTS automation_rules (
+                 id TEXT PRIMARY KEY,
+                 priority INTEGER NOT NULL DEFAULT 10,
+                 rule_json TEXT NOT NULL,
+                 updated_at TEXT NOT NULL
+             );
+
+             CREATE TABLE IF NOT EXISTS automation_audit_log (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 timestamp TEXT NOT NULL,
+                 rule_id TEXT NOT NULL,
+                 rule_name TEXT NOT NULL,
+                 event_kind TEXT NOT NULL,
+                 summary TEXT NOT NULL
              );",
         )?;
         Ok(Self {
@@ -205,6 +242,29 @@ impl Storage {
         Ok(out)
     }
 
+    /// Return ordered raw telemetry tuples `(ts, pv_w, grid_w, load_w, battery_w, gen_w)` for Resample Totals.
+    pub fn query_telemetry_for_resample(
+        &self,
+        from_ts: Option<i64>,
+        to_ts: Option<i64>,
+    ) -> Result<Vec<(i64, f64, f64, f64, f64, f64)>> {
+        let conn = self.conn.lock().unwrap();
+        let lo = from_ts.unwrap_or(0);
+        let hi = to_ts.unwrap_or(i64::MAX);
+        let mut stmt = conn.prepare(
+            "SELECT ts, pv_w, grid_w, load_w, battery_w
+             FROM telemetry_points
+             WHERE ts >= ?1 AND ts <= ?2
+             ORDER BY ts ASC",
+        )?;
+        let mut rows = stmt.query(params![lo, hi])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, 0.0));
+        }
+        Ok(out)
+    }
+
     /// Export history range as RFC 4180 CSV.
     pub fn export_history_csv(&self, from_ts: i64, to_ts: i64, step_s: i64) -> Result<String> {
         let pts = self.query_history(from_ts, to_ts, step_s)?;
@@ -226,6 +286,31 @@ impl Storage {
                 p.load_l1_w,
                 p.load_l2_w,
                 p.cell_delta_mv
+            ));
+        }
+        Ok(csv)
+    }
+
+    /// Export daily energy & TOU financial ledger as RFC 4180 CSV.
+    pub fn export_daily_totals_csv(&self, limit: usize) -> Result<String> {
+        let days = self.query_daily_totals(limit)?;
+        let mut csv = String::from(
+            "date,pv_kwh,load_kwh,grid_import_kwh,grid_export_kwh,battery_charge_kwh,battery_discharge_kwh,generator_kwh,grid_import_cost_usd,grid_export_credit_usd,estimated_savings_usd\n",
+        );
+        for d in days {
+            csv.push_str(&format!(
+                "{},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.2},{:.2},{:.2}\n",
+                d.date,
+                d.pv_kwh,
+                d.load_kwh,
+                d.grid_import_kwh,
+                d.grid_export_kwh,
+                d.battery_charge_kwh,
+                d.battery_discharge_kwh,
+                d.generator_kwh,
+                d.grid_import_cost_usd,
+                d.grid_export_credit_usd,
+                d.estimated_savings_usd
             ));
         }
         Ok(csv)
@@ -265,6 +350,49 @@ impl Storage {
             ],
         )?;
         Ok(())
+    }
+
+    /// Upsert a batch of resampled daily totals inside a single transaction.
+    pub fn upsert_daily_totals_batch(&self, days: &[DailyEnergyTotals]) -> Result<usize> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO energy_daily
+                 (date, pv_kwh, grid_import_kwh, grid_export_kwh, load_kwh, battery_charge_kwh,
+                  battery_discharge_kwh, generator_kwh, grid_import_cost_usd, grid_export_credit_usd,
+                  estimated_savings_usd)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+                 ON CONFLICT(date) DO UPDATE SET
+                   pv_kwh=excluded.pv_kwh,
+                   grid_import_kwh=excluded.grid_import_kwh,
+                   grid_export_kwh=excluded.grid_export_kwh,
+                   load_kwh=excluded.load_kwh,
+                   battery_charge_kwh=excluded.battery_charge_kwh,
+                   battery_discharge_kwh=excluded.battery_discharge_kwh,
+                   generator_kwh=excluded.generator_kwh,
+                   grid_import_cost_usd=excluded.grid_import_cost_usd,
+                   grid_export_credit_usd=excluded.grid_export_credit_usd,
+                   estimated_savings_usd=excluded.estimated_savings_usd",
+            )?;
+            for d in days {
+                stmt.execute(params![
+                    d.date,
+                    d.pv_kwh,
+                    d.grid_import_kwh,
+                    d.grid_export_kwh,
+                    d.load_kwh,
+                    d.battery_charge_kwh,
+                    d.battery_discharge_kwh,
+                    d.generator_kwh,
+                    d.grid_import_cost_usd,
+                    d.grid_export_credit_usd,
+                    d.estimated_savings_usd
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(days.len())
     }
 
     pub fn query_daily_totals(&self, limit: usize) -> Result<Vec<DailyEnergyTotals>> {
@@ -327,12 +455,200 @@ impl Storage {
         }
         Ok(out)
     }
+
+    // --- Phase 2: Verified Settings Write Audit Log ---
+
+    pub fn record_write_audit(&self, res: &WriteResult) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let date_utc = res.timestamp.format("%Y-%m-%d").to_string();
+        conn.execute(
+            "INSERT OR REPLACE INTO write_audit_log
+             (id, timestamp, date_utc, device_id, setting_key, address, previous_value,
+              requested_value, verified_value, status, message, source, latency_ms)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+            params![
+                res.id,
+                res.timestamp.to_rfc3339(),
+                date_utc,
+                res.device_id,
+                res.setting_key,
+                res.address as i64,
+                res.previous_value,
+                res.requested_value,
+                res.verified_value,
+                res.status.as_str(),
+                res.message,
+                res.source.as_str(),
+                res.latency_ms as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn recent_write_audits(&self, limit: usize) -> Result<Vec<WriteResult>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, timestamp, device_id, setting_key, address, previous_value,
+                    requested_value, verified_value, status, message, source, latency_ms
+             FROM write_audit_log
+             ORDER BY timestamp DESC
+             LIMIT ?1",
+        )?;
+        let mut rows = stmt.query(params![limit as i64])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let ts_str: String = r.get(1)?;
+            let ts = DateTime::parse_from_rfc3339(&ts_str)
+                .map(|d| d.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now());
+            let status_str: String = r.get(8)?;
+            let source_str: String = r.get(10)?;
+            out.push(WriteResult {
+                id: r.get(0)?,
+                timestamp: ts,
+                device_id: r.get(2)?,
+                setting_key: r.get(3)?,
+                address: r.get::<_, i64>(4)? as u16,
+                previous_value: r.get(5)?,
+                requested_value: r.get(6)?,
+                verified_value: r.get(7)?,
+                status: parse_write_status(&status_str),
+                message: r.get(9)?,
+                source: parse_write_source(&source_str),
+                latency_ms: r.get::<_, i64>(11)? as u64,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Count actual EEPROM writes (`APPLIED` or `MISMATCH`) executed today UTC for EEPROM wear guard recovery.
+    pub fn today_eeprom_write_counts(&self) -> Result<Vec<(String, String, u32)>> {
+        let conn = self.conn.lock().unwrap();
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let mut stmt = conn.prepare(
+            "SELECT device_id, setting_key, COUNT(*)
+             FROM write_audit_log
+             WHERE date_utc = ?1 AND status IN ('APPLIED', 'MISMATCH')
+             GROUP BY device_id, setting_key",
+        )?;
+        let mut rows = stmt.query(params![today])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u32));
+        }
+        Ok(out)
+    }
+
+    // --- Phase 2: Local Automation Rules & Audit Log ---
+
+    pub fn load_automation_rules(&self) -> Result<Vec<AutomationRule>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT rule_json FROM automation_rules ORDER BY priority ASC, id ASC",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let json: String = r.get(0)?;
+            if let Ok(rule) = serde_json::from_str::<AutomationRule>(&json) {
+                out.push(rule);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_automation_rule(&self, rule: &AutomationRule) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let json = serde_json::to_string(rule)?;
+        conn.execute(
+            "INSERT INTO automation_rules (id, priority, rule_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+               priority = excluded.priority,
+               rule_json = excluded.rule_json,
+               updated_at = excluded.updated_at",
+            params![rule.id, rule.priority, json, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_automation_rule(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let affected = conn.execute("DELETE FROM automation_rules WHERE id = ?1", params![id])?;
+        Ok(affected > 0)
+    }
+
+    pub fn record_automation_audit(
+        &self,
+        rule_id: &str,
+        rule_name: &str,
+        event_kind: &str,
+        summary: &str,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO automation_audit_log (timestamp, rule_id, rule_name, event_kind, summary)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![Utc::now().to_rfc3339(), rule_id, rule_name, event_kind, summary],
+        )?;
+        Ok(())
+    }
+
+    pub fn recent_automation_audits(&self, limit: usize) -> Result<Vec<AutomationAuditRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, timestamp, rule_id, rule_name, event_kind, summary
+             FROM automation_audit_log
+             ORDER BY id DESC
+             LIMIT ?1",
+        )?;
+        let mut rows = stmt.query(params![limit as i64])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(AutomationAuditRecord {
+                id: r.get(0)?,
+                timestamp: r.get(1)?,
+                rule_id: r.get(2)?,
+                rule_name: r.get(3)?,
+                event_kind: r.get(4)?,
+                summary: r.get(5)?,
+            });
+        }
+        Ok(out)
+    }
+}
+
+fn parse_write_status(s: &str) -> WriteStatus {
+    match s {
+        "APPLIED" => WriteStatus::Applied,
+        "UNCHANGED" => WriteStatus::Unchanged,
+        "DRY_RUN" => WriteStatus::DryRun,
+        "COOLDOWN_BLOCKED" => WriteStatus::CooldownBlocked,
+        "DAILY_CAP_BLOCKED" => WriteStatus::DailyCapBlocked,
+        "MISMATCH" => WriteStatus::Mismatch,
+        "TRANSPORT_ERROR" => WriteStatus::TransportError,
+        _ => WriteStatus::Rejected,
+    }
+}
+
+fn parse_write_source(s: &str) -> WriteSource {
+    match s {
+        "ui" => WriteSource::Ui,
+        "web_socket" => WriteSource::WebSocket,
+        "mqtt" => WriteSource::Mqtt,
+        "automation" => WriteSource::Automation,
+        "cli" => WriteSource::Cli,
+        _ => WriteSource::Rest,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opensolar_core::{BatteryBankMetrics, SystemMetrics, TotalsMetrics};
+    use opensolar_core::{
+        BatteryBankMetrics, CompareOp, LogicOp, RuleAction, RuleCondition, SystemMetrics,
+        TotalsMetrics,
+    };
 
     #[test]
     fn sqlite_wal_flush_and_query_roundtrip() {
@@ -372,6 +688,59 @@ mod tests {
             .export_history_csv(now.timestamp() - 60, now.timestamp() + 60, 1)
             .unwrap();
         assert!(csv.contains("6420.0"));
+
+        // Verify Phase 2 write audit + automation rule persistence
+        let wr = WriteResult {
+            id: "wr-1".into(),
+            timestamp: now,
+            device_id: "inverter_1".into(),
+            setting_key: "work_mode".into(),
+            address: 13824,
+            previous_value: Some(0.0),
+            requested_value: 1.0,
+            verified_value: Some(1.0),
+            status: WriteStatus::Applied,
+            message: "ok".into(),
+            source: WriteSource::Ui,
+            latency_ms: 42,
+        };
+        db.record_write_audit(&wr).unwrap();
+        let audits = db.recent_write_audits(10).unwrap();
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].status, WriteStatus::Applied);
+        let counts = db.today_eeprom_write_counts().unwrap();
+        assert_eq!(counts.len(), 1);
+        assert_eq!(counts[0].2, 1);
+
+        let rule = AutomationRule {
+            id: "r1".into(),
+            name: "Low SOC Alert".into(),
+            description: "Alert below 20%".into(),
+            enabled: true,
+            priority: 5,
+            logic: LogicOp::And,
+            conditions: vec![RuleCondition::BatterySoc {
+                op: CompareOp::Lt,
+                value: 20.0,
+                hysteresis: 2.0,
+            }],
+            actions: vec![RuleAction::SendAlert {
+                severity: "warning".into(),
+                title: "Low Battery".into(),
+                message: "SOC < 20%".into(),
+                notify_on_clear: true,
+            }],
+            min_dwell_s: 15,
+            cooldown_s: 300,
+            dry_run: true,
+        };
+        db.upsert_automation_rule(&rule).unwrap();
+        assert_eq!(db.load_automation_rules().unwrap().len(), 1);
+        db.record_automation_audit("r1", "Low SOC Alert", "dry_run", "would fire")
+            .unwrap();
+        assert_eq!(db.recent_automation_audits(5).unwrap().len(), 1);
+        assert!(db.delete_automation_rule("r1").unwrap());
+        assert!(db.load_automation_rules().unwrap().is_empty());
 
         let _ = std::fs::remove_file(&tmp);
     }

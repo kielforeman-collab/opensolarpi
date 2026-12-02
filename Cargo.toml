@@ -5,6 +5,7 @@ members = [
     "edge/crates/opensolar-hal",
     "edge/crates/opensolar-drivers",
     "edge/crates/opensolar-storage",
+    "edge/crates/opensolar-automation",
     "edge/crates/opensolar-mqtt",
     "edge/crates/opensolar-alerts",
     "edge/crates/opensolar-api",

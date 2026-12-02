@@ -3,9 +3,35 @@ use opensolar_core::{
     BatteryPackMetrics, DataType, DeviceConfig, DeviceProfile, InverterMetrics, MetricBinding,
     MpptReading, RegisterSpace, TransportConfig,
 };
-use opensolar_hal::read_registers;
+use opensolar_hal::{read_registers, BusArbitrator};
 use std::collections::HashMap;
 use std::time::Instant;
+
+/// Poll an inverter using its declarative YAML Modbus profile with optional shared BusArbitrator lock.
+pub async fn poll_inverter_with_bus(
+    dev: &DeviceConfig,
+    profile: &DeviceProfile,
+    arbitrator: Option<&BusArbitrator>,
+) -> InverterMetrics {
+    let _guard = match arbitrator {
+        Some(arb) => Some(arb.lock_bus(&dev.transport).await),
+        None => None,
+    };
+    poll_inverter(dev, profile).await
+}
+
+/// Poll a direct Battery BMS using its declarative YAML Modbus profile with optional shared BusArbitrator lock.
+pub async fn poll_battery_bms_with_bus(
+    dev: &DeviceConfig,
+    profile: &DeviceProfile,
+    arbitrator: Option<&BusArbitrator>,
+) -> BatteryPackMetrics {
+    let _guard = match arbitrator {
+        Some(arb) => Some(arb.lock_bus(&dev.transport).await),
+        None => None,
+    };
+    poll_battery_bms(dev, profile).await
+}
 
 /// Poll an inverter using its declarative YAML Modbus profile.
 pub async fn poll_inverter(dev: &DeviceConfig, profile: &DeviceProfile) -> InverterMetrics {

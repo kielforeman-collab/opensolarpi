@@ -223,6 +223,8 @@ metrics:
 settings:
   - key: work_mode
     label: Inverter Work Mode
+    category: mode
+    description: Primary hybrid dispatch strategy (Self-Use, TOU, Backup Priority, or Off-Grid)
     address: 13824
     data_type: u16
     enum_values:
@@ -231,10 +233,160 @@ settings:
       2: Backup Priority
       3: Off-Grid
     eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: grid_charge_enable
+    label: AC Grid Charging
+    category: charging
+    description: Allow battery charging from the 120/240V utility grid
+    address: 13825
+    data_type: u16
+    enum_values:
+      0: Disabled
+      1: Enabled
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
   - key: max_grid_charge_current_a
-    label: Max Grid Charge Current (A)
+    label: Max Grid Charge Current
+    category: charging
+    unit: A
+    description: Maximum DC battery charge current drawn from utility grid (0-240A)
     address: 13830
     data_type: u16
     min: 0
     max: 240
     eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: max_solar_charge_current_a
+    label: Max Solar Charge Current
+    category: charging
+    unit: A
+    description: Maximum combined PV MPPT battery charge current (0-240A)
+    address: 13831
+    data_type: u16
+    min: 0
+    max: 240
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: max_discharge_current_a
+    label: Max Battery Discharge Current
+    category: charging
+    unit: A
+    description: Maximum battery discharge current to inverter stage (10-240A)
+    address: 13832
+    data_type: u16
+    min: 10
+    max: 240
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: backup_reserve_soc
+    label: Backup Reserve SOC
+    category: charging
+    unit: "%"
+    description: Minimum battery SOC reserved for grid outages
+    address: 13833
+    data_type: u16
+    min: 10
+    max: 100
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: grid_export_limit_w
+    label: Grid Export Power Limit
+    category: mode
+    unit: W
+    description: Maximum power allowed to export back to utility grid (0 = Zero Export)
+    address: 13834
+    data_type: u16
+    min: 0
+    max: 11400
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: tou_charge_start_hour
+    label: TOU Charge Window Start
+    category: tou
+    unit: hr
+    description: Local hour (0-23) to begin scheduled off-peak grid charging
+    address: 13840
+    data_type: u16
+    min: 0
+    max: 23
+    eeprom_cooldown_s: 30
+    daily_write_limit: 16
+
+  - key: tou_charge_end_hour
+    label: TOU Charge Window End
+    category: tou
+    unit: hr
+    description: Local hour (0-23) to end scheduled off-peak grid charging
+    address: 13841
+    data_type: u16
+    min: 0
+    max: 23
+    eeprom_cooldown_s: 30
+    daily_write_limit: 16
+
+  - key: tou_charge_target_soc
+    label: TOU Charge Target SOC
+    category: tou
+    unit: "%"
+    description: Target battery SOC during TOU grid charge window
+    address: 13842
+    data_type: u16
+    min: 10
+    max: 100
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: gen_auto_start_soc
+    label: Generator Auto-Start SOC
+    category: generator
+    unit: "%"
+    description: Trigger two-wire generator start when battery drops below this SOC
+    address: 13850
+    data_type: u16
+    min: 5
+    max: 60
+    eeprom_cooldown_s: 60
+    daily_write_limit: 12
+
+  - key: gen_auto_stop_soc
+    label: Generator Auto-Stop SOC
+    category: generator
+    unit: "%"
+    description: Stop generator once battery reaches this SOC
+    address: 13851
+    data_type: u16
+    min: 30
+    max: 100
+    eeprom_cooldown_s: 60
+    daily_write_limit: 12
+
+  - key: smart_load_on_soc
+    label: Smart Load Enable SOC
+    category: smart_load
+    unit: "%"
+    description: Energize Smart Load output when battery SOC exceeds this threshold
+    address: 13856
+    data_type: u16
+    min: 30
+    max: 100
+    eeprom_cooldown_s: 30
+    daily_write_limit: 20
+
+  - key: smart_load_off_soc
+    label: Smart Load Cutoff SOC
+    category: smart_load
+    unit: "%"
+    description: Shed Smart Load output when battery SOC falls below this threshold
+    address: 13857
+    data_type: u16
+    min: 10
+    max: 90
+    eeprom_cooldown_s: 30
+    daily_write_limit: 20

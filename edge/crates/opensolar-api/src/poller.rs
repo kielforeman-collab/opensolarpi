@@ -1,16 +1,20 @@
 use crate::system::read_system_metrics;
 use chrono::Utc;
+use opensolar_automation::AutomationEngine;
 use opensolar_core::{
-    active_tou_rate, AppConfig, BatteryBankMetrics, BatteryPackMetrics, DeviceKind,
-    EnergyIntegrator, InverterMetrics, SiteSnapshot, TotalsMetrics,
+    active_tou_rate, AppConfig, AutomationRule, BatteryBankMetrics, BatteryPackMetrics, DeviceKind,
+    EnergyIntegrator, ForecastReport, InverterMetrics, SiteSnapshot, TotalsMetrics,
 };
-use opensolar_drivers::{poll_battery_bms, poll_inverter, ProfileRegistry};
+use opensolar_drivers::{
+    poll_battery_bms_with_bus, poll_inverter_with_bus, ProfileRegistry, WritePipeline,
+};
+use opensolar_mqtt::MqttPublishCommand;
 use opensolar_storage::Storage;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{broadcast, mpsc, RwLock};
 
 pub struct SharedState {
     pub config: RwLock<AppConfig>,
@@ -20,6 +24,11 @@ pub struct SharedState {
     pub live_ring: RwLock<VecDeque<SiteSnapshot>>,
     pub tx: broadcast::Sender<SiteSnapshot>,
     pub mqtt_connected: Arc<AtomicBool>,
+    pub write_pipeline: WritePipeline,
+    pub automation_engine: RwLock<AutomationEngine>,
+    pub automation_rules: RwLock<Vec<AutomationRule>>,
+    pub forecast: RwLock<Option<ForecastReport>>,
+    pub mqtt_pub_tx: mpsc::Sender<MqttPublishCommand>,
 }
 
 /// Spawn the core 1-2s polling, hybrid battery fusion, energy integration,
@@ -48,6 +57,7 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
 
             let mut inverters: Vec<InverterMetrics> = Vec::new();
             let mut bms_packs: Vec<BatteryPackMetrics> = Vec::new();
+            let arb = state.write_pipeline.arbitrator();
 
             for dev in &cfg.devices {
                 if !dev.enabled {
@@ -59,10 +69,10 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
                 };
                 match profile.kind {
                     DeviceKind::Inverter => {
-                        inverters.push(poll_inverter(dev, profile).await);
+                        inverters.push(poll_inverter_with_bus(dev, profile, Some(arb)).await);
                     }
                     DeviceKind::BatteryBms => {
-                        bms_packs.push(poll_battery_bms(dev, profile).await);
+                        bms_packs.push(poll_battery_bms_with_bus(dev, profile, Some(arb)).await);
                     }
                     DeviceKind::SmartMeter => {}
                 }

@@ -124,6 +124,12 @@ fn default_scale() -> f64 {
 pub struct SettingBinding {
     pub key: String,
     pub label: String,
+    #[serde(default = "default_category")]
+    pub category: String,
+    #[serde(default)]
+    pub unit: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
     pub address: u16,
     #[serde(default)]
     pub data_type: DataType,
@@ -137,11 +143,19 @@ pub struct SettingBinding {
     pub eeprom_cooldown_s: u64,
     #[serde(default = "default_verify_ms")]
     pub verify_delay_ms: u64,
+    #[serde(default = "default_daily_write_limit")]
+    pub daily_write_limit: u32,
 }
 
+fn default_category() -> String {
+    "general".into()
+}
 fn default_cooldown() -> u64 {
     30
 }
 fn default_verify_ms() -> u64 {
     400
+}
+fn default_daily_write_limit() -> u32 {
+    24
 }

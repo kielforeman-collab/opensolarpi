@@ -1,14 +1,18 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 use futures_util::StreamExt;
-use opensolar_core::{RegisterSpace, TransportConfig};
+use opensolar_core::{
+    DeviceSettingState, ForecastReport, RegisterSpace, TransportConfig, WriteRequest, WriteResult,
+    WriteSource,
+};
 use opensolar_hal::scan_registers;
+use serde::Deserialize;
 use tokio_tungstenite::connect_async;
 
 #[derive(Parser, Debug)]
 #[command(
     name = "oscli",
-    about = "OpenSolarPi CLI — Live metrics, WebSocket stream, and Modbus register scanner"
+    about = "OpenSolarPi CLI — Live metrics, verified inverter control, forecast, and Modbus scanner"
 )]
 struct Cli {
     /// OpenSolarPi base URL (local Raspberry Pi or Remote Relay URL)
@@ -38,6 +42,22 @@ enum Commands {
         #[arg(short = 't', long, default_value = "total/*")]
         filter: String,
     },
+    /// List writable inverter settings, current values, and EEPROM guard status
+    Settings,
+    /// Write a verified inverter setting via the Phase 2 EEPROM-guarded pipeline
+    Set {
+        /// Device ID (e.g. inverter_1, inverter_2)
+        device_id: String,
+        /// Setting key (e.g. work_mode, max_grid_charge_current_a, smart_load_enable)
+        key: String,
+        /// Numeric value (or enum code) to write
+        value: f64,
+        /// Validate and diff against hardware without writing EEPROM
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+    },
+    /// Display per-MPPT solar PV production forecast (today remaining + tomorrow)
+    Forecast,
     /// Scan raw Modbus holding/input registers (useful for verifying RUiXU RX-12K / EG4 12000XP maps)
     ModbusScan {
         /// TCP host (Waveshare gateway or simulator). Omit if using --serial.
@@ -61,17 +81,20 @@ enum Commands {
     },
 }
 
+#[derive(Deserialize)]
+struct SettingsApiResponse {
+    read_only_mode: bool,
+    settings: Vec<DeviceSettingState>,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    let base = cli.url.trim_end_matches('/');
 
     match cli.command {
         Commands::Metrics { filter } => {
-            let endpoint = format!(
-                "{}/api/v1/metrics/topics?filter={}",
-                cli.url.trim_end_matches('/'),
-                filter
-            );
+            let endpoint = format!("{base}/api/v1/metrics/topics?filter={filter}");
             let map: serde_json::Map<String, serde_json::Value> =
                 reqwest::get(&endpoint).await?.error_for_status()?.json().await?;
             for (k, v) in map {
@@ -79,9 +102,7 @@ async fn main() -> Result<()> {
             }
         }
         Commands::Watch { filter } => {
-            let ws_base = cli
-                .url
-                .trim_end_matches('/')
+            let ws_base = base
                 .replacen("https://", "wss://", 1)
                 .replacen("http://", "ws://", 1);
             let ws_url = format!("{ws_base}/api/v1/ws/stream?topics={filter}");
@@ -92,6 +113,88 @@ async fn main() -> Result<()> {
                 if msg.is_text() {
                     println!("{}", msg.into_text()?);
                 }
+            }
+        }
+        Commands::Settings => {
+            let resp: SettingsApiResponse = reqwest::get(format!("{base}/api/v1/settings"))
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            println!(
+                "Control Mode: {}\n",
+                if resp.read_only_mode {
+                    "READ-ONLY SAFETY MODE (writes blocked)"
+                } else {
+                    "VERIFIED BIDIRECTIONAL CONTROL ACTIVE"
+                }
+            );
+            println!(
+                "{:<12} {:<26} {:<16} {:<10} {:<10}",
+                "DEVICE", "SETTING KEY", "CURRENT", "REG", "WRITES/DAY"
+            );
+            for s in resp.settings {
+                let val_str = match (&s.current_value, &s.current_label) {
+                    (Some(v), Some(lbl)) => format!("{v} ({lbl})"),
+                    (Some(v), None) => format!("{v}{}", s.unit.as_deref().unwrap_or("")),
+                    (None, _) => "—".into(),
+                };
+                println!(
+                    "{:<12} {:<26} {:<16} 0x{:04X}     {}/{}",
+                    s.device_id, s.key, val_str, s.address, s.writes_today, s.daily_write_limit
+                );
+            }
+        }
+        Commands::Set {
+            device_id,
+            key,
+            value,
+            dry_run,
+        } => {
+            let client = reqwest::Client::new();
+            let req = WriteRequest {
+                device_id,
+                setting_key: key,
+                value,
+                source: WriteSource::Cli,
+                dry_run,
+                reason: Some("oscli set".into()),
+            };
+            let resp = client
+                .post(format!("{base}/api/v1/settings/write"))
+                .json(&req)
+                .send()
+                .await?;
+            let res: WriteResult = resp.json().await?;
+            println!(
+                "[{}] {}.{} (reg 0x{:04X}) prev={:?} req={} verified={:?} ({} ms)\n  {}",
+                res.status.as_str(),
+                res.device_id,
+                res.setting_key,
+                res.address,
+                res.previous_value,
+                res.requested_value,
+                res.verified_value,
+                res.latency_ms,
+                res.message
+            );
+        }
+        Commands::Forecast => {
+            let fc: ForecastReport = reqwest::get(format!("{base}/api/v1/forecast"))
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            println!(
+                "PV Forecast ({}) — {:.1} kWp array @ {:.3}, {:.3}",
+                fc.provider_used, fc.total_array_kwp, fc.latitude, fc.longitude
+            );
+            println!(
+                "  Today Total: {:.2} kWh  |  Remaining Today: {:.2} kWh  |  Peak: {:.2} kW  |  Tomorrow: {:.2} kWh",
+                fc.today_total_kwh, fc.remaining_today_kwh, fc.peak_kw_today, fc.tomorrow_total_kwh
+            );
+            if let Some(note) = fc.note {
+                println!("  Note: {note}");
             }
         }
         Commands::ModbusScan {
@@ -127,9 +230,15 @@ async fn main() -> Result<()> {
                 res.count, res.space, res.start, res.start, res.latency_ms
             );
             println!("RAW HEX: {}\n", res.raw_hex);
-            println!("{:<10} {:<10} {:<10} {:<10}", "ADDR(DEC)", "ADDR(HEX)", "U16", "I16");
+            println!(
+                "{:<10} {:<10} {:<10} {:<10}",
+                "ADDR(DEC)", "ADDR(HEX)", "U16", "I16"
+            );
             for (addr, val) in res.registers {
-                println!("{:<10} 0x{:04X}     {:<10} {:<10}", addr, addr, val, val as i16);
+                println!(
+                    "{:<10} 0x{:04X}     {:<10} {:<10}",
+                    addr, addr, val, val as i16
+                );
             }
         }
     }
