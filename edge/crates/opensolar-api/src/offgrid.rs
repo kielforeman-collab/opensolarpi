@@ -245,16 +245,16 @@ pub async fn get_offgrid_status(State(state): State<Arc<SharedState>>) -> impl I
         .unwrap_or_default();
 
     let ags = {
-        let mut a = state.offgrid_ags.write().await;
-        a.evaluate(&cfg.offgrid.ags, snap.as_ref(), cfg.tz_offset_hours, now)
+        let a = state.offgrid_ags.read().await;
+        a.status(&cfg.offgrid.ags, snap.as_ref(), cfg.tz_offset_hours, now)
     };
     let can_bms = {
-        let mut c = state.offgrid_can_bms.write().await;
-        c.evaluate(&cfg.offgrid.can_bms, snap.as_ref())
+        let c = state.offgrid_can_bms.read().await;
+        c.status(&cfg.offgrid.can_bms, snap.as_ref())
     };
     let loads = {
-        let mut l = state.offgrid_loads.write().await;
-        l.evaluate(&cfg.offgrid.load_shedding, snap.as_ref(), now)
+        let l = state.offgrid_loads.read().await;
+        l.status(&cfg.offgrid.load_shedding, snap.as_ref(), now)
     };
     let autonomy = compute_autonomy_forecast(
         &cfg.offgrid,
@@ -272,13 +272,11 @@ pub async fn get_offgrid_status(State(state): State<Arc<SharedState>>) -> impl I
         la.status(&cfg.offgrid.local_alerts)
     };
     let hardware_guard = {
-        let mut hw = state.offgrid_hw_guard.write().await;
-        hw.tick(
+        let hw = state.offgrid_hw_guard.read().await;
+        hw.status(
             &cfg.offgrid.hardware_guard,
             &cfg.offgrid.can_bms.interface,
-            &can_bms.frames,
             snap.as_ref(),
-            None,
             now,
         )
     };

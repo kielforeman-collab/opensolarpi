@@ -130,6 +130,58 @@ impl HardwareGuardEngine {
         self.watchdog_handle = None;
     }
 
+    /// Pure read-only hardware guard snapshot.
+    /// Does NOT transmit CAN frames, pet `/dev/watchdog`, mutate `low_voltage_since`,
+    /// checkpoint SQLite, or trigger system poweroff.
+    pub fn status(
+        &self,
+        cfg: &HardwareGuardConfig,
+        can_iface: &str,
+        snap: Option<&SiteSnapshot>,
+        now: DateTime<Utc>,
+    ) -> HardwareGuardStatus {
+        let kernel_can_present = Path::new("/sys/class/net").join(can_iface).exists();
+        let wd_present = self.watchdog_path.exists() && self.watchdog_handle.is_some();
+        let bus_v = snap.map(|s| s.totals.battery_voltage_v).unwrap_or(52.8);
+
+        let (countdown, warning) = if let Some(since) = self.low_voltage_since {
+            let elapsed = (now - since).num_seconds().max(0) as u64;
+            let rem = cfg.shutdown_dwell_seconds.saturating_sub(elapsed);
+            let warn = if rem == 0 {
+                format!(
+                    "CRITICAL LVD ({bus_v:.2}V ≤ {:.1}V): shutdown dwell reached",
+                    cfg.critical_shutdown_voltage_v
+                )
+            } else {
+                format!(
+                    "Low battery bus voltage ({bus_v:.2}V ≤ {:.1}V) — safe shutdown in {rem}s",
+                    cfg.critical_shutdown_voltage_v
+                )
+            };
+            (Some(rem), Some(warn))
+        } else {
+            (None, None)
+        };
+
+        HardwareGuardStatus {
+            socketcan_tx_enabled: cfg.socketcan_tx_enabled,
+            socketcan_interface: can_iface.into(),
+            socketcan_live_kernel: kernel_can_present,
+            can_tx_count: self.can_tx_count,
+            can_bus_recoveries: self.can_bus_recoveries,
+            sniffer_frames: self.sniffer.iter().cloned().collect(),
+            watchdog_enabled: cfg.watchdog_enabled,
+            watchdog_device_present: wd_present,
+            watchdog_timeout_seconds: cfg.watchdog_timeout_seconds,
+            watchdog_pets: self.watchdog_pets,
+            last_watchdog_pet: self.last_watchdog_pet,
+            low_voltage_shutdown_enabled: cfg.low_voltage_shutdown_enabled,
+            critical_shutdown_voltage_v: cfg.critical_shutdown_voltage_v,
+            low_voltage_countdown_s: countdown,
+            safe_shutdown_armed_warning: warning,
+        }
+    }
+
     /// Records and (when `can0` & `cansend` exist on Linux) transmits the Pylontech/Luxpower CAN frames
     /// to the kernel `AF_CAN` interface. Also opens and pets `/dev/watchdog` on each tick (only
     /// incrementing `watchdog_pets` when a real keepalive write succeeds) and evaluates critical LVD.

@@ -1310,5 +1310,85 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn get_offgrid_status_is_strictly_read_only() {
+        let dir = std::env::temp_dir().join(format!("osp_offgrid_ro_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+
+        // Configure conditions that WOULD mutate every engine if evaluate()/tick() were called:
+        // - AGS enabled & Running (started 10m ago) -> evaluate() would accrue runtime & fuel
+        // - CAN-BMS cold temp 0.0°C (heater currently false) -> evaluate() would flip heater ON
+        // - Load shedding enabled with low SOC 15% -> evaluate() would shed tiers
+        // - HardwareGuard enabled with low voltage 44.0V & socketcan_tx_enabled -> tick() would TX CAN frames & arm LVD
+        {
+            let mut cfg = state.config.write().await;
+            cfg.offgrid.ags.enabled = true;
+            cfg.offgrid.load_shedding.enabled = true;
+            cfg.offgrid.hardware_guard.socketcan_tx_enabled = true;
+            cfg.offgrid.hardware_guard.critical_shutdown_voltage_v = 46.0;
+        }
+        {
+            let mut ags = state.offgrid_ags.write().await;
+            ags.state = opensolar_offgrid::AgsRunState::Running;
+            ags.run_started_at = Some(Utc::now() - chrono::Duration::minutes(10));
+            ags.last_tick_at = Utc::now() - chrono::Duration::minutes(5);
+        }
+        {
+            let mut snap = state.latest.write().await;
+            if let Some(s) = snap.as_mut() {
+                s.totals.battery_soc_pct = 15.0;
+                s.totals.battery_voltage_v = 44.0;
+                s.battery_bank.soc_pct = 15.0;
+                s.battery_bank.voltage_v = 44.0;
+                s.battery_bank.max_temp_c = 0.0;
+            }
+        }
+
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (session_tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+
+        let r1: serde_json::Value = client
+            .get(format!("http://{addr}/api/v1/offgrid/status"))
+            .bearer_auth(&session_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let r2: serde_json::Value = client
+            .get(format!("http://{addr}/api/v1/offgrid/status"))
+            .bearer_auth(&session_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        // AGS runtime & fuel must NOT accrue from GET
+        assert_eq!(r1["ags"]["stats"]["total_runtime_hours"], 0.0);
+        assert_eq!(r2["ags"]["stats"]["total_runtime_hours"], 0.0);
+        assert_eq!(r2["ags"]["stats"]["total_fuel_consumed"], 0.0);
+
+        // CAN-BMS heater hysteresis must NOT flip from GET
+        assert_eq!(r1["can_bms"]["heater_pad_active"], false);
+        assert_eq!(r2["can_bms"]["heater_pad_active"], false);
+
+        // Load shedding tiers must NOT flip to shed from GET
+        for tier in r2["loads"]["tiers"].as_array().unwrap() {
+            assert_eq!(tier["shed"], false);
+        }
+
+        // Hardware guard must send ZERO CAN frames and NOT arm LVD from GET
+        assert_eq!(r1["hardware_guard"]["can_tx_count"], 0);
+        assert_eq!(r2["hardware_guard"]["can_tx_count"], 0);
+        assert!(r2["hardware_guard"]["sniffer_frames"].as_array().unwrap().is_empty());
+        assert!(r2["hardware_guard"]["low_voltage_countdown_s"].is_null());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 

@@ -300,6 +300,19 @@ impl AgsController {
             }
         }
 
+        self.status(cfg, snap, tz_offset_hours, now)
+    }
+
+    /// Pure read-only AGS status projection (never transitions state, never accrues runtime/fuel).
+    pub fn status(
+        &self,
+        cfg: &GeneratorAgsConfig,
+        snap: Option<&SiteSnapshot>,
+        tz_offset_hours: i32,
+        now: DateTime<Utc>,
+    ) -> AgsStatus {
+        let quiet = Self::is_quiet_hours(now, tz_offset_hours, cfg);
+        let gen_w = snap.map(|s| s.totals.generator_power_w).unwrap_or(0.0);
         let relay_energized = matches!(
             self.state,
             AgsRunState::WarmingUp | AgsRunState::Running | AgsRunState::ExerciseRun | AgsRunState::CoolingDown

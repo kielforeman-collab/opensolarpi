@@ -100,6 +100,142 @@ impl OffGridLoadManager {
         }
     }
 
+    /// Pure read-only projection of current load-shedding and dump-load states.
+    /// Does not mutate circuit memory, dwell timers, or relay state.
+    pub fn status(
+        &self,
+        cfg: &LoadSheddingConfig,
+        snap: Option<&SiteSnapshot>,
+        now: DateTime<Utc>,
+    ) -> LoadManagerStatus {
+        let (l1_w, l2_w) = if let Some(s) = snap {
+            let l1: f64 = s.inverters.iter().map(|i| i.load_power_l1_w).sum();
+            let l2: f64 = s.inverters.iter().map(|i| i.load_power_l2_w).sum();
+            (l1, l2)
+        } else {
+            (0.0, 0.0)
+        };
+
+        let imbalance_w = (l1_w - l2_w).abs();
+        let imbalance_warning = imbalance_w >= cfg.split_phase_max_imbalance_w;
+        let leg_overload_warning = l1_w >= cfg.leg_overload_w || l2_w >= cfg.leg_overload_w;
+        let heavier_leg = if (l1_w - l2_w).abs() < 50.0 {
+            "Balanced".into()
+        } else if l1_w > l2_w {
+            "L1".into()
+        } else {
+            "L2".into()
+        };
+        let sp_note = if leg_overload_warning {
+            format!(
+                "LEG OVERLOAD GUARD: {heavier_leg} at {:.0}W (limit {:.0}W)",
+                l1_w.max(l2_w),
+                cfg.leg_overload_w
+            )
+        } else if imbalance_warning {
+            format!(
+                "Split-phase imbalance {:.0}W exceeds {:.0}W ({heavier_leg} heavier)",
+                imbalance_w, cfg.split_phase_max_imbalance_w
+            )
+        } else {
+            format!("Split-phase L1/L2 balanced within {:.0}W", imbalance_w)
+        };
+
+        let mut tiers_out = Vec::with_capacity(cfg.tiers.len());
+        let mut shed_watts_total = 0.0;
+        for tier in &cfg.tiers {
+            let mem = self.shed_mem.get(&tier.id);
+            let shed = mem.map(|m| m.state).unwrap_or(false);
+            let manual_override = mem.and_then(|m| m.manual_override.clone());
+            let elapsed_s = mem
+                .and_then(|m| m.last_changed)
+                .map(|t| (now - t).num_seconds().max(0) as u64)
+                .unwrap_or(tier.min_dwell_seconds);
+            let dwell_rem = tier.min_dwell_seconds.saturating_sub(elapsed_s);
+            let reason = if let Some(ov) = &manual_override {
+                format!("Manual override ({ov})")
+            } else if !cfg.enabled {
+                "Load shedding disabled".into()
+            } else if shed {
+                format!("Shed active (restores at {:.0}% SOC)", tier.restore_above_soc_pct)
+            } else {
+                format!("Powered (sheds below {:.0}% SOC)", tier.shed_below_soc_pct)
+            };
+            if shed {
+                shed_watts_total += tier.estimated_watts;
+            }
+            tiers_out.push(TierRuntimeState {
+                id: tier.id.clone(),
+                name: tier.name.clone(),
+                priority: tier.priority,
+                shed,
+                manual_override,
+                dwell_remaining_s: dwell_rem,
+                reason,
+                estimated_watts: tier.estimated_watts,
+                relay_kind: tier.relay_kind.clone(),
+                endpoint: tier.endpoint.clone(),
+            });
+        }
+
+        let mut dump_out = Vec::with_capacity(cfg.dump_loads.len());
+        let mut active_dump_watts_total = 0.0;
+        for dl in &cfg.dump_loads {
+            let mem = self.dump_mem.get(&dl.id);
+            let active = mem.map(|m| m.state).unwrap_or(false);
+            let manual_override = mem.and_then(|m| m.manual_override.clone());
+            let elapsed_s = mem
+                .and_then(|m| m.last_changed)
+                .map(|t| (now - t).num_seconds().max(0) as u64)
+                .unwrap_or(dl.min_dwell_seconds);
+            let dwell_rem = dl.min_dwell_seconds.saturating_sub(elapsed_s);
+            let reason = if let Some(ov) = &manual_override {
+                format!("Manual override ({ov})")
+            } else if !cfg.enabled {
+                "Standby (disabled)".into()
+            } else if active {
+                format!("Diverting excess PV (stops below {:.0}% SOC)", dl.disable_below_soc_pct)
+            } else {
+                format!(
+                    "Standby (enables at SOC ≥ {:.0}% & surplus ≥ {:.0}W)",
+                    dl.enable_above_soc_pct, dl.min_surplus_w
+                )
+            };
+            if active {
+                active_dump_watts_total += dl.estimated_watts;
+            }
+            dump_out.push(DumpLoadRuntimeState {
+                id: dl.id.clone(),
+                name: dl.name.clone(),
+                active,
+                manual_override,
+                dwell_remaining_s: dwell_rem,
+                reason,
+                estimated_watts: dl.estimated_watts,
+                relay_kind: dl.relay_kind.clone(),
+                endpoint: dl.endpoint.clone(),
+            });
+        }
+
+        LoadManagerStatus {
+            enabled: cfg.enabled,
+            split_phase: SplitPhaseBalanceStatus {
+                load_l1_w: l1_w.round(),
+                load_l2_w: l2_w.round(),
+                imbalance_w: imbalance_w.round(),
+                imbalance_warning,
+                leg_overload_warning,
+                heavier_leg,
+                note: sp_note,
+            },
+            shed_watts_total,
+            active_dump_watts_total,
+            tiers: tiers_out,
+            dump_loads: dump_out,
+            updated_at: now,
+        }
+    }
+
     pub fn evaluate(
         &mut self,
         cfg: &LoadSheddingConfig,

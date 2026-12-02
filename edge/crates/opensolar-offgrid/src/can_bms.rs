@@ -43,9 +43,45 @@ pub struct VirtualCanBmsEngine {
     pub heater_pad_active: bool,
 }
 
+fn extract_min_temp_c(snap: Option<&SiteSnapshot>) -> f64 {
+    if let Some(s) = snap {
+        let min_t = s
+            .battery_bank
+            .packs
+            .iter()
+            .flat_map(|p| p.temperatures_c.iter().copied())
+            .fold(f64::INFINITY, f64::min);
+        if min_t.is_finite() {
+            min_t
+        } else {
+            s.battery_bank.max_temp_c
+        }
+    } else {
+        22.0
+    }
+}
+
 impl VirtualCanBmsEngine {
     pub fn evaluate(
         &mut self,
+        cfg: &VirtualCanBmsConfig,
+        snap: Option<&SiteSnapshot>,
+    ) -> VirtualCanBmsStatus {
+        let min_temp_c = extract_min_temp_c(snap);
+
+        // Cold-weather warming pad hysteresis (e.g. ON < 2.0°C, OFF >= 8.0°C)
+        if min_temp_c < cfg.heater_on_c {
+            self.heater_pad_active = true;
+        } else if min_temp_c >= cfg.heater_off_c {
+            self.heater_pad_active = false;
+        }
+
+        self.status(cfg, snap)
+    }
+
+    /// Pure read-only CAN-BMS status projection (does not mutate heater hysteresis state).
+    pub fn status(
+        &self,
         cfg: &VirtualCanBmsConfig,
         snap: Option<&SiteSnapshot>,
     ) -> VirtualCanBmsStatus {
@@ -56,10 +92,7 @@ impl VirtualCanBmsEngine {
         let (packs_count, soc, soh, voltage_v, current_a, min_cell_mv, max_cell_mv, min_temp_c, max_temp_c) =
             if let Some(s) = snap {
                 let packs = &s.battery_bank.packs;
-                let min_t = packs
-                    .iter()
-                    .flat_map(|p| p.temperatures_c.iter().copied())
-                    .fold(f64::INFINITY, f64::min);
+                let min_t = extract_min_temp_c(snap);
                 let max_t = packs
                     .iter()
                     .flat_map(|p| p.temperatures_c.iter().copied())
@@ -77,7 +110,7 @@ impl VirtualCanBmsEngine {
                     s.battery_bank.current_a,
                     s.battery_bank.cell_min_mv.unwrap_or(3300),
                     s.battery_bank.cell_max_mv.unwrap_or(3310),
-                    if min_t.is_finite() { min_t } else { s.battery_bank.max_temp_c },
+                    min_t,
                     if max_t.is_finite() { max_t } else { s.battery_bank.max_temp_c },
                 )
             } else {
@@ -85,13 +118,6 @@ impl VirtualCanBmsEngine {
             };
 
         let delta_mv = max_cell_mv.saturating_sub(min_cell_mv);
-
-        // Cold-weather warming pad hysteresis (e.g. ON < 2.0°C, OFF >= 8.0°C)
-        if min_temp_c < cfg.heater_on_c {
-            self.heater_pad_active = true;
-        } else if min_temp_c >= cfg.heater_off_c {
-            self.heater_pad_active = false;
-        }
 
         // Dynamic Charge Current Limit (CCL) & Target Voltage calculation
         let mut ccl = cfg.max_charge_current_a;
