@@ -35,7 +35,7 @@ pub fn spawn_edge_tunnel(
                 ssh_enabled: cfg.remote.ssh_enabled,
                 ssh_port: cfg.remote.ssh_port,
                 local_api_base: base,
-                local_api_token: Some(st.auth.bootstrap_token().to_string()),
+                local_api_token: Some(st.auth.tunnel_internal_token().to_string()),
                 version: env!("CARGO_PKG_VERSION").into(),
             }
         }) as futures_util::future::BoxFuture<'static, TunnelConnectParams>

@@ -8,8 +8,8 @@ mod system;
 
 use anyhow::Result;
 use auth::{
-    build_cors_layer, get_auth_status, post_auth_login, post_auth_logout, post_auth_setup,
-    require_edge_auth, EdgeAuthManager,
+    build_cors_layer, get_auth_status, post_auth_login, post_auth_logout, post_auth_refresh,
+    post_auth_setup, require_edge_auth, EdgeAuthManager, SESSION_COOKIE_NAME,
 };
 use ecosystem::{
     get_ev_charger_status, get_smart_meter_status, get_spot_tariffs, get_sys_ota, get_sys_status,
@@ -255,6 +255,9 @@ async fn main() -> Result<()> {
         api_router
     };
 
+    // NOTE: In-process TLS is intentionally out of scope here. For LAN/remote browser sessions
+    // (required by the `__Host-` + `Secure` session cookie), terminate TLS in front of this listener
+    // using a reverse proxy such as Caddy or nginx bound to 443 -> 127.0.0.1:8080.
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;
     if let Err(e) = opensolar_sys::confirm_ota_boot_health(&state.data_dir) {
         tracing::warn!("OTA boot health confirmation check warning: {e}");
@@ -270,6 +273,7 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         .route("/api/v1/auth/status", get(get_auth_status))
         .route("/api/v1/auth/setup", post(post_auth_setup))
         .route("/api/v1/auth/login", post(post_auth_login))
+        .route("/api/v1/auth/refresh", post(post_auth_refresh))
         .route("/api/v1/auth/logout", post(post_auth_logout))
         .route("/api/v1/metrics", get(get_metrics))
         .route("/api/v1/metrics/topics", get(get_metric_topics))
@@ -1304,11 +1308,11 @@ mod tests {
         assert_eq!(reply_json["result"]["source"], "web_socket");
         let _ = ws.close(None).await;
 
-        // 4. Authenticated WS via osp_session cookie -> upgrades and receives snapshot
+        // 4. Authenticated WS via __Host-osp_session cookie -> upgrades and receives snapshot
         let mut cookie_req = unauth_url.into_client_request().unwrap();
         cookie_req.headers_mut().insert(
             ws_header::COOKIE,
-            HeaderValue::from_str(&format!("osp_session={session_tok}")).unwrap(),
+            HeaderValue::from_str(&format!("{SESSION_COOKIE_NAME}={session_tok}")).unwrap(),
         );
         let (mut ws_cookie, _) = tokio_tungstenite::connect_async(cookie_req)
             .await
@@ -1588,6 +1592,103 @@ mod tests {
         assert_eq!(saved["control"]["default_daily_write_cap"], 500);
         assert_eq!(saved["poll_interval_ms"], 500);
         assert_eq!(saved["storage_flush_interval_s"], 300);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn edge_auth_rate_limit_cookie_security_refresh_and_logout_revocation() {
+        let dir = std::env::temp_dir().join(format!("osp_auth_hard_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        state
+            .auth
+            .set_password(&state.storage, "StrongSolarPass2026!")
+            .await
+            .unwrap();
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let client = reqwest::Client::new();
+
+        // 1. Login returns __Host-osp_session with HttpOnly; Secure; SameSite=Strict and 1h TTL
+        let login_resp = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({"password": "StrongSolarPass2026!"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), StatusCode::OK);
+        let set_cookie = login_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(set_cookie.starts_with("__Host-osp_session="));
+        assert!(set_cookie.contains("HttpOnly"));
+        assert!(set_cookie.contains("Secure"));
+        assert!(set_cookie.contains("SameSite=Strict"));
+        assert!(set_cookie.contains("Max-Age=3600"));
+        let login_json: serde_json::Value = login_resp.json().await.unwrap();
+        let tok1 = login_json["token"].as_str().unwrap().to_string();
+
+        // 2. Refresh rotates token & immediately revokes old token
+        let ref_resp = client
+            .post(format!("http://{addr}/api/v1/auth/refresh"))
+            .bearer_auth(&tok1)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ref_resp.status(), StatusCode::OK);
+        let tok2 = ref_resp.json::<serde_json::Value>().await.unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(tok1, tok2);
+
+        let old_replay = client
+            .get(format!("http://{addr}/api/v1/config"))
+            .bearer_auth(&tok1)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(old_replay.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. Logout revokes tok2 immediately (replaying Bearer token fails with 401)
+        let logout_resp = client
+            .post(format!("http://{addr}/api/v1/auth/logout"))
+            .bearer_auth(&tok2)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(logout_resp.status(), StatusCode::OK);
+
+        let post_logout = client
+            .get(format!("http://{addr}/api/v1/config"))
+            .bearer_auth(&tok2)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(post_logout.status(), StatusCode::UNAUTHORIZED);
+
+        // 4. Five failed logins trigger 429 Too Many Requests lockout
+        for _ in 0..5 {
+            let bad = client
+                .post(format!("http://{addr}/api/v1/auth/login"))
+                .header("x-forwarded-for", "198.51.100.7")
+                .json(&serde_json::json!({"password": "wrong-password"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
+        }
+        let locked = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .header("x-forwarded-for", "198.51.100.7")
+            .json(&serde_json::json!({"password": "StrongSolarPass2026!"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

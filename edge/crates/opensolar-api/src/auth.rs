@@ -18,38 +18,139 @@ use opensolar_storage::Storage;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration as StdDuration, Instant, SystemTime};
 use tokio::sync::RwLock;
 use tower_http::cors::{AllowOrigin, CorsLayer};
+use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
 
 const ADMIN_HASH_KV_KEY: &str = "edge_admin_hash";
-const SESSION_COOKIE_NAME: &str = "osp_session";
-const SESSION_TTL_SECS: i64 = 7 * 24 * 3600;
+const TOKEN_EPOCH_KV_KEY: &str = "edge_token_epoch";
+/// RFC 6265bis `__Host-` cookie prefix requires `Secure`, `Path=/`, and no `Domain`.
+/// TLS termination is expected at a reverse proxy (e.g., Caddy/nginx) in front of `:8080`.
+pub const SESSION_COOKIE_NAME: &str = "__Host-osp_session";
+/// Edge session token TTL: 1 hour (paired with `POST /api/v1/auth/refresh`).
+pub const SESSION_TTL_SECS: i64 = 3600;
+/// On-disk bootstrap admin token expires 24h after creation (and immediately once a password is set,
+/// unless explicitly pinned via `OPENSOLAR_ADMIN_TOKEN`).
+const BOOTSTRAP_TOKEN_TTL_SECS: u64 = 24 * 3600;
+const RATE_LIMIT_FREE_ATTEMPTS: u32 = 5;
+const RATE_LIMIT_MAX_BACKOFF_SECS: u64 = 900;
+
+#[derive(Debug, Default)]
+struct RateBucket {
+    failures: u32,
+    locked_until: Option<Instant>,
+}
+
+/// Per-IP and per-account exponential backoff lockout tracker.
+#[derive(Debug, Default)]
+pub struct AuthRateLimiter {
+    buckets: Mutex<HashMap<String, RateBucket>>,
+}
+
+impl AuthRateLimiter {
+    /// Returns `Ok(())` if the keys are allowed, or `Err(retry_after_secs)` if locked out.
+    pub fn check(&self, keys: &[&str]) -> std::result::Result<(), u64> {
+        let now = Instant::now();
+        let map = self.buckets.lock().unwrap();
+        let mut max_wait = 0u64;
+        for k in keys {
+            if let Some(b) = map.get(*k) {
+                if let Some(until) = b.locked_until {
+                    if until > now {
+                        let rem = until.duration_since(now).as_secs().max(1);
+                        max_wait = max_wait.max(rem);
+                    }
+                }
+            }
+        }
+        if max_wait > 0 {
+            Err(max_wait)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Records a failed attempt across all keys and applies exponential backoff after 5 failures.
+    pub fn record_failure(&self, keys: &[&str]) -> u32 {
+        let now = Instant::now();
+        let mut map = self.buckets.lock().unwrap();
+        let mut worst = 0u32;
+        for k in keys {
+            let entry = map.entry((*k).to_string()).or_default();
+            entry.failures = entry.failures.saturating_add(1);
+            if entry.failures >= RATE_LIMIT_FREE_ATTEMPTS {
+                let exp = (entry.failures - RATE_LIMIT_FREE_ATTEMPTS).min(10);
+                let delay_s = (5u64.saturating_mul(1u64 << exp)).min(RATE_LIMIT_MAX_BACKOFF_SECS);
+                entry.locked_until = Some(now + StdDuration::from_secs(delay_s));
+            }
+            worst = worst.max(entry.failures);
+        }
+        worst
+    }
+
+    pub fn record_success(&self, keys: &[&str]) {
+        let mut map = self.buckets.lock().unwrap();
+        for k in keys {
+            map.remove(*k);
+        }
+    }
+}
+
+fn client_ip_from_headers(headers: &HeaderMap) -> String {
+    if let Some(xff) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
+            return first.to_string();
+        }
+    }
+    if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+        let trimmed = xri.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    "direct".into()
+}
 
 /// Local Edge API authentication manager.
 ///
-/// Protects all mutating endpoints (`PUT /api/v1/config`, settings writes, OTA apply,
-/// Wi-Fi provisioning, AGS control, load overrides, backups) and sensitive GET routes
-/// using:
-/// 1. A persistent cryptographically random bootstrap admin token stored at
-///    `<data_dir>/keys/admin.token` (`0600` permissions), or `OPENSOLAR_ADMIN_TOKEN`.
-/// 2. An Argon2id admin password hash stored in SQLite (`kv_config`), optionally seeded
-///    via `OPENSOLAR_ADMIN_PASSWORD` or configured on first boot via `/api/v1/auth/setup`.
-/// 3. HMAC-SHA256 signed session tokens accepted via `Authorization: Bearer`,
-///    `X-OpenSolar-Token`, or `HttpOnly; SameSite=Strict` cookie.
+/// Enforces:
+/// - Short-lived (1h) HMAC-SHA256 session tokens with unique `jti`, epoch rotation on password
+///   change, and immediate `jti` revocation on logout/refresh.
+/// - `__Host-osp_session` cookies with `HttpOnly; Secure; SameSite=Strict`.
+/// - Time-limited (24h) bootstrap admin token (`<data_dir>/keys/admin.token`, mode `0600`) that
+///   retires automatically once an Argon2id admin password is set (unless `OPENSOLAR_ADMIN_TOKEN`
+///   is explicitly pinned).
+/// - Dedicated in-memory ephemeral `tunnel_internal_token` used solely by the local loopback
+///   reverse-tunnel client after Ed25519 + Relay RBAC authentication.
+/// - Per-IP + per-account exponential backoff rate-limiting on login and setup.
 pub struct EdgeAuthManager {
     bootstrap_token: String,
+    bootstrap_pinned_by_env: bool,
+    bootstrap_created_at: SystemTime,
+    tunnel_internal_token: String,
     session_secret: Vec<u8>,
     token_file_path: PathBuf,
     password_hash: RwLock<Option<String>>,
+    token_epoch: AtomicU64,
+    revoked_jtis: Mutex<HashMap<String, i64>>,
+    rate_limiter: AuthRateLimiter,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SessionPayload {
     sub: String,
+    jti: String,
+    epoch: u64,
     iat: i64,
     exp: i64,
 }
@@ -60,16 +161,33 @@ impl EdgeAuthManager {
         std::fs::create_dir_all(&keys_dir)
             .with_context(|| format!("Failed creating keys dir {}", keys_dir.display()))?;
 
+        let env_token = std::env::var("OPENSOLAR_ADMIN_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let bootstrap_pinned_by_env = env_token.is_some();
+
         let token_file_path = keys_dir.join("admin.token");
-        let bootstrap_token = load_or_create_secret_file(
-            &token_file_path,
-            std::env::var("OPENSOLAR_ADMIN_TOKEN").ok().as_deref(),
-            "osp_admin_",
-        )?;
+        let bootstrap_token =
+            load_or_create_secret_file(&token_file_path, env_token.as_deref(), "osp_admin_")?;
+        let bootstrap_created_at = std::fs::metadata(&token_file_path)
+            .and_then(|m| m.modified())
+            .unwrap_or_else(|_| SystemTime::now());
 
         let session_secret_path = keys_dir.join("session.secret");
         let session_secret_hex = load_or_create_secret_file(&session_secret_path, None, "")?;
         let session_secret = session_secret_hex.into_bytes();
+
+        // Ephemeral per-process loopback token for authenticated reverse-tunnel HTTP/WS bridge
+        let mut t_raw = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut t_raw);
+        let tunnel_hex: String = t_raw.iter().map(|b| format!("{b:02x}")).collect();
+        let tunnel_internal_token = format!("osp_tun_{tunnel_hex}");
+
+        let initial_epoch = storage
+            .load_kv(TOKEN_EPOCH_KV_KEY)?
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(1);
 
         let mut password_hash = storage.load_kv(ADMIN_HASH_KV_KEY)?;
         if password_hash.is_none() {
@@ -91,21 +209,33 @@ impl EdgeAuthManager {
         }
 
         tracing::info!(
-            "Edge API authentication enforced (bootstrap token file: {}, password configured: {})",
+            "Edge API authentication enforced (bootstrap token file: {}, password configured: {}, session TTL: {}s)",
             token_file_path.display(),
-            password_hash.is_some()
+            password_hash.is_some(),
+            SESSION_TTL_SECS
         );
 
         Ok(Self {
             bootstrap_token,
+            bootstrap_pinned_by_env,
+            bootstrap_created_at,
+            tunnel_internal_token,
             session_secret,
             token_file_path,
             password_hash: RwLock::new(password_hash),
+            token_epoch: AtomicU64::new(initial_epoch),
+            revoked_jtis: Mutex::new(HashMap::new()),
+            rate_limiter: AuthRateLimiter::default(),
         })
     }
 
     pub fn bootstrap_token(&self) -> &str {
         &self.bootstrap_token
+    }
+
+    /// Ephemeral per-process token attached solely by the local reverse-tunnel loopback proxy.
+    pub fn tunnel_internal_token(&self) -> &str {
+        &self.tunnel_internal_token
     }
 
     pub fn token_file_path(&self) -> &Path {
@@ -116,12 +246,51 @@ impl EdgeAuthManager {
         self.password_hash.read().await.is_none()
     }
 
+    fn is_bootstrap_active_sync(&self) -> bool {
+        if self.bootstrap_pinned_by_env {
+            return true;
+        }
+        // Once an admin password is configured, retire the on-disk bootstrap token.
+        let has_pw = self
+            .password_hash
+            .try_read()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        if has_pw {
+            return false;
+        }
+        let age_s = SystemTime::now()
+            .duration_since(self.bootstrap_created_at)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        age_s <= BOOTSTRAP_TOKEN_TTL_SECS
+    }
+
     pub fn matches_bootstrap_token(&self, candidate: &str) -> bool {
+        if !self.is_bootstrap_active_sync() {
+            return false;
+        }
         let trimmed = candidate.trim();
         if trimmed.is_empty() {
             return false;
         }
-        constant_time_eq(&self.session_secret, trimmed.as_bytes(), self.bootstrap_token.as_bytes())
+        constant_time_eq(
+            &self.session_secret,
+            trimmed.as_bytes(),
+            self.bootstrap_token.as_bytes(),
+        )
+    }
+
+    fn matches_tunnel_internal_token(&self, candidate: &str) -> bool {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        constant_time_eq(
+            &self.session_secret,
+            trimmed.as_bytes(),
+            self.tunnel_internal_token.as_bytes(),
+        )
     }
 
     pub async fn verify_password_or_bootstrap(&self, candidate: &str) -> bool {
@@ -135,12 +304,16 @@ impl EdgeAuthManager {
         false
     }
 
+    /// Sets or rotates the Argon2id admin password and increments `token_epoch` so all
+    /// previously issued session tokens are immediately invalidated.
     pub async fn set_password(&self, storage: &Storage, new_password: &str) -> Result<()> {
         if new_password.len() < 8 {
             return Err(anyhow!("Password must be at least 8 characters long"));
         }
         let hash = hash_password(new_password)?;
         storage.save_kv(ADMIN_HASH_KV_KEY, &hash)?;
+        let next_epoch = self.token_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        storage.save_kv(TOKEN_EPOCH_KV_KEY, &next_epoch.to_string())?;
         *self.password_hash.write().await = Some(hash);
         Ok(())
     }
@@ -150,6 +323,8 @@ impl EdgeAuthManager {
         let exp = now + ChronoDuration::seconds(SESSION_TTL_SECS);
         let payload = SessionPayload {
             sub: "admin".into(),
+            jti: Uuid::new_v4().to_string(),
+            epoch: self.token_epoch.load(Ordering::SeqCst),
             iat: now.timestamp(),
             exp: exp.timestamp(),
         };
@@ -162,42 +337,54 @@ impl EdgeAuthManager {
         Ok((format!("osp1.{payload_b64}.{sig_b64}"), exp.to_rfc3339()))
     }
 
-    pub fn verify_session_token(&self, token: &str) -> bool {
+    fn decode_and_verify_session(&self, token: &str) -> Option<SessionPayload> {
         let trimmed = token.trim();
-        if self.matches_bootstrap_token(trimmed) {
-            return true;
-        }
         let mut parts = trimmed.split('.');
-        let Some(ver) = parts.next() else {
-            return false;
-        };
-        let Some(payload_b64) = parts.next() else {
-            return false;
-        };
-        let Some(sig_b64) = parts.next() else {
-            return false;
-        };
+        let ver = parts.next()?;
+        let payload_b64 = parts.next()?;
+        let sig_b64 = parts.next()?;
         if ver != "osp1" || parts.next().is_some() {
-            return false;
+            return None;
         }
-        let Ok(sig_bytes) = B64URL.decode(sig_b64) else {
-            return false;
-        };
-        let Ok(mut mac) = HmacSha256::new_from_slice(&self.session_secret) else {
-            return false;
-        };
+        let sig_bytes = B64URL.decode(sig_b64).ok()?;
+        let mut mac = HmacSha256::new_from_slice(&self.session_secret).ok()?;
         mac.update(b"osp1.");
         mac.update(payload_b64.as_bytes());
         if mac.verify_slice(&sig_bytes).is_err() {
-            return false;
+            return None;
         }
-        let Ok(payload_bytes) = B64URL.decode(payload_b64) else {
-            return false;
-        };
-        let Ok(payload) = serde_json::from_slice::<SessionPayload>(&payload_bytes) else {
-            return false;
-        };
-        payload.sub == "admin" && payload.exp > Utc::now().timestamp()
+        let payload_bytes = B64URL.decode(payload_b64).ok()?;
+        let payload: SessionPayload = serde_json::from_slice(&payload_bytes).ok()?;
+        let now_ts = Utc::now().timestamp();
+        if payload.sub != "admin" || payload.exp <= now_ts {
+            return None;
+        }
+        if payload.epoch != self.token_epoch.load(Ordering::SeqCst) {
+            return None;
+        }
+        let revoked = self.revoked_jtis.lock().unwrap();
+        if revoked.contains_key(&payload.jti) {
+            return None;
+        }
+        Some(payload)
+    }
+
+    pub fn verify_session_token(&self, token: &str) -> bool {
+        let trimmed = token.trim();
+        if self.matches_tunnel_internal_token(trimmed) || self.matches_bootstrap_token(trimmed) {
+            return true;
+        }
+        self.decode_and_verify_session(trimmed).is_some()
+    }
+
+    /// Immediately revokes a session token's `jti` so it can never be reused after logout/refresh.
+    pub fn revoke_token(&self, token: &str) {
+        if let Some(payload) = self.decode_and_verify_session(token) {
+            let now_ts = Utc::now().timestamp();
+            let mut revoked = self.revoked_jtis.lock().unwrap();
+            revoked.retain(|_, &mut exp| exp > now_ts);
+            revoked.insert(payload.jti, payload.exp);
+        }
     }
 
     pub fn is_request_authenticated(&self, headers: &HeaderMap) -> bool {
@@ -284,8 +471,14 @@ fn constant_time_eq(key: &[u8], a: &[u8], b: &[u8]) -> bool {
 }
 
 fn extract_token_from_headers(headers: &HeaderMap) -> Option<String> {
-    if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-        if let Some(bearer) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
+    if let Some(auth) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(bearer) = auth
+            .strip_prefix("Bearer ")
+            .or_else(|| auth.strip_prefix("bearer "))
+        {
             let trimmed = bearer.trim();
             if !trimmed.is_empty() {
                 return Some(trimmed.to_string());
@@ -302,9 +495,10 @@ fn extract_token_from_headers(headers: &HeaderMap) -> Option<String> {
         }
     }
     if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+        let prefix = format!("{SESSION_COOKIE_NAME}=");
         for part in cookie_hdr.split(';') {
             let trimmed = part.trim();
-            if let Some(val) = trimmed.strip_prefix(&format!("{SESSION_COOKIE_NAME}=")) {
+            if let Some(val) = trimmed.strip_prefix(&prefix) {
                 let tok = val.trim();
                 if !tok.is_empty() {
                     return Some(tok.to_string());
@@ -316,11 +510,6 @@ fn extract_token_from_headers(headers: &HeaderMap) -> Option<String> {
 }
 
 /// Default-deny allowlist for `/api/` routes.
-///
-/// Only explicit read-only telemetry, health, and authentication bootstrap/login endpoints
-/// are accessible without a valid admin session or bootstrap token. Every mutating route
-/// and every sensitive GET (config, settings, remote pairing, system/OTA, off-grid control)
-/// requires authentication.
 pub fn is_public_route(method: &Method, path: &str) -> bool {
     if *method == Method::OPTIONS {
         return true;
@@ -377,10 +566,6 @@ pub async fn require_edge_auth(
 }
 
 /// Strict CORS policy replacing `CorsLayer::permissive()`.
-///
-/// Same-origin browser requests to the Pi's LAN IP work natively without CORS.
-/// Cross-origin access is restricted to local development / mDNS / Capacitor origins plus
-/// any explicit origins configured in `OPENSOLAR_CORS_ORIGINS` (comma-separated).
 pub fn build_cors_layer() -> CorsLayer {
     let extra_origins: Arc<Vec<String>> = Arc::new(
         std::env::var("OPENSOLAR_CORS_ORIGINS")
@@ -445,6 +630,7 @@ pub async fn get_auth_status(
         "authenticated": authenticated,
         "username": if authenticated { Some("admin") } else { None },
         "token_file": state.auth.token_file_path().display().to_string(),
+        "session_ttl_seconds": SESSION_TTL_SECS,
     }))
 }
 
@@ -460,6 +646,20 @@ pub async fn post_auth_setup(
     headers: HeaderMap,
     Json(req): Json<AuthSetupRequest>,
 ) -> Response {
+    let ip_key = format!("ip:{}", client_ip_from_headers(&headers));
+    let keys = [ip_key.as_str(), "edge:setup"];
+    if let Err(retry_after) = state.auth.rate_limiter.check(&keys) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, retry_after.to_string())],
+            Json(serde_json::json!({
+                "error": format!("Too many setup attempts. Retry in {retry_after}s."),
+                "retry_after_seconds": retry_after,
+            })),
+        )
+            .into_response();
+    }
+
     let setup_required = state.auth.setup_required().await;
     let header_authed = state.auth.is_request_authenticated(&headers);
     let body_token_ok = req
@@ -470,6 +670,7 @@ pub async fn post_auth_setup(
 
     if setup_required {
         if !header_authed && !body_token_ok {
+            state.auth.rate_limiter.record_failure(&keys);
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({
@@ -482,6 +683,7 @@ pub async fn post_auth_setup(
                 .into_response();
         }
     } else if !header_authed {
+        state.auth.rate_limiter.record_failure(&keys);
         return (
             StatusCode::CONFLICT,
             Json(serde_json::json!({
@@ -491,7 +693,11 @@ pub async fn post_auth_setup(
             .into_response();
     }
 
-    if let Err(e) = state.auth.set_password(&state.storage, req.password.trim()).await {
+    if let Err(e) = state
+        .auth
+        .set_password(&state.storage, req.password.trim())
+        .await
+    {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": e.to_string()})),
@@ -499,6 +705,7 @@ pub async fn post_auth_setup(
             .into_response();
     }
 
+    state.auth.rate_limiter.record_success(&keys);
     build_session_response(&state.auth)
 }
 
@@ -512,8 +719,23 @@ pub struct AuthLoginRequest {
 
 pub async fn post_auth_login(
     State(state): State<Arc<SharedState>>,
+    headers: HeaderMap,
     Json(req): Json<AuthLoginRequest>,
 ) -> Response {
+    let ip_key = format!("ip:{}", client_ip_from_headers(&headers));
+    let keys = [ip_key.as_str(), "edge:admin"];
+    if let Err(retry_after) = state.auth.rate_limiter.check(&keys) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, retry_after.to_string())],
+            Json(serde_json::json!({
+                "error": format!("Too many failed login attempts. Retry in {retry_after}s."),
+                "retry_after_seconds": retry_after,
+            })),
+        )
+            .into_response();
+    }
+
     let candidate = req
         .token
         .as_deref()
@@ -521,19 +743,42 @@ pub async fn post_auth_login(
         .unwrap_or(&req.password);
 
     if !state.auth.verify_password_or_bootstrap(candidate).await {
+        state.auth.rate_limiter.record_failure(&keys);
         return (
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({"error": "Invalid admin password or bootstrap token"})),
+            Json(serde_json::json!({"error": "Invalid credentials"})),
         )
             .into_response();
     }
 
+    state.auth.rate_limiter.record_success(&keys);
     build_session_response(&state.auth)
 }
 
-pub async fn post_auth_logout() -> Response {
+/// Rotates an active session token (revokes the previous `jti` and issues a fresh 1h session).
+pub async fn post_auth_refresh(
+    State(state): State<Arc<SharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(tok) = extract_token_from_headers(&headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if !state.auth.verify_session_token(&tok) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    state.auth.revoke_token(&tok);
+    build_session_response(&state.auth)
+}
+
+pub async fn post_auth_logout(
+    State(state): State<Arc<SharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(tok) = extract_token_from_headers(&headers) {
+        state.auth.revoke_token(&tok);
+    }
     let clear_cookie = format!(
-        "{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+        "{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"
     );
     (
         StatusCode::OK,
@@ -547,7 +792,7 @@ fn build_session_response(auth: &EdgeAuthManager) -> Response {
     match auth.issue_session_token() {
         Ok((token, expires_at)) => {
             let cookie = format!(
-                "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_TTL_SECS}"
+                "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={SESSION_TTL_SECS}"
             );
             (
                 StatusCode::OK,
@@ -558,6 +803,7 @@ fn build_session_response(auth: &EdgeAuthManager) -> Response {
                     "username": "admin",
                     "token": token,
                     "expires_at": expires_at,
+                    "ttl_seconds": SESSION_TTL_SECS,
                 })),
             )
                 .into_response()
@@ -588,16 +834,43 @@ mod tests {
         // Reject short password
         assert!(mgr.set_password(&storage, "short").await.is_err());
 
-        // Set strong password and verify Argon2id hash
+        // Issue a session before password setup, then set password -> epoch rotates & invalidates old session
+        let (pre_pw_tok, _) = mgr.issue_session_token().unwrap();
+        assert!(mgr.verify_session_token(&pre_pw_tok));
+
         mgr.set_password(&storage, "OffGridSolar2026!").await.unwrap();
         assert!(!mgr.setup_required().await);
+        assert!(
+            !mgr.verify_session_token(&pre_pw_tok),
+            "Password change must revoke previously issued sessions via epoch rotation"
+        );
+        // Once admin password is set (and no env pin), on-disk bootstrap token retires
+        assert!(
+            !mgr.matches_bootstrap_token(mgr.bootstrap_token()),
+            "Bootstrap token must expire after admin password setup"
+        );
         assert!(mgr.verify_password_or_bootstrap("OffGridSolar2026!").await);
         assert!(!mgr.verify_password_or_bootstrap("WrongPassword123").await);
 
-        // Issue and verify signed session token; reject tampered token
+        // Issue and verify signed session token; reject tampered token; revoke jti immediately
         let (tok, _) = mgr.issue_session_token().unwrap();
         assert!(mgr.verify_session_token(&tok));
         assert!(!mgr.verify_session_token(&format!("{tok}tamper")));
+        mgr.revoke_token(&tok);
+        assert!(
+            !mgr.verify_session_token(&tok),
+            "Revoked jti must be rejected immediately"
+        );
+
+        // Rate limiter locks out after 5 failures
+        let rl = AuthRateLimiter::default();
+        for _ in 0..5 {
+            assert!(rl.check(&["ip:1.2.3.4", "edge:admin"]).is_ok());
+            rl.record_failure(&["ip:1.2.3.4", "edge:admin"]);
+        }
+        assert!(rl.check(&["ip:1.2.3.4", "edge:admin"]).is_err());
+        rl.record_success(&["ip:1.2.3.4", "edge:admin"]);
+        assert!(rl.check(&["ip:1.2.3.4", "edge:admin"]).is_ok());
 
         // Verify default-deny route policy
         assert!(is_public_route(&Method::GET, "/api/v1/health"));

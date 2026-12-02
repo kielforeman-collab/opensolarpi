@@ -439,6 +439,27 @@ impl RelayDb {
         Ok(site)
     }
 
+    /// Rotates claim codes for all unclaimed sites (invoked after repeated failed claim attempts
+    /// to defeat claim-code brute-force guessing).
+    pub fn rotate_unclaimed_claim_codes(&self) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT site_id FROM sites WHERE claimed = 0")?;
+        let ids: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let mut rotated = 0usize;
+        for site_id in ids {
+            let new_code = opensolar_tunnel::generate_claim_code();
+            conn.execute(
+                "UPDATE sites SET claim_code = ?1 WHERE site_id = ?2 AND claimed = 0",
+                params![new_code, site_id],
+            )?;
+            rotated += 1;
+        }
+        Ok(rotated)
+    }
+
     pub fn list_user_sites(&self, user_id: &str) -> Result<Vec<(SiteRecord, SiteRole, bool)>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(

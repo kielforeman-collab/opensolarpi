@@ -4,7 +4,7 @@ mod db;
 use anyhow::Result;
 use auth::{
     generate_totp_secret, hash_password, issue_jwt, random_challenge_b64, totp_otpauth_uri,
-    verify_jwt, verify_password, verify_totp, JwtClaims,
+    verify_jwt, verify_password, verify_totp, AuthRateLimiter, JwtClaims, RELAY_JWT_TTL_SECS,
 };
 use axum::body::{to_bytes, Body};
 use axum::extract::ws::{Message as AxumWsMsg, WebSocket, WebSocketUpgrade};
@@ -118,6 +118,34 @@ struct RelayState {
     tunnels: RwLock<HashMap<String, Arc<ActiveTunnel>>>,
     offline_tracker: RwLock<HashMap<String, OfflineTrackerEntry>>,
     passkey_challenges: RwLock<HashMap<String, String>>,
+    revoked_jtis: std::sync::Mutex<HashMap<String, i64>>,
+    rate_limiter: AuthRateLimiter,
+    claim_failures: std::sync::Mutex<u32>,
+}
+
+fn relay_client_ip(headers: &HeaderMap) -> String {
+    if let Some(xff) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
+            return first.to_string();
+        }
+    }
+    if let Some(xri) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+        let trimmed = xri.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    "direct".into()
+}
+
+fn revoke_relay_jti(state: &RelayState, jti: &str, exp: i64) {
+    let now_ts = Utc::now().timestamp();
+    let mut map = state.revoked_jtis.lock().unwrap();
+    map.retain(|_, &mut e| e > now_ts);
+    map.insert(jti.to_string(), exp);
 }
 
 #[tokio::main]
@@ -141,6 +169,9 @@ async fn main() -> Result<()> {
         tunnels: RwLock::new(HashMap::new()),
         offline_tracker: RwLock::new(HashMap::new()),
         passkey_challenges: RwLock::new(HashMap::new()),
+        revoked_jtis: std::sync::Mutex::new(HashMap::new()),
+        rate_limiter: AuthRateLimiter::default(),
+        claim_failures: std::sync::Mutex::new(0),
     });
 
     spawn_offline_heartbeat_monitor(Arc::clone(&state));
@@ -150,6 +181,8 @@ async fn main() -> Result<()> {
         // Auth, TOTP 2FA & Passkeys
         .route("/api/v1/auth/register", post(post_register))
         .route("/api/v1/auth/login", post(post_login))
+        .route("/api/v1/auth/refresh", post(post_refresh))
+        .route("/api/v1/auth/logout", post(post_logout))
         .route("/api/v1/auth/me", get(get_me))
         .route("/api/v1/auth/totp/setup", post(post_totp_setup))
         .route("/api/v1/auth/totp/enable", post(post_totp_enable))
@@ -186,6 +219,8 @@ async fn main() -> Result<()> {
         .layer(CorsLayer::permissive())
         .with_state(Arc::clone(&state));
 
+    // NOTE: TLS termination is expected at a reverse proxy (see `deploy/relay/Caddyfile`)
+    // in front of this listener so browsers and Pi tunnels communicate over HTTPS/WSS.
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;
     tracing::info!(
         "OpenSolarPi Relay Server (Zero-Storage) listening on http://{}",
@@ -232,13 +267,21 @@ fn require_user(
         )
             .into_response());
     };
-    verify_jwt(&tok, &state.jwt_secret).map_err(|e| {
+    let claims = verify_jwt(&tok, &state.jwt_secret).map_err(|e| {
         (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error": e.to_string()})),
         )
             .into_response()
-    })
+    })?;
+    if state.revoked_jtis.lock().unwrap().contains_key(&claims.jti) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "Token has been revoked"})),
+        )
+            .into_response());
+    }
+    Ok(claims)
 }
 
 // --- Auth, TOTP 2FA & Passkey Endpoints ---
@@ -251,9 +294,26 @@ struct RegisterReq {
 
 async fn post_register(
     State(state): State<Arc<RelayState>>,
+    headers: HeaderMap,
     Json(req): Json<RegisterReq>,
 ) -> Response {
+    let ip_key = format!("ip:{}", relay_client_ip(&headers));
+    let acct_key = format!("reg:{}", req.email.trim().to_ascii_lowercase());
+    let keys = [ip_key.as_str(), acct_key.as_str()];
+    if let Err(retry_after) = state.rate_limiter.check(&keys) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, retry_after.to_string())],
+            Json(serde_json::json!({
+                "error": format!("Too many registration attempts. Retry in {retry_after}s."),
+                "retry_after_seconds": retry_after,
+            })),
+        )
+            .into_response();
+    }
+
     if !req.email.contains('@') {
+        state.rate_limiter.record_failure(&keys);
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": "Valid email required"})),
@@ -263,6 +323,7 @@ async fn post_register(
     let hash = match hash_password(&req.password) {
         Ok(h) => h,
         Err(e) => {
+            state.rate_limiter.record_failure(&keys);
             return (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({"error": e.to_string()})),
@@ -273,6 +334,7 @@ async fn post_register(
     let user = match state.db.create_user(&req.email, &hash) {
         Ok(u) => u,
         Err(e) => {
+            state.rate_limiter.record_failure(&keys);
             return (
                 StatusCode::CONFLICT,
                 Json(serde_json::json!({"error": e.to_string()})),
@@ -280,7 +342,7 @@ async fn post_register(
                 .into_response();
         }
     };
-    let token = match issue_jwt(&user.id, &user.email, &state.jwt_secret, 30 * 86400) {
+    let token = match issue_jwt(&user.id, &user.email, &state.jwt_secret, RELAY_JWT_TTL_SECS) {
         Ok(t) => t,
         Err(e) => {
             return (
@@ -290,8 +352,10 @@ async fn post_register(
                 .into_response();
         }
     };
+    state.rate_limiter.record_success(&keys);
     Json(serde_json::json!({
         "token": token,
+        "ttl_seconds": RELAY_JWT_TTL_SECS,
         "user": {
             "id": user.id,
             "email": user.email,
@@ -311,9 +375,26 @@ struct LoginReq {
 
 async fn post_login(
     State(state): State<Arc<RelayState>>,
+    headers: HeaderMap,
     Json(req): Json<LoginReq>,
 ) -> Response {
+    let ip_key = format!("ip:{}", relay_client_ip(&headers));
+    let acct_key = format!("login:{}", req.email.trim().to_ascii_lowercase());
+    let keys = [ip_key.as_str(), acct_key.as_str()];
+    if let Err(retry_after) = state.rate_limiter.check(&keys) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, retry_after.to_string())],
+            Json(serde_json::json!({
+                "error": format!("Too many failed login attempts. Retry in {retry_after}s."),
+                "retry_after_seconds": retry_after,
+            })),
+        )
+            .into_response();
+    }
+
     let Ok(Some(user)) = state.db.find_user_by_email(&req.email) else {
+        state.rate_limiter.record_failure(&keys);
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error": "Invalid email or password"})),
@@ -321,6 +402,7 @@ async fn post_login(
             .into_response();
     };
     if !verify_password(&req.password, &user.password_hash) {
+        state.rate_limiter.record_failure(&keys);
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error": "Invalid email or password"})),
@@ -346,6 +428,7 @@ async fn post_login(
                 .into_response();
         };
         if !verify_totp(secret, code) {
+            state.rate_limiter.record_failure(&keys);
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({"error": "Invalid 2FA TOTP code"})),
@@ -353,7 +436,7 @@ async fn post_login(
                 .into_response();
         }
     }
-    let token = match issue_jwt(&user.id, &user.email, &state.jwt_secret, 30 * 86400) {
+    let token = match issue_jwt(&user.id, &user.email, &state.jwt_secret, RELAY_JWT_TTL_SECS) {
         Ok(t) => t,
         Err(e) => {
             return (
@@ -363,8 +446,10 @@ async fn post_login(
                 .into_response();
         }
     };
+    state.rate_limiter.record_success(&keys);
     Json(serde_json::json!({
         "token": token,
+        "ttl_seconds": RELAY_JWT_TTL_SECS,
         "user": {
             "id": user.id,
             "email": user.email,
@@ -372,6 +457,37 @@ async fn post_login(
         }
     }))
     .into_response()
+}
+
+/// Rotates a valid Relay JWT: revokes the old `jti` immediately and issues a fresh 24h JWT.
+async fn post_refresh(State(state): State<Arc<RelayState>>, headers: HeaderMap) -> Response {
+    let claims = match require_user(&state, &headers, None) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    revoke_relay_jti(&state, &claims.jti, claims.exp);
+    match issue_jwt(&claims.sub, &claims.email, &state.jwt_secret, RELAY_JWT_TTL_SECS) {
+        Ok(token) => Json(serde_json::json!({
+            "token": token,
+            "ttl_seconds": RELAY_JWT_TTL_SECS,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+/// Revokes the active Relay JWT `jti` immediately so it can no longer be used.
+async fn post_logout(State(state): State<Arc<RelayState>>, headers: HeaderMap) -> Response {
+    let claims = match require_user(&state, &headers, None) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    revoke_relay_jti(&state, &claims.jti, claims.exp);
+    Json(serde_json::json!({"ok": true, "revoked": true})).into_response()
 }
 
 async fn get_me(State(state): State<Arc<RelayState>>, headers: HeaderMap) -> Response {
@@ -421,6 +537,20 @@ async fn post_totp_enable(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    let ip_key = format!("ip:{}", relay_client_ip(&headers));
+    let acct_key = format!("totp:{}", claims.sub);
+    let keys = [ip_key.as_str(), acct_key.as_str()];
+    if let Err(retry_after) = state.rate_limiter.check(&keys) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, retry_after.to_string())],
+            Json(serde_json::json!({
+                "error": format!("Too many failed TOTP attempts. Retry in {retry_after}s."),
+                "retry_after_seconds": retry_after,
+            })),
+        )
+            .into_response();
+    }
     let Ok(Some(user)) = state.db.find_user_by_id(&claims.sub) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
@@ -432,12 +562,14 @@ async fn post_totp_enable(
             .into_response();
     };
     if !verify_totp(secret, &req.code) {
+        state.rate_limiter.record_failure(&keys);
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": "Invalid 6-digit TOTP code"})),
         )
             .into_response();
     }
+    state.rate_limiter.record_success(&keys);
     let _ = state.db.set_totp_secret(&user.id, Some(secret), true);
     Json(serde_json::json!({"ok": true, "totp_enabled": true})).into_response()
 }
@@ -575,6 +707,8 @@ struct ClaimSiteReq {
     site_name: Option<String>,
 }
 
+const CLAIM_ROTATE_AFTER_FAILURES: u32 = 5;
+
 async fn post_claim_site(
     State(state): State<Arc<RelayState>>,
     headers: HeaderMap,
@@ -584,16 +718,52 @@ async fn post_claim_site(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    let ip_key = format!("ip:{}", relay_client_ip(&headers));
+    let acct_key = format!("claim:{}", claims.sub);
+    let keys = [ip_key.as_str(), acct_key.as_str()];
+    if let Err(retry_after) = state.rate_limiter.check(&keys) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, retry_after.to_string())],
+            Json(serde_json::json!({
+                "error": format!("Too many failed claim attempts. Retry in {retry_after}s."),
+                "retry_after_seconds": retry_after,
+            })),
+        )
+            .into_response();
+    }
+
     match state
         .db
         .claim_site_by_code(&req.claim_code, &claims.sub, req.site_name.as_deref())
     {
-        Ok(site) => Json(serde_json::json!({ "ok": true, "site": site })).into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": e.to_string()})),
-        )
-            .into_response(),
+        Ok(site) => {
+            state.rate_limiter.record_success(&keys);
+            *state.claim_failures.lock().unwrap() = 0;
+            Json(serde_json::json!({ "ok": true, "site": site })).into_response()
+        }
+        Err(_e) => {
+            state.rate_limiter.record_failure(&keys);
+            let mut fails = state.claim_failures.lock().unwrap();
+            *fails = fails.saturating_add(1);
+            if *fails >= CLAIM_ROTATE_AFTER_FAILURES {
+                *fails = 0;
+                drop(fails);
+                if let Ok(rotated) = state.db.rotate_unclaimed_claim_codes() {
+                    tracing::warn!(
+                        "Rotated {rotated} unclaimed site claim code(s) after {CLAIM_ROTATE_AFTER_FAILURES} failed claim attempts"
+                    );
+                }
+            }
+            // Generic error message prevents claim-code oracle (never distinguishes unknown vs already-claimed)
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "Unable to claim site — verify the claim code and try again."
+                })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -1458,6 +1628,9 @@ mod tests {
             tunnels: RwLock::new(HashMap::new()),
             offline_tracker: RwLock::new(HashMap::new()),
             passkey_challenges: RwLock::new(HashMap::new()),
+            revoked_jtis: std::sync::Mutex::new(HashMap::new()),
+            rate_limiter: AuthRateLimiter::default(),
+            claim_failures: std::sync::Mutex::new(0),
         });
 
         let app = Router::new()
@@ -1490,6 +1663,156 @@ mod tests {
                 "Expected 403 for Viewer GET /{path}"
             );
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn relay_rate_limits_login_revokes_jwt_on_logout_and_rotates_claim_code() {
+        let dir = std::env::temp_dir().join(format!("osp_relay_sec_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Arc::new(RelayDb::open(&dir.join("relay.db")).unwrap());
+        let pw_hash = hash_password("RelaySecretPass2026!").unwrap();
+        let _user = db.create_user("owner@example.com", &pw_hash).unwrap();
+        let original_code = "OSP-AAAA-BBBB";
+        let _site = db
+            .upsert_device(
+                "site-unclaimed",
+                "Cabin Pi",
+                "ed25519:cabin",
+                original_code,
+                None,
+                false,
+                "0.1.0",
+            )
+            .unwrap();
+
+        let state = Arc::new(RelayState {
+            db: Arc::clone(&db),
+            jwt_secret: b"test-relay-jwt-secret-0123456789abcdef".to_vec(),
+            offline_alert_after_s: 120,
+            alert_webhook_url: None,
+            tunnels: RwLock::new(HashMap::new()),
+            offline_tracker: RwLock::new(HashMap::new()),
+            passkey_challenges: RwLock::new(HashMap::new()),
+            revoked_jtis: std::sync::Mutex::new(HashMap::new()),
+            rate_limiter: AuthRateLimiter::default(),
+            claim_failures: std::sync::Mutex::new(0),
+        });
+
+        let app = Router::new()
+            .route("/api/v1/auth/login", post(post_login))
+            .route("/api/v1/auth/refresh", post(post_refresh))
+            .route("/api/v1/auth/logout", post(post_logout))
+            .route("/api/v1/auth/me", get(get_me))
+            .route("/api/v1/sites/claim", post(post_claim_site))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+
+        // 1. Login -> 24h JWT
+        let login_json: serde_json::Value = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({
+                "email": "owner@example.com",
+                "password": "RelaySecretPass2026!"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(login_json["ttl_seconds"], 86400);
+        let jwt1 = login_json["token"].as_str().unwrap().to_string();
+
+        // 2. Refresh revokes jwt1 and issues jwt2
+        let ref_json: serde_json::Value = client
+            .post(format!("http://{addr}/api/v1/auth/refresh"))
+            .bearer_auth(&jwt1)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let jwt2 = ref_json["token"].as_str().unwrap().to_string();
+        assert_ne!(jwt1, jwt2);
+        let r_old = client
+            .get(format!("http://{addr}/api/v1/auth/me"))
+            .bearer_auth(&jwt1)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_old.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. Five failed claim attempts return generic error (no oracle) & rotate unclaimed claim code
+        for i in 0..5 {
+            let c_resp = client
+                .post(format!("http://{addr}/api/v1/sites/claim"))
+                .header("x-forwarded-for", format!("203.0.113.{}", i + 1))
+                .bearer_auth(&jwt2)
+                .json(&serde_json::json!({"claim_code": format!("OSP-BAD{i}-0000")}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(c_resp.status(), StatusCode::BAD_REQUEST);
+            let txt = c_resp.text().await.unwrap();
+            assert!(txt.contains("Unable to claim site"));
+            assert!(!txt.contains("No Raspberry Pi found"));
+        }
+        let updated_site = db.get_site("site-unclaimed").unwrap().unwrap();
+        assert_ne!(
+            updated_site.claim_code, original_code,
+            "Claim code must rotate after 5 failed attempts"
+        );
+
+        // 4. Logout revokes jwt2 immediately
+        let lo = client
+            .post(format!("http://{addr}/api/v1/auth/logout"))
+            .bearer_auth(&jwt2)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(lo.status(), StatusCode::OK);
+        let r_after = client
+            .get(format!("http://{addr}/api/v1/auth/me"))
+            .bearer_auth(&jwt2)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_after.status(), StatusCode::UNAUTHORIZED);
+
+        // 5. Five failed logins lock out with HTTP 429
+        for _ in 0..5 {
+            let bad = client
+                .post(format!("http://{addr}/api/v1/auth/login"))
+                .header("x-forwarded-for", "198.51.100.99")
+                .json(&serde_json::json!({
+                    "email": "owner@example.com",
+                    "password": "wrong-password"
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
+        }
+        let locked = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .header("x-forwarded-for", "198.51.100.99")
+            .json(&serde_json::json!({
+                "email": "owner@example.com",
+                "password": "RelaySecretPass2026!"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
