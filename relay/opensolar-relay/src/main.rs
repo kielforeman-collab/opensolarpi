@@ -9,7 +9,7 @@ use auth::{
 use axum::body::{to_bytes, Body};
 use axum::extract::ws::{Message as AxumWsMsg, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, RwLock};
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use uuid::Uuid;
 
 #[derive(Parser, Debug)]
@@ -253,7 +253,7 @@ async fn main() -> Result<()> {
         .route("/proxy/:site_id/api/v1/ws/stream", get(proxy_ws_stream))
         .route("/proxy/:site_id/ssh", get(proxy_ssh_ws))
         .route("/proxy/:site_id/*rest", any(proxy_http))
-        .layer(CorsLayer::permissive())
+        .layer(build_relay_cors_layer())
         .with_state(Arc::clone(&state));
 
     // NOTE: TLS termination is expected at a reverse proxy (see `deploy/relay/Caddyfile`)
@@ -269,6 +269,60 @@ async fn main() -> Result<()> {
     )
     .await?;
     Ok(())
+}
+
+/// Strict CORS policy for the Relay API replacing `CorsLayer::permissive()`.
+/// Allows localhost/127.0.0.1 dev origins plus any explicit origins configured in
+/// `RELAY_CORS_ORIGINS` (comma-separated, e.g. `https://app.opensolarpi.com`).
+fn build_relay_cors_layer() -> CorsLayer {
+    let extra_origins: Arc<Vec<String>> = Arc::new(
+        std::env::var("RELAY_CORS_ORIGINS")
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().trim_end_matches('/').to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect(),
+    );
+
+    let origin_predicate = AllowOrigin::predicate(move |origin: &HeaderValue, _req_parts| {
+        let Ok(raw) = origin.to_str() else {
+            return false;
+        };
+        let norm = raw.trim().trim_end_matches('/').to_ascii_lowercase();
+        if extra_origins.iter().any(|allowed| allowed == &norm) {
+            return true;
+        }
+        is_allowed_relay_default_origin(&norm)
+    });
+
+    CorsLayer::new()
+        .allow_origin(origin_predicate)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::ACCEPT,
+        ])
+        .allow_credentials(true)
+}
+
+fn is_allowed_relay_default_origin(norm: &str) -> bool {
+    matches!(
+        norm,
+        "http://localhost"
+            | "https://localhost"
+            | "capacitor://localhost"
+            | "http://127.0.0.1"
+            | "http://opensolar.local"
+    ) || norm.starts_with("http://localhost:")
+        || norm.starts_with("http://127.0.0.1:")
+        || norm.starts_with("http://opensolar.local:")
 }
 
 // --- Health ---
@@ -287,21 +341,65 @@ async fn get_health(State(state): State<Arc<RelayState>>) -> impl IntoResponse {
 
 // --- Auth Helpers ---
 
-fn extract_jwt(headers: &HeaderMap, query_token: Option<&str>) -> Option<String> {
-    if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-        if let Some(tok) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
-            return Some(tok.trim().to_string());
+const WS_APP_SUBPROTOCOL: &str = "opensolar.v1";
+const WS_AUTH_SUBPROTOCOL_PREFIX: &str = "opensolar-auth.";
+
+fn extract_jwt(headers: &HeaderMap, allow_ws_subprotocol: bool) -> Option<String> {
+    if let Some(auth) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(tok) = auth
+            .strip_prefix("Bearer ")
+            .or_else(|| auth.strip_prefix("bearer "))
+        {
+            let trimmed = tok.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
         }
     }
-    query_token.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    if allow_ws_subprotocol {
+        if let Some(proto_hdr) = headers
+            .get(header::SEC_WEBSOCKET_PROTOCOL)
+            .and_then(|v| v.to_str().ok())
+        {
+            for part in proto_hdr.split(',') {
+                let p = part.trim();
+                if let Some(tok) = p.strip_prefix(WS_AUTH_SUBPROTOCOL_PREFIX) {
+                    let trimmed = tok.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn ws_requests_app_subprotocol(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|v| v.to_str().ok())
+        .map(|raw| raw.split(',').any(|p| p.trim() == WS_APP_SUBPROTOCOL))
+        .unwrap_or(false)
 }
 
 fn require_user(
     state: &RelayState,
     headers: &HeaderMap,
-    query_token: Option<&str>,
+    _ignored_query_token: Option<&str>,
 ) -> Result<JwtClaims, Response> {
-    let Some(tok) = extract_jwt(headers, query_token) else {
+    require_user_with_ws(state, headers, false)
+}
+
+fn require_user_with_ws(
+    state: &RelayState,
+    headers: &HeaderMap,
+    allow_ws_subprotocol: bool,
+) -> Result<JwtClaims, Response> {
+    let Some(tok) = extract_jwt(headers, allow_ws_subprotocol) else {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error": "Missing Bearer JWT token"})),
@@ -1233,8 +1331,7 @@ async fn proxy_http(
     req: Request<Body>,
 ) -> Response {
     let query_str = req.uri().query().map(String::from);
-    let query_token = query_str.as_deref().and_then(extract_query_token);
-    let claims = match require_user(&state, req.headers(), query_token.as_deref()) {
+    let claims = match require_user(&state, req.headers(), None) {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -1344,7 +1441,6 @@ async fn proxy_http(
 
 #[derive(Deserialize)]
 struct ProxyWsQuery {
-    token: Option<String>,
     topics: Option<String>,
 }
 
@@ -1355,7 +1451,7 @@ async fn proxy_ws_stream(
     Path(site_id): Path<String>,
     Query(q): Query<ProxyWsQuery>,
 ) -> Response {
-    let claims = match require_user(&state, &headers, q.token.as_deref()) {
+    let claims = match require_user_with_ws(&state, &headers, true) {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -1375,7 +1471,12 @@ async fn proxy_ws_stream(
         _ => "/api/v1/ws/stream".into(),
     };
 
-    ws.on_upgrade(move |socket| handle_proxy_ws(socket, tunnel, path, role))
+    if ws_requests_app_subprotocol(&headers) {
+        ws.protocols([WS_APP_SUBPROTOCOL])
+            .on_upgrade(move |socket| handle_proxy_ws(socket, tunnel, path, role))
+    } else {
+        ws.on_upgrade(move |socket| handle_proxy_ws(socket, tunnel, path, role))
+    }
 }
 
 async fn handle_proxy_ws(
@@ -1455,7 +1556,6 @@ async fn handle_proxy_ws(
 
 #[derive(Deserialize)]
 struct ProxySshQuery {
-    token: Option<String>,
     #[serde(default)]
     port: u16,
 }
@@ -1468,7 +1568,7 @@ async fn proxy_ssh_ws(
     Path(site_id): Path<String>,
     Query(q): Query<ProxySshQuery>,
 ) -> Response {
-    let claims = match require_user(&state, &headers, q.token.as_deref()) {
+    let claims = match require_user_with_ws(&state, &headers, true) {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -1497,7 +1597,12 @@ async fn proxy_ssh_ws(
             .into_response();
     }
 
-    ws.on_upgrade(move |socket| handle_proxy_ssh(socket, tunnel, q.port))
+    if ws_requests_app_subprotocol(&headers) {
+        ws.protocols([WS_APP_SUBPROTOCOL])
+            .on_upgrade(move |socket| handle_proxy_ssh(socket, tunnel, q.port))
+    } else {
+        ws.on_upgrade(move |socket| handle_proxy_ssh(socket, tunnel, q.port))
+    }
 }
 
 async fn handle_proxy_ssh(socket: WebSocket, tunnel: Arc<ActiveTunnel>, target_port: u16) {
@@ -1640,17 +1745,6 @@ async fn dispatch_relay_webhook(
             .send()
             .await;
     }
-}
-
-fn extract_query_token(query: &str) -> Option<String> {
-    for pair in query.split('&') {
-        if let Some(val) = pair.strip_prefix("token=") {
-            if !val.is_empty() {
-                return Some(val.to_string());
-            }
-        }
-    }
-    None
 }
 
 fn strip_token_param(query: &str) -> String {
@@ -1972,6 +2066,151 @@ mod tests {
         assert_eq!(
             relay_client_ip(peer_direct, &xff_headers, &[peer_direct.ip()]),
             "198.51.100.42"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn relay_rejects_query_token_accepts_ws_subprotocol_and_enforces_cors() {
+        let dir = std::env::temp_dir().join(format!("osp_relay_cors_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Arc::new(RelayDb::open(&dir.join("relay.db")).unwrap());
+        let user = db
+            .create_user("owner@example.com", "placeholder-hash")
+            .unwrap();
+        let site = db
+            .upsert_device(
+                "site-cors",
+                "CORS Site",
+                "ed25519:corskey",
+                "OSP-9999-XXXX",
+                None,
+                false,
+                "0.1.0",
+            )
+            .unwrap();
+        db.upsert_site_member(&site.site_id, &user.id, SiteRole::Owner, true)
+            .unwrap();
+
+        let secret = b"test-relay-jwt-secret-0123456789abcdef".to_vec();
+        let jwt = issue_jwt(&user.id, &user.email, &secret, 3600).unwrap();
+        let state = Arc::new(RelayState {
+            db,
+            jwt_secret: secret,
+            offline_alert_after_s: 120,
+            alert_webhook_url: None,
+            tunnels: RwLock::new(HashMap::new()),
+            offline_tracker: RwLock::new(HashMap::new()),
+            passkey_challenges: RwLock::new(HashMap::new()),
+            revoked_jtis: std::sync::Mutex::new(HashMap::new()),
+            rate_limiter: AuthRateLimiter::default(),
+            claim_failures_by_site: std::sync::Mutex::new(HashMap::new()),
+            trusted_proxies: Vec::new(),
+        });
+
+        let app = Router::new()
+            .route("/api/v1/health", get(get_health))
+            .route("/proxy/:site_id/api/v1/ws/stream", get(proxy_ws_stream))
+            .route("/proxy/:site_id/*rest", any(proxy_http))
+            .layer(build_relay_cors_layer())
+            .with_state(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let client = reqwest::Client::new();
+
+        // 1. ?token= query parameter MUST be rejected (401) on HTTP proxy and WS routes
+        let q_http = client
+            .get(format!(
+                "http://{addr}/proxy/{}/api/v1/metrics?token={jwt}",
+                site.site_id
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            q_http.status(),
+            StatusCode::UNAUTHORIZED,
+            "Relay HTTP proxy must reject ?token= query auth"
+        );
+
+        let q_ws = client
+            .get(format!(
+                "http://{addr}/proxy/{}/api/v1/ws/stream?token={jwt}",
+                site.site_id
+            ))
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            q_ws.status(),
+            StatusCode::UNAUTHORIZED,
+            "Relay WS proxy must reject ?token= query auth"
+        );
+
+        // 2. Sec-WebSocket-Protocol: opensolar.v1, opensolar-auth.<jwt> authenticates on WS
+        //    (reaches BAD_GATEWAY because site tunnel is offline, NOT 401!)
+        let sub_ws = client
+            .get(format!(
+                "http://{addr}/proxy/{}/api/v1/ws/stream",
+                site.site_id
+            ))
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .header(
+                header::SEC_WEBSOCKET_PROTOCOL,
+                format!("opensolar.v1, opensolar-auth.{jwt}"),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            sub_ws.status(),
+            StatusCode::BAD_GATEWAY,
+            "Valid Sec-WebSocket-Protocol JWT must pass Relay auth"
+        );
+
+        // 3. Strict CORS rejects arbitrary origins and allows localhost
+        let evil_cors = client
+            .get(format!("http://{addr}/api/v1/health"))
+            .header(header::ORIGIN, "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            evil_cors
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none(),
+            "Arbitrary third-party Origin must NOT be granted Access-Control-Allow-Origin"
+        );
+
+        let local_cors = client
+            .get(format!("http://{addr}/api/v1/health"))
+            .header(header::ORIGIN, "http://localhost:5173")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            local_cors
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("http://localhost:5173")
         );
 
         let _ = std::fs::remove_dir_all(&dir);

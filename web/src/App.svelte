@@ -10,7 +10,7 @@
   import EcosystemAndSystem from './lib/components/EcosystemAndSystem.svelte';
   import OffGridAutonomy from './lib/components/OffGridAutonomy.svelte';
   import {
-    buildDownloadUrl,
+    downloadAuthenticatedFile,
     getActiveConnection,
     loadEdgeToken,
     saveEdgeToken
@@ -656,9 +656,9 @@
                 </button>
               {/each}
             </div>
-            <a class="btn sm" href={buildDownloadUrl('/api/v1/history/export.csv')} download="opensolarpi-history.csv">
+            <button class="btn sm" onclick={() => downloadAuthenticatedFile('/api/v1/history/export.csv', 'opensolarpi-history.csv')}>
               Export CSV
-            </a>
+            </button>
           </div>
         </div>
         <UplotChart points={historyPoints} mode="power" {dark} />

@@ -30,6 +30,10 @@ pub struct HardwareGuardStatus {
     pub watchdog_enabled: bool,
     pub watchdog_device_present: bool,
     pub watchdog_timeout_seconds: u32,
+    #[serde(default)]
+    pub watchdog_timeout_applied: bool,
+    #[serde(default)]
+    pub watchdog_timeout_error: Option<String>,
     pub watchdog_pets: u64,
     pub last_watchdog_pet: Option<DateTime<Utc>>,
     pub low_voltage_shutdown_enabled: bool,
@@ -44,6 +48,7 @@ pub struct HardwareGuardStatus {
 struct WatchdogHandle {
     file: File,
     configured_timeout_s: Option<u32>,
+    last_ioctl_error: Option<String>,
 }
 
 impl WatchdogHandle {
@@ -52,6 +57,7 @@ impl WatchdogHandle {
         let mut handle = Self {
             file,
             configured_timeout_s: None,
+            last_ioctl_error: None,
         };
         handle.apply_timeout(timeout_s);
         Ok(handle)
@@ -68,10 +74,20 @@ impl WatchdogHandle {
             // Linux WDIOC_SETTIMEOUT = _IOWR('W', 6, int) = 0xC004_5706
             const WDIOC_SETTIMEOUT: libc::c_ulong = 0xC004_5706;
             let mut val: libc::c_int = clamped as libc::c_int;
-            // Safe ioctl on our open watchdog fd; regular files in unit tests return ENOTTY harmlessly.
-            let _ = unsafe { libc::ioctl(self.file.as_raw_fd(), WDIOC_SETTIMEOUT as _, &mut val) };
+            let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), WDIOC_SETTIMEOUT as _, &mut val) };
+            if rc == 0 {
+                self.configured_timeout_s = Some(val.max(1) as u32);
+                self.last_ioctl_error = None;
+            } else {
+                self.configured_timeout_s = None;
+                let err = std::io::Error::last_os_error();
+                self.last_ioctl_error = Some(format!("WDIOC_SETTIMEOUT({clamped}s) failed: {err}"));
+            }
         }
-        self.configured_timeout_s = Some(clamped);
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.configured_timeout_s = None;
+        }
     }
 
     fn pet(&mut self) -> std::io::Result<()> {
@@ -300,7 +316,19 @@ impl HardwareGuardEngine {
             sniffer_frames: self.sniffer.iter().cloned().collect(),
             watchdog_enabled: cfg.watchdog_enabled,
             watchdog_device_present: wd_present,
-            watchdog_timeout_seconds: cfg.watchdog_timeout_seconds,
+            watchdog_timeout_seconds: self
+                .watchdog_handle
+                .as_ref()
+                .and_then(|h| h.configured_timeout_s)
+                .unwrap_or(cfg.watchdog_timeout_seconds),
+            watchdog_timeout_applied: self
+                .watchdog_handle
+                .as_ref()
+                .is_some_and(|h| h.configured_timeout_s.is_some()),
+            watchdog_timeout_error: self
+                .watchdog_handle
+                .as_ref()
+                .and_then(|h| h.last_ioctl_error.clone()),
             watchdog_pets: self.watchdog_pets,
             last_watchdog_pet: self.last_watchdog_pet,
             low_voltage_shutdown_enabled: cfg.low_voltage_shutdown_enabled,
@@ -452,7 +480,19 @@ impl HardwareGuardEngine {
             sniffer_frames: self.sniffer.iter().cloned().collect(),
             watchdog_enabled: cfg.watchdog_enabled,
             watchdog_device_present: wd_present && self.watchdog_handle.is_some(),
-            watchdog_timeout_seconds: cfg.watchdog_timeout_seconds,
+            watchdog_timeout_seconds: self
+                .watchdog_handle
+                .as_ref()
+                .and_then(|h| h.configured_timeout_s)
+                .unwrap_or(cfg.watchdog_timeout_seconds),
+            watchdog_timeout_applied: self
+                .watchdog_handle
+                .as_ref()
+                .is_some_and(|h| h.configured_timeout_s.is_some()),
+            watchdog_timeout_error: self
+                .watchdog_handle
+                .as_ref()
+                .and_then(|h| h.last_ioctl_error.clone()),
             watchdog_pets: self.watchdog_pets,
             last_watchdog_pet: self.last_watchdog_pet,
             low_voltage_shutdown_enabled: cfg.low_voltage_shutdown_enabled,
@@ -510,6 +550,7 @@ mod tests {
         assert_eq!(s1.low_voltage_countdown_s, Some(60));
         // Missing /dev/watchdog must NOT falsely report pets
         assert!(!s1.watchdog_device_present);
+        assert!(!s1.watchdog_timeout_applied);
         assert_eq!(s1.watchdog_pets, 0);
         assert!(s1.last_watchdog_pet.is_none());
 
@@ -551,6 +592,17 @@ mod tests {
             let t0 = Utc::now();
             let s1 = engine.tick(&cfg, "can0", &[], None, None, t0);
             assert!(s1.watchdog_device_present);
+            // Regular file returns ENOTTY on WDIOC_SETTIMEOUT -> must NOT falsely claim timeout applied
+            assert!(
+                !s1.watchdog_timeout_applied,
+                "Regular file failing WDIOC_SETTIMEOUT ioctl must not report watchdog_timeout_applied=true"
+            );
+            assert!(engine
+                .watchdog_handle
+                .as_ref()
+                .unwrap()
+                .configured_timeout_s
+                .is_none());
             assert_eq!(s1.watchdog_pets, 1);
             assert!(s1.last_watchdog_pet.is_some());
 

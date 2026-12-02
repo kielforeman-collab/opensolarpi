@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { buildDownloadUrl } from '../connection';
+  import { downloadAuthenticatedFile } from '../connection';
   import {
     fetchForecast,
     fetchTariffPresets,
@@ -288,7 +288,7 @@
           {showTariffEditor ? 'Hide US TOU Editor' : 'Edit US TOU Tariff'}
         </button>
         <button class="btn sm" onclick={handleResample}>Resample Totals</button>
-        <a class="btn sm" href={buildDownloadUrl('/api/v1/totals/export.csv')} download="opensolarpi-totals.csv">Export CSV</a>
+        <button class="btn sm" onclick={() => downloadAuthenticatedFile('/api/v1/totals/export.csv', 'opensolarpi-totals.csv')}>Export CSV</button>
       </div>
     </div>
 

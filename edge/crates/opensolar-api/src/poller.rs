@@ -137,8 +137,27 @@ pub(crate) async fn poll_devices_concurrent_by_bus(
 }
 
 /// Refresh cached device settings across all enabled devices (locking per Modbus transaction only).
+/// Preserves the last good `current_value`/`current_label` per `(device_id, key)` when a transient
+/// Modbus read fails so temporary bus glitches never wipe a warm settings cache.
 pub async fn refresh_settings_cache(state: &SharedState) -> Vec<DeviceSettingState> {
     let cfg = state.config.read().await.clone();
+    let prev_map: std::collections::HashMap<(String, String), (Option<f64>, Option<String>)> = state
+        .settings_cache
+        .read()
+        .await
+        .as_ref()
+        .map(|list| {
+            list.iter()
+                .map(|s| {
+                    (
+                        (s.device_id.clone(), s.key.clone()),
+                        (s.current_value, s.current_label.clone()),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     let mut all_settings: Vec<DeviceSettingState> = Vec::new();
     for dev in &cfg.devices {
         if !dev.enabled {
@@ -154,6 +173,16 @@ pub async fn refresh_settings_cache(state: &SharedState) -> Vec<DeviceSettingSta
             .write_pipeline
             .read_device_settings(dev, profile, &cfg)
             .await;
+        for entry in &mut dev_settings {
+            if entry.current_value.is_none() {
+                if let Some((Some(prev_val), prev_lbl)) =
+                    prev_map.get(&(entry.device_id.clone(), entry.key.clone()))
+                {
+                    entry.current_value = Some(*prev_val);
+                    entry.current_label = prev_lbl.clone();
+                }
+            }
+        }
         all_settings.append(&mut dev_settings);
     }
     *state.settings_cache.write().await = Some(all_settings.clone());
@@ -602,5 +631,96 @@ mod tests {
             "Two distinct buses with 160ms latency each must poll concurrently (<290ms), took {:?}",
             elapsed
         );
+    }
+
+    #[tokio::test]
+    async fn refresh_settings_cache_preserves_last_good_values_on_modbus_failure() {
+        let dir = std::env::temp_dir().join(format!("osp_scache_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(Storage::open(&dir.join("test.db")).unwrap());
+        let profiles = Arc::new(ProfileRegistry::load(None).unwrap());
+        let auth = Arc::new(EdgeAuthManager::load_or_init(&dir, &storage).unwrap());
+
+        // Point device at an unreachable local port (connection refused immediately)
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+
+        let mut cfg = AppConfig::default();
+        cfg.devices = vec![DeviceConfig {
+            id: "inv_1".into(),
+            name: "RUiXU RX-12K".into(),
+            profile_id: "ruixu_rx12k_saj_h2".into(),
+            enabled: true,
+            allow_writes: false,
+            transport: TransportConfig::ModbusTcp {
+                host: "127.0.0.1".into(),
+                port: dead_port,
+                unit_id: 1,
+            },
+        }];
+
+        let (tx, _) = broadcast::channel(8);
+        let (mqtt_pub_tx, _rx) = mpsc::channel(8);
+        let state = SharedState {
+            config: RwLock::new(cfg),
+            profiles,
+            storage,
+            latest: RwLock::new(None),
+            live_ring: RwLock::new(VecDeque::new()),
+            settings_cache: RwLock::new(Some(vec![DeviceSettingState {
+                device_id: "inv_1".into(),
+                device_name: "RUiXU RX-12K".into(),
+                profile_id: "ruixu_rx12k_saj_h2".into(),
+                key: "work_mode".into(),
+                label: "Work Mode".into(),
+                category: "mode".into(),
+                unit: None,
+                description: None,
+                address: 13824,
+                current_value: Some(2.0),
+                current_label: Some("Backup".into()),
+                min: Some(0.0),
+                max: Some(3.0),
+                scale: 1.0,
+                enum_values: std::collections::HashMap::new(),
+                eeprom_cooldown_s: 60,
+                cooldown_remaining_s: 0,
+                writes_today: 0,
+                daily_write_limit: 20,
+                writable: false,
+            }])),
+            tx,
+            mqtt_connected: Arc::new(AtomicBool::new(false)),
+            write_pipeline: WritePipeline::new(BusArbitrator::new()),
+            automation_engine: RwLock::new(AutomationEngine::default()),
+            automation_rules: RwLock::new(Vec::new()),
+            forecast: RwLock::new(None),
+            spot_schedule: RwLock::new(None),
+            offgrid_ags: RwLock::new(AgsController::new(Default::default())),
+            offgrid_can_bms: RwLock::new(VirtualCanBmsEngine::default()),
+            offgrid_loads: RwLock::new(OffGridLoadManager::default()),
+            offgrid_local_alerts: RwLock::new(LocalAlertManager::default()),
+            offgrid_hw_guard: Arc::new(StdMutex::new(HardwareGuardEngine::default())),
+            mqtt_pub_tx,
+            tunnel_telemetry: Arc::new(TunnelTelemetry::default()),
+            http_client: Arc::new(reqwest::Client::new()),
+            auth,
+            data_dir: dir.clone(),
+        };
+
+        let refreshed = refresh_settings_cache(&state).await;
+        let wm = refreshed
+            .iter()
+            .find(|s| s.device_id == "inv_1" && s.key == "work_mode")
+            .expect("work_mode setting must be present");
+        assert_eq!(
+            wm.current_value,
+            Some(2.0),
+            "Transient Modbus failure must preserve last-good cached current_value"
+        );
+        assert_eq!(wm.current_label.as_deref(), Some("Backup"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

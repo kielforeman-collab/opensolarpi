@@ -23,7 +23,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration as StdDuration, Instant, SystemTime};
+use std::time::{Duration as StdDuration, Instant};
 use tokio::sync::RwLock;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use uuid::Uuid;
@@ -33,6 +33,7 @@ type HmacSha256 = Hmac<Sha256>;
 const ADMIN_HASH_KV_KEY: &str = "edge_admin_hash";
 const TOKEN_EPOCH_KV_KEY: &str = "edge_token_epoch";
 const REVOKED_JTIS_KV_KEY: &str = "edge_revoked_jtis_json";
+const BOOTSTRAP_CREATED_AT_KV_KEY: &str = "edge_bootstrap_created_at_ts";
 /// RFC 6265bis `__Host-` cookie prefix requires `Secure`, `Path=/`, and no `Domain`.
 /// TLS termination is expected at a reverse proxy (e.g., Caddy/nginx) in front of `:8080`.
 pub const SESSION_COOKIE_NAME: &str = "__Host-osp_session";
@@ -40,7 +41,7 @@ pub const SESSION_COOKIE_NAME: &str = "__Host-osp_session";
 pub const SESSION_TTL_SECS: i64 = 3600;
 /// On-disk bootstrap admin token expires 24h after creation (and immediately once a password is set,
 /// unless explicitly pinned via `OPENSOLAR_ADMIN_TOKEN`).
-const BOOTSTRAP_TOKEN_TTL_SECS: u64 = 24 * 3600;
+const BOOTSTRAP_TOKEN_TTL_SECS: i64 = 24 * 3600;
 const RATE_LIMIT_FREE_ATTEMPTS: u32 = 5;
 const RATE_LIMIT_MAX_BACKOFF_SECS: u64 = 900;
 
@@ -171,7 +172,7 @@ pub(crate) fn resolve_client_ip(
 pub struct EdgeAuthManager {
     bootstrap_token: String,
     bootstrap_pinned_by_env: bool,
-    bootstrap_created_at: SystemTime,
+    bootstrap_created_at_ts: i64,
     tunnel_internal_token: String,
     session_secret: Vec<u8>,
     token_file_path: PathBuf,
@@ -206,9 +207,18 @@ impl EdgeAuthManager {
         let token_file_path = keys_dir.join("admin.token");
         let bootstrap_token =
             load_or_create_secret_file(&token_file_path, env_token.as_deref(), "osp_admin_")?;
-        let bootstrap_created_at = std::fs::metadata(&token_file_path)
-            .and_then(|m| m.modified())
-            .unwrap_or_else(|_| SystemTime::now());
+
+        let now_ts = Utc::now().timestamp();
+        let bootstrap_created_at_ts = match storage
+            .load_kv(BOOTSTRAP_CREATED_AT_KV_KEY)?
+            .and_then(|s| s.trim().parse::<i64>().ok())
+        {
+            Some(ts) => ts,
+            None => {
+                storage.save_kv(BOOTSTRAP_CREATED_AT_KV_KEY, &now_ts.to_string())?;
+                now_ts
+            }
+        };
 
         let session_secret_path = keys_dir.join("session.secret");
         let session_secret_hex = load_or_create_secret_file(&session_secret_path, None, "")?;
@@ -225,7 +235,6 @@ impl EdgeAuthManager {
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(1);
 
-        let now_ts = Utc::now().timestamp();
         let mut persisted_revoked: HashMap<String, i64> = storage
             .load_kv(REVOKED_JTIS_KV_KEY)?
             .and_then(|raw| serde_json::from_str(&raw).ok())
@@ -265,7 +274,7 @@ impl EdgeAuthManager {
         Ok(Self {
             bootstrap_token,
             bootstrap_pinned_by_env,
-            bootstrap_created_at,
+            bootstrap_created_at_ts,
             tunnel_internal_token,
             session_secret,
             token_file_path,
@@ -308,11 +317,10 @@ impl EdgeAuthManager {
         if has_pw {
             return false;
         }
-        let age_s = SystemTime::now()
-            .duration_since(self.bootstrap_created_at)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        age_s <= BOOTSTRAP_TOKEN_TTL_SECS
+        let age_s = Utc::now()
+            .timestamp()
+            .saturating_sub(self.bootstrap_created_at_ts);
+        (0..=BOOTSTRAP_TOKEN_TTL_SECS).contains(&age_s)
     }
 
     pub fn matches_bootstrap_token(&self, candidate: &str) -> bool {
@@ -996,6 +1004,33 @@ mod tests {
         assert!(is_allowed_default_origin("http://localhost:5173"));
         assert!(is_allowed_default_origin("http://opensolar.local:8080"));
         assert!(!is_allowed_default_origin("https://evil.example"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bootstrap_token_ttl_uses_persisted_sqlite_timestamp_not_file_mtime() {
+        let dir = std::env::temp_dir().join(format!("osp_boot_ttl_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Storage::open(&dir.join("test.db")).unwrap();
+
+        let mgr = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
+        let tok = mgr.bootstrap_token().to_string();
+        assert!(mgr.matches_bootstrap_token(&tok));
+
+        // Backdate persisted SQLite creation timestamp beyond 24h TTL, then rewrite admin.token
+        // so its filesystem mtime is brand-new (simulating a backup restore / file copy).
+        let expired_ts = Utc::now().timestamp() - (BOOTSTRAP_TOKEN_TTL_SECS + 3600);
+        storage
+            .save_kv(BOOTSTRAP_CREATED_AT_KV_KEY, &expired_ts.to_string())
+            .unwrap();
+        std::fs::write(mgr.token_file_path(), format!("{tok}\n")).unwrap();
+
+        let reloaded = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
+        assert!(
+            !reloaded.matches_bootstrap_token(&tok),
+            "Bootstrap token must remain expired based on persisted SQLite timestamp even with a fresh file mtime"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

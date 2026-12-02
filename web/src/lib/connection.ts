@@ -188,9 +188,8 @@ export function buildStreamWsUrl(path: string = '/api/v1/ws/stream'): string {
     const wsBase = conn.baseUrl
       .replace(/^https:\/\//, 'wss://')
       .replace(/^http:\/\//, 'ws://');
-    const sep = path.includes('?') ? '&' : '?';
-    const tok = conn.bearerToken ? `${sep}token=${encodeURIComponent(conn.bearerToken)}` : '';
-    return `${wsBase}${path}${tok}`;
+    // Auth is sent via Sec-WebSocket-Protocol (buildStreamWsProtocols), never in URL query strings.
+    return `${wsBase}${path}`;
   }
   if (conn.baseUrl) {
     const wsBase = conn.baseUrl
@@ -203,9 +202,9 @@ export function buildStreamWsUrl(path: string = '/api/v1/ws/stream'): string {
 }
 
 /**
- * Build WebSocket subprotocols carrying the Edge Bearer token in the `Sec-WebSocket-Protocol`
- * request header (`opensolar.v1`, `opensolar-auth.<token>`) so browser WebSocket clients work
- * over plain HTTP LANs (where Secure cookies are not sent) without putting tokens in URLs.
+ * Build WebSocket subprotocols carrying the Edge or Relay Bearer token in the
+ * `Sec-WebSocket-Protocol` request header (`opensolar.v1`, `opensolar-auth.<token>`)
+ * so browser WebSocket clients work over plain HTTP LANs and through Relay without putting tokens in URLs.
  */
 export function buildStreamWsProtocols(): string[] {
   const conn = getActiveConnection();
@@ -220,12 +219,19 @@ export function buildStreamWsProtocols(): string[] {
   return [];
 }
 
-/** Build a download link URL (injects `?token=` when downloading CSVs through Relay). */
-export function buildDownloadUrl(path: string): string {
-  const conn = getActiveConnection();
-  if (conn.transport === 'relay' && conn.bearerToken) {
-    const sep = path.includes('?') ? '&' : '?';
-    return `${conn.baseUrl}${path}${sep}token=${encodeURIComponent(conn.bearerToken)}`;
+/** Download an authenticated file (e.g. CSV export) via Authorization Bearer header (never ?token=). */
+export async function downloadAuthenticatedFile(path: string, filename: string): Promise<void> {
+  const resp = await apiFetch(path);
+  if (!resp.ok) {
+    throw new Error(`Download failed (HTTP ${resp.status})`);
   }
-  return `${conn.baseUrl}${path}`;
+  const blob = await resp.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
 }

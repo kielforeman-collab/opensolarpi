@@ -182,22 +182,35 @@ pub fn totp_code_for_step(secret_b32: &str, step: u64) -> Result<String> {
     Ok(format!("{:06}", bin_code % 1_000_000))
 }
 
-/// Verify a 6-digit TOTP code allowing ±1 time step (30s clock skew tolerance).
+fn constant_time_str_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Verify a 6-digit TOTP code allowing ±1 time step (30s clock skew tolerance)
+/// using constant-time byte comparison across all candidate windows.
 pub fn verify_totp(secret_b32: &str, code: &str) -> bool {
     let cleaned = code.trim();
-    if cleaned.len() != 6 {
+    if cleaned.len() != 6 || !cleaned.bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }
     let now_step = (Utc::now().timestamp().max(0) as u64) / 30;
+    let mut matched = false;
     for delta in [-1i64, 0, 1] {
         let step = (now_step as i64 + delta).max(0) as u64;
         if let Ok(expected) = totp_code_for_step(secret_b32, step) {
-            if expected == cleaned {
-                return true;
-            }
+            matched |= constant_time_str_eq(&expected, cleaned);
         }
     }
-    false
+    matched
 }
 
 pub fn random_challenge_b64() -> String {
@@ -270,6 +283,14 @@ mod tests {
         let code = totp_code_for_step(&totp_secret, step).unwrap();
         assert_eq!(code.len(), 6);
         assert!(verify_totp(&totp_secret, &code));
-        assert!(!verify_totp(&totp_secret, "000000"));
+        let mut wrong_bytes = code.as_bytes().to_vec();
+        wrong_bytes[5] = if wrong_bytes[5] == b'0' { b'1' } else { b'0' };
+        let wrong_code = String::from_utf8(wrong_bytes).unwrap();
+        assert!(!verify_totp(&totp_secret, &wrong_code));
+        assert!(!verify_totp(&totp_secret, "00000"));
+        assert!(!verify_totp(&totp_secret, "abcdef"));
+        assert!(constant_time_str_eq("123456", "123456"));
+        assert!(!constant_time_str_eq("123456", "123457"));
+        assert!(!constant_time_str_eq("123456", "12345"));
     }
 }
