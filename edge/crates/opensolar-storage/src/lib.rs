@@ -205,6 +205,11 @@ impl Storage {
         let conn = self.conn.lock().unwrap();
         let escaped = dest.to_string_lossy().replace('\'', "''");
         conn.execute(&format!("VACUUM INTO '{escaped}'"), [])?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o600));
+        }
         Ok(())
     }
 

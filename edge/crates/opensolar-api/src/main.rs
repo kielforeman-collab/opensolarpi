@@ -232,6 +232,15 @@ async fn main() -> Result<()> {
         .unwrap_or(8080);
     let local_api_base = format!("http://127.0.0.1:{local_port}");
 
+    // Clean up any leftover plaintext backup temp files from a prior crash
+    let cleaned_temps =
+        opensolar_offgrid::cleanup_stale_backup_temps(&state.data_dir, &config.offgrid.backup);
+    if cleaned_temps > 0 {
+        tracing::warn!(
+            "Cleaned up {cleaned_temps} stale temporary backup staging file(s) on startup"
+        );
+    }
+
     // Enforce OTA boot watchdog early at startup: if a previous upgrade failed to confirm healthy
     // before `ota_watchdog_seconds` (e.g., crash-looping before bind), roll back `versions/current`
     // to the verified previous slot before confirming anything.

@@ -183,53 +183,223 @@ fn write_file_0600(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn decrypt_envelope(raw: &[u8], passphrase: &str) -> Result<BackupBundlePlaintext> {
+/// Legacy v1 KDF (iterated SHA-256, 8192 rounds) — read-only compatibility for restoring
+/// pre-hardening `.ospbak` archives. Never used to create new backups.
+fn derive_keys_v1_legacy(passphrase: &str, salt: &[u8]) -> ([u8; 32], [u8; 32]) {
+    let mut state = {
+        let mut h = Sha256::new();
+        h.update(b"opensolarpi-offline-backup-v1");
+        h.update(salt);
+        h.update(passphrase.as_bytes());
+        h.finalize()
+    };
+    for _ in 0..8192 {
+        let mut h = Sha256::new();
+        h.update(state);
+        h.update(salt);
+        state = h.finalize();
+    }
+    let mut enc_h = Sha256::new();
+    enc_h.update(b"enc");
+    enc_h.update(state);
+    let enc_key: [u8; 32] = enc_h.finalize().into();
+
+    let mut mac_h = Sha256::new();
+    mac_h.update(b"mac");
+    mac_h.update(state);
+    let mac_key: [u8; 32] = mac_h.finalize().into();
+
+    (enc_key, mac_key)
+}
+
+/// Legacy v1 SHA-256-CTR keystream XOR — read-only compatibility for v1 `.ospbak` restore.
+fn xor_keystream_v1_legacy(key: &[u8; 32], nonce: &[u8; 16], data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut counter: u64 = 0;
+    for chunk in data.chunks(32) {
+        let mut h = Sha256::new();
+        h.update(key);
+        h.update(nonce);
+        h.update(counter.to_le_bytes());
+        let block = h.finalize();
+        for (i, b) in chunk.iter().enumerate() {
+            out.push(b ^ block[i]);
+        }
+        counter += 1;
+    }
+    out
+}
+
+/// RAII guard that removes a temporary backup staging directory or file on scope exit or panic.
+struct TempCleanupGuard {
+    path: PathBuf,
+}
+
+impl TempCleanupGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+}
+
+impl Drop for TempCleanupGuard {
+    fn drop(&mut self) {
+        if self.path.is_dir() {
+            let _ = std::fs::remove_dir_all(&self.path);
+        } else {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Create a private owner-only (`0700`) staging directory so no non-owner user can access
+/// plaintext SQLite snapshots even during `VACUUM INTO`.
+fn create_private_staging_dir(parent: &Path, name: &str) -> Result<PathBuf> {
+    let dir = parent.join(name);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .with_context(|| format!("Failed creating 0700 staging dir {}", dir.display()))?;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(&dir)?;
+    }
+    Ok(dir)
+}
+
+/// Removes any leftover plaintext temporary SQLite staging files/directories from prior crashes
+/// (`.tmp-*.db`, `.tmp-staging-*`). Safe to call on startup and before each backup.
+pub fn cleanup_stale_backup_temps(data_dir: &Path, cfg: &OfflineBackupConfig) -> usize {
+    let target_dir = resolve_backup_dir(data_dir, cfg);
+    let mut removed = 0usize;
+    let Ok(entries) = std::fs::read_dir(&target_dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if (name.starts_with(".tmp-") && name.ends_with(".db"))
+            || name.starts_with(".tmp-staging-")
+        {
+            let p = entry.path();
+            let ok = if p.is_dir() {
+                std::fs::remove_dir_all(&p).is_ok()
+            } else {
+                std::fs::remove_file(&p).is_ok()
+            };
+            if ok {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+fn encrypt_bundle_v2(bundle: &BackupBundlePlaintext, passphrase: &str) -> Result<Vec<u8>> {
+    let plaintext = serde_json::to_vec(bundle)?;
+    let mut salt = [0u8; 16];
+    let mut nonce = [0u8; 12];
+    rand::thread_rng().fill_bytes(&mut salt);
+    rand::thread_rng().fill_bytes(&mut nonce);
+
+    let (enc_key, mac_key) = derive_keys_argon2id(passphrase, &salt)?;
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&enc_key));
+    let ciphertext = cipher
+        .encrypt(Nonce::from_slice(&nonce), plaintext.as_ref())
+        .map_err(|_| anyhow!("Backup AEAD encryption failed"))?;
+
+    let tag = compute_envelope_mac(
+        &mac_key,
+        BACKUP_ENVELOPE_VERSION,
+        &salt,
+        &nonce,
+        &ciphertext,
+    )?;
+
+    let envelope = EncryptedBackupEnvelope {
+        magic: BACKUP_MAGIC.into(),
+        version: BACKUP_ENVELOPE_VERSION,
+        created_at: bundle.created_at.clone(),
+        salt_b64: base64::engine::general_purpose::STANDARD.encode(salt),
+        nonce_b64: base64::engine::general_purpose::STANDARD.encode(nonce),
+        ciphertext_b64: base64::engine::general_purpose::STANDARD.encode(&ciphertext),
+        hmac_sha256_b64: base64::engine::general_purpose::STANDARD.encode(&tag),
+    };
+    Ok(serde_json::to_vec_pretty(&envelope)?)
+}
+
+fn decrypt_envelope(raw: &[u8], passphrase: &str) -> Result<(BackupBundlePlaintext, u32)> {
     let env: EncryptedBackupEnvelope =
         serde_json::from_slice(raw).context("Invalid .ospbak envelope JSON")?;
     if env.magic != BACKUP_MAGIC {
         anyhow::bail!("Not a valid OpenSolarPi encrypted backup file");
     }
-    if env.version != BACKUP_ENVELOPE_VERSION {
-        anyhow::bail!(
-            "Unsupported backup envelope version {} (expected version {})",
-            env.version,
-            BACKUP_ENVELOPE_VERSION
-        );
-    }
 
     let salt = base64::engine::general_purpose::STANDARD.decode(&env.salt_b64)?;
     let nonce_vec = base64::engine::general_purpose::STANDARD.decode(&env.nonce_b64)?;
-    let nonce_arr: [u8; 12] = nonce_vec
-        .try_into()
-        .map_err(|_| anyhow!("Invalid ChaCha20-Poly1305 nonce length (expected 12 bytes)"))?;
     let ciphertext = base64::engine::general_purpose::STANDARD.decode(&env.ciphertext_b64)?;
     let expected_tag = base64::engine::general_purpose::STANDARD.decode(&env.hmac_sha256_b64)?;
 
-    let (enc_key, mac_key) = derive_keys_argon2id(passphrase, &salt)?;
-    // Encrypt-then-MAC: verify outer HMAC-SHA256 BEFORE decrypting ciphertext
-    verify_envelope_mac(
-        &mac_key,
-        env.version,
-        &salt,
-        &nonce_arr,
-        &ciphertext,
-        &expected_tag,
-    )?;
-
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&enc_key));
-    let plaintext = cipher
-        .decrypt(Nonce::from_slice(&nonce_arr), ciphertext.as_ref())
-        .map_err(|_| anyhow!("Backup AEAD decryption failed — wrong passphrase or corrupted file"))?;
-    let bundle: BackupBundlePlaintext =
-        serde_json::from_slice(&plaintext).context("Failed decoding decrypted backup payload")?;
-    Ok(bundle)
+    match env.version {
+        2 => {
+            let nonce_arr: [u8; 12] = nonce_vec.try_into().map_err(|_| {
+                anyhow!("Invalid ChaCha20-Poly1305 nonce length (expected 12 bytes)")
+            })?;
+            let (enc_key, mac_key) = derive_keys_argon2id(passphrase, &salt)?;
+            // Encrypt-then-MAC: verify outer HMAC-SHA256 BEFORE decrypting ciphertext
+            verify_envelope_mac(
+                &mac_key,
+                env.version,
+                &salt,
+                &nonce_arr,
+                &ciphertext,
+                &expected_tag,
+            )?;
+            let cipher = ChaCha20Poly1305::new(Key::from_slice(&enc_key));
+            let plaintext = cipher
+                .decrypt(Nonce::from_slice(&nonce_arr), ciphertext.as_ref())
+                .map_err(|_| {
+                    anyhow!("Backup AEAD decryption failed — wrong passphrase or corrupted file")
+                })?;
+            let bundle: BackupBundlePlaintext = serde_json::from_slice(&plaintext)
+                .context("Failed decoding decrypted backup payload")?;
+            Ok((bundle, 2))
+        }
+        1 => {
+            // Legacy v1 compatibility path (iterated SHA-256 KDF + HMAC-SHA256 + SHA-256-CTR)
+            let nonce_arr: [u8; 16] = nonce_vec
+                .try_into()
+                .map_err(|_| anyhow!("Invalid legacy v1 backup nonce length (expected 16 bytes)"))?;
+            let (enc_key, mac_key) = derive_keys_v1_legacy(passphrase, &salt);
+            let mut mac = <HmacSha256 as Mac>::new_from_slice(&mac_key)?;
+            mac.update(&salt);
+            mac.update(&nonce_arr);
+            mac.update(&ciphertext);
+            mac.verify_slice(&expected_tag).map_err(|_| {
+                anyhow!("Backup authentication failed — wrong passphrase or corrupted file")
+            })?;
+            let plaintext = xor_keystream_v1_legacy(&enc_key, &nonce_arr, &ciphertext);
+            let bundle: BackupBundlePlaintext = serde_json::from_slice(&plaintext)
+                .context("Failed decoding decrypted legacy v1 backup payload")?;
+            Ok((bundle, 1))
+        }
+        other => anyhow::bail!(
+            "Unsupported backup envelope version {other} (supported versions: 1, {BACKUP_ENVELOPE_VERSION})"
+        ),
+    }
 }
 
 /// Creates a 100% offline, authenticated & encrypted disaster-recovery snapshot (`.ospbak`)
 /// containing a live `VACUUM INTO` SQLite backup, `AppConfig`, and the Ed25519 `device.key`.
 ///
 /// Uses Argon2id KDF + ChaCha20-Poly1305 AEAD + outer HMAC-SHA256 (Encrypt-then-MAC),
-/// requires a >= 12-character passphrase, and writes the `.ospbak` file with `0600` permissions.
+/// requires a >= 12-character passphrase, stages the plaintext SQLite snapshot inside a private
+/// `0700` directory with `0600` file permissions guarded by an RAII cleanup guard, and writes
+/// the final `.ospbak` file with `0600` permissions.
 pub fn create_encrypted_backup(
     storage: &Storage,
     data_dir: &Path,
@@ -244,13 +414,18 @@ pub fn create_encrypted_backup(
 
     let target_dir = resolve_backup_dir(data_dir, &cfg.offgrid.backup);
     std::fs::create_dir_all(&target_dir)?;
+    let _ = cleanup_stale_backup_temps(data_dir, &cfg.offgrid.backup);
 
     let now = Utc::now();
     let stamp = now.format("%Y%m%dT%H%M%SZ").to_string();
-    let tmp_db = target_dir.join(format!(".tmp-{stamp}.db"));
+    let nonce_suffix: u32 = rand::random();
+    let staging_dir =
+        create_private_staging_dir(&target_dir, &format!(".tmp-staging-{stamp}-{nonce_suffix:08x}"))?;
+    let _staging_guard = TempCleanupGuard::new(staging_dir.clone());
+    let tmp_db = staging_dir.join(format!(".tmp-{stamp}.db"));
     storage.backup_to_file(&tmp_db)?;
     let db_bytes = std::fs::read(&tmp_db)?;
-    let _ = std::fs::remove_file(&tmp_db);
+    drop(_staging_guard);
 
     let mut files_included = vec![
         "opensolarpi.db (VACUUM INTO)".to_string(),
@@ -272,39 +447,8 @@ pub fn create_encrypted_backup(
         sqlite_db_b64: base64::engine::general_purpose::STANDARD.encode(&db_bytes),
         device_key_b64,
     };
-    let plaintext = serde_json::to_vec(&bundle)?;
 
-    let mut salt = [0u8; 16];
-    let mut nonce = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut salt);
-    rand::thread_rng().fill_bytes(&mut nonce);
-
-    let (enc_key, mac_key) = derive_keys_argon2id(passphrase, &salt)?;
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&enc_key));
-    let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&nonce), plaintext.as_ref())
-        .map_err(|_| anyhow!("Backup AEAD encryption failed"))?;
-
-    // Encrypt-then-MAC: outer HMAC-SHA256 covers magic, version, salt, nonce, and AEAD ciphertext
-    let tag = compute_envelope_mac(
-        &mac_key,
-        BACKUP_ENVELOPE_VERSION,
-        &salt,
-        &nonce,
-        &ciphertext,
-    )?;
-
-    let envelope = EncryptedBackupEnvelope {
-        magic: BACKUP_MAGIC.into(),
-        version: BACKUP_ENVELOPE_VERSION,
-        created_at: now.to_rfc3339(),
-        salt_b64: base64::engine::general_purpose::STANDARD.encode(salt),
-        nonce_b64: base64::engine::general_purpose::STANDARD.encode(nonce),
-        ciphertext_b64: base64::engine::general_purpose::STANDARD.encode(&ciphertext),
-        hmac_sha256_b64: base64::engine::general_purpose::STANDARD.encode(&tag),
-    };
-
-    let out_bytes = serde_json::to_vec_pretty(&envelope)?;
+    let out_bytes = encrypt_bundle_v2(&bundle, passphrase)?;
     let out_path = target_dir.join(format!("opensolar-{}-{stamp}.ospbak", cfg.site_id));
     write_file_0600(&out_path, &out_bytes)?;
 
@@ -334,10 +478,11 @@ pub fn create_encrypted_backup(
     })
 }
 
-/// Verifies integrity (outer HMAC-SHA256 + ChaCha20-Poly1305 AEAD) and decrypts an `.ospbak` snapshot.
+/// Verifies integrity (v2 Argon2id+ChaCha20-Poly1305+HMAC, or legacy v1 HMAC+SHA-256-CTR)
+/// and decrypts an `.ospbak` snapshot.
 pub fn verify_encrypted_backup(path: &Path, passphrase: &str) -> Result<BackupActionResult> {
     let raw = std::fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
-    let bundle = decrypt_envelope(&raw, passphrase)?;
+    let (bundle, env_ver) = decrypt_envelope(&raw, passphrase)?;
     let db_bytes = base64::engine::general_purpose::STANDARD.decode(&bundle.sqlite_db_b64)?;
 
     let mut files_included = vec![
@@ -352,6 +497,11 @@ pub fn verify_encrypted_backup(path: &Path, passphrase: &str) -> Result<BackupAc
     hasher.update(&raw);
     let sha256_hex: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
 
+    let scheme = if env_ver == 1 {
+        "legacy v1 (HMAC-SHA256 + SHA-256-CTR — re-encrypt on restore recommended)"
+    } else {
+        "v2 (HMAC-SHA256 + ChaCha20-Poly1305)"
+    };
     Ok(BackupActionResult {
         ok: true,
         path: path.display().to_string(),
@@ -359,15 +509,17 @@ pub fn verify_encrypted_backup(path: &Path, passphrase: &str) -> Result<BackupAc
         sha256_hex,
         files_included,
         message: format!(
-            "Verified HMAC-SHA256 + ChaCha20-Poly1305 & decrypted snapshot from {} ({} SQLite bytes intact).",
+            "Verified {scheme} & decrypted snapshot from {} ({} SQLite bytes intact).",
             bundle.created_at,
             db_bytes.len()
         ),
     })
 }
 
-/// 1-click disaster recovery restore: verifies HMAC-SHA256 + AEAD, validates the SQLite header,
-/// and restores `opensolarpi.db`, `restored-config.json`, and `keys/device.key` (all mode `0600`).
+/// 1-click disaster recovery restore: verifies MAC/AEAD (v2 or legacy v1 fallback), validates
+/// the SQLite header, and restores `opensolarpi.db`, `restored-config.json`, and `keys/device.key`
+/// (all mode `0600`). When restoring a legacy v1 backup with a >= 12-char passphrase, atomically
+/// re-encrypts the archive in-place to v2 (Argon2id + ChaCha20-Poly1305, mode `0600`).
 pub fn restore_encrypted_backup(
     backup_path: &Path,
     passphrase: &str,
@@ -376,7 +528,7 @@ pub fn restore_encrypted_backup(
 ) -> Result<BackupActionResult> {
     let raw = std::fs::read(backup_path)
         .with_context(|| format!("Cannot read {}", backup_path.display()))?;
-    let bundle = decrypt_envelope(&raw, passphrase)?;
+    let (mut bundle, env_ver) = decrypt_envelope(&raw, passphrase)?;
     let db_bytes = base64::engine::general_purpose::STANDARD.decode(&bundle.sqlite_db_b64)?;
 
     if !db_bytes.starts_with(b"SQLite format 3\0") {
@@ -388,10 +540,12 @@ pub fn restore_encrypted_backup(
         "restored-config.json".into(),
     ];
 
+    let mut migrated_to_v2 = false;
     if !dry_run {
         std::fs::create_dir_all(restore_target_dir)?;
         let db_out = restore_target_dir.join("opensolarpi.db");
         let tmp_out = restore_target_dir.join(".opensolarpi.db.restoring");
+        let _tmp_guard = TempCleanupGuard::new(tmp_out.clone());
         write_file_0600(&tmp_out, &db_bytes)?;
         std::fs::rename(&tmp_out, &db_out)?;
 
@@ -412,6 +566,20 @@ pub fn restore_encrypted_backup(
             write_file_0600(&keys_dir.join("device.key"), &key_bytes)?;
             files_included.push("keys/device.key".into());
         }
+
+        // Migrate legacy v1 archive to v2 (Argon2id + ChaCha20-Poly1305) when passphrase is strong enough
+        if env_ver == 1 && passphrase.len() >= MIN_BACKUP_PASSPHRASE_LEN {
+            bundle.version = BACKUP_ENVELOPE_VERSION;
+            if let Ok(v2_bytes) = encrypt_bundle_v2(&bundle, passphrase) {
+                let tmp_v2 = backup_path.with_extension("ospbak.v2tmp");
+                let _v2_guard = TempCleanupGuard::new(tmp_v2.clone());
+                if write_file_0600(&tmp_v2, &v2_bytes).is_ok()
+                    && std::fs::rename(&tmp_v2, backup_path).is_ok()
+                {
+                    migrated_to_v2 = true;
+                }
+            }
+        }
     } else if bundle.device_key_b64.is_some() {
         files_included.push("keys/device.key".into());
     }
@@ -420,9 +588,17 @@ pub fn restore_encrypted_backup(
     hasher.update(&raw);
     let sha256_hex: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
 
+    let migration_note = if migrated_to_v2 {
+        " Legacy v1 archive migrated in-place to v2 (Argon2id + ChaCha20-Poly1305)."
+    } else if env_ver == 1 {
+        " Legacy v1 archive restored (create a new backup with a 12+ character passphrase to upgrade to v2)."
+    } else {
+        ""
+    };
+
     let message = if dry_run {
         format!(
-            "[DRY-RUN] Verified backup from {} (site `{}`) ready to restore {} SQLite bytes into {}.",
+            "[DRY-RUN] Verified v{env_ver} backup from {} (site `{}`) ready to restore {} SQLite bytes into {}.",
             bundle.created_at,
             bundle.site_id,
             db_bytes.len(),
@@ -430,7 +606,7 @@ pub fn restore_encrypted_backup(
         )
     } else {
         format!(
-            "Restored snapshot from {} (site `{}`) into {} (mode 0600). Restart opensolarpi to activate restored database.",
+            "Restored v{env_ver} snapshot from {} (site `{}`) into {} (mode 0600).{migration_note} Restart opensolarpi to activate restored database.",
             bundle.created_at,
             bundle.site_id,
             restore_target_dir.display()
@@ -525,6 +701,119 @@ mod tests {
                 key_mode
             );
         }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn restores_legacy_v1_backup_and_enforces_0600_temp_cleanup() {
+        let tmp = std::env::temp_dir().join(format!(
+            "opensolar_bak_v1_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let storage = Storage::open(&tmp.join("test.db")).unwrap();
+        let cfg = AppConfig::default();
+        storage.save_config(&cfg).unwrap();
+
+        // 1. Verify Storage::backup_to_file produces a 0600 temp DB inside a 0700 staging dir
+        let staging = create_private_staging_dir(&tmp, ".tmp-staging-permcheck").unwrap();
+        let temp_db = staging.join(".tmp-permcheck.db");
+        storage.backup_to_file(&temp_db).unwrap();
+        let db_bytes = std::fs::read(&temp_db).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = std::fs::metadata(&staging).unwrap().permissions().mode() & 0o777;
+            let file_mode = std::fs::metadata(&temp_db).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700, "Temp staging dir must be 0700");
+            assert_eq!(file_mode, 0o600, "Temp plaintext DB must be 0600");
+        }
+        drop(TempCleanupGuard::new(staging.clone()));
+        assert!(!staging.exists(), "TempCleanupGuard must remove staging dir on drop");
+
+        // 2. Synthesize an authentic legacy v1 `.ospbak` envelope (iterated SHA-256 + SHA-256-CTR + HMAC)
+        let bundle = BackupBundlePlaintext {
+            version: 1,
+            created_at: Utc::now().to_rfc3339(),
+            site_id: cfg.site_id.clone(),
+            config_json: serde_json::to_string_pretty(&cfg).unwrap(),
+            sqlite_db_b64: base64::engine::general_purpose::STANDARD.encode(&db_bytes),
+            device_key_b64: Some(
+                base64::engine::general_purpose::STANDARD.encode(b"legacy-v1-device-key"),
+            ),
+        };
+        let pt = serde_json::to_vec(&bundle).unwrap();
+        let salt = [0x42u8; 16];
+        let nonce = [0x11u8; 16];
+        let legacy_pass = "legacy-v1-strong-passphrase";
+        let (enc_k, mac_k) = derive_keys_v1_legacy(legacy_pass, &salt);
+        let ct = xor_keystream_v1_legacy(&enc_k, &nonce, &pt);
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(&mac_k).unwrap();
+        mac.update(&salt);
+        mac.update(&nonce);
+        mac.update(&ct);
+        let tag = mac.finalize().into_bytes();
+
+        let v1_env = EncryptedBackupEnvelope {
+            magic: BACKUP_MAGIC.into(),
+            version: 1,
+            created_at: bundle.created_at.clone(),
+            salt_b64: base64::engine::general_purpose::STANDARD.encode(salt),
+            nonce_b64: base64::engine::general_purpose::STANDARD.encode(nonce),
+            ciphertext_b64: base64::engine::general_purpose::STANDARD.encode(&ct),
+            hmac_sha256_b64: base64::engine::general_purpose::STANDARD.encode(tag),
+        };
+        let v1_path = tmp.join("legacy-v1.ospbak");
+        std::fs::write(&v1_path, serde_json::to_vec_pretty(&v1_env).unwrap()).unwrap();
+
+        // Wrong passphrase still fails v1 verification
+        assert!(verify_encrypted_backup(&v1_path, "wrong-passphrase").is_err());
+
+        // Verify + restore of legacy v1 archive succeeds and migrates archive in-place to v2
+        let ver = verify_encrypted_backup(&v1_path, legacy_pass).unwrap();
+        assert!(ver.ok);
+        assert!(ver.message.contains("legacy v1"));
+
+        let restore_dir = tmp.join("restored_v1");
+        let res = restore_encrypted_backup(&v1_path, legacy_pass, &restore_dir, false).unwrap();
+        assert!(res.ok);
+        assert!(restore_dir.join("opensolarpi.db").exists());
+        assert_eq!(
+            std::fs::read(restore_dir.join("keys").join("device.key")).unwrap(),
+            b"legacy-v1-device-key"
+        );
+        // Archive should now be migrated to v2 (Argon2id + ChaCha20-Poly1305)
+        let migrated_env: EncryptedBackupEnvelope =
+            serde_json::from_slice(&std::fs::read(&v1_path).unwrap()).unwrap();
+        assert_eq!(migrated_env.version, 2);
+        assert!(verify_encrypted_backup(&v1_path, legacy_pass).is_ok());
+
+        // 3. Failed backup (e.g., unreadable/missing device.key via directory at keys/device.key) leaves zero temp DBs
+        let fail_dir = tmp.join("fail_data");
+        std::fs::create_dir_all(fail_dir.join("keys").join("device.key")).unwrap(); // dir instead of file -> read error after VACUUM INTO
+        assert!(create_encrypted_backup(&storage, &fail_dir, &cfg, "valid-passphrase-1234").is_err());
+        let backup_dir = resolve_backup_dir(&fail_dir, &cfg.offgrid.backup);
+        let leftovers: Vec<_> = std::fs::read_dir(&backup_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().to_string();
+                n.starts_with(".tmp-")
+            })
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "Failed backup must leave zero .tmp-* files/dirs behind, found {:?}",
+            leftovers
+        );
+
+        // 4. Startup stale temp cleanup removes simulated crash leftovers
+        std::fs::write(backup_dir.join(".tmp-crash-leftover.db"), b"plaintext").unwrap();
+        assert_eq!(cleanup_stale_backup_temps(&fail_dir, &cfg.offgrid.backup), 1);
+        assert!(!backup_dir.join(".tmp-crash-leftover.db").exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
