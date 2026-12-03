@@ -1,0 +1,317 @@
+// OpenSolarPi native Pi kiosk — Victron-style glanceable power flow.
+//
+// ORIGINAL layout inspired by the Victron GX / VRM style Kiel asked for:
+// dark background, very large numbers, four boxes (Solar, Grid, Battery,
+// Home) around a central inverter, connected by flow lines, minimal clutter.
+// No Victron assets, branding, or copied artwork — only the general
+// arrangement. Colours come from the Rust-side theme table (copied from the
+// web theme plugins), never hard-coded per theme here except the defaults.
+
+component FlowBox inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> meta;
+    in property <color> accent;
+    in property <color> fg;
+    in property <color> muted;
+
+    background: transparent;
+    border-width: 2px;
+    border-color: accent;
+    border-radius: 10px;
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 2px;
+        Text {
+            text: label;
+            font-size: 13px;
+            font-weight: 700;
+            letter-spacing: 2px;
+            color: muted;
+        }
+        Text {
+            text: value;
+            font-size: 40px;
+            font-weight: 700;
+            color: fg;
+        }
+        Text {
+            text: meta;
+            font-size: 13px;
+            color: muted;
+        }
+    }
+}
+
+component ThemeButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <color> fg;
+    in property <color> muted;
+    in property <color> accent;
+    callback clicked();
+
+    width: 110px;
+    height: 48px;
+    background: active ? accent : transparent;
+    border-width: 2px;
+    border-color: accent;
+    border-radius: 8px;
+
+    Text {
+        text: label;
+        font-size: 15px;
+        font-weight: 700;
+        color: active ? #000000 : fg;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "OpenSolarPi";
+    width: 1024px;
+    height: 600px;
+    background: c-bg;
+
+    // --- theme (set from Rust; defaults = Victron-inspired dark) ---
+    in-out property <color> c-bg: #10151c;
+    in-out property <color> c-surface: #1a212b;
+    in-out property <color> c-border: #2c3846;
+    in-out property <color> c-text: #ffffff;
+    in-out property <color> c-muted: #9fb0c0;
+    in-out property <color> c-solar: #ffbf00;
+    in-out property <color> c-battery: #27ae60;
+    in-out property <color> c-load: #ff8c42;
+    in-out property <color> c-grid: #3498db;
+
+    // --- live data (set from Rust polling thread) ---
+    in-out property <string> pv-text: "—";
+    in-out property <string> load-text: "—";
+    in-out property <string> batt-text: "—";
+    in-out property <string> grid-text: "—";
+    in-out property <string> pv-meta: "PV array";
+    in-out property <string> load-meta: "Split-phase";
+    in-out property <string> batt-meta: "10 × RX-LFP48100";
+    in-out property <string> grid-meta: "Utility";
+    in-out property <float> soc-frac: 0;
+    in-out property <string> status-text: "Waiting for telemetry…";
+    in-out property <string> clock-text: "--:--";
+    in-out property <string> theme-id: "victron";
+    in-out property <bool> pv-active: false;
+    in-out property <bool> batt-charging: false;
+    in-out property <bool> batt-discharging: false;
+    in-out property <bool> grid-importing: false;
+    in-out property <bool> grid-exporting: false;
+    in-out property <bool> load-active: false;
+    in-out property <bool> pulse: false;
+
+    callback select-theme(string);
+    callback quit();
+
+    Timer {
+        interval: 700ms;
+        running: true;
+        triggered() => { root.pulse = !root.pulse; }
+    }
+
+    // --- header ---
+    Text {
+        x: 16px; y: 12px;
+        text: "OpenSolarPi";
+        font-size: 24px;
+        font-weight: 700;
+        color: c-text;
+    }
+    Text {
+        x: 16px; y: 40px;
+        text: status-text;
+        font-size: 13px;
+        color: c-muted;
+    }
+    Text {
+        x: 900px; y: 12px; width: 108px;
+        text: clock-text;
+        font-size: 24px;
+        font-weight: 700;
+        color: c-text;
+        horizontal-alignment: right;
+    }
+
+    // --- flow lines (static geometry; colour/visibility follow the data) ---
+    Path {
+        x: 0px; y: 0px; width: 1024px; height: 600px;
+        viewbox-width: 1024; viewbox-height: 600;
+        fill: transparent;
+        stroke: pv-active ? c-solar : c-border;
+        stroke-width: 3px;
+        MoveTo { x: 254; y: 127; }
+        LineTo { x: 380; y: 127; }
+        LineTo { x: 380; y: 280; }
+        LineTo { x: 412; y: 280; }
+    }
+    Path {
+        x: 0px; y: 0px; width: 1024px; height: 600px;
+        viewbox-width: 1024; viewbox-height: 600;
+        fill: transparent;
+        stroke: grid-importing || grid-exporting ? c-grid : c-border;
+        stroke-width: 3px;
+        MoveTo { x: 770; y: 127; }
+        LineTo { x: 644; y: 127; }
+        LineTo { x: 644; y: 280; }
+        LineTo { x: 612; y: 280; }
+    }
+    Path {
+        x: 0px; y: 0px; width: 1024px; height: 600px;
+        viewbox-width: 1024; viewbox-height: 600;
+        fill: transparent;
+        stroke: batt-charging || batt-discharging ? c-battery : c-border;
+        stroke-width: 3px;
+        MoveTo { x: 254; y: 435; }
+        LineTo { x: 380; y: 435; }
+        LineTo { x: 380; y: 320; }
+        LineTo { x: 412; y: 320; }
+    }
+    Path {
+        x: 0px; y: 0px; width: 1024px; height: 600px;
+        viewbox-width: 1024; viewbox-height: 600;
+        fill: transparent;
+        stroke: load-active ? c-load : c-border;
+        stroke-width: 3px;
+        MoveTo { x: 770; y: 435; }
+        LineTo { x: 644; y: 435; }
+        LineTo { x: 644; y: 320; }
+        LineTo { x: 612; y: 320; }
+    }
+
+    // moving flow dots (pulse along the two main runs)
+    Rectangle {
+        x: 300px; y: 119px; width: 14px; height: 14px;
+        background: c-solar;
+        border-radius: 7px;
+        opacity: pv-active ? (pulse ? 1 : 0.25) : 0;
+        animate opacity { duration: 700ms; }
+    }
+    Rectangle {
+        x: 700px; y: 427px; width: 14px; height: 14px;
+        background: c-load;
+        border-radius: 7px;
+        opacity: load-active ? (pulse ? 1 : 0.25) : 0;
+        animate opacity { duration: 700ms; }
+    }
+
+    // --- boxes ---
+    FlowBox {
+        x: 24px; y: 72px; width: 230px; height: 110px;
+        label: "SOLAR"; value: pv-text; meta: pv-meta;
+        accent: c-solar; fg: c-text; muted: c-muted;
+    }
+    FlowBox {
+        x: 770px; y: 72px; width: 230px; height: 110px;
+        label: "GRID"; value: grid-text; meta: grid-meta;
+        accent: c-grid; fg: c-text; muted: c-muted;
+    }
+    Rectangle {
+        x: 412px; y: 236px; width: 200px; height: 120px;
+        background: c-surface;
+        border-width: 2px;
+        border-color: c-border;
+        border-radius: 10px;
+        VerticalLayout {
+            padding: 10px;
+            alignment: center;
+            Text {
+                text: "INVERTER";
+                font-size: 13px;
+                font-weight: 700;
+                letter-spacing: 2px;
+                color: c-muted;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "RX-12K";
+                font-size: 32px;
+                font-weight: 700;
+                color: c-text;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Read-only";
+                font-size: 13px;
+                color: c-muted;
+                horizontal-alignment: center;
+            }
+        }
+    }
+    FlowBox {
+        x: 24px; y: 380px; width: 230px; height: 110px;
+        label: "BATTERY"; value: batt-text; meta: batt-meta;
+        accent: c-battery; fg: c-text; muted: c-muted;
+    }
+    // SOC bar under the battery box
+    Rectangle {
+        x: 24px; y: 496px; width: 230px; height: 10px;
+        background: c-surface;
+        border-radius: 5px;
+        Rectangle {
+            x: 0px; y: 0px;
+            width: 230px * soc-frac;
+            height: 10px;
+            background: c-battery;
+            border-radius: 5px;
+        }
+    }
+    FlowBox {
+        x: 770px; y: 380px; width: 230px; height: 110px;
+        label: "HOME LOAD"; value: load-text; meta: load-meta;
+        accent: c-load; fg: c-text; muted: c-muted;
+    }
+
+    // --- footer: themes + quit ---
+    Text {
+        x: 24px; y: 548px;
+        text: "Theme";
+        font-size: 14px;
+        color: c-muted;
+        vertical-alignment: center;
+    }
+    HorizontalLayout {
+        x: 90px; y: 536px;
+        spacing: 8px;
+        ThemeButton {
+            label: "Victron"; active: theme-id == "victron";
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.select-theme("victron"); }
+        }
+        ThemeButton {
+            label: "LCARS"; active: theme-id == "lcars";
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.select-theme("lcars"); }
+        }
+        ThemeButton {
+            label: "Dark"; active: theme-id == "dark";
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.select-theme("dark"); }
+        }
+        ThemeButton {
+            label: "Light"; active: theme-id == "light";
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.select-theme("light"); }
+        }
+        ThemeButton {
+            label: "Daylight"; active: theme-id == "daylight";
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.select-theme("daylight"); }
+        }
+    }
+    ThemeButton {
+        x: 890px; y: 536px;
+        label: "Quit"; active: false;
+        fg: c-text; muted: c-muted; accent: c-grid;
+        clicked => { root.quit(); }
+    }
+}

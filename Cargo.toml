@@ -17,6 +17,7 @@ members = [
     "simulators/opensolar-sim",
     "cli/oscli",
 ]
+exclude = ["pi-native"]
 
 [workspace.package]
 version = "0.1.0"
