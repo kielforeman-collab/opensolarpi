@@ -92,7 +92,7 @@ jobs:
           cp -a web/build os-image/stage-opensolar/01-install-appliance/files/dist/web-build
           cp -a edge/profiles os-image/stage-opensolar/01-install-appliance/files/dist/profiles
           tar -czf "dist/opensolarpi-${VERSION}-arm64.tar.gz" -C os-image/stage-opensolar/01-install-appliance/files/dist .
-          sha256sum dist/* > dist/SHA256SUMS.txt
+          sha256sum dist/*.deb dist/*.tar.gz > dist/SHA256SUMS.txt
 
       - name: Build 64-bit Raspberry Pi SD Image via pi-gen
         uses: usimd/pi-gen-action@v1
@@ -106,5 +106,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/*
+            dist/*.deb
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
             deploy/*.img.xz
