@@ -5,6 +5,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
+use qrcode::render::svg;
+use qrcode::QrCode;
 use rand::rngs::OsRng;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -168,6 +170,19 @@ pub fn totp_otpauth_uri(email: &str, secret_b32: &str) -> String {
     format!("otpauth://totp/OpenSolarPi:{email}?secret={secret_b32}&issuer=OpenSolarPi&digits=6&period=30")
 }
 
+/// Render an otpauth URI as a self-contained SVG QR code for scanning with
+/// Google Authenticator or any TOTP app (same rendering as the Pi pairing QR).
+pub fn totp_qr_svg(uri: &str) -> Result<String> {
+    let code = QrCode::new(uri.as_bytes()).map_err(|e| anyhow!("QR encode failed: {e}"))?;
+    Ok(code
+        .render::<svg::Color>()
+        .min_dimensions(200, 200)
+        .dark_color(svg::Color("#111315"))
+        .light_color(svg::Color("#ffffff"))
+        .quiet_zone(true)
+        .build())
+}
+
 /// Compute 6-digit RFC 6238 TOTP code for a given 30-second step.
 pub fn totp_code_for_step(secret_b32: &str, step: u64) -> Result<String> {
     let key = base32_decode(secret_b32)?;
@@ -292,5 +307,12 @@ mod tests {
         assert!(constant_time_str_eq("123456", "123456"));
         assert!(!constant_time_str_eq("123456", "123457"));
         assert!(!constant_time_str_eq("123456", "12345"));
+
+        // The otpauth URI renders as a real QR SVG for authenticator apps.
+        let uri = totp_otpauth_uri("owner@example.com", &totp_secret);
+        assert!(uri.starts_with("otpauth://totp/OpenSolarPi:owner@example.com?secret="));
+        let qr = totp_qr_svg(&uri).unwrap();
+        assert!(qr.contains("<svg"));
+        assert!(qr.contains("</svg>"));
     }
 }

@@ -12,6 +12,7 @@
   import EcosystemAndSystem from './lib/components/EcosystemAndSystem.svelte';
   import OffGridAutonomy from './lib/components/OffGridAutonomy.svelte';
   import Settings from './lib/components/Settings.svelte';
+  import TotpSetup from './lib/components/TotpSetup.svelte';
   import {
     downloadAuthenticatedFile,
     getActiveConnection,
@@ -28,12 +29,14 @@
     fetchTotals,
     fmtDuration,
     fmtWatts,
+    enableEdgeTotp,
     loginEdgeAdmin,
     logoutEdgeAdmin,
     refreshEdgeAdmin,
     runModbusScan,
     saveConfig,
     setupEdgeAdmin,
+    setupEdgeTotp
   } from './lib/api';
   import type {
     ActiveConnectionInfo,
@@ -94,6 +97,12 @@
   let authPasswordConfirm = $state('');
   let authError = $state<string | null>(null);
   let authBusy = $state(false);
+  // Second factor on sign-in: shown when the server says a code is required
+  // (or the admin is known to have TOTP on). First boot offers an optional
+  // enrolment step right after the password is created.
+  let authTotpCode = $state('');
+  let authTotpRequired = $state(false);
+  let showFirstBootTotp = $state(false);
 
   let stopStream: (() => void) | null = null;
   let edgeRefreshTimer: ReturnType<typeof setInterval> | null = null;
@@ -192,19 +201,39 @@
       }
       const res = edgeAuth?.setup_required
         ? await setupEdgeAdmin(authPassword)
-        : await loginEdgeAdmin(authPassword);
+        : await loginEdgeAdmin(authPassword, authTotpCode || undefined);
       saveEdgeToken(res.token);
       scheduleEdgeTokenRefresh();
       restartLiveStream();
       authPassword = '';
       authPasswordConfirm = '';
-      showAuthPanel = false;
+      authTotpCode = '';
+      authTotpRequired = false;
+      if (edgeAuth?.setup_required) {
+        // First boot done — offer the optional authenticator step in the
+        // same panel instead of closing it; Skip finishes setup.
+        showFirstBootTotp = true;
+      } else {
+        showAuthPanel = false;
+      }
       await refreshAuxData();
     } catch (e: any) {
-      authError = e?.message ?? 'Authentication failed';
+      if (e?.totpRequired) {
+        authTotpRequired = true;
+        authError = 'Two-factor sign-in is on — enter the 6-digit code from your authenticator app.';
+      } else {
+        authError = e?.message ?? 'Authentication failed';
+      }
     } finally {
       authBusy = false;
     }
+  }
+
+  function handleFirstBootTotpDone(freshToken?: string) {
+    if (freshToken) saveEdgeToken(freshToken);
+    showFirstBootTotp = false;
+    showAuthPanel = false;
+    refreshAuxData();
   }
 
   async function handleEdgeLogout() {
@@ -214,6 +243,9 @@
       stopEdgeTokenRefresh();
       saveEdgeToken(null);
       config = null;
+      showFirstBootTotp = false;
+      authTotpCode = '';
+      authTotpRequired = false;
       restartLiveStream();
       await refreshAuxData();
     }
@@ -373,38 +405,70 @@
             {/if}
           </div>
         </div>
-        <button class="btn sm" onclick={() => (showAuthPanel = false)}>Close</button>
+        <button class="btn sm" onclick={() => { showAuthPanel = false; showFirstBootTotp = false; }}>Close</button>
       </div>
       <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end;">
-        <div class="field" style="flex:1; min-width:220px;">
-          <label for="edge-admin-pw">
-            {edgeAuth.setup_required ? 'New Admin Password (min 8 chars)' : 'Admin Password'}
-          </label>
-          <input
-            id="edge-admin-pw"
-            class="input"
-            type="password"
-            placeholder="••••••••••••"
-            bind:value={authPassword}
-            onkeydown={(e) => e.key === 'Enter' && handleEdgeAuthSubmit()}
-          />
-        </div>
-        {#if edgeAuth.setup_required}
+        {#if showFirstBootTotp}
+          <div style="flex:1; min-width:280px;">
+            <p class="kpi-meta" style="margin-bottom:10px;">
+              Admin password created and you're signed in. Want a second factor?
+              This is optional — you can skip it and turn it on later in
+              Settings → Security &amp; 2FA.
+            </p>
+            <TotpSetup
+              setup={setupEdgeTotp}
+              enable={enableEdgeTotp}
+              onEnabled={handleFirstBootTotpDone}
+            />
+            <button class="btn" onclick={() => handleFirstBootTotpDone()}>
+              Skip — I'll Set This Up Later
+            </button>
+          </div>
+        {:else}
           <div class="field" style="flex:1; min-width:220px;">
-            <label for="edge-admin-pw2">Confirm Admin Password</label>
+            <label for="edge-admin-pw">
+              {edgeAuth.setup_required ? 'New Admin Password (min 8 chars)' : 'Admin Password'}
+            </label>
             <input
-              id="edge-admin-pw2"
+              id="edge-admin-pw"
               class="input"
               type="password"
               placeholder="••••••••••••"
-              bind:value={authPasswordConfirm}
+              bind:value={authPassword}
               onkeydown={(e) => e.key === 'Enter' && handleEdgeAuthSubmit()}
             />
           </div>
+          {#if edgeAuth.setup_required}
+            <div class="field" style="flex:1; min-width:220px;">
+              <label for="edge-admin-pw2">Confirm Admin Password</label>
+              <input
+                id="edge-admin-pw2"
+                class="input"
+                type="password"
+                placeholder="••••••••••••"
+                bind:value={authPasswordConfirm}
+                onkeydown={(e) => e.key === 'Enter' && handleEdgeAuthSubmit()}
+              />
+            </div>
+          {:else}
+            <div class="field" style="flex:1; min-width:180px;">
+              <label for="edge-admin-totp">Authenticator Code (if 2FA is on)</label>
+              <input
+                id="edge-admin-totp"
+                class="input mono"
+                type="text"
+                placeholder="123456"
+                inputmode="numeric"
+                maxlength="6"
+                bind:value={authTotpCode}
+                onkeydown={(e) => e.key === 'Enter' && handleEdgeAuthSubmit()}
+              />
+            </div>
+          {/if}
+          <button class="btn primary" onclick={handleEdgeAuthSubmit} disabled={authBusy}>
+            {authBusy ? 'Verifying...' : edgeAuth.setup_required ? 'Create Admin Password & Sign In' : 'Sign In'}
+          </button>
         {/if}
-        <button class="btn primary" onclick={handleEdgeAuthSubmit} disabled={authBusy}>
-          {authBusy ? 'Verifying...' : edgeAuth.setup_required ? 'Create Admin Password & Sign In' : 'Sign In'}
-        </button>
       </div>
       {#if authError}
         <div class="kpi-meta" style="margin-top:8px; color:var(--danger);">{authError}</div>

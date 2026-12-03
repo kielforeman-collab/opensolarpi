@@ -408,7 +408,7 @@ export async function relayRemoveMember(
 
 export async function relaySetupTotp(
   session: RelaySession
-): Promise<{ secret: string; otpauth_uri: string }> {
+): Promise<{ secret: string; otpauth_uri: string; qr_svg?: string }> {
   const res = await fetch(`${relayBase(session.relayUrl)}/api/v1/auth/totp/setup`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${session.token}` }
@@ -797,15 +797,73 @@ export async function setupEdgeAdmin(
 }
 
 export async function loginEdgeAdmin(
-  passwordOrToken: string
+  passwordOrToken: string,
+  totpCode?: string
 ): Promise<{ ok: boolean; authenticated: boolean; token: string; expires_at: string }> {
   const res = await apiFetch('/api/v1/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: passwordOrToken })
+    body: JSON.stringify({ password: passwordOrToken, totp_code: totpCode || null })
   });
   const body = await res.json();
-  if (!res.ok) throw new Error(body.error || `Login HTTP ${res.status}`);
+  if (!res.ok) {
+    // The server says TOTP is on and no (valid) code was supplied; the login
+    // panel turns this into a code field instead of a dead-end error.
+    const err = new Error(body.error || `Login HTTP ${res.status}`) as Error & {
+      totpRequired?: boolean;
+    };
+    err.totpRequired = body.totp_required === true;
+    throw err;
+  }
+  return body;
+}
+
+/** TOTP enrolment, step 1: fresh secret + otpauth URI + QR SVG. Nothing is
+ *  activated until `enableEdgeTotp` verifies a code from the app. */
+export async function setupEdgeTotp(): Promise<{
+  secret: string;
+  otpauth_uri: string;
+  qr_svg: string;
+}> {
+  const res = await apiFetch('/api/v1/auth/totp/setup', { method: 'POST' });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `TOTP setup HTTP ${res.status}`);
+  return body;
+}
+
+/** TOTP enrolment, step 2: verify a code from the authenticator app. On
+ *  success the server rotates sessions and returns a fresh token — save it. */
+export async function enableEdgeTotp(code: string): Promise<{
+  ok: boolean;
+  totp_enabled: boolean;
+  token?: string;
+  expires_at?: string;
+}> {
+  const res = await apiFetch('/api/v1/auth/totp/enable', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Enable TOTP HTTP ${res.status}`);
+  return body;
+}
+
+/** Disable TOTP. Requires the current admin password; returns a fresh
+ *  session token because sessions are rotated. */
+export async function disableEdgeTotp(password: string): Promise<{
+  ok: boolean;
+  totp_enabled: boolean;
+  token?: string;
+  expires_at?: string;
+}> {
+  const res = await apiFetch('/api/v1/auth/totp/disable', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Disable TOTP HTTP ${res.status}`);
   return body;
 }
 

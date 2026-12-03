@@ -4,7 +4,8 @@ mod db;
 use anyhow::Result;
 use auth::{
     generate_totp_secret, hash_password, issue_jwt, random_challenge_b64, totp_otpauth_uri,
-    verify_jwt, verify_password, verify_totp, AuthRateLimiter, JwtClaims, RELAY_JWT_TTL_SECS,
+    totp_qr_svg, verify_jwt, verify_password, verify_totp, AuthRateLimiter, JwtClaims,
+    RELAY_JWT_TTL_SECS,
 };
 use axum::body::{to_bytes, Body};
 use axum::extract::ws::{Message as AxumWsMsg, WebSocket, WebSocketUpgrade};
@@ -657,9 +658,15 @@ async fn post_totp_setup(State(state): State<Arc<RelayState>>, headers: HeaderMa
     };
     let secret = generate_totp_secret();
     let _ = state.db.set_totp_secret(&claims.sub, Some(&secret), false);
+    let uri = totp_otpauth_uri(&claims.email, &secret);
+    // QR encode of a short otpauth URI effectively never fails; fall back to
+    // an empty string (the UI still shows the secret text) rather than
+    // failing enrolment over it.
+    let qr_svg = totp_qr_svg(&uri).unwrap_or_default();
     Json(serde_json::json!({
         "secret": secret,
-        "otpauth_uri": totp_otpauth_uri(&claims.email, &secret),
+        "otpauth_uri": uri,
+        "qr_svg": qr_svg,
     }))
     .into_response()
 }

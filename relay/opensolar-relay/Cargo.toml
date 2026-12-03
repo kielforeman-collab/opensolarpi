@@ -19,6 +19,7 @@ futures-util.workspace = true
 hmac.workspace = true
 opensolar-core = { path = "../../edge/crates/opensolar-core" }
 opensolar-tunnel = { path = "../../edge/crates/opensolar-tunnel" }
+qrcode.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
