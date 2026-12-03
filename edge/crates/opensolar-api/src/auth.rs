@@ -213,7 +213,7 @@ pub struct EdgeAuthManager {
     token_epoch: AtomicU64,
     revoked_jtis: Mutex<HashMap<String, i64>>,
     trusted_proxies: Vec<IpAddr>,
-    rate_limiter: AuthRateLimiter,
+    pub(crate) rate_limiter: AuthRateLimiter,
     /// Active TOTP secret (None until enrolment is verified) and flag.
     totp_secret: RwLock<Option<String>>,
     totp_enabled: RwLock<bool>,
@@ -446,6 +446,17 @@ impl EdgeAuthManager {
             trimmed.as_bytes(),
             self.tunnel_internal_token.as_bytes(),
         )
+    }
+
+    /// Verifies strictly against the configured Argon2id admin password (never accepts
+    /// the bootstrap token). Used to re-authenticate sensitive actions like TOTP disable
+    /// and OTA signing-key rotation.
+    pub async fn verify_admin_password(&self, candidate: &str) -> bool {
+        let guard = self.password_hash.read().await;
+        match guard.as_deref() {
+            Some(phc) => verify_password(candidate, phc),
+            None => false,
+        }
     }
 
     pub async fn verify_password_or_bootstrap(&self, candidate: &str) -> bool {

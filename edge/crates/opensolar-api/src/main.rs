@@ -2528,5 +2528,127 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn ota_key_rotation_requires_password_totp_and_rate_limits() {
+        use crate::auth::totp_code_for_step;
+        let dir = std::env::temp_dir().join(format!("osp_ota_key_auth_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        state
+            .auth
+            .set_password(&state.storage, "OtaAdminPass2026!")
+            .await
+            .unwrap();
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+        let new_key = "ab".repeat(32);
+
+        // 1. Missing password is rejected (422 deserialize error, key unchanged)
+        let missing_pw = client
+            .post(format!("http://{addr}/api/v1/sys/ota/key"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({"public_key_hex": new_key}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_pw.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 2. Wrong password returns 401 and does NOT rotate key
+        let wrong_pw = client
+            .post(format!("http://{addr}/api/v1/sys/ota/key"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({
+                "public_key_hex": new_key,
+                "password": "WrongPassword99!"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_pw.status(), StatusCode::UNAUTHORIZED);
+        assert!(state.config.read().await.appliance.ota_public_key_hex.is_none());
+
+        // 3. Enable TOTP -> password alone returns 401 with totp_required=true
+        let (secret, _, _) = state.auth.start_totp_enrolment().await.unwrap();
+        let now_step = (Utc::now().timestamp().max(0) as u64) / 30;
+        let code = totp_code_for_step(&secret, now_step).unwrap();
+        assert!(state
+            .auth
+            .confirm_totp_enrolment(&state.storage, &code)
+            .await
+            .unwrap());
+        let (tok2, _) = state.auth.issue_session_token().unwrap();
+
+        let no_totp = client
+            .post(format!("http://{addr}/api/v1/sys/ota/key"))
+            .bearer_auth(&tok2)
+            .json(&serde_json::json!({
+                "public_key_hex": new_key,
+                "password": "OtaAdminPass2026!"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_totp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            no_totp.json::<serde_json::Value>().await.unwrap()["totp_required"],
+            true
+        );
+
+        // 4. Valid password + valid TOTP rotates key
+        let code_now = totp_code_for_step(&secret, (Utc::now().timestamp().max(0) as u64) / 30)
+            .unwrap();
+        let ok = client
+            .post(format!("http://{addr}/api/v1/sys/ota/key"))
+            .bearer_auth(&tok2)
+            .json(&serde_json::json!({
+                "public_key_hex": new_key,
+                "password": "OtaAdminPass2026!",
+                "totp_code": code_now
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(
+            state
+                .config
+                .read()
+                .await
+                .appliance
+                .ota_public_key_hex
+                .as_deref(),
+            Some(new_key.as_str())
+        );
+
+        // 5. Five wrong-password attempts trigger HTTP 429 rate-limit lockout
+        for _ in 0..5 {
+            let r = client
+                .post(format!("http://{addr}/api/v1/sys/ota/key"))
+                .bearer_auth(&tok2)
+                .json(&serde_json::json!({
+                    "public_key_hex": "cd".repeat(32),
+                    "password": "WrongPassword99!"
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        }
+        let locked = client
+            .post(format!("http://{addr}/api/v1/sys/ota/key"))
+            .bearer_auth(&tok2)
+            .json(&serde_json::json!({
+                "public_key_hex": "cd".repeat(32),
+                "password": "OtaAdminPass2026!",
+                "totp_code": code_now
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
