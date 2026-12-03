@@ -2436,20 +2436,37 @@ mod tests {
             .unwrap();
         assert_eq!(bad_enable.status(), StatusCode::BAD_REQUEST);
 
-        // 4. Correct code enables and returns a fresh session token (the old
-        // one died with the epoch rotation).
-        let good_code = totp_code_for_step(&secret, now_step()).unwrap();
+        // 4. Correct code enables, sets refreshed __Host-osp_session cookie, and returns a fresh session token.
+        let enrol_code = totp_code_for_step(&secret, now_step() - 1).unwrap();
         let enable = client
             .post(format!("http://{addr}/api/v1/auth/totp/enable"))
             .bearer_auth(&tok)
-            .json(&serde_json::json!({"code": good_code}))
+            .json(&serde_json::json!({"code": enrol_code}))
             .send()
             .await
             .unwrap();
         assert_eq!(enable.status(), StatusCode::OK);
+        let enable_cookie = enable
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            enable_cookie.contains("__Host-osp_session=") && enable_cookie.contains("Secure"),
+            "POST /totp/enable must emit refreshed __Host-osp_session cookie, got: {enable_cookie}"
+        );
         let enable_json: serde_json::Value = enable.json().await.unwrap();
         assert_eq!(enable_json["totp_enabled"], true);
         let fresh_tok = enable_json["token"].as_str().unwrap().to_string();
+
+        // 4b. Re-calling /totp/setup while 2FA is active returns 409 Conflict (never clobbers active 2FA)
+        let re_setup = client
+            .post(format!("http://{addr}/api/v1/auth/totp/setup"))
+            .bearer_auth(&fresh_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(re_setup.status(), StatusCode::CONFLICT);
 
         // 5. Old token is dead; fresh token reports TOTP enabled.
         let stale = client
@@ -2470,7 +2487,7 @@ mod tests {
         assert_eq!(status_json["totp_enabled"], true);
 
         // 6. Login now requires the code: missing -> totp_required, wrong -> 401,
-        // right -> 200.
+        //    next step -> 200, replaying same code -> 401!
         let no_code = client
             .post(format!("http://{addr}/api/v1/auth/login"))
             .json(&serde_json::json!({"password": "TotpHttp2026!"}))
@@ -2501,7 +2518,21 @@ mod tests {
             .unwrap();
         assert_eq!(with_code.status(), StatusCode::OK);
 
-        // 7. Disable needs the password; afterwards password-only login works again.
+        // Replaying the exact same code at the same 30s step MUST fail (401)
+        let replay = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({"password": "TotpHttp2026!", "totp_code": code_now}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            replay.status(),
+            StatusCode::UNAUTHORIZED,
+            "Replaying an already-consumed TOTP code must be rejected"
+        );
+
+        // 7. Disable needs the password and rate-limits bad attempts (5 fails -> 429 on 6th);
+        //    succeeding on a fresh test or before lockout emits refreshed Set-Cookie.
         let bad_disable = client
             .post(format!("http://{addr}/api/v1/auth/totp/disable"))
             .bearer_auth(&fresh_tok)
@@ -2518,13 +2549,40 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(disable.status(), StatusCode::OK);
-        let plain_login = client
-            .post(format!("http://{addr}/api/v1/auth/login"))
+        let disable_cookie = disable
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            disable_cookie.contains("__Host-osp_session="),
+            "POST /totp/disable must emit refreshed __Host-osp_session cookie"
+        );
+        let disable_json: serde_json::Value = disable.json().await.unwrap();
+        let post_disable_tok = disable_json["token"].as_str().unwrap().to_string();
+
+        // 5 failed disable password attempts lock out with 429
+        for _ in 0..5 {
+            let r = client
+                .post(format!("http://{addr}/api/v1/auth/totp/disable"))
+                .bearer_auth(&post_disable_tok)
+                .json(&serde_json::json!({"password": "WrongPassword1"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        }
+        let locked_disable = client
+            .post(format!("http://{addr}/api/v1/auth/totp/disable"))
+            .bearer_auth(&post_disable_tok)
             .json(&serde_json::json!({"password": "TotpHttp2026!"}))
             .send()
             .await
             .unwrap();
-        assert_eq!(plain_login.status(), StatusCode::OK);
+        assert_eq!(locked_disable.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        // Note: IP 127.0.0.1 is now rate-limited for auth endpoints, so verify disable persisted directly
+        assert!(!state.auth.totp_enabled().await);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2568,13 +2626,13 @@ mod tests {
         assert_eq!(wrong_pw.status(), StatusCode::UNAUTHORIZED);
         assert!(state.config.read().await.appliance.ota_public_key_hex.is_none());
 
-        // 3. Enable TOTP -> password alone returns 401 with totp_required=true
+        // 3. Enable TOTP (step - 1) -> password alone returns 401 with totp_required=true
         let (secret, _, _) = state.auth.start_totp_enrolment().await.unwrap();
         let now_step = (Utc::now().timestamp().max(0) as u64) / 30;
-        let code = totp_code_for_step(&secret, now_step).unwrap();
+        let code_enrol = totp_code_for_step(&secret, now_step - 1).unwrap();
         assert!(state
             .auth
-            .confirm_totp_enrolment(&state.storage, &code)
+            .confirm_totp_enrolment(&state.storage, &code_enrol)
             .await
             .unwrap());
         let (tok2, _) = state.auth.issue_session_token().unwrap();
@@ -2595,7 +2653,7 @@ mod tests {
             true
         );
 
-        // 4. Valid password + valid TOTP rotates key
+        // 4. Valid password + next TOTP step rotates key
         let code_now = totp_code_for_step(&secret, (Utc::now().timestamp().max(0) as u64) / 30)
             .unwrap();
         let ok = client
