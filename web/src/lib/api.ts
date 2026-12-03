@@ -761,12 +761,18 @@ export async function deleteCustomProfile(id: string): Promise<{ ok: boolean; me
 }
 
 export async function rotateOtaKey(
-  publicKeyHex: string
+  publicKeyHex: string,
+  password: string,
+  totpCode?: string
 ): Promise<{ ok: boolean; fingerprint: string; message: string }> {
   const res = await apiFetch('/api/v1/sys/ota/key', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ public_key_hex: publicKeyHex })
+    body: JSON.stringify({
+      public_key_hex: publicKeyHex,
+      password,
+      totp_code: totpCode?.trim() || null
+    })
   });
   const body = await res.json();
   if (!res.ok) throw new Error(body.error || `OTA key rotation HTTP ${res.status}`);

@@ -164,6 +164,30 @@ pub fn preserve_redacted_plugin_tokens(incoming: &mut PluginsConfig, existing: &
     }
 }
 
+/// Returns a cloned copy of `PluginsConfig` with non-empty API tokens replaced
+/// by `REDACTED_SECRET` (`"***"`) so `PUT /api/v1/plugins/config` never echoes
+/// plaintext stored secrets back to the caller.
+pub fn redact_plugins_config(plugins: &PluginsConfig) -> PluginsConfig {
+    let mut out = plugins.clone();
+    if out
+        .spot_tariff
+        .api_token
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        out.spot_tariff.api_token = Some(REDACTED_SECRET.to_string());
+    }
+    if out
+        .smart_meter
+        .api_token
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        out.smart_meter.api_token = Some(REDACTED_SECRET.to_string());
+    }
+    out
+}
+
 pub async fn put_plugins_config(
     State(state): State<Arc<SharedState>>,
     Json(mut plugins): Json<PluginsConfig>,
@@ -185,7 +209,7 @@ pub async fn put_plugins_config(
     }
     let fresh = fetch_spot_tariff_schedule(&plugins.spot_tariff).await;
     *state.spot_schedule.write().await = Some(fresh);
-    Json(plugins).into_response()
+    Json(redact_plugins_config(&plugins)).into_response()
 }
 
 /// An Ed25519 OTA release-signing public key is 32 bytes = 64 hex chars.
@@ -201,20 +225,77 @@ pub fn validate_ota_public_key_hex(key: &str) -> Result<(), String> {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RotateOtaKeyBody {
     pub public_key_hex: String,
+    /// Current admin password is required to re-authenticate OTA signing-key rotation.
+    pub password: String,
+    /// Required when TOTP 2FA is enabled for the Edge admin account.
+    #[serde(default)]
+    pub totp_code: Option<String>,
 }
 
 /// Dedicated OTA signing-key rotation. PUT /api/v1/config deliberately
 /// forbids changing `appliance.ota_public_key_hex` (see
 /// `validate_and_clamp_config`), so rotation goes through this endpoint
-/// only — admin-authenticated, validated, and persisted to the same config
-/// store. Rotating the key means future OTA manifests must be signed with
-/// the new key; manifests signed with the old key will fail verification.
+/// only — admin-authenticated, re-authenticated with the current admin
+/// password (+ TOTP code when 2FA is enabled), rate-limited, validated, and
+/// persisted to the same config store.
 pub async fn post_sys_ota_rotate_key(
     State(state): State<Arc<SharedState>>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<RotateOtaKeyBody>,
 ) -> impl IntoResponse {
+    let ip_key = format!("ip:{}", state.auth.client_ip(peer, &headers));
+    let keys = [ip_key.as_str(), "edge:ota-key"];
+    if let Err(retry_after) = state.auth.rate_limiter.check(&keys) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(axum::http::header::RETRY_AFTER, retry_after.to_string())],
+            Json(serde_json::json!({
+                "error": format!("Too many failed OTA key rotation attempts. Retry in {retry_after}s."),
+                "retry_after_seconds": retry_after,
+            })),
+        )
+            .into_response();
+    }
+
+    if !state.auth.verify_admin_password(&body.password).await {
+        state.auth.rate_limiter.record_failure(&keys);
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "Current admin password is required to rotate the OTA signing key"
+            })),
+        )
+            .into_response();
+    }
+
+    if state.auth.totp_enabled().await {
+        match body.totp_code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(code) if state.auth.verify_totp_code(code).await => {}
+            Some(_) => {
+                state.auth.rate_limiter.record_failure(&keys);
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({ "error": "Invalid 2FA TOTP code" })),
+                )
+                    .into_response();
+            }
+            None => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({
+                        "error": "2FA TOTP code required to rotate OTA signing key",
+                        "totp_required": true,
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
     if let Err(e) = validate_ota_public_key_hex(&body.public_key_hex) {
         return (
             StatusCode::BAD_REQUEST,
@@ -222,6 +303,7 @@ pub async fn post_sys_ota_rotate_key(
         )
             .into_response();
     }
+    state.auth.rate_limiter.record_success(&keys);
     let key = body.public_key_hex.trim().to_lowercase();
     let fingerprint = key.chars().take(8).collect::<String>();
     {

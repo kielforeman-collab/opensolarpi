@@ -94,14 +94,21 @@ struct Args {
 }
 
 
-/// The PWA shell (`/` / `index.html`) and the service worker itself must never
-/// be served stale: browsers + the SW cache a shell under a fixed name, so a
-/// rebuild would otherwise keep rendering the previous UI until the cache is
-/// manually cleared. Hashed JS/CSS assets stay cacheable as usual.
+/// The PWA shell (`/` / `index.html`, any SPA fallback returning `text/html`)
+/// and the service worker itself must never be served stale: browsers + the SW
+/// cache a shell under a fixed name, so a rebuild would otherwise keep rendering
+/// the previous UI until the cache is manually cleared. Hashed JS/CSS assets
+/// stay cacheable as usual.
 async fn no_cache_shell(req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
     let mut res = next.run(req).await;
-    if path == "/" || path.ends_with("/index.html") || path.ends_with("/sw.js") {
+    let is_html = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| ct.to_ascii_lowercase().starts_with("text/html"))
+        .unwrap_or(false);
+    if is_html || path == "/" || path.ends_with("/index.html") || path.ends_with("/sw.js") {
         res.headers_mut().insert(
             header::CACHE_CONTROL,
             header::HeaderValue::from_static("no-cache"),
@@ -315,7 +322,7 @@ async fn main() -> Result<()> {
         );
         let web_router = Router::new()
             .fallback_service(
-                ServeDir::new(&args.web_dir).not_found_service(ServeFile::new(index_file)),
+                ServeDir::new(&args.web_dir).fallback(ServeFile::new(index_file)),
             )
             .layer(axum::middleware::from_fn(no_cache_shell));
         api_router.fallback_service(web_router)
@@ -1526,6 +1533,39 @@ mod tests {
         assert_eq!(json["plugins"]["spot_tariff"]["api_token"], "***");
         assert_eq!(json["plugins"]["smart_meter"]["api_token"], "***");
 
+        // Round-tripping the redacted plugins payload through PUT /api/v1/plugins/config
+        // must preserve stored tokens AND never echo plaintext secrets back in the response.
+        let put_plugins_resp = client
+            .put(format!("http://{addr}/api/v1/plugins/config"))
+            .bearer_auth(&session_tok)
+            .json(&json["plugins"])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_plugins_resp.status(), StatusCode::OK);
+        let put_plugins_body = put_plugins_resp.text().await.unwrap();
+        assert!(
+            !put_plugins_body.contains("amber-token-12345"),
+            "PUT /api/v1/plugins/config leaked spot_tariff.api_token"
+        );
+        assert!(
+            !put_plugins_body.contains("shelly-meter-token-67890"),
+            "PUT /api/v1/plugins/config leaked smart_meter.api_token"
+        );
+        let put_plugins_json: serde_json::Value = serde_json::from_str(&put_plugins_body).unwrap();
+        assert_eq!(put_plugins_json["spot_tariff"]["api_token"], "***");
+        assert_eq!(put_plugins_json["smart_meter"]["api_token"], "***");
+        let saved_cfg = state.config.read().await;
+        assert_eq!(
+            saved_cfg.plugins.spot_tariff.api_token.as_deref(),
+            Some("amber-token-12345")
+        );
+        assert_eq!(
+            saved_cfg.plugins.smart_meter.api_token.as_deref(),
+            Some("shelly-meter-token-67890")
+        );
+        drop(saved_cfg);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2403,20 +2443,37 @@ mod tests {
             .unwrap();
         assert_eq!(bad_enable.status(), StatusCode::BAD_REQUEST);
 
-        // 4. Correct code enables and returns a fresh session token (the old
-        // one died with the epoch rotation).
-        let good_code = totp_code_for_step(&secret, now_step()).unwrap();
+        // 4. Correct code enables, sets refreshed __Host-osp_session cookie, and returns a fresh session token.
+        let enrol_code = totp_code_for_step(&secret, now_step() - 1).unwrap();
         let enable = client
             .post(format!("http://{addr}/api/v1/auth/totp/enable"))
             .bearer_auth(&tok)
-            .json(&serde_json::json!({"code": good_code}))
+            .json(&serde_json::json!({"code": enrol_code}))
             .send()
             .await
             .unwrap();
         assert_eq!(enable.status(), StatusCode::OK);
+        let enable_cookie = enable
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            enable_cookie.contains("__Host-osp_session=") && enable_cookie.contains("Secure"),
+            "POST /totp/enable must emit refreshed __Host-osp_session cookie, got: {enable_cookie}"
+        );
         let enable_json: serde_json::Value = enable.json().await.unwrap();
         assert_eq!(enable_json["totp_enabled"], true);
         let fresh_tok = enable_json["token"].as_str().unwrap().to_string();
+
+        // 4b. Re-calling /totp/setup while 2FA is active returns 409 Conflict (never clobbers active 2FA)
+        let re_setup = client
+            .post(format!("http://{addr}/api/v1/auth/totp/setup"))
+            .bearer_auth(&fresh_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(re_setup.status(), StatusCode::CONFLICT);
 
         // 5. Old token is dead; fresh token reports TOTP enabled.
         let stale = client
@@ -2437,7 +2494,7 @@ mod tests {
         assert_eq!(status_json["totp_enabled"], true);
 
         // 6. Login now requires the code: missing -> totp_required, wrong -> 401,
-        // right -> 200.
+        //    next step -> 200, replaying same code -> 401!
         let no_code = client
             .post(format!("http://{addr}/api/v1/auth/login"))
             .json(&serde_json::json!({"password": "TotpHttp2026!"}))
@@ -2468,7 +2525,21 @@ mod tests {
             .unwrap();
         assert_eq!(with_code.status(), StatusCode::OK);
 
-        // 7. Disable needs the password; afterwards password-only login works again.
+        // Replaying the exact same code at the same 30s step MUST fail (401)
+        let replay = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({"password": "TotpHttp2026!", "totp_code": code_now}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            replay.status(),
+            StatusCode::UNAUTHORIZED,
+            "Replaying an already-consumed TOTP code must be rejected"
+        );
+
+        // 7. Disable needs the password and rate-limits bad attempts (5 fails -> 429 on 6th);
+        //    succeeding on a fresh test or before lockout emits refreshed Set-Cookie.
         let bad_disable = client
             .post(format!("http://{addr}/api/v1/auth/totp/disable"))
             .bearer_auth(&fresh_tok)
@@ -2485,13 +2556,213 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(disable.status(), StatusCode::OK);
-        let plain_login = client
-            .post(format!("http://{addr}/api/v1/auth/login"))
+        let disable_cookie = disable
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            disable_cookie.contains("__Host-osp_session="),
+            "POST /totp/disable must emit refreshed __Host-osp_session cookie"
+        );
+        let disable_json: serde_json::Value = disable.json().await.unwrap();
+        let post_disable_tok = disable_json["token"].as_str().unwrap().to_string();
+
+        // 5 failed disable password attempts lock out with 429
+        for _ in 0..5 {
+            let r = client
+                .post(format!("http://{addr}/api/v1/auth/totp/disable"))
+                .bearer_auth(&post_disable_tok)
+                .json(&serde_json::json!({"password": "WrongPassword1"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        }
+        let locked_disable = client
+            .post(format!("http://{addr}/api/v1/auth/totp/disable"))
+            .bearer_auth(&post_disable_tok)
             .json(&serde_json::json!({"password": "TotpHttp2026!"}))
             .send()
             .await
             .unwrap();
-        assert_eq!(plain_login.status(), StatusCode::OK);
+        assert_eq!(locked_disable.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        // Note: IP 127.0.0.1 is now rate-limited for auth endpoints, so verify disable persisted directly
+        assert!(!state.auth.totp_enabled().await);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ota_key_rotation_requires_password_totp_and_rate_limits() {
+        use crate::auth::totp_code_for_step;
+        let dir = std::env::temp_dir().join(format!("osp_ota_key_auth_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        state
+            .auth
+            .set_password(&state.storage, "OtaAdminPass2026!")
+            .await
+            .unwrap();
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+        let new_key = "ab".repeat(32);
+
+        // 1. Missing password is rejected (422 deserialize error, key unchanged)
+        let missing_pw = client
+            .post(format!("http://{addr}/api/v1/sys/ota/key"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({"public_key_hex": new_key}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_pw.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 2. Wrong password returns 401 and does NOT rotate key
+        let wrong_pw = client
+            .post(format!("http://{addr}/api/v1/sys/ota/key"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({
+                "public_key_hex": new_key,
+                "password": "WrongPassword99!"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_pw.status(), StatusCode::UNAUTHORIZED);
+        assert!(state.config.read().await.appliance.ota_public_key_hex.is_none());
+
+        // 3. Enable TOTP (step - 1) -> password alone returns 401 with totp_required=true
+        let (secret, _, _) = state.auth.start_totp_enrolment().await.unwrap();
+        let now_step = (Utc::now().timestamp().max(0) as u64) / 30;
+        let code_enrol = totp_code_for_step(&secret, now_step - 1).unwrap();
+        assert!(state
+            .auth
+            .confirm_totp_enrolment(&state.storage, &code_enrol)
+            .await
+            .unwrap());
+        let (tok2, _) = state.auth.issue_session_token().unwrap();
+
+        let no_totp = client
+            .post(format!("http://{addr}/api/v1/sys/ota/key"))
+            .bearer_auth(&tok2)
+            .json(&serde_json::json!({
+                "public_key_hex": new_key,
+                "password": "OtaAdminPass2026!"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_totp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            no_totp.json::<serde_json::Value>().await.unwrap()["totp_required"],
+            true
+        );
+
+        // 4. Valid password + next TOTP step rotates key
+        let code_now = totp_code_for_step(&secret, (Utc::now().timestamp().max(0) as u64) / 30)
+            .unwrap();
+        let ok = client
+            .post(format!("http://{addr}/api/v1/sys/ota/key"))
+            .bearer_auth(&tok2)
+            .json(&serde_json::json!({
+                "public_key_hex": new_key,
+                "password": "OtaAdminPass2026!",
+                "totp_code": code_now
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(
+            state
+                .config
+                .read()
+                .await
+                .appliance
+                .ota_public_key_hex
+                .as_deref(),
+            Some(new_key.as_str())
+        );
+
+        // 5. Five wrong-password attempts trigger HTTP 429 rate-limit lockout
+        for _ in 0..5 {
+            let r = client
+                .post(format!("http://{addr}/api/v1/sys/ota/key"))
+                .bearer_auth(&tok2)
+                .json(&serde_json::json!({
+                    "public_key_hex": "cd".repeat(32),
+                    "password": "WrongPassword99!"
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        }
+        let locked = client
+            .post(format!("http://{addr}/api/v1/sys/ota/key"))
+            .bearer_auth(&tok2)
+            .json(&serde_json::json!({
+                "public_key_hex": "cd".repeat(32),
+                "password": "OtaAdminPass2026!",
+                "totp_code": code_now
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn no_cache_shell_marks_spa_subroutes_and_sw_uncacheable_but_leaves_hashed_assets() {
+        let dir = std::env::temp_dir().join(format!("osp_nocache_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><html><body>app</body></html>")
+            .unwrap();
+        std::fs::write(dir.join("sw.js"), "// service worker").unwrap();
+        std::fs::write(dir.join("assets/index-abc123.js"), "console.log(1);").unwrap();
+
+        let index_file = dir.join("index.html");
+        let web_router = Router::new()
+            .fallback_service(ServeDir::new(&dir).fallback(ServeFile::new(index_file)))
+            .layer(axum::middleware::from_fn(no_cache_shell));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, web_router).await;
+        });
+
+        let client = reqwest::Client::new();
+        for uncacheable in ["/", "/index.html", "/sw.js", "/settings", "/kiosk"] {
+            let resp = client
+                .get(format!("http://{addr}{uncacheable}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(
+                resp.headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-cache"),
+                "Route {uncacheable} must carry Cache-Control: no-cache"
+            );
+        }
+
+        let asset = client
+            .get(format!("http://{addr}/assets/index-abc123.js"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(asset.status(), StatusCode::OK);
+        assert!(
+            asset.headers().get(header::CACHE_CONTROL).is_none(),
+            "Hashed JS asset must remain cacheable"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

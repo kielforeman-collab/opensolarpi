@@ -416,9 +416,11 @@
     flash('Load entry staged — press "Save Load Shedding" to apply.');
   }
 
-  // --- OTA key rotation (two-step) -----------------------------------------
+  // --- OTA key rotation (two-step + password/2FA re-auth) -----------------
   let sysStatus = $state<ApplianceSystemStatus | null>(null);
   let otaKeyInput = $state('');
+  let otaKeyPassword = $state('');
+  let otaKeyTotp = $state('');
   let otaKeyArmed = $state(false);
 
   async function refreshSysStatus() {
@@ -434,10 +436,20 @@
       otaKeyArmed = true;
       return;
     }
+    if (!otaKeyPassword.trim()) {
+      flash('Enter your current admin password to confirm OTA key rotation.', true);
+      return;
+    }
     busy = true;
     try {
-      const res = await rotateOtaKey(otaKeyInput.trim());
+      const res = await rotateOtaKey(
+        otaKeyInput.trim(),
+        otaKeyPassword,
+        otaKeyTotp.trim() || undefined
+      );
       otaKeyInput = '';
+      otaKeyPassword = '';
+      otaKeyTotp = '';
       otaKeyArmed = false;
       flash(res.message);
       onConfigUpdated();
@@ -1771,15 +1783,45 @@
               />
             </div>
             {#if otaKeyArmed}
+              <div class="field" style="min-width:180px;">
+                <label for="ota-confirm-pw">Admin Password</label>
+                <input
+                  id="ota-confirm-pw"
+                  type="password"
+                  class="input"
+                  placeholder="Current password"
+                  bind:value={otaKeyPassword}
+                />
+              </div>
+              {#if totpEnabled}
+                <div class="field" style="width:130px;">
+                  <label for="ota-confirm-totp">2FA Code</label>
+                  <input
+                    id="ota-confirm-totp"
+                    class="input mono"
+                    placeholder="6 digits"
+                    inputmode="numeric"
+                    maxlength="6"
+                    bind:value={otaKeyTotp}
+                  />
+                </div>
+              {/if}
               <button
                 class="btn sm primary"
                 style="border-color:var(--danger); color:var(--danger);"
                 onclick={handleRotateOtaKey}
-                disabled={busy || otaKeyInput.trim().length !== 64}
+                disabled={busy || otaKeyInput.trim().length !== 64 || !otaKeyPassword.trim()}
               >
                 Confirm Rotation — Old Key Stops Working
               </button>
-              <button class="btn sm" onclick={() => (otaKeyArmed = false)}>Cancel</button>
+              <button
+                class="btn sm"
+                onclick={() => {
+                  otaKeyArmed = false;
+                  otaKeyPassword = '';
+                  otaKeyTotp = '';
+                }}>Cancel</button
+              >
             {:else}
               <button
                 class="btn sm primary"

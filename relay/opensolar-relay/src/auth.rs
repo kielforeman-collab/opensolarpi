@@ -211,21 +211,31 @@ fn constant_time_str_eq(a: &str, b: &str) -> bool {
 }
 
 /// Verify a 6-digit TOTP code allowing ±1 time step (30s clock skew tolerance)
-/// using constant-time byte comparison across all candidate windows.
-pub fn verify_totp(secret_b32: &str, code: &str) -> bool {
+/// using constant-time byte comparison across all candidate windows, returning
+/// the matched 30-second step for replay protection.
+pub fn verify_totp_step(secret_b32: &str, code: &str) -> Option<u64> {
     let cleaned = code.trim();
     if cleaned.len() != 6 || !cleaned.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
+        return None;
     }
     let now_step = (Utc::now().timestamp().max(0) as u64) / 30;
-    let mut matched = false;
+    let mut matched_step: Option<u64> = None;
     for delta in [-1i64, 0, 1] {
         let step = (now_step as i64 + delta).max(0) as u64;
         if let Ok(expected) = totp_code_for_step(secret_b32, step) {
-            matched |= constant_time_str_eq(&expected, cleaned);
+            if constant_time_str_eq(&expected, cleaned) {
+                matched_step = Some(step);
+            }
         }
     }
-    matched
+    matched_step
+}
+
+/// Verify a 6-digit TOTP code allowing ±1 time step (30s clock skew tolerance)
+/// using constant-time byte comparison across all candidate windows.
+#[cfg(test)]
+pub fn verify_totp(secret_b32: &str, code: &str) -> bool {
+    verify_totp_step(secret_b32, code).is_some()
 }
 
 pub fn random_challenge_b64() -> String {
