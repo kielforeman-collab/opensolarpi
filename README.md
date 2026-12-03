@@ -4,6 +4,46 @@
 
 See [`plan.md`](./plan.md) for the full architecture and multi-phase roadmap.
 
+## Install on a Raspberry Pi in 5 minutes
+
+Two ways in — pick one. Both end at the same place: `http://opensolar.local:8080`.
+
+**Option A — one command on an existing Raspberry Pi OS Lite 64-bit install:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kielforeman-collab/opensolarpi/main/install/install-pi.sh | sudo bash
+```
+
+It checks for 64-bit Pi OS, installs dependencies (Avahi for `opensolar.local`,
+`curl`, `jq`, `udev`), downloads the latest `.deb` from GitHub Releases
+(SHA-256 verified when the release publishes checksums), installs it, and
+starts the service. Add `--with-mqtt` for a local Mosquitto broker, or
+`--from-source` to build the `.deb` on the Pi instead (slow — 20+ min).
+
+**Option B — flash the ready-made image:**
+
+Flash the `opensolarpi-*.img.xz` from the latest GitHub Release with
+Raspberry Pi Imager, boot, and open `http://opensolar.local:8080`.
+See [`os-image/README.md`](./os-image/README.md) for first-boot notes.
+
+**First run (both options):**
+
+1. Open `http://opensolar.local:8080` (or `http://<pi-ip>:8080`).
+2. Create your admin password with the one-time bootstrap token, valid 24 h:
+   `/var/lib/opensolarpi/keys/admin.token` (one-command install) or
+   `/opt/opensolar/data/keys/admin.token` (flashed image).
+3. Add your inverter/BMS under Devices (19 built-in profiles). Writes stay
+   **off** by default (`read_only_mode`) until you explicitly enable them.
+4. If you flashed the image, change the OS password first: `passwd`
+   (it ships as the well-known `opensolar`; SSH is off by default).
+5. No Ethernet/Wi-Fi? After 30 s the Pi opens the `OpenSolarPi-XXXX`
+   setup hotspot (password `opensolarpi`) — join it, open
+   `http://10.42.0.1:8080`, and configure Wi-Fi.
+
+Logs: `journalctl -u opensolarpi.service -f`. Full install detail:
+[`os-image/README.md`](./os-image/README.md) (image) and
+[`install/install-pi.sh`](./install/install-pi.sh) (one-command installer).
+
 ## Key Capabilities (Phase 0 – Phase 6 Complete)
 
 - **Whole-Homestead Off-Grid OS & Zero-Internet Resilience (`opensolar-offgrid`):**
@@ -37,7 +77,7 @@ See [`plan.md`](./plan.md) for the full architecture and multi-phase roadmap.
   - Offline-bundled Svelte 5 + uPlot canvas dashboard (~83 kB gzipped) with Live Power Flow SVG, drag-to-inspect kWh charts, 16S cell chart, Power & Control, Automations, Forecast & TOU, Remote Portal, **Ecosystem & Pi** appliance control, and Modbus Scanner.
   - **Capacitor iOS & Android wrapper (`mobile/`)** with APNs/FCM push, mDNS LAN discovery, BLE GATT Wi-Fi provisioning, biometric write lock, and native home-screen widgets (iOS WidgetKit + Android AppWidget).
 - **Flashable 64-bit Pi OS Appliance Image, `.deb` & Signed OTA (`opensolar-sys`, `os-image/`, `.github/workflows/`):**
-  - CI-automated 64-bit `pi-gen` Raspberry Pi OS Lite image (`os-image/`) with volatile RAM `journald` (32 MB), Avahi `_opensolar._tcp` mDNS, zero-SSH `OpenSolarPi-XXXX` Wi-Fi SoftAP + BLE onboarding, HDMI output switcher (`disabled` / `console` / touchscreen `kiosk`), and Ed25519-signed atomic OTA updates with a 60s auto-rollback watchdog & 1-click UI restore.
+  - CI-automated 64-bit `pi-gen` Raspberry Pi OS Lite image (`os-image/`) with volatile RAM `journald` (32 MB), Avahi `_opensolar._tcp` mDNS, zero-SSH `OpenSolarPi-XXXX` Wi-Fi SoftAP onboarding, HDMI output switcher (`disabled` / `console` / touchscreen `kiosk`), and Ed25519-signed atomic OTA updates with a 60s auto-rollback watchdog & 1-click UI restore.
 - **Home Assistant, Self-Hosted Alerts & CLI (`oscli`):** Embedded Mosquitto MQTT with Home Assistant Auto-Discovery (+ opt-in `/set`), **ntfy/Gotify/Telegram/Discord/Webhook** alerting, and `oscli` local & remote Relay/E2EE-SSH commands.
 
 ## Quick Start (With Virtual RUiXU RX-12K + EG4 12000XP + 16S BMS Simulators)
@@ -82,7 +122,12 @@ cd deploy && docker compose up -d --build
 cd deploy/relay && RELAY_DOMAIN=relay.example.com RELAY_JWT_SECRET=$(openssl rand -hex 32) docker compose up -d --build
 ```
 
-For native systemd installation on Raspberry Pi OS Lite (`arm64`), install [`deploy/opensolarpi.service`](./deploy/opensolarpi.service) and [`deploy/99-opensolarpi.rules`](./deploy/99-opensolarpi.rules).
+For native systemd installation on Raspberry Pi OS Lite (`arm64`), use the
+one-command installer above (`install/install-pi.sh`) — it installs the
+`.deb`, which ships [`deploy/opensolarpi.service`](./deploy/opensolarpi.service)
+and [`deploy/99-opensolarpi.rules`](./deploy/99-opensolarpi.rules) and creates
+the `opensolar` service user. Manual install: `./deploy/build-deb.sh` then
+`sudo dpkg -i dist/opensolarpi_*_arm64.deb`.
 
 ## Licensing
 

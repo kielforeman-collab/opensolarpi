@@ -7,10 +7,15 @@ Wants=network-online.target
 Type=simple
 User=opensolar
 Group=dialout
-ExecStart=/usr/local/bin/opensolarpi --bind 0.0.0.0:8080 --db-path /var/lib/opensolarpi/opensolarpi.db --web-dir /opt/opensolarpi/web/build
+WorkingDirectory=/opt/opensolar/versions/current
+Environment=OPENSOLAR_BIND=0.0.0.0:8080
+Environment=OPENSOLAR_DB=/var/lib/opensolarpi/opensolarpi.db
+Environment=OPENSOLAR_WEB_DIR=/opt/opensolar/versions/current/web/build
+Environment=OPENSOLAR_PROFILES_DIR=/opt/opensolar/versions/current/profiles
+ExecStart=/opt/opensolar/versions/current/opensolarpi
 Restart=always
 RestartSec=3
-MemoryMax=128M
+MemoryMax=256M
 StandardOutput=journal
 StandardError=journal
 
