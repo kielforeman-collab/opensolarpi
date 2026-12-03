@@ -3,6 +3,8 @@
   import PowerFlow from './lib/components/PowerFlow.svelte';
   import UplotChart from './lib/components/UplotChart.svelte';
   import CellChart from './lib/components/CellChart.svelte';
+  import ThemePicker from './lib/components/ThemePicker.svelte';
+  import { applyTheme, getTheme, resolveInitialTheme } from './lib/themes';
   import PowerManagement from './lib/components/PowerManagement.svelte';
   import AutomationBuilder from './lib/components/AutomationBuilder.svelte';
   import TotalsAndForecast from './lib/components/TotalsAndForecast.svelte';
@@ -60,7 +62,9 @@
 
   let activeTab = $state<Tab>('overview');
   let activeConn = $state<ActiveConnectionInfo>(getActiveConnection());
-  let dark = $state(true);
+  // Active display theme (a theme plugin from web/src/lib/themes).
+  // Applied to <html> + persisted in localStorage by applyTheme().
+  let theme = $state(resolveInitialTheme());
   let wsConnected = $state(false);
   let snap = $state<SiteSnapshot | null>(null);
   let historyPoints = $state<HistoryPoint[]>([]);
@@ -131,9 +135,9 @@
     }, 45 * 60 * 1000);
   }
 
-  function toggleTheme() {
-    dark = !dark;
-    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  function selectTheme(id: string) {
+    theme = getTheme(id);
+    applyTheme(theme);
   }
 
   async function loadHistory(hours: number) {
@@ -298,7 +302,7 @@
   }
 
   onMount(() => {
-    document.documentElement.setAttribute('data-theme', 'dark');
+    applyTheme(theme);
     scheduleEdgeTokenRefresh();
     restartLiveStream();
     loadHistory(6);
@@ -367,9 +371,7 @@
           </button>
         {/if}
       {/if}
-      <button class="btn sm" onclick={toggleTheme}>
-        {dark ? 'Light Mode' : 'Dark Mode'}
-      </button>
+      <ThemePicker {theme} onSelect={selectTheme} />
     </div>
   </header>
 
@@ -661,7 +663,7 @@
             </button>
           </div>
         </div>
-        <UplotChart points={historyPoints} mode="power" {dark} />
+        <UplotChart points={historyPoints} mode="power" {theme} />
       </section>
 
       <section class="panel">
@@ -671,7 +673,7 @@
             <div class="panel-sub">Tracks state of charge (%), DC bus voltage (V), and max cell delta (mV)</div>
           </div>
         </div>
-        <UplotChart points={historyPoints} mode="battery" {dark} />
+        <UplotChart points={historyPoints} mode="battery" {theme} />
       </section>
     {:else if activeTab === 'totals'}
       <TotalsAndForecast
