@@ -212,6 +212,12 @@ export interface DeviceProfileSummary {
   kind: string;
   description: string;
   wiring_notes: string;
+  /** True only when the map was bench-verified against the OEM manual.
+   *  All 19 shipped profiles are false — the UI must never imply otherwise. */
+  register_map_verified: boolean;
+  source_reference: string;
+  metrics: Array<{ field: string }>;
+  settings: Array<{ key: string }>;
 }
 
 export interface ControlConfig {
@@ -229,6 +235,8 @@ export interface EdgeAuthStatus {
   authenticated: boolean;
   username: string | null;
   token_file: string;
+  /** True when token-free GUI first-boot setup works from this device. */
+  local_setup_available: boolean;
 }
 
 export interface TouPeriod {
@@ -270,6 +278,29 @@ export interface ForecastConfig {
   arrays: PvArrayConfig[];
 }
 
+export interface DeviceConfig {
+  id: string;
+  name: string;
+  profile_id: string;
+  enabled: boolean;
+  allow_writes: boolean;
+  transport:
+    | { type: 'modbus_tcp'; host: string; port: number; unit_id: number }
+    | { type: 'rtu_over_tcp'; host: string; port: number; unit_id: number }
+    | { type: 'modbus_rtu'; port: string; baud_rate: number; unit_id: number }
+    | { type: 'passive_rs485'; port: string; baud_rate: number; unit_id: number };
+}
+
+export interface AlertChannelConfig {
+  id: string;
+  name: string;
+  kind: 'ntfy' | 'gotify' | 'telegram' | 'discord' | 'webhook';
+  endpoint: string;
+  /** Redacted as "***" by GET /api/v1/config; the server preserves it on PUT. */
+  token_or_secret: string | null;
+  enabled: boolean;
+}
+
 export interface AppConfig {
   site_id: string;
   site_name: string;
@@ -278,11 +309,14 @@ export interface AppConfig {
   storage_flush_interval_s: number;
   read_only_mode: boolean;
   control: ControlConfig;
-  devices: any[];
+  devices: DeviceConfig[];
   mqtt: {
     enabled: boolean;
     host: string;
     port: number;
+    username: string | null;
+    /** Redacted as "***" by GET /api/v1/config; the server preserves it on PUT. */
+    password: string | null;
     topic_prefix: string;
     ha_discovery: boolean;
     allow_setting_writes: boolean;
@@ -301,7 +335,8 @@ export interface AppConfig {
   };
   tariff: TariffConfig;
   forecast: ForecastConfig;
-  alert_channels: any[];
+  alert_channels: AlertChannelConfig[];
+  offgrid: OffGridConfig;
   appliance?: ApplianceConfig;
   plugins?: PluginsConfig;
 }
@@ -673,6 +708,16 @@ export interface EvChargerStatus {
 
 // --- Phase 5 Off-Grid Autonomy, Generator AGS, CAN-BMS, Load Shedding & Offline Backups ---
 
+export interface CustomProfileEntry {
+  id: string;
+  vendor: string;
+  model: string;
+  kind: string;
+  path: string;
+  register_map_verified: boolean;
+  error: string | null;
+}
+
 export interface OffGridConfig {
   ags: {
     enabled: boolean;
@@ -696,6 +741,9 @@ export interface OffGridConfig {
     fuel_price_per_unit: number;
     fuel_unit: string;
     oil_change_interval_hours: number;
+    max_run_minutes: number;
+    min_fuel_cutoff_pct: number;
+    max_temp_cutoff_c: number;
   };
   can_bms: {
     enabled: boolean;
@@ -743,6 +791,43 @@ export interface OffGridConfig {
     target_dir: string | null;
     keep_last: number;
     interval_hours: number;
+  };
+  shunt: {
+    enabled: boolean;
+    vedirect_port: string;
+    external_mppt_vedirect_port: string | null;
+    parallel_divergence_alert_pct: number;
+  };
+  homestead: {
+    enabled: boolean;
+    cistern_endpoint: string | null;
+    cistern_capacity_gallons: number;
+    cistern_stop_pump_pct: number;
+    cistern_low_alert_pct: number;
+    fuel_tank_endpoint: string | null;
+    fuel_tank_type: string;
+    fuel_tank_capacity_units: number;
+    fuel_tank_low_alert_pct: number;
+    battery_room_w1_path: string | null;
+    barometer_endpoint: string | null;
+  };
+  local_alerts: {
+    meshtastic_enabled: boolean;
+    meshtastic_endpoint: string;
+    meshtastic_channel: number;
+    sms_modem_enabled: boolean;
+    sms_modem_port: string;
+    sms_recipient_e164: string | null;
+    cabin_beacon_enabled: boolean;
+    cabin_beacon_gpio_pin: number;
+  };
+  hardware_guard: {
+    socketcan_tx_enabled: boolean;
+    watchdog_enabled: boolean;
+    watchdog_timeout_seconds: number;
+    low_voltage_shutdown_enabled: boolean;
+    critical_shutdown_voltage_v: number;
+    shutdown_dwell_seconds: number;
   };
   autonomy_reserve_soc_pct: number;
   battery_bank_capacity_kwh: number;

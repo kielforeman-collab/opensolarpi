@@ -156,6 +156,19 @@ pub(crate) fn resolve_client_ip(
     peer_ip.to_string()
 }
 
+/// True for loopback (127.0.0.0/8, ::1), RFC1918 private (10/8,
+/// 172.16/12, 192.168/16) and link-local (169.254/16, fe80::/10)
+/// addresses — i.e. "this machine or the local network", never the
+/// public internet. Used to gate token-free first-boot setup.
+pub(crate) fn is_loopback_or_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
+        }
+    }
+}
+
 /// Local Edge API authentication manager.
 ///
 /// Enforces:
@@ -165,6 +178,15 @@ pub(crate) fn resolve_client_ip(
 /// - Time-limited (24h) bootstrap admin token (`<data_dir>/keys/admin.token`, mode `0600`) that
 ///   retires automatically once an Argon2id admin password is set (unless `OPENSOLAR_ADMIN_TOKEN`
 ///   is explicitly pinned).
+/// - GUI-only first-boot setup: while no admin password exists, `POST /api/v1/auth/setup`
+///   also accepts a password with no token at all — but ONLY from a loopback or private
+///   (RFC1918 / link-local) client IP, and ONLY within 24h of first boot (the same window
+///   as the bootstrap token). This is what lets a user open the UI, set a password, and
+///   be done, with no terminal and no copied keys. Set `OPENSOLAR_ALLOW_LAN_SETUP=0` to
+///   disable it and require the bootstrap token always. Behind a reverse proxy the real
+///   client IP comes from `X-Forwarded-For` only when the proxy is listed in
+///   `OPENSOLAR_TRUSTED_PROXIES`; otherwise the proxy's own (loopback) address is what
+///   is checked, so the LAN check is only as strong as the proxy's own reachability.
 /// - Dedicated in-memory ephemeral `tunnel_internal_token` used solely by the local loopback
 ///   reverse-tunnel client after Ed25519 + Relay RBAC authentication.
 /// - Per-IP + per-account exponential backoff rate-limiting on login and setup (ignoring
@@ -173,6 +195,7 @@ pub struct EdgeAuthManager {
     bootstrap_token: String,
     bootstrap_pinned_by_env: bool,
     bootstrap_created_at_ts: i64,
+    allow_lan_setup: bool,
     tunnel_internal_token: String,
     session_secret: Vec<u8>,
     token_file_path: PathBuf,
@@ -262,19 +285,28 @@ impl EdgeAuthManager {
 
         let trusted_proxies = parse_trusted_proxies("OPENSOLAR_TRUSTED_PROXIES");
 
+        // GUI-only first-boot setup from the local network (default on).
+        // OPENSOLAR_ALLOW_LAN_SETUP=0 disables it: setup then always needs
+        // the bootstrap token.
+        let allow_lan_setup = std::env::var("OPENSOLAR_ALLOW_LAN_SETUP")
+            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
+            .unwrap_or(true);
+
         tracing::info!(
-            "Edge API authentication enforced (bootstrap token file: {}, password configured: {}, session TTL: {}s, persisted revocations: {}, trusted proxies: {})",
+            "Edge API authentication enforced (bootstrap token file: {}, password configured: {}, session TTL: {}s, persisted revocations: {}, trusted proxies: {}, LAN first-boot setup: {})",
             token_file_path.display(),
             password_hash.is_some(),
             SESSION_TTL_SECS,
             persisted_revoked.len(),
-            trusted_proxies.len()
+            trusted_proxies.len(),
+            allow_lan_setup
         );
 
         Ok(Self {
             bootstrap_token,
             bootstrap_pinned_by_env,
             bootstrap_created_at_ts,
+            allow_lan_setup,
             tunnel_internal_token,
             session_secret,
             token_file_path,
@@ -302,6 +334,40 @@ impl EdgeAuthManager {
 
     pub async fn setup_required(&self) -> bool {
         self.password_hash.read().await.is_none()
+    }
+
+    /// Whether this request may complete first-boot setup with no token at
+    /// all — the GUI-only path ("open the UI, set a password, done").
+    ///
+    /// All of these must hold:
+    /// - no admin password exists yet (`setup_required`);
+    /// - `OPENSOLAR_ALLOW_LAN_SETUP` is not disabled;
+    /// - still inside the 24h first-boot window (same TTL as the bootstrap
+    ///   token, so the token-free window is never wider than the token's
+    ///   own lifetime — after that, only the bootstrap token works);
+    /// - the resolved client IP is loopback, RFC1918-private, or link-local.
+    ///   The IP comes from `client_ip()`, which only trusts `X-Forwarded-For`
+    ///   when the direct peer is a configured trusted proxy; otherwise the
+    ///   direct peer address is used, so a remote client cannot spoof its
+    ///   way in with a forged header.
+    pub async fn local_setup_available(&self, peer: SocketAddr, headers: &HeaderMap) -> bool {
+        if !self.allow_lan_setup {
+            return false;
+        }
+        if !self.setup_required().await {
+            return false;
+        }
+        let age_s = Utc::now()
+            .timestamp()
+            .saturating_sub(self.bootstrap_created_at_ts);
+        if !(0..=BOOTSTRAP_TOKEN_TTL_SECS).contains(&age_s) {
+            return false;
+        }
+        let client = self.client_ip(peer, headers);
+        client
+            .parse::<IpAddr>()
+            .map(is_loopback_or_private_ip)
+            .unwrap_or(false)
     }
 
     fn is_bootstrap_active_sync(&self) -> bool {
@@ -706,16 +772,23 @@ fn is_allowed_default_origin(norm: &str) -> bool {
 
 pub async fn get_auth_status(
     State(state): State<Arc<SharedState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let authenticated = state.auth.is_request_authenticated(&headers);
     let setup_required = state.auth.setup_required().await;
+    // Lets the UI say whether GUI-only first-boot setup works from this
+    // device (local network, inside the 24h window) or the user must be
+    // on the LAN. `token_file` is kept for API clients; the UI no longer
+    // shows it.
+    let local_setup_available = state.auth.local_setup_available(peer, &headers).await;
     Json(serde_json::json!({
         "auth_enforced": true,
         "setup_required": setup_required,
         "authenticated": authenticated,
         "username": if authenticated { Some("admin") } else { None },
         "token_file": state.auth.token_file_path().display().to_string(),
+        "local_setup_available": local_setup_available,
         "session_ttl_seconds": SESSION_TTL_SECS,
     }))
 }
@@ -754,21 +827,37 @@ pub async fn post_auth_setup(
         .as_deref()
         .map(|t| state.auth.matches_bootstrap_token(t))
         .unwrap_or(false);
+    // GUI-only first-boot path: no token needed when the caller is on the
+    // local network inside the 24h first-boot window (see
+    // `local_setup_available`). This is the "open the UI, set a password,
+    // done" flow — no terminal, no copied keys.
+    let local_setup_ok = state.auth.local_setup_available(peer, &headers).await;
 
     if setup_required {
-        if !header_authed && !body_token_ok {
+        if !header_authed && !body_token_ok && !local_setup_ok {
             state.auth.rate_limiter.record_failure(&keys);
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({
                     "error": format!(
-                        "First-boot setup requires the bootstrap admin token from {} (pass bootstrap_token or Authorization: Bearer <token>)",
+                        "First-boot setup requires the bootstrap admin token from {} (pass bootstrap_token or Authorization: Bearer <token>). Token-free setup in the GUI is only available from the local network within 24 hours of first boot.",
                         state.auth.token_file_path().display()
                     )
                 })),
             )
                 .into_response();
         }
+        tracing::info!(
+            "First-boot admin setup from {} via {}",
+            state.auth.client_ip(peer, &headers),
+            if body_token_ok {
+                "bootstrap token"
+            } else if header_authed {
+                "authenticated session"
+            } else {
+                "local-network GUI setup (no token)"
+            }
+        );
     } else if !header_authed {
         state.auth.rate_limiter.record_failure(&keys);
         return (
@@ -1004,6 +1093,61 @@ mod tests {
         assert!(is_allowed_default_origin("http://localhost:5173"));
         assert!(is_allowed_default_origin("http://opensolar.local:8080"));
         assert!(!is_allowed_default_origin("https://evil.example"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn local_setup_available_loopback_only_first_boot() {
+        let dir = std::env::temp_dir().join(format!("osp_local_setup_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Storage::open(&dir.join("test.db")).unwrap();
+        let mgr = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
+        assert!(mgr.setup_required().await);
+
+        // GUI-only first-boot setup: loopback / RFC1918 / link-local only,
+        // never the public internet — and X-Forwarded-For must not be able
+        // to spoof it from an untrusted peer.
+        for ip in [
+            "127.0.0.1",
+            "::1",
+            "192.168.1.50",
+            "10.0.0.5",
+            "172.16.0.9",
+            "172.31.255.255",
+            "169.254.10.20",
+            "fe80::1",
+        ] {
+            assert!(
+                is_loopback_or_private_ip(ip.parse().unwrap()),
+                "{ip} must count as local"
+            );
+        }
+        for ip in ["8.8.8.8", "203.0.113.99", "172.32.0.1", "1.1.1.1"] {
+            assert!(
+                !is_loopback_or_private_ip(ip.parse().unwrap()),
+                "{ip} must NOT count as local"
+            );
+        }
+
+        // Token-free local setup is available on first boot from loopback…
+        let loopback: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+        let empty = HeaderMap::new();
+        assert!(mgr.local_setup_available(loopback, &empty).await);
+        // …but not from a public IP, even if it spoofs X-Forwarded-For…
+        let public_peer: SocketAddr = "203.0.113.99:54321".parse().unwrap();
+        let mut spoofed_local = HeaderMap::new();
+        spoofed_local.insert("x-forwarded-for", HeaderValue::from_static("127.0.0.1"));
+        assert!(!mgr.local_setup_available(public_peer, &spoofed_local).await);
+        // …and a loopback peer stays local even with a spoofed public XFF
+        // (the header is ignored because the peer is not a trusted proxy).
+        let mut spoofed_public = HeaderMap::new();
+        spoofed_public.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.99"));
+        assert!(mgr.local_setup_available(loopback, &spoofed_public).await);
+
+        // Once the password is set, the local-setup window closes for good.
+        mgr.set_password(&storage, "LocalSetupDone2026!").await.unwrap();
+        assert!(!mgr.local_setup_available(loopback, &empty).await);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -45,6 +45,23 @@
   // Manual EV amps slider
   let manualEvAmps = $state(16);
 
+  // Plugin API tokens: the server only ever returns the redacted sentinel
+  // "***" for a stored token, and PUT /api/v1/plugins/config now preserves
+  // "***" (see preserve_redacted_plugin_tokens). These inputs therefore mean:
+  //   ""      -> keep the stored token (sent as "***")
+  //   typed   -> replace the stored token with the typed value
+  //   cleared -> explicitly clear the stored token (sent as null)
+  // A draft `null` must NEVER be sent over a stored token — that is how a
+  // stored Amber token used to get wiped on save.
+  let spotTokenInput = $state('');
+  let meterTokenInput = $state('');
+  let spotTokenCleared = $state(false);
+  let meterTokenCleared = $state(false);
+  // True once the draft has been synced from a real GET /config. Saving
+  // before this point would send the hardcoded draft defaults (null tokens)
+  // over the stored config, so every Save button stays disabled until then.
+  let pluginsLoaded = $state(false);
+
   // Editable plugins draft synced from config
   let pluginsDraft = $state<PluginsConfig>({
     spot_tariff: {
@@ -77,6 +94,12 @@
   $effect(() => {
     if (config?.plugins) {
       pluginsDraft = JSON.parse(JSON.stringify(config.plugins));
+      // A fresh sync means "keep whatever is stored" until the user types.
+      spotTokenInput = '';
+      meterTokenInput = '';
+      spotTokenCleared = false;
+      meterTokenCleared = false;
+      pluginsLoaded = true;
     }
   });
 
@@ -154,9 +177,31 @@
   }
 
   async function handleSavePlugins() {
+    if (!pluginsLoaded) {
+      showBanner('Plugin settings are still loading — wait a moment, then save again.');
+      return;
+    }
     busy = true;
     try {
-      await savePluginsConfig(pluginsDraft);
+      const payload: PluginsConfig = JSON.parse(JSON.stringify(pluginsDraft));
+      // Token rule (see the comment above the token inputs): blank input
+      // keeps the stored token via the "***" sentinel the server preserves;
+      // null is sent only when the user explicitly clicked "Clear token".
+      payload.spot_tariff.api_token = spotTokenCleared
+        ? null
+        : spotTokenInput.trim()
+          ? spotTokenInput.trim()
+          : '***';
+      payload.smart_meter.api_token = meterTokenCleared
+        ? null
+        : meterTokenInput.trim()
+          ? meterTokenInput.trim()
+          : '***';
+      await savePluginsConfig(payload);
+      spotTokenInput = '';
+      meterTokenInput = '';
+      spotTokenCleared = false;
+      meterTokenCleared = false;
       showBanner('Ecosystem plugin configuration saved.');
       await refreshAll();
       onConfigUpdated();
@@ -343,9 +388,15 @@
       <h2 class="panel-title">Dynamic Spot Tariffs (EU / UK / AU)</h2>
       <div class="panel-sub">NordPool, EPEX Spot, Octopus Agile &amp; Amber Electric hourly pricing with offline fallback</div>
     </div>
-    <div style="display:flex; gap:8px;">
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+      <label style="display:flex; align-items:center; gap:6px; font-size:12px;">
+        <input type="checkbox" bind:checked={pluginsDraft.spot_tariff.enabled} />
+        Enabled
+      </label>
       <button class="btn sm" onclick={handleRefreshSpot} disabled={busy}>Refresh Spot Rates</button>
-      <button class="btn sm primary" onclick={handleSavePlugins} disabled={busy}>Save Plugin Settings</button>
+      <button class="btn sm primary" onclick={handleSavePlugins} disabled={busy || !pluginsLoaded}>
+        Save Plugin Settings
+      </button>
     </div>
   </div>
 
@@ -376,6 +427,45 @@
         class="input mono"
         bind:value={pluginsDraft.spot_tariff.surcharge_per_kwh}
       />
+    </div>
+    <div class="field" style="grid-column: span 2;">
+      <label for="spot-token">
+        API Token (Amber / paid feeds) — {config?.plugins?.spot_tariff.api_token
+          ? 'stored on the Pi'
+          : 'none stored'}
+      </label>
+      <input
+        id="spot-token"
+        type="password"
+        class="input mono"
+        placeholder="Leave blank to keep the stored token"
+        bind:value={spotTokenInput}
+        disabled={spotTokenCleared}
+      />
+    </div>
+    <div class="field" style="display:flex; align-items:flex-end;">
+      {#if spotTokenCleared}
+        <button
+          class="btn sm"
+          onclick={() => {
+            spotTokenCleared = false;
+          }}
+        >
+          Undo Clear
+        </button>
+      {:else}
+        <button
+          class="btn sm"
+          style="color:var(--danger);"
+          onclick={() => {
+            spotTokenCleared = true;
+            spotTokenInput = '';
+          }}
+          disabled={!config?.plugins?.spot_tariff.api_token}
+        >
+          Clear Stored Token
+        </button>
+      {/if}
     </div>
   </div>
 
@@ -448,6 +538,43 @@
         <label for="meter-url">Local Endpoint</label>
         <input id="meter-url" class="input mono" bind:value={pluginsDraft.smart_meter.endpoint} />
       </div>
+      <div class="field">
+        <label for="meter-token">
+          API Token — {config?.plugins?.smart_meter.api_token ? 'stored on the Pi' : 'none stored'}
+        </label>
+        <input
+          id="meter-token"
+          type="password"
+          class="input mono"
+          placeholder="Leave blank to keep the stored token"
+          bind:value={meterTokenInput}
+          disabled={meterTokenCleared}
+        />
+      </div>
+      <div class="field" style="display:flex; align-items:flex-end;">
+        {#if meterTokenCleared}
+          <button
+            class="btn sm"
+            onclick={() => {
+              meterTokenCleared = false;
+            }}
+          >
+            Undo Clear
+          </button>
+        {:else}
+          <button
+            class="btn sm"
+            style="color:var(--danger);"
+            onclick={() => {
+              meterTokenCleared = true;
+              meterTokenInput = '';
+            }}
+            disabled={!config?.plugins?.smart_meter.api_token}
+          >
+            Clear Stored Token
+          </button>
+        {/if}
+      </div>
     </div>
 
     {#if smartMeter}
@@ -460,7 +587,9 @@
       </div>
     {/if}
 
-    <button class="btn sm primary" onclick={handleSavePlugins} disabled={busy}>Save Meter Config</button>
+    <button class="btn sm primary" onclick={handleSavePlugins} disabled={busy || !pluginsLoaded}>
+      Save Meter Config
+    </button>
   </section>
 
   <section class="panel">
@@ -496,6 +625,24 @@
         <label for="ev-maxa">Max EV Current (A)</label>
         <input id="ev-maxa" type="number" min="6" max="48" class="input mono" bind:value={pluginsDraft.ev_charger.max_charge_amps} />
       </div>
+      <div class="field">
+        <label for="ev-mina">Min EV Current (A)</label>
+        <input id="ev-mina" type="number" min="6" max="48" class="input mono" bind:value={pluginsDraft.ev_charger.min_charge_amps} />
+      </div>
+      <div class="field">
+        <label for="ev-volt">Line Voltage (V)</label>
+        <input id="ev-volt" type="number" min="120" max="480" class="input mono" bind:value={pluginsDraft.ev_charger.line_voltage_v} />
+      </div>
+      <div class="field">
+        <label for="ev-buffer">Export Buffer (W held back)</label>
+        <input id="ev-buffer" type="number" min="0" step="50" class="input mono" bind:value={pluginsDraft.ev_charger.export_buffer_w} />
+      </div>
+      <div class="field" style="display:flex; align-items:flex-end; padding-bottom:10px;">
+        <label style="display:flex; align-items:center; gap:6px; font-size:13px;">
+          <input type="checkbox" bind:checked={pluginsDraft.ev_charger.excess_solar_mode} />
+          Excess-solar mode
+        </label>
+      </div>
     </div>
 
     {#if evStatus}
@@ -529,7 +676,7 @@
       <button class="btn sm" onclick={() => handleEvCommand('pause')} disabled={busy}>
         Pause EV
       </button>
-      <button class="btn sm" onclick={handleSavePlugins} disabled={busy}>
+      <button class="btn sm" onclick={handleSavePlugins} disabled={busy || !pluginsLoaded}>
         Save EV Config
       </button>
     </div>

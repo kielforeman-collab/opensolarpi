@@ -80,7 +80,11 @@ impl Default for AppConfig {
                 },
                 DeviceConfig {
                     id: "battery_1".into(),
-                    name: "RUiXU Lithi2-16 Pack 1".into(),
+                    // Kiel's bank: RUiXU RX-LFP48100 rack-mount packs. There is
+                    // no dedicated RX-LFP48100 profile yet, so the pack is read
+                    // through the shared RUiXU 16S BMS map (ruixu_lithi2_16) —
+                    // unverified for this pack; do not present it as verified.
+                    name: "RUiXU RX-LFP48100 Pack 1".into(),
                     profile_id: "ruixu_lithi2_16".into(),
                     enabled: true,
                     allow_writes: false,
@@ -809,7 +813,7 @@ fn default_reserve_soc() -> f64 {
     20.0
 }
 fn default_bank_kwh() -> f64 {
-    32.14 // 2x RUiXU Lithi2-16 (16.07 kWh each)
+    51.2 // 10x RUiXU RX-LFP48100 (5.12 kWh each) = 1000 Ah at 51.2 V
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -888,7 +892,9 @@ pub struct GeneratorAgsConfig {
 }
 
 fn default_ags_target() -> String {
-    "inverter_2".into()
+    // The RUiXU RX-12K (inverter_1) is the default/main inverter; the
+    // EG4 12000XP (inverter_2) is just another option.
+    "inverter_1".into()
 }
 fn default_ags_start_soc() -> f64 {
     20.0

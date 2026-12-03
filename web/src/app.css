@@ -103,6 +103,35 @@ body {
   border-radius: 999px;
 }
 
+/* Mockup themes (data-theme='mockup' / 'mockup-dark')                 */
+/* Ported from the GUI mockup (space opensolarpi-gui-mockup): warm      */
+/* sage/amber palette in the theme plugins, plus the mockup's           */
+/* uppercase micro-labels, pill chips/buttons, and amber primary        */
+/* buttons with near-black (#1c1502) text.                             */
+/* ------------------------------------------------------------------ */
+[data-theme='mockup'] .panel-title,
+[data-theme='mockup'] .btn,
+[data-theme='mockup'] .nav-btn,
+[data-theme='mockup'] th,
+[data-theme='mockup'] .field label,
+[data-theme='mockup-dark'] .panel-title,
+[data-theme='mockup-dark'] .btn,
+[data-theme='mockup-dark'] .nav-btn,
+[data-theme='mockup-dark'] th,
+[data-theme='mockup-dark'] .field label {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+[data-theme='mockup'] .btn.primary,
+[data-theme='mockup-dark'] .btn.primary {
+  background: var(--solar);
+  color: #1c1502;
+}
+[data-theme='mockup'] .status-chip,
+[data-theme='mockup-dark'] .status-chip {
+  border-radius: 999px;
+}
+
 /* ------------------------------------------------------------------ */
 /* 10-inch touchscreen (approx. 1024–1280px landscape, touch input)    */
 /* 44px tap targets everywhere, 48px under coarse pointers; nothing    */
