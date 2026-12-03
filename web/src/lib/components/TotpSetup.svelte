@@ -65,8 +65,11 @@
     <p class="kpi-meta">Generating your authenticator code…</p>
   {:else if data}
     {#if data.qr_svg}
-      <div class="totp-qr" aria-label="Authenticator QR code">
-        {@html data.qr_svg}
+      <div class="totp-qr">
+        <img
+          src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(data.qr_svg)}`}
+          alt="Authenticator QR code"
+        />
       </div>
     {/if}
     <div class="kpi-meta mono" style="margin-bottom:4px;">
@@ -111,7 +114,7 @@
     width: fit-content;
     margin-bottom: 10px;
   }
-  .totp-qr :global(svg) {
+  .totp-qr img {
     display: block;
     width: 180px;
     height: 180px;

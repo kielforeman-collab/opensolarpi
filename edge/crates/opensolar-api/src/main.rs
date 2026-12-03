@@ -94,14 +94,21 @@ struct Args {
 }
 
 
-/// The PWA shell (`/` / `index.html`) and the service worker itself must never
-/// be served stale: browsers + the SW cache a shell under a fixed name, so a
-/// rebuild would otherwise keep rendering the previous UI until the cache is
-/// manually cleared. Hashed JS/CSS assets stay cacheable as usual.
+/// The PWA shell (`/` / `index.html`, any SPA fallback returning `text/html`)
+/// and the service worker itself must never be served stale: browsers + the SW
+/// cache a shell under a fixed name, so a rebuild would otherwise keep rendering
+/// the previous UI until the cache is manually cleared. Hashed JS/CSS assets
+/// stay cacheable as usual.
 async fn no_cache_shell(req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
     let mut res = next.run(req).await;
-    if path == "/" || path.ends_with("/index.html") || path.ends_with("/sw.js") {
+    let is_html = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| ct.to_ascii_lowercase().starts_with("text/html"))
+        .unwrap_or(false);
+    if is_html || path == "/" || path.ends_with("/index.html") || path.ends_with("/sw.js") {
         res.headers_mut().insert(
             header::CACHE_CONTROL,
             header::HeaderValue::from_static("no-cache"),
@@ -315,7 +322,7 @@ async fn main() -> Result<()> {
         );
         let web_router = Router::new()
             .fallback_service(
-                ServeDir::new(&args.web_dir).not_found_service(ServeFile::new(index_file)),
+                ServeDir::new(&args.web_dir).fallback(ServeFile::new(index_file)),
             )
             .layer(axum::middleware::from_fn(no_cache_shell));
         api_router.fallback_service(web_router)
@@ -2705,6 +2712,57 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn no_cache_shell_marks_spa_subroutes_and_sw_uncacheable_but_leaves_hashed_assets() {
+        let dir = std::env::temp_dir().join(format!("osp_nocache_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><html><body>app</body></html>")
+            .unwrap();
+        std::fs::write(dir.join("sw.js"), "// service worker").unwrap();
+        std::fs::write(dir.join("assets/index-abc123.js"), "console.log(1);").unwrap();
+
+        let index_file = dir.join("index.html");
+        let web_router = Router::new()
+            .fallback_service(ServeDir::new(&dir).fallback(ServeFile::new(index_file)))
+            .layer(axum::middleware::from_fn(no_cache_shell));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, web_router).await;
+        });
+
+        let client = reqwest::Client::new();
+        for uncacheable in ["/", "/index.html", "/sw.js", "/settings", "/kiosk"] {
+            let resp = client
+                .get(format!("http://{addr}{uncacheable}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(
+                resp.headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-cache"),
+                "Route {uncacheable} must carry Cache-Control: no-cache"
+            );
+        }
+
+        let asset = client
+            .get(format!("http://{addr}/assets/index-abc123.js"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(asset.status(), StatusCode::OK);
+        assert!(
+            asset.headers().get(header::CACHE_CONTROL).is_none(),
+            "Hashed JS asset must remain cacheable"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
