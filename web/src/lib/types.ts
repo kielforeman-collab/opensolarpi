@@ -237,6 +237,14 @@ export interface EdgeAuthStatus {
   token_file: string;
   /** True when token-free GUI first-boot setup works from this device. */
   local_setup_available: boolean;
+  /** Only present when authenticated: whether the admin has TOTP enabled. */
+  totp_enabled?: boolean;
+}
+
+export interface TotpSetupData {
+  secret: string;
+  otpauth_uri: string;
+  qr_svg: string;
 }
 
 export interface TouPeriod {

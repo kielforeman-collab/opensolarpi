@@ -9,7 +9,8 @@ mod system;
 use anyhow::Result;
 use auth::{
     build_cors_layer, get_auth_status, post_auth_login, post_auth_logout, post_auth_refresh,
-    post_auth_setup, require_edge_auth, EdgeAuthManager,
+    post_auth_setup, post_auth_totp_disable, post_auth_totp_enable, post_auth_totp_setup,
+    require_edge_auth, EdgeAuthManager,
 };
 use ecosystem::{
     get_ev_charger_status, get_smart_meter_status, get_spot_tariffs, get_sys_ota, get_sys_status,
@@ -332,6 +333,9 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         .route("/api/v1/auth/login", post(post_auth_login))
         .route("/api/v1/auth/refresh", post(post_auth_refresh))
         .route("/api/v1/auth/logout", post(post_auth_logout))
+        .route("/api/v1/auth/totp/setup", post(post_auth_totp_setup))
+        .route("/api/v1/auth/totp/enable", post(post_auth_totp_enable))
+        .route("/api/v1/auth/totp/disable", post(post_auth_totp_disable))
         .route("/api/v1/metrics", get(get_metrics))
         .route("/api/v1/metrics/topics", get(get_metric_topics))
         .route("/api/v1/history", get(get_history))
@@ -2316,6 +2320,157 @@ mod tests {
             .as_str()
             .unwrap_or("")
             .contains("SAFETY INTERLOCK: Fuel level"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn edge_totp_login_gate_end_to_end() {
+        use crate::auth::totp_code_for_step;
+
+        let dir = std::env::temp_dir().join(format!("osp_totp_http_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        state
+            .auth
+            .set_password(&state.storage, "TotpHttp2026!")
+            .await
+            .unwrap();
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let client = reqwest::Client::new();
+        let now_step = || (chrono::Utc::now().timestamp().max(0) as u64) / 30;
+
+        // 1. Password-only login works while TOTP is off.
+        let login = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({"password": "TotpHttp2026!"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login.status(), StatusCode::OK);
+        let tok = login.json::<serde_json::Value>().await.unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 2. Enrolment setup returns secret + otpauth URI + QR SVG.
+        let setup = client
+            .post(format!("http://{addr}/api/v1/auth/totp/setup"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(setup.status(), StatusCode::OK);
+        let setup_json: serde_json::Value = setup.json().await.unwrap();
+        let secret = setup_json["secret"].as_str().unwrap().to_string();
+        assert!(setup_json["otpauth_uri"]
+            .as_str()
+            .unwrap()
+            .starts_with("otpauth://totp/"));
+        assert!(setup_json["qr_svg"].as_str().unwrap().contains("<svg"));
+
+        // 3. Wrong code does not enable.
+        let real_code = totp_code_for_step(&secret, now_step()).unwrap();
+        let mut wrong = real_code.as_bytes().to_vec();
+        wrong[5] = if wrong[5] == b'0' { b'1' } else { b'0' };
+        let wrong_enable_code = String::from_utf8(wrong).unwrap();
+        let bad_enable = client
+            .post(format!("http://{addr}/api/v1/auth/totp/enable"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({"code": wrong_enable_code}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_enable.status(), StatusCode::BAD_REQUEST);
+
+        // 4. Correct code enables and returns a fresh session token (the old
+        // one died with the epoch rotation).
+        let good_code = totp_code_for_step(&secret, now_step()).unwrap();
+        let enable = client
+            .post(format!("http://{addr}/api/v1/auth/totp/enable"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({"code": good_code}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(enable.status(), StatusCode::OK);
+        let enable_json: serde_json::Value = enable.json().await.unwrap();
+        assert_eq!(enable_json["totp_enabled"], true);
+        let fresh_tok = enable_json["token"].as_str().unwrap().to_string();
+
+        // 5. Old token is dead; fresh token reports TOTP enabled.
+        let stale = client
+            .get(format!("http://{addr}/api/v1/config"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stale.status(), StatusCode::UNAUTHORIZED);
+        let status = client
+            .get(format!("http://{addr}/api/v1/auth/status"))
+            .bearer_auth(&fresh_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(status.status(), StatusCode::OK);
+        let status_json: serde_json::Value = status.json().await.unwrap();
+        assert_eq!(status_json["totp_enabled"], true);
+
+        // 6. Login now requires the code: missing -> totp_required, wrong -> 401,
+        // right -> 200.
+        let no_code = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({"password": "TotpHttp2026!"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_code.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            no_code.json::<serde_json::Value>().await.unwrap()["totp_required"],
+            true
+        );
+        let code_now = totp_code_for_step(&secret, now_step()).unwrap();
+        let mut wrong_login = code_now.as_bytes().to_vec();
+        wrong_login[5] = if wrong_login[5] == b'0' { b'1' } else { b'0' };
+        let wrong_login_code = String::from_utf8(wrong_login).unwrap();
+        let wrong_code = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({"password": "TotpHttp2026!", "totp_code": wrong_login_code}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_code.status(), StatusCode::UNAUTHORIZED);
+        let with_code = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({"password": "TotpHttp2026!", "totp_code": code_now}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(with_code.status(), StatusCode::OK);
+
+        // 7. Disable needs the password; afterwards password-only login works again.
+        let bad_disable = client
+            .post(format!("http://{addr}/api/v1/auth/totp/disable"))
+            .bearer_auth(&fresh_tok)
+            .json(&serde_json::json!({"password": "WrongPassword1"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_disable.status(), StatusCode::BAD_REQUEST);
+        let disable = client
+            .post(format!("http://{addr}/api/v1/auth/totp/disable"))
+            .bearer_auth(&fresh_tok)
+            .json(&serde_json::json!({"password": "TotpHttp2026!"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(disable.status(), StatusCode::OK);
+        let plain_login = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({"password": "TotpHttp2026!"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(plain_login.status(), StatusCode::OK);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

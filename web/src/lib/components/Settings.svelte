@@ -1,16 +1,22 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import ThemePicker from './ThemePicker.svelte';
+  import TotpSetup from './TotpSetup.svelte';
+  import { saveEdgeToken } from '../connection';
   import type { ThemePlugin } from '../themes';
   import {
     deleteCustomProfile,
+    disableEdgeTotp,
+    enableEdgeTotp,
     fetchCustomProfiles,
+    fetchEdgeAuthStatus,
     fetchMqttBridge,
     fetchSysStatus,
     rollbackOtaVersion,
     rotateOtaKey,
     saveConfig,
     saveOffGridConfig,
+    setupEdgeTotp,
     testAlertChannel
   } from '../api';
   import type {
@@ -52,7 +58,8 @@
     | 'plugins'
     | 'ota'
     | 'profiles'
-    | 'appearance';
+    | 'appearance'
+    | 'security';
 
   const SECTIONS: Array<{ id: Section; label: string }> = [
     { id: 'site', label: 'Site & Polling' },
@@ -67,13 +74,55 @@
     { id: 'plugins', label: 'Plugins' },
     { id: 'ota', label: 'OTA & Appliance' },
     { id: 'profiles', label: 'Profiles' },
-    { id: 'appearance', label: 'Appearance' }
+    { id: 'appearance', label: 'Appearance' },
+    { id: 'security', label: 'Security & 2FA' }
   ];
 
   let section = $state<Section>('site');
   let banner = $state<string | null>(null);
   let bannerError = $state(false);
   let busy = $state(false);
+
+  // Security & 2FA (Edge admin): loaded from the auth status endpoint.
+  let totpEnabled = $state<boolean | null>(null);
+  let totpDisablePassword = $state('');
+  let totpKey = $state(0); // bump to restart enrolment after a cancel
+
+  async function refreshTotpStatus() {
+    try {
+      const st = await fetchEdgeAuthStatus();
+      totpEnabled = st.totp_enabled ?? false;
+    } catch {
+      totpEnabled = null;
+    }
+  }
+
+  onMount(() => {
+    refreshTotpStatus();
+  });
+
+  function handleTotpEnabled(freshToken?: string) {
+    if (freshToken) saveEdgeToken(freshToken);
+    totpEnabled = true;
+    totpKey += 1;
+    flash('Two-factor sign-in enabled for the Edge admin.');
+  }
+
+  async function handleTotpDisable() {
+    if (!totpDisablePassword || busy) return;
+    busy = true;
+    try {
+      const res = await disableEdgeTotp(totpDisablePassword);
+      if (res.token) saveEdgeToken(res.token);
+      totpEnabled = false;
+      totpDisablePassword = '';
+      flash('Two-factor sign-in disabled.');
+    } catch (e: any) {
+      flash(e?.message ?? 'Could not disable two-factor sign-in', true);
+    } finally {
+      busy = false;
+    }
+  }
 
   // Editable draft of the whole AppConfig. Synced from the server copy
   // whenever it changes and the user has no unsaved edits (dirty === false).
@@ -1862,6 +1911,59 @@
         Tap targets are 44px minimum (48px on coarse pointers) and nothing depends on hover, so
         every control works with a fingertip.
       </p>
+    </section>
+  {:else if section === 'security'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Security &amp; Two-Factor Sign-In</h2>
+          <div class="panel-sub">
+            The Edge admin password is the first factor. Add an authenticator app
+            (Google Authenticator or any TOTP app) as a second factor: sign-in then
+            needs the password plus a 6-digit code. Read-only data stays public —
+            only writes and settings need a sign-in.
+          </div>
+        </div>
+      </div>
+      {#if totpEnabled === null}
+        <p class="kpi-meta">Loading two-factor status…</p>
+      {:else if totpEnabled}
+        <p class="kpi-meta" style="margin-bottom:10px;">
+          Two-factor sign-in is <strong style="color:var(--battery);">on</strong> for the
+          Edge admin. Every sign-in needs a code from your authenticator app.
+        </p>
+        <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
+          <div class="field" style="flex:1; min-width:220px;">
+            <label for="totp-disable-pw">Admin password (to turn 2FA off)</label>
+            <input
+              id="totp-disable-pw"
+              class="input"
+              type="password"
+              placeholder="••••••••••••"
+              bind:value={totpDisablePassword}
+            />
+          </div>
+          <button
+            class="btn"
+            onclick={handleTotpDisable}
+            disabled={busy || !totpDisablePassword}
+          >
+            Disable Two-Factor Sign-In
+          </button>
+        </div>
+      {:else}
+        <p class="kpi-meta" style="margin-bottom:10px;">
+          Two-factor sign-in is <strong>off</strong>. Set it up below — it only turns
+          on after you scan the code and enter a correct 6-digit code.
+        </p>
+        {#key totpKey}
+          <TotpSetup
+            setup={setupEdgeTotp}
+            enable={enableEdgeTotp}
+            onEnabled={handleTotpEnabled}
+          />
+        {/key}
+      {/if}
     </section>
   {/if}
 {/if}
