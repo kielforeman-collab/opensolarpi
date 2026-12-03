@@ -74,7 +74,7 @@
   let claimMsg = $state<string | null>(null);
 
   // TOTP 2FA setup
-  let totpSetup = $state<{ secret: string; otpauth_uri: string } | null>(null);
+  let totpSetup = $state<{ secret: string; otpauth_uri: string; qr_svg?: string } | null>(null);
   let totpVerifyCode = $state('');
   let totpMsg = $state<string | null>(null);
 
@@ -361,6 +361,15 @@
     {#if totpSetup}
       <div class="subbox" style="margin-bottom:14px;">
         <div class="panel-title" style="margin-bottom:6px;">Enable TOTP 2FA</div>
+        <p class="kpi-meta" style="margin-bottom:10px;">
+          Scan the code with Google Authenticator (or any TOTP app), then enter the
+          6-digit code it shows. 2FA only turns on after a correct code.
+        </p>
+        {#if totpSetup.qr_svg}
+          <div class="qr-box" aria-label="Authenticator QR Code">
+            {@html totpSetup.qr_svg}
+          </div>
+        {/if}
         <div class="kpi-meta mono" style="margin-bottom:8px;">Secret: <strong>{totpSetup.secret}</strong></div>
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
           <input class="input mono" style="width:140px;" bind:value={totpVerifyCode} placeholder="6-digit code" />

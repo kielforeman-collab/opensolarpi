@@ -1,0 +1,1969 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import ThemePicker from './ThemePicker.svelte';
+  import TotpSetup from './TotpSetup.svelte';
+  import { saveEdgeToken } from '../connection';
+  import type { ThemePlugin } from '../themes';
+  import {
+    deleteCustomProfile,
+    disableEdgeTotp,
+    enableEdgeTotp,
+    fetchCustomProfiles,
+    fetchEdgeAuthStatus,
+    fetchMqttBridge,
+    fetchSysStatus,
+    rollbackOtaVersion,
+    rotateOtaKey,
+    saveConfig,
+    saveOffGridConfig,
+    setupEdgeTotp,
+    testAlertChannel
+  } from '../api';
+  import type {
+    AlertChannelConfig,
+    ApplianceSystemStatus,
+    AppConfig,
+    CustomProfileEntry,
+    DeviceConfig,
+    DeviceProfileSummary,
+    SiteSnapshot
+  } from '../types';
+
+  let {
+    config,
+    profiles,
+    snap,
+    theme,
+    onThemeSelect,
+    onConfigUpdated
+  }: {
+    config: AppConfig | null;
+    profiles: DeviceProfileSummary[];
+    snap: SiteSnapshot | null;
+    theme: ThemePlugin;
+    onThemeSelect: (id: string) => void;
+    onConfigUpdated: () => void;
+  } = $props();
+
+  type Section =
+    | 'site'
+    | 'devices'
+    | 'safety'
+    | 'generator'
+    | 'battery'
+    | 'loads'
+    | 'alerts'
+    | 'homestead'
+    | 'mqtt'
+    | 'plugins'
+    | 'ota'
+    | 'profiles'
+    | 'appearance'
+    | 'security';
+
+  const SECTIONS: Array<{ id: Section; label: string }> = [
+    { id: 'site', label: 'Site & Polling' },
+    { id: 'devices', label: 'Devices' },
+    { id: 'safety', label: 'Write Safety' },
+    { id: 'generator', label: 'Generator (AGS)' },
+    { id: 'battery', label: 'Battery & CAN-BMS' },
+    { id: 'loads', label: 'Load Shedding' },
+    { id: 'alerts', label: 'Alerts' },
+    { id: 'homestead', label: 'Homestead & Hardware' },
+    { id: 'mqtt', label: 'MQTT' },
+    { id: 'plugins', label: 'Plugins' },
+    { id: 'ota', label: 'OTA & Appliance' },
+    { id: 'profiles', label: 'Profiles' },
+    { id: 'appearance', label: 'Appearance' },
+    { id: 'security', label: 'Security & 2FA' }
+  ];
+
+  let section = $state<Section>('site');
+  let banner = $state<string | null>(null);
+  let bannerError = $state(false);
+  let busy = $state(false);
+
+  // Security & 2FA (Edge admin): loaded from the auth status endpoint.
+  let totpEnabled = $state<boolean | null>(null);
+  let totpDisablePassword = $state('');
+  let totpKey = $state(0); // bump to restart enrolment after a cancel
+
+  async function refreshTotpStatus() {
+    try {
+      const st = await fetchEdgeAuthStatus();
+      totpEnabled = st.totp_enabled ?? false;
+    } catch {
+      totpEnabled = null;
+    }
+  }
+
+  onMount(() => {
+    refreshTotpStatus();
+  });
+
+  function handleTotpEnabled(freshToken?: string) {
+    if (freshToken) saveEdgeToken(freshToken);
+    totpEnabled = true;
+    totpKey += 1;
+    flash('Two-factor sign-in enabled for the Edge admin.');
+  }
+
+  async function handleTotpDisable() {
+    if (!totpDisablePassword || busy) return;
+    busy = true;
+    try {
+      const res = await disableEdgeTotp(totpDisablePassword);
+      if (res.token) saveEdgeToken(res.token);
+      totpEnabled = false;
+      totpDisablePassword = '';
+      flash('Two-factor sign-in disabled.');
+    } catch (e: any) {
+      flash(e?.message ?? 'Could not disable two-factor sign-in', true);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // Editable draft of the whole AppConfig. Synced from the server copy
+  // whenever it changes and the user has no unsaved edits (dirty === false).
+  let draft = $state<AppConfig | null>(null);
+  let dirty = $state(false);
+  let syncedFor: AppConfig | null = null;
+
+  $effect(() => {
+    if (config && config !== syncedFor && !dirty) {
+      draft = JSON.parse(JSON.stringify(config));
+      syncedFor = config;
+      // Token inputs reset to "keep stored" on every fresh sync.
+      mqttPasswordInput = '';
+      mqttPasswordCleared = false;
+    }
+  });
+
+  function markDirty() {
+    dirty = true;
+  }
+
+  function flash(msg: string, isError = false) {
+    banner = msg;
+    bannerError = isError;
+    setTimeout(() => {
+      if (banner === msg) banner = null;
+    }, 6000);
+  }
+
+  function discardChanges() {
+    if (!config) return;
+    draft = JSON.parse(JSON.stringify(config));
+    syncedFor = config;
+    dirty = false;
+    mqttPasswordInput = '';
+    mqttPasswordCleared = false;
+    flash('Unsaved changes discarded.');
+  }
+
+  async function saveAppSection(label: string) {
+    if (!draft) return;
+    busy = true;
+    try {
+      const payload: AppConfig = JSON.parse(JSON.stringify(draft));
+      // MQTT password: blank input keeps the stored password via the "***"
+      // sentinel the server preserves; null only when explicitly cleared.
+      payload.mqtt.password = mqttPasswordCleared
+        ? null
+        : mqttPasswordInput.trim()
+          ? mqttPasswordInput.trim()
+          : '***';
+      const saved = await saveConfig(payload);
+      draft = JSON.parse(JSON.stringify(saved));
+      syncedFor = saved;
+      dirty = false;
+      mqttPasswordInput = '';
+      mqttPasswordCleared = false;
+      flash(`${label} saved.`);
+      onConfigUpdated();
+    } catch (e: any) {
+      flash(`Save failed: ${e?.message ?? String(e)}`, true);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function saveOffGridSection(label: string) {
+    if (!draft) return;
+    busy = true;
+    try {
+      const saved = await saveOffGridConfig(draft.offgrid);
+      draft.offgrid = JSON.parse(JSON.stringify(saved));
+      dirty = false;
+      flash(`${label} saved.`);
+      onConfigUpdated();
+    } catch (e: any) {
+      flash(`Save failed: ${e?.message ?? String(e)}`, true);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // --- MQTT password input ("": keep stored, typed: replace, cleared: null)
+  let mqttPasswordInput = $state('');
+  let mqttPasswordCleared = $state(false);
+  let mqttBridgeConf = $state('');
+
+  // --- Write-safety two-step friction ------------------------------------
+  // Turning read-only mode OFF or enabling unverified-register writes is a
+  // physical actuation decision, not a preference toggle: the Save button
+  // stays disabled until the operator ticks the acknowledgement.
+  let safetyAck = $state(false);
+  const safetyUnsafe = $derived(
+    !!draft && (!draft.read_only_mode || draft.control.allow_unverified_register_writes)
+  );
+
+  // --- Devices editor ------------------------------------------------------
+  let editingDevice = $state<DeviceConfig | null>(null);
+  let deviceIsNew = $state(false);
+  let confirmDeleteId = $state<string | null>(null);
+
+  function newDevice(): DeviceConfig {
+    // Default profile is the RUiXU RX-12K — the default/main inverter.
+    // The EG4 12000XP is just another option in the list, never the default.
+    const defaultProfile =
+      profiles.find((p) => p.id === 'ruixu_rx12k_saj_h2') ?? profiles[0];
+    return {
+      id: '',
+      name: '',
+      profile_id: defaultProfile?.id ?? '',
+      enabled: true,
+      allow_writes: false,
+      transport: { type: 'modbus_tcp', host: '127.0.0.1', port: 15020, unit_id: 1 }
+    };
+  }
+
+  function startAddDevice() {
+    editingDevice = newDevice();
+    deviceIsNew = true;
+  }
+
+  function startEditDevice(d: DeviceConfig) {
+    editingDevice = JSON.parse(JSON.stringify(d));
+    deviceIsNew = false;
+  }
+
+  function setTransportType(t: DeviceConfig['transport']['type']) {
+    if (!editingDevice) return;
+    if (t === 'modbus_tcp' || t === 'rtu_over_tcp') {
+      const prev = editingDevice.transport;
+      const host = 'host' in prev ? prev.host : '127.0.0.1';
+      const port = 'port' in prev && typeof prev.port === 'number' ? prev.port : 15020;
+      editingDevice.transport =
+        t === 'modbus_tcp'
+          ? { type: 'modbus_tcp', host, port, unit_id: 'unit_id' in prev ? prev.unit_id : 1 }
+          : { type: 'rtu_over_tcp', host, port, unit_id: 'unit_id' in prev ? prev.unit_id : 1 };
+    } else {
+      const prev = editingDevice.transport;
+      const port = 'port' in prev && typeof prev.port === 'string' ? prev.port : '/dev/serial/by-id/';
+      editingDevice.transport =
+        t === 'modbus_rtu'
+          ? { type: 'modbus_rtu', port, baud_rate: 9600, unit_id: 'unit_id' in prev ? prev.unit_id : 1 }
+          : { type: 'passive_rs485', port, baud_rate: 9600, unit_id: 'unit_id' in prev ? prev.unit_id : 1 };
+    }
+    markDirty();
+  }
+
+  function commitDevice() {
+    if (!draft || !editingDevice) return;
+    const d = editingDevice;
+    if (!d.id.trim() || !d.name.trim() || !d.profile_id) {
+      flash('Device needs an id, a name, and a profile.', true);
+      return;
+    }
+    if (/\s/.test(d.id) || d.id.includes('/') || d.id.includes('..')) {
+      flash('Device id must be a plain slug with no spaces, slashes, or "..".', true);
+      return;
+    }
+    const idx = draft.devices.findIndex((x) => x.id === d.id);
+    if (deviceIsNew && idx >= 0) {
+      flash(`A device with id "${d.id}" already exists.`, true);
+      return;
+    }
+    if (idx >= 0) draft.devices[idx] = JSON.parse(JSON.stringify(d));
+    else draft.devices.push(JSON.parse(JSON.stringify(d)));
+    editingDevice = null;
+    markDirty();
+    flash('Device staged — press "Save Devices" to write it to the Pi.');
+  }
+
+  function removeDevice(id: string) {
+    if (!draft) return;
+    draft.devices = draft.devices.filter((d) => d.id !== id);
+    confirmDeleteId = null;
+    markDirty();
+    flash('Device staged for removal — press "Save Devices" to apply.');
+  }
+
+  // --- Alert channels ------------------------------------------------------
+  let editingChannel = $state<AlertChannelConfig | null>(null);
+  let channelIsNew = $state(false);
+  let channelTokenInput = $state('');
+  let channelTokenCleared = $state(false);
+  let channelTestStatus = $state<string | null>(null);
+
+  function startAddChannel() {
+    editingChannel = {
+      id: `channel-${Date.now().toString(36)}`,
+      name: '',
+      kind: 'ntfy',
+      endpoint: 'https://ntfy.sh/opensolarpi-alerts',
+      token_or_secret: null,
+      enabled: true
+    };
+    channelIsNew = true;
+    channelTokenInput = '';
+    channelTokenCleared = false;
+  }
+
+  function startEditChannel(c: AlertChannelConfig) {
+    editingChannel = JSON.parse(JSON.stringify(c));
+    channelIsNew = false;
+    channelTokenInput = '';
+    channelTokenCleared = false;
+  }
+
+  function commitChannel() {
+    if (!draft || !editingChannel) return;
+    const c = editingChannel;
+    if (!c.name.trim() || !c.endpoint.trim()) {
+      flash('Alert channel needs a name and an endpoint.', true);
+      return;
+    }
+    // Token rule: blank keeps the stored token ("***" sentinel, preserved
+    // server-side by channel id); null only when explicitly cleared.
+    c.token_or_secret = channelTokenCleared
+      ? null
+      : channelTokenInput.trim()
+        ? channelTokenInput.trim()
+        : channelIsNew
+          ? null
+          : '***';
+    const idx = draft.alert_channels.findIndex((x) => x.id === c.id);
+    if (idx >= 0) draft.alert_channels[idx] = JSON.parse(JSON.stringify(c));
+    else draft.alert_channels.push(JSON.parse(JSON.stringify(c)));
+    editingChannel = null;
+    markDirty();
+    flash('Alert channel staged — press "Save Alert Channels" to persist it.');
+  }
+
+  async function handleTestChannel(c: AlertChannelConfig) {
+    channelTestStatus = 'Sending test notification...';
+    try {
+      const res = await testAlertChannel({
+        ...c,
+        // Test with the typed token when one was entered; otherwise test
+        // without a token (the stored token is never sent back to the UI).
+        token_or_secret: channelTokenInput.trim() ? channelTokenInput.trim() : null
+      });
+      channelTestStatus = res.ok ? 'Notification delivered.' : `Error: ${res.error}`;
+    } catch (e: any) {
+      channelTestStatus = `Error: ${e?.message ?? String(e)}`;
+    }
+  }
+
+  // --- Load shedding tiers / dump loads ------------------------------------
+  let editingTier = $state<{ kind: 'tier' | 'dump'; index: number; value: any } | null>(null);
+
+  function startAddTier(kind: 'tier' | 'dump') {
+    if (!draft) return;
+    const value =
+      kind === 'tier'
+        ? {
+            id: `tier-${Date.now().toString(36)}`,
+            name: '',
+            priority: (draft.offgrid.load_shedding.tiers.length + 1) as number,
+            shed_below_soc_pct: 40,
+            restore_above_soc_pct: 52,
+            min_dwell_seconds: 300,
+            relay_kind: 'shelly_gen2',
+            endpoint: '',
+            estimated_watts: 0
+          }
+        : {
+            id: `dump-${Date.now().toString(36)}`,
+            name: '',
+            enable_above_soc_pct: 92,
+            disable_below_soc_pct: 86,
+            min_surplus_w: 1500,
+            min_dwell_seconds: 300,
+            relay_kind: 'shelly_gen2',
+            endpoint: '',
+            estimated_watts: 0
+          };
+    editingTier = { kind, index: -1, value };
+  }
+
+  function commitTier() {
+    if (!draft || !editingTier) return;
+    const { kind, index, value } = editingTier;
+    if (!value.name.trim() || !value.endpoint.trim()) {
+      flash('Load entry needs a name and a relay endpoint.', true);
+      return;
+    }
+    const list =
+      kind === 'tier' ? draft.offgrid.load_shedding.tiers : draft.offgrid.load_shedding.dump_loads;
+    if (index >= 0) list[index] = JSON.parse(JSON.stringify(value));
+    else list.push(JSON.parse(JSON.stringify(value)));
+    editingTier = null;
+    markDirty();
+    flash('Load entry staged — press "Save Load Shedding" to apply.');
+  }
+
+  // --- OTA key rotation (two-step) -----------------------------------------
+  let sysStatus = $state<ApplianceSystemStatus | null>(null);
+  let otaKeyInput = $state('');
+  let otaKeyArmed = $state(false);
+
+  async function refreshSysStatus() {
+    try {
+      sysStatus = await fetchSysStatus();
+    } catch {
+      // shown as unavailable in the OTA panel
+    }
+  }
+
+  async function handleRotateOtaKey() {
+    if (!otaKeyArmed) {
+      otaKeyArmed = true;
+      return;
+    }
+    busy = true;
+    try {
+      const res = await rotateOtaKey(otaKeyInput.trim());
+      otaKeyInput = '';
+      otaKeyArmed = false;
+      flash(res.message);
+      onConfigUpdated();
+      await refreshSysStatus();
+    } catch (e: any) {
+      flash(`OTA key rotation failed: ${e?.message ?? String(e)}`, true);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleOtaRollback() {
+    busy = true;
+    try {
+      const res = await rollbackOtaVersion();
+      flash(res.message);
+      await refreshSysStatus();
+    } catch (e: any) {
+      flash(`Rollback failed: ${e?.message ?? String(e)}`, true);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // --- Custom profiles ------------------------------------------------------
+  let customProfiles = $state<CustomProfileEntry[]>([]);
+  let customProfilesLoaded = $state(false);
+  let confirmCustomDelete = $state<string | null>(null);
+
+  async function refreshCustomProfiles() {
+    try {
+      customProfiles = await fetchCustomProfiles();
+      customProfilesLoaded = true;
+    } catch (e: any) {
+      flash(`Could not list custom profiles: ${e?.message ?? String(e)}`, true);
+    }
+  }
+
+  async function handleDeleteCustomProfile(id: string) {
+    busy = true;
+    try {
+      const res = await deleteCustomProfile(id);
+      confirmCustomDelete = null;
+      flash(res.message);
+      await refreshCustomProfiles();
+    } catch (e: any) {
+      flash(`Delete failed: ${e?.message ?? String(e)}`, true);
+    } finally {
+      busy = false;
+    }
+  }
+
+  onMount(() => {
+    refreshSysStatus();
+    refreshCustomProfiles();
+    fetchMqttBridge()
+      .then((t) => (mqttBridgeConf = t))
+      .catch(() => (mqttBridgeConf = ''));
+  });
+</script>
+
+{#if banner}
+  <div
+    class="panel"
+    style="margin-bottom:14px; border-color:{bannerError ? 'var(--danger)' : 'var(--battery)'}; padding:10px 14px;"
+  >
+    <span class="mono" style="font-size:12.5px;">{banner}</span>
+  </div>
+{/if}
+
+{#if !draft}
+  <section class="panel"><p class="kpi-meta">Loading settings… sign in as Edge Admin to unlock configuration.</p></section>
+{:else}
+  <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;" role="tablist" aria-label="Settings sections">
+    {#each SECTIONS as s}
+      <button
+        class="btn sm"
+        class:primary={section === s.id}
+        onclick={() => (section = s.id)}
+        role="tab"
+        aria-selected={section === s.id}
+      >
+        {s.label}
+      </button>
+    {/each}
+    {#if dirty}
+      <button class="btn sm" style="color:var(--danger);" onclick={discardChanges} disabled={busy}>
+        Discard Unsaved Changes
+      </button>
+    {/if}
+  </div>
+
+  {#if section === 'site'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Site &amp; Polling</h2>
+          <div class="panel-sub">Identity, timezone, and how often the Pi polls hardware and flushes to disk</div>
+        </div>
+        <button class="btn sm primary" onclick={() => saveAppSection('Site settings')} disabled={busy}>
+          Save Site Settings
+        </button>
+      </div>
+      <div class="field-grid" style="margin-bottom:12px;">
+        <div class="field">
+          <label for="set-site-name">Site Name</label>
+          <input id="set-site-name" class="input" bind:value={draft.site_name} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="set-site-id">Site ID (read-only)</label>
+          <input id="set-site-id" class="input mono" value={draft.site_id} disabled />
+        </div>
+        <div class="field">
+          <label for="set-tz">Timezone Offset (hours from UTC)</label>
+          <input id="set-tz" type="number" step="1" min="-12" max="14" class="input mono" bind:value={draft.tz_offset_hours} oninput={markDirty} />
+          <div class="kpi-meta">Pacific Time is UTC−8 (UTC−7 during daylight saving).</div>
+        </div>
+        <div class="field">
+          <label for="set-poll">Poll Interval (ms, server clamps 500–30,000)</label>
+          <input id="set-poll" type="number" step="100" min="500" max="30000" class="input mono" bind:value={draft.poll_interval_ms} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="set-flush">Storage Flush Interval (s, server clamps 5–300)</label>
+          <input id="set-flush" type="number" step="5" min="5" max="300" class="input mono" bind:value={draft.storage_flush_interval_s} oninput={markDirty} />
+          <div class="kpi-meta">Longer flushes mean fewer SD-card writes.</div>
+        </div>
+      </div>
+      {#if snap}
+        <div class="table-wrap">
+          <table class="mono">
+            <tbody>
+              <tr><td>Hostname / Arch</td><td>{snap.system.hostname} ({snap.system.arch})</td></tr>
+              <tr><td>RAM Usage</td><td>{snap.system.ram_used_mb} / {snap.system.ram_total_mb} MB</td></tr>
+              <tr><td>CPU Temp / Load</td><td>{snap.system.cpu_temp_c ?? '—'}°C · {snap.system.load_avg_1m.toFixed(2)}</td></tr>
+              <tr><td>SD Writes Recorded</td><td>{snap.system.sd_writes_mb_total} MB</td></tr>
+              <tr><td>Uptime</td><td>{Math.floor(snap.system.uptime_seconds / 3600)}h {Math.floor((snap.system.uptime_seconds % 3600) / 60)}m</td></tr>
+            </tbody>
+          </table>
+        </div>
+      {/if}
+      <p class="kpi-meta" style="margin-top:12px;">
+        Tariffs and solar forecast live in <strong>Totals &amp; Forecast</strong>; remote access and site
+        members live in <strong>Remote &amp; Sites</strong>.
+      </p>
+    </section>
+  {:else if section === 'devices'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Devices</h2>
+          <div class="panel-sub">
+            Every inverter, BMS, and meter the daemon polls. Adding a device here is the GUI way to
+            do what used to need a config-file edit — pick a profile, pick a transport, save.
+          </div>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn sm primary" onclick={startAddDevice} disabled={busy}>+ Add Device</button>
+          <button class="btn sm primary" onclick={() => saveAppSection('Devices')} disabled={busy}>
+            Save Devices
+          </button>
+        </div>
+      </div>
+
+      {#if draft.devices.length === 0}
+        <p class="kpi-meta">No devices configured.</p>
+      {:else}
+        <div class="table-wrap" style="margin-bottom:12px;">
+          <table>
+            <thead>
+              <tr><th>ID</th><th>Name</th><th>Profile</th><th>Transport</th><th>Enabled</th><th>Writes</th><th></th></tr>
+            </thead>
+            <tbody class="mono" style="font-size:12.5px;">
+              {#each draft.devices as d}
+                {@const prof = profiles.find((p) => p.id === d.profile_id)}
+                <tr>
+                  <td>{d.id}</td>
+                  <td>{d.name}</td>
+                  <td>
+                    {prof ? `${prof.vendor} ${prof.model}` : d.profile_id}
+                    {#if prof && !prof.register_map_verified}
+                      <span class="badge muted" title="Register map not bench-verified">UNVERIFIED</span>
+                    {/if}
+                  </td>
+                  <td>
+                    {#if d.transport.type === 'modbus_tcp' || d.transport.type === 'rtu_over_tcp'}
+                      {d.transport.type === 'modbus_tcp' ? 'Modbus TCP' : 'RTU over TCP'} · {d.transport.host}:{d.transport.port} · unit {d.transport.unit_id}
+                    {:else}
+                      {d.transport.type === 'modbus_rtu' ? 'Modbus RTU' : 'Passive RS485'} · {d.transport.port} · {d.transport.baud_rate} baud · unit {d.transport.unit_id}
+                    {/if}
+                  </td>
+                  <td>{d.enabled ? 'Yes' : 'No'}</td>
+                  <td>{d.allow_writes ? 'Yes' : 'No'}</td>
+                  <td style="white-space:nowrap;">
+                    <button class="btn sm" onclick={() => startEditDevice(d)}>Edit</button>
+                    {#if confirmDeleteId === d.id}
+                      <button class="btn sm" style="color:var(--danger);" onclick={() => removeDevice(d.id)}>
+                        Confirm Delete?
+                      </button>
+                    {:else}
+                      <button class="btn sm" style="color:var(--danger);" onclick={() => (confirmDeleteId = d.id)}>
+                        Delete
+                      </button>
+                    {/if}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+
+      {#if editingDevice}
+        <div style="border-top:1px solid var(--border); padding-top:14px;">
+          <h3 class="panel-title" style="margin-bottom:10px;">
+            {deviceIsNew ? 'Add Device' : `Edit Device · ${editingDevice.id}`}
+          </h3>
+          <div class="field-grid" style="margin-bottom:12px;">
+            <div class="field">
+              <label for="dev-id">Device ID (slug, no spaces)</label>
+              <input id="dev-id" class="input mono" bind:value={editingDevice.id} disabled={!deviceIsNew} oninput={markDirty} />
+            </div>
+            <div class="field">
+              <label for="dev-name">Display Name</label>
+              <input id="dev-name" class="input" bind:value={editingDevice.name} oninput={markDirty} />
+            </div>
+            <div class="field">
+              <label for="dev-profile">Hardware Profile</label>
+              <select id="dev-profile" class="select" bind:value={editingDevice.profile_id} onchange={markDirty}>
+                {#each profiles as p}
+                  <option value={p.id}>
+                    {p.vendor} {p.model} ({p.kind}){p.register_map_verified ? '' : ' — UNVERIFIED MAP'}
+                  </option>
+                {/each}
+              </select>
+              <div class="kpi-meta">
+                All shipped maps are unverified until bench-tested — see the Profiles section.
+              </div>
+            </div>
+            <div class="field">
+              <label for="dev-transport">Transport</label>
+              <select
+                id="dev-transport"
+                class="select"
+                value={editingDevice.transport.type}
+                onchange={(e) => setTransportType(e.currentTarget.value as DeviceConfig['transport']['type'])}
+              >
+                <option value="modbus_tcp">Modbus TCP (Waveshare / simulator)</option>
+                <option value="rtu_over_tcp">Modbus RTU over TCP (Waveshare transparent)</option>
+                <option value="modbus_rtu">Modbus RTU (USB-RS485 serial)</option>
+                <option value="passive_rs485">Passive RS485 listener (factory dongle attached)</option>
+              </select>
+            </div>
+            {#if editingDevice.transport.type === 'modbus_tcp' || editingDevice.transport.type === 'rtu_over_tcp'}
+              <div class="field">
+                <label for="dev-host">Host</label>
+                <input id="dev-host" class="input mono" bind:value={editingDevice.transport.host} oninput={markDirty} />
+              </div>
+              <div class="field">
+                <label for="dev-port">TCP Port</label>
+                <input id="dev-port" type="number" class="input mono" bind:value={editingDevice.transport.port} oninput={markDirty} />
+              </div>
+              <div class="field">
+                <label for="dev-unit">Unit ID</label>
+                <input id="dev-unit" type="number" min="1" max="247" class="input mono" bind:value={editingDevice.transport.unit_id} oninput={markDirty} />
+              </div>
+            {:else}
+              <div class="field">
+                <label for="dev-sport">Serial Port</label>
+                <input id="dev-sport" class="input mono" placeholder="/dev/serial/by-id/…" bind:value={editingDevice.transport.port} oninput={markDirty} />
+                <div class="kpi-meta">Prefer a /dev/serial/by-id/ path — it survives USB re-plugs.</div>
+              </div>
+              <div class="field">
+                <label for="dev-baud">Baud Rate</label>
+                <input id="dev-baud" type="number" class="input mono" bind:value={editingDevice.transport.baud_rate} oninput={markDirty} />
+              </div>
+              <div class="field">
+                <label for="dev-sunit">Unit ID</label>
+                <input id="dev-sunit" type="number" min="1" max="247" class="input mono" bind:value={editingDevice.transport.unit_id} oninput={markDirty} />
+              </div>
+            {/if}
+          </div>
+          <div style="display:flex; gap:16px; margin-bottom:12px; font-size:13px; flex-wrap:wrap;">
+            <label><input type="checkbox" bind:checked={editingDevice.enabled} onchange={markDirty} /> Enabled (polled)</label>
+            <label><input type="checkbox" bind:checked={editingDevice.allow_writes} onchange={markDirty} /> Allow writes to this device</label>
+          </div>
+          <p class="kpi-meta" style="margin-bottom:12px;">
+            Writes stay blocked globally while Read-Only mode is on (Write Safety section), and
+            unverified-map writes stay blocked unless explicitly allowed there.
+          </p>
+          <div style="display:flex; gap:8px;">
+            <button class="btn sm primary" onclick={commitDevice}>Stage Device</button>
+            <button class="btn sm" onclick={() => (editingDevice = null)}>Cancel</button>
+          </div>
+        </div>
+      {/if}
+    </section>
+  {/if}
+
+  {#if section === 'safety'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Write Safety</h2>
+          <div class="panel-sub">
+            The master gates for anything that touches hardware. Read-only is the default and the
+            safe state — the daemon ships with it on.
+          </div>
+        </div>
+        <button
+          class="btn sm primary"
+          onclick={() => saveAppSection('Write safety')}
+          disabled={busy || (safetyUnsafe && !safetyAck)}
+        >
+          Save Write Safety
+        </button>
+      </div>
+
+      <div class="field-grid" style="margin-bottom:12px;">
+        <div class="field" style="grid-column: 1 / -1;">
+          <label style="display:flex; align-items:center; gap:8px; font-size:14px;">
+            <input type="checkbox" bind:checked={draft.read_only_mode} onchange={markDirty} />
+            <strong>Read-only mode {draft.read_only_mode ? 'ON — no hardware writes' : 'OFF — writes enabled'}</strong>
+          </label>
+          <div class="kpi-meta" style="margin-top:4px;">
+            With read-only on, the UI, the REST API, and automations can only observe. Turning it
+            off is what lets the app write inverter settings, start the generator, and shed loads.
+          </div>
+        </div>
+      </div>
+
+      <div class="field-grid" style="margin-bottom:12px;">
+        <div class="field">
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+            <input type="checkbox" bind:checked={draft.control.allow_ui_writes} onchange={markDirty} /> Allow UI writes
+          </label>
+        </div>
+        <div class="field">
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+            <input type="checkbox" bind:checked={draft.control.allow_rest_writes} onchange={markDirty} /> Allow REST API writes
+          </label>
+        </div>
+        <div class="field">
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+            <input type="checkbox" bind:checked={draft.control.allow_automation_writes} onchange={markDirty} /> Allow automation writes
+          </label>
+        </div>
+        <div class="field">
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+            <input type="checkbox" bind:checked={draft.control.global_dry_run} onchange={markDirty} /> Global dry-run (log writes, don't send them)
+          </label>
+        </div>
+        <div class="field">
+          <label for="set-writecap">Daily write cap per device (server clamps 1–500)</label>
+          <input id="set-writecap" type="number" min="1" max="500" class="input mono" bind:value={draft.control.default_daily_write_cap} oninput={markDirty} />
+          <div class="kpi-meta">EEPROM wear guard — the daemon refuses writes past this cap.</div>
+        </div>
+        <div class="field" style="grid-column: 1 / -1;">
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+            <input type="checkbox" bind:checked={draft.control.allow_unverified_register_writes} onchange={markDirty} />
+            <strong>Allow writes to unverified register maps</strong>
+          </label>
+          <div class="kpi-meta" style="margin-top:4px;">
+            All 19 shipped profiles are unverified — their register addresses have not been
+            bench-checked against the real inverter firmware. Enabling this lets the daemon write
+            to addresses that may be wrong. Only enable after a live read-only Modbus scan
+            confirms the map against your hardware.
+          </div>
+        </div>
+      </div>
+
+      {#if safetyUnsafe}
+        <div class="kpi-card" style="border-color:var(--danger); padding:12px 14px;">
+          <strong style="color:var(--danger);">This enables hardware writes.</strong>
+          <div class="kpi-meta" style="margin:6px 0 10px;">
+            With read-only off (or unverified-map writes allowed), the app can change inverter
+            settings and start the generator. Make sure the register maps have been verified
+            against your RX-12K first, and that the battery bank settings in the Battery section
+            match your real bank.
+          </div>
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+            <input type="checkbox" bind:checked={safetyAck} />
+            I understand this enables hardware writes to my inverter and generator
+          </label>
+        </div>
+      {/if}
+    </section>
+  {:else if section === 'generator'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Generator Auto-Start (AGS)</h2>
+          <div class="panel-sub">
+            Every AGS field — previously only start/stop/emergency SOC, quiet hours, and relay mode
+            were editable. Manual start/stop stays in the Off-Grid tab.
+          </div>
+        </div>
+        <button class="btn sm primary" onclick={() => saveOffGridSection('Generator (AGS) settings')} disabled={busy}>
+          Save Generator Settings
+        </button>
+      </div>
+      <div class="field-grid" style="margin-bottom:12px;">
+        <div class="field">
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+            <input type="checkbox" bind:checked={draft.offgrid.ags.enabled} onchange={markDirty} /> AGS enabled
+          </label>
+        </div>
+        <div class="field">
+          <label for="ags-relay-mode">Relay Mode</label>
+          <select id="ags-relay-mode" class="select" bind:value={draft.offgrid.ags.relay_mode} onchange={markDirty}>
+            <option value="dry_run">Dry Run (evaluate, never energize)</option>
+            <option value="inverter_dry_contact">Inverter Dry Contact</option>
+            <option value="shelly_relay">Shelly Dry Relay</option>
+            <option value="gpio_pin">Raspberry Pi GPIO</option>
+          </select>
+          <div class="kpi-meta">
+            Inverter Dry Contact is rejected by the server unless the target device's profile
+            declares a generator dry-contact register — no shipped profile does yet, so use
+            Shelly or GPIO for a real generator.
+          </div>
+        </div>
+        <div class="field">
+          <label for="ags-target">Relay Target (device id, GPIO pin, or Shelly URL)</label>
+          <input id="ags-target" class="input mono" bind:value={draft.offgrid.ags.relay_target} oninput={markDirty} />
+          <div class="kpi-meta">
+            Devices: {draft.devices.map((d) => d.id).join(', ') || 'none configured'}.
+          </div>
+        </div>
+        <div class="field">
+          <label for="ags-start">Start SOC (%)</label>
+          <input id="ags-start" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.ags.start_soc_pct} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-stop">Bulk-Only Stop SOC (%)</label>
+          <input id="ags-stop" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.ags.stop_soc_pct} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-emerg">Emergency SOC (%) — overrides quiet hours</label>
+          <input id="ags-emerg" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.ags.emergency_soc_pct} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-startv">Start Voltage (V)</label>
+          <input id="ags-startv" type="number" step="0.1" class="input mono" bind:value={draft.offgrid.ags.start_voltage_v} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-overw">Overload Assist Threshold (W)</label>
+          <input id="ags-overw" type="number" step="100" class="input mono" bind:value={draft.offgrid.ags.overload_assist_w} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-overd">Overload Dwell (s)</label>
+          <input id="ags-overd" type="number" class="input mono" bind:value={draft.offgrid.ags.overload_dwell_s} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-qs">Quiet Hours Start (0–23)</label>
+          <input id="ags-qs" type="number" min="0" max="23" class="input mono" bind:value={draft.offgrid.ags.quiet_hours_start} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-qe">Quiet Hours End (0–23)</label>
+          <input id="ags-qe" type="number" min="0" max="23" class="input mono" bind:value={draft.offgrid.ags.quiet_hours_end} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-warm">Warmup (s)</label>
+          <input id="ags-warm" type="number" class="input mono" bind:value={draft.offgrid.ags.warmup_seconds} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-cool">Cooldown (s)</label>
+          <input id="ags-cool" type="number" class="input mono" bind:value={draft.offgrid.ags.cooldown_seconds} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+            <input type="checkbox" bind:checked={draft.offgrid.ags.exercise_enabled} onchange={markDirty} /> Exercise runs enabled
+          </label>
+        </div>
+        <div class="field">
+          <label for="ags-exd">Exercise Interval (days)</label>
+          <input id="ags-exd" type="number" min="1" class="input mono" bind:value={draft.offgrid.ags.exercise_interval_days} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-exm">Exercise Duration (min)</label>
+          <input id="ags-exm" type="number" min="1" class="input mono" bind:value={draft.offgrid.ags.exercise_duration_min} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-kw">Generator Rated Power (kW)</label>
+          <input id="ags-kw" type="number" step="0.5" class="input mono" bind:value={draft.offgrid.ags.rated_kw} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-fuelrate">Fuel Burn at Full Load (per hour)</label>
+          <input id="ags-fuelrate" type="number" step="0.05" class="input mono" bind:value={draft.offgrid.ags.fuel_rate_full_load_per_hr} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-fuelprice">Fuel Price (per unit)</label>
+          <input id="ags-fuelprice" type="number" step="0.05" class="input mono" bind:value={draft.offgrid.ags.fuel_price_per_unit} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-fuelunit">Fuel Unit</label>
+          <input id="ags-fuelunit" class="input mono" bind:value={draft.offgrid.ags.fuel_unit} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-oil">Oil Change Interval (hours)</label>
+          <input id="ags-oil" type="number" step="10" class="input mono" bind:value={draft.offgrid.ags.oil_change_interval_hours} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-maxrun">Max Continuous Run (min) — hard safety cap</label>
+          <input id="ags-maxrun" type="number" min="30" class="input mono" bind:value={draft.offgrid.ags.max_run_minutes} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ags-minfuel">Min Fuel Cutoff (%) — blocks start below this</label>
+          <input id="ags-minfuel" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.ags.min_fuel_cutoff_pct} oninput={markDirty} />
+          <div class="kpi-meta">Needs a real fuel-tank reading (Homestead section) — a simulated level never blocks a start.</div>
+        </div>
+        <div class="field">
+          <label for="ags-maxtemp">Max Temp Cutoff (°C) — forces cooldown above this</label>
+          <input id="ags-maxtemp" type="number" class="input mono" bind:value={draft.offgrid.ags.max_temp_cutoff_c} oninput={markDirty} />
+        </div>
+      </div>
+    </section>
+  {/if}
+
+  {#if section === 'battery'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Battery Bank &amp; CAN-BMS</h2>
+          <div class="panel-sub">
+            Bank size, reserve, and the closed-loop CAN-BMS guard — previously only the cell taper,
+            cold cutoff, and heater-off were editable.
+          </div>
+        </div>
+        <button class="btn sm primary" onclick={() => saveOffGridSection('Battery & CAN-BMS settings')} disabled={busy}>
+          Save Battery Settings
+        </button>
+      </div>
+      <div class="field-grid" style="margin-bottom:12px;">
+        <div class="field">
+          <label for="bat-kwh">Bank Capacity (kWh)</label>
+          <input id="bat-kwh" type="number" step="0.1" min="0" class="input mono" bind:value={draft.offgrid.battery_bank_capacity_kwh} oninput={markDirty} />
+          <div class="kpi-meta">Runtime estimates and autonomy math use this number.</div>
+        </div>
+        <div class="field" style="display:flex; align-items:flex-end;">
+          <button
+            class="btn sm"
+            onclick={() => {
+              draft.offgrid.battery_bank_capacity_kwh = 51.2;
+              markDirty();
+            }}
+          >
+            Use My Bank: 10× RX-LFP48100 = 51.2 kWh (1000 Ah @ 51.2 V)
+          </button>
+        </div>
+        <div class="field">
+          <label for="bat-reserve">Autonomy Reserve SOC (%)</label>
+          <input id="bat-reserve" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.autonomy_reserve_soc_pct} oninput={markDirty} />
+          <div class="kpi-meta">Below this SOC the system treats the bank as "reserve only".</div>
+        </div>
+        <div class="field">
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+            <input type="checkbox" bind:checked={draft.offgrid.can_bms.enabled} onchange={markDirty} /> CAN-BMS enabled
+          </label>
+        </div>
+        <div class="field">
+          <label for="can-iface">CAN Interface</label>
+          <input id="can-iface" class="input mono" bind:value={draft.offgrid.can_bms.interface} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-proto">CAN Protocol</label>
+          <select id="can-proto" class="select" bind:value={draft.offgrid.can_bms.protocol} onchange={markDirty}>
+            <option value="pylontech_can">Pylontech CAN</option>
+            <option value="luxpower_can">Luxpower CAN</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="can-cv">Target Charge Voltage (V)</label>
+          <input id="can-cv" type="number" step="0.1" class="input mono" bind:value={draft.offgrid.can_bms.target_charge_voltage_v} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-ccl">Max Charge Current (A)</label>
+          <input id="can-ccl" type="number" step="1" class="input mono" bind:value={draft.offgrid.can_bms.max_charge_current_a} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-dcl">Max Discharge Current (A)</label>
+          <input id="can-dcl" type="number" step="1" class="input mono" bind:value={draft.offgrid.can_bms.max_discharge_current_a} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-taper2">Cell Taper Start (mV)</label>
+          <input id="can-taper2" type="number" class="input mono" bind:value={draft.offgrid.can_bms.cell_taper_start_mv} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-cutoff">Cell Hard Cutoff (mV) — CCL drops to 0 A</label>
+          <input id="can-cutoff" type="number" class="input mono" bind:value={draft.offgrid.can_bms.cell_hard_cutoff_mv} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-cold2">Cold Charge Cutoff (°C)</label>
+          <input id="can-cold2" type="number" step="0.5" class="input mono" bind:value={draft.offgrid.can_bms.cold_charge_cutoff_c} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-heaton">Heater Pad On Below (°C)</label>
+          <input id="can-heaton" type="number" step="0.5" class="input mono" bind:value={draft.offgrid.can_bms.heater_on_c} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-heatoff">Heater Pad Off Above (°C)</label>
+          <input id="can-heatoff" type="number" step="0.5" class="input mono" bind:value={draft.offgrid.can_bms.heater_off_c} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-heater-ep">Heater Relay Endpoint (optional)</label>
+          <input id="can-heater-ep" class="input mono" placeholder="http://192.168.1.x/relay/0" bind:value={draft.offgrid.can_bms.heater_relay_endpoint} oninput={markDirty} />
+        </div>
+      </div>
+      <div style="border-top:1px solid var(--border); padding-top:12px;">
+        <h3 class="panel-title" style="margin-bottom:10px;">DC Shunt (Victron VE.Direct)</h3>
+        <div class="field-grid">
+          <div class="field">
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+              <input type="checkbox" bind:checked={draft.offgrid.shunt.enabled} onchange={markDirty} /> Shunt enabled
+            </label>
+          </div>
+          <div class="field">
+            <label for="shunt-port">VE.Direct Port</label>
+            <input id="shunt-port" class="input mono" bind:value={draft.offgrid.shunt.vedirect_port} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label for="shunt-mppt">External MPPT VE.Direct Port (optional)</label>
+            <input id="shunt-mppt" class="input mono" bind:value={draft.offgrid.shunt.external_mppt_vedirect_port} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label for="shunt-div">Parallel Divergence Alert (%)</label>
+            <input id="shunt-div" type="number" step="1" class="input mono" bind:value={draft.offgrid.shunt.parallel_divergence_alert_pct} oninput={markDirty} />
+          </div>
+        </div>
+      </div>
+    </section>
+  {:else if section === 'loads'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Load Shedding &amp; Dump Loads</h2>
+          <div class="panel-sub">
+            SOC tiers and surplus dump loads — previously display-only with manual overrides. The
+            water-heater inverter smart-load tier was removed upstream: no shipped profile defines
+            that setting, so wire it to a Shelly/Tasmota tier instead.
+          </div>
+        </div>
+        <button class="btn sm primary" onclick={() => saveOffGridSection('Load shedding settings')} disabled={busy}>
+          Save Load Shedding
+        </button>
+      </div>
+      <div class="field-grid" style="margin-bottom:12px;">
+        <div class="field">
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+            <input type="checkbox" bind:checked={draft.offgrid.load_shedding.enabled} onchange={markDirty} /> Load shedding enabled
+          </label>
+        </div>
+        <div class="field">
+          <label for="ls-imb">Split-Phase Max Imbalance (W)</label>
+          <input id="ls-imb" type="number" step="100" class="input mono" bind:value={draft.offgrid.load_shedding.split_phase_max_imbalance_w} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="ls-leg">Leg Overload Warning (W)</label>
+          <input id="ls-leg" type="number" step="100" class="input mono" bind:value={draft.offgrid.load_shedding.leg_overload_w} oninput={markDirty} />
+        </div>
+      </div>
+
+      <h3 class="panel-title" style="margin-bottom:8px;">Shed Tiers</h3>
+      <div class="table-wrap" style="margin-bottom:10px;">
+        <table>
+          <thead>
+            <tr><th>Priority</th><th>Name</th><th>Shed Below %</th><th>Restore Above %</th><th>Dwell (s)</th><th>Relay</th><th>Endpoint</th><th>Est. W</th><th></th></tr>
+          </thead>
+          <tbody class="mono" style="font-size:12.5px;">
+            {#each draft.offgrid.load_shedding.tiers as tier, i}
+              <tr>
+                <td>{tier.priority}</td>
+                <td>{tier.name}</td>
+                <td>{tier.shed_below_soc_pct}%</td>
+                <td>{tier.restore_above_soc_pct}%</td>
+                <td>{tier.min_dwell_seconds}</td>
+                <td>{tier.relay_kind}</td>
+                <td>{tier.endpoint}</td>
+                <td>{tier.estimated_watts}</td>
+                <td style="white-space:nowrap;">
+                  <button class="btn sm" onclick={() => (editingTier = { kind: 'tier', index: i, value: JSON.parse(JSON.stringify(tier)) })}>Edit</button>
+                  <button
+                    class="btn sm"
+                    style="color:var(--danger);"
+                    onclick={() => {
+                      draft.offgrid.load_shedding.tiers.splice(i, 1);
+                      markDirty();
+                    }}
+                  >
+                    Delete
+                  </button>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+      <button class="btn sm" style="margin-bottom:16px;" onclick={() => startAddTier('tier')}>+ Add Shed Tier</button>
+
+      <h3 class="panel-title" style="margin-bottom:8px;">Surplus Dump Loads</h3>
+      <div class="table-wrap" style="margin-bottom:10px;">
+        <table>
+          <thead>
+            <tr><th>Name</th><th>Enable Above %</th><th>Disable Below %</th><th>Min Surplus (W)</th><th>Dwell (s)</th><th>Relay</th><th>Endpoint</th><th>Est. W</th><th></th></tr>
+          </thead>
+          <tbody class="mono" style="font-size:12.5px;">
+            {#each draft.offgrid.load_shedding.dump_loads as dl, i}
+              <tr>
+                <td>{dl.name}</td>
+                <td>{dl.enable_above_soc_pct}%</td>
+                <td>{dl.disable_below_soc_pct}%</td>
+                <td>{dl.min_surplus_w}</td>
+                <td>{dl.min_dwell_seconds}</td>
+                <td>{dl.relay_kind}</td>
+                <td>{dl.endpoint}</td>
+                <td>{dl.estimated_watts}</td>
+                <td style="white-space:nowrap;">
+                  <button class="btn sm" onclick={() => (editingTier = { kind: 'dump', index: i, value: JSON.parse(JSON.stringify(dl)) })}>Edit</button>
+                  <button
+                    class="btn sm"
+                    style="color:var(--danger);"
+                    onclick={() => {
+                      draft.offgrid.load_shedding.dump_loads.splice(i, 1);
+                      markDirty();
+                    }}
+                  >
+                    Delete
+                  </button>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+      <button class="btn sm" style="margin-bottom:14px;" onclick={() => startAddTier('dump')}>+ Add Dump Load</button>
+
+      {#if editingTier}
+        <div style="border-top:1px solid var(--border); padding-top:14px;">
+          <h3 class="panel-title" style="margin-bottom:10px;">
+            {editingTier.kind === 'tier' ? 'Shed Tier' : 'Dump Load'} · {editingTier.index >= 0 ? 'Edit' : 'Add'}
+          </h3>
+          <div class="field-grid" style="margin-bottom:12px;">
+            <div class="field">
+              <label for="lt-name">Name</label>
+              <input id="lt-name" class="input" bind:value={editingTier.value.name} oninput={markDirty} />
+            </div>
+            {#if editingTier.kind === 'tier'}
+              <div class="field">
+                <label for="lt-pri">Priority (1 sheds first)</label>
+                <input id="lt-pri" type="number" min="1" class="input mono" bind:value={editingTier.value.priority} oninput={markDirty} />
+              </div>
+              <div class="field">
+                <label for="lt-shed">Shed Below SOC (%)</label>
+                <input id="lt-shed" type="number" min="0" max="100" class="input mono" bind:value={editingTier.value.shed_below_soc_pct} oninput={markDirty} />
+              </div>
+              <div class="field">
+                <label for="lt-restore">Restore Above SOC (%)</label>
+                <input id="lt-restore" type="number" min="0" max="100" class="input mono" bind:value={editingTier.value.restore_above_soc_pct} oninput={markDirty} />
+              </div>
+            {:else}
+              <div class="field">
+                <label for="lt-enable">Enable Above SOC (%)</label>
+                <input id="lt-enable" type="number" min="0" max="100" class="input mono" bind:value={editingTier.value.enable_above_soc_pct} oninput={markDirty} />
+              </div>
+              <div class="field">
+                <label for="lt-disable">Disable Below SOC (%)</label>
+                <input id="lt-disable" type="number" min="0" max="100" class="input mono" bind:value={editingTier.value.disable_below_soc_pct} oninput={markDirty} />
+              </div>
+              <div class="field">
+                <label for="lt-surplus">Min Surplus (W)</label>
+                <input id="lt-surplus" type="number" step="100" class="input mono" bind:value={editingTier.value.min_surplus_w} oninput={markDirty} />
+              </div>
+            {/if}
+            <div class="field">
+              <label for="lt-dwell">Min Dwell (s)</label>
+              <input id="lt-dwell" type="number" class="input mono" bind:value={editingTier.value.min_dwell_seconds} oninput={markDirty} />
+            </div>
+            <div class="field">
+              <label for="lt-kind">Relay Kind</label>
+              <select id="lt-kind" class="select" bind:value={editingTier.value.relay_kind} onchange={markDirty}>
+                <option value="shelly_gen2">Shelly Gen2</option>
+                <option value="tasmota">Tasmota</option>
+                <option value="gpio">GPIO</option>
+                <option value="inverter_smart_load">Inverter Smart Load (custom profiles only)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="lt-ep">Relay Endpoint</label>
+              <input id="lt-ep" class="input mono" placeholder="http://192.168.1.x" bind:value={editingTier.value.endpoint} oninput={markDirty} />
+            </div>
+            <div class="field">
+              <label for="lt-w">Estimated Watts</label>
+              <input id="lt-w" type="number" step="50" class="input mono" bind:value={editingTier.value.estimated_watts} oninput={markDirty} />
+            </div>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button class="btn sm primary" onclick={commitTier}>Stage Entry</button>
+            <button class="btn sm" onclick={() => (editingTier = null)}>Cancel</button>
+          </div>
+        </div>
+      {/if}
+    </section>
+  {/if}
+
+  {#if section === 'alerts'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Alert Channels</h2>
+          <div class="panel-sub">
+            Internet alert channels (ntfy, Gotify, Telegram, Discord, webhook). The old quick-test
+            form never saved anything — channels here are real config: add one, test it, save it.
+            Tokens are stored on the Pi and never shown back; leave the token blank to keep the
+            stored one.
+          </div>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn sm primary" onclick={startAddChannel} disabled={busy}>+ Add Channel</button>
+          <button class="btn sm primary" onclick={() => saveAppSection('Alert channels')} disabled={busy}>
+            Save Alert Channels
+          </button>
+        </div>
+      </div>
+
+      {#if draft.alert_channels.length === 0}
+        <p class="kpi-meta" style="margin-bottom:12px;">No alert channels configured — nothing will notify you.</p>
+      {:else}
+        <div class="table-wrap" style="margin-bottom:12px;">
+          <table>
+            <thead>
+              <tr><th>Name</th><th>Kind</th><th>Endpoint</th><th>Token</th><th>Enabled</th><th></th></tr>
+            </thead>
+            <tbody class="mono" style="font-size:12.5px;">
+              {#each draft.alert_channels as c}
+                <tr>
+                  <td>{c.name}</td>
+                  <td>{c.kind}</td>
+                  <td>{c.endpoint}</td>
+                  <td>{c.token_or_secret ? 'stored •••' : '—'}</td>
+                  <td>{c.enabled ? 'Yes' : 'No'}</td>
+                  <td style="white-space:nowrap;">
+                    <button class="btn sm" onclick={() => startEditChannel(c)}>Edit</button>
+                    <button class="btn sm" onclick={() => handleTestChannel(c)}>Test</button>
+                    {#if confirmDeleteId === c.id}
+                      <button
+                        class="btn sm"
+                        style="color:var(--danger);"
+                        onclick={() => {
+                          draft.alert_channels = draft.alert_channels.filter((x) => x.id !== c.id);
+                          confirmDeleteId = null;
+                          markDirty();
+                        }}
+                      >
+                        Confirm Delete?
+                      </button>
+                    {:else}
+                      <button class="btn sm" style="color:var(--danger);" onclick={() => (confirmDeleteId = c.id)}>
+                        Delete
+                      </button>
+                    {/if}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+      {#if channelTestStatus}
+        <p class="kpi-meta mono" style="margin-bottom:12px;">{channelTestStatus}</p>
+      {/if}
+
+      {#if editingChannel}
+        <div style="border-top:1px solid var(--border); padding-top:14px;">
+          <h3 class="panel-title" style="margin-bottom:10px;">
+            {channelIsNew ? 'Add Alert Channel' : `Edit Channel · ${editingChannel.name || editingChannel.id}`}
+          </h3>
+          <div class="field-grid" style="margin-bottom:12px;">
+            <div class="field">
+              <label for="ch-name">Name</label>
+              <input id="ch-name" class="input" bind:value={editingChannel.name} oninput={markDirty} />
+            </div>
+            <div class="field">
+              <label for="ch-kind">Channel Type</label>
+              <select id="ch-kind" class="select" bind:value={editingChannel.kind} onchange={markDirty}>
+                <option value="ntfy">ntfy</option>
+                <option value="gotify">Gotify</option>
+                <option value="telegram">Telegram Bot</option>
+                <option value="discord">Discord Webhook</option>
+                <option value="webhook">Generic Webhook</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ch-ep">Endpoint URL</label>
+              <input id="ch-ep" class="input mono" bind:value={editingChannel.endpoint} oninput={markDirty} />
+            </div>
+            <div class="field">
+              <label for="ch-tok">
+                Token / Chat ID — {editingChannel.token_or_secret ? 'stored on the Pi' : 'none stored'}
+              </label>
+              <input
+                id="ch-tok"
+                type="password"
+                class="input mono"
+                placeholder="Leave blank to keep the stored token"
+                bind:value={channelTokenInput}
+                disabled={channelTokenCleared}
+              />
+            </div>
+          </div>
+          <div style="display:flex; gap:16px; margin-bottom:12px; font-size:13px; flex-wrap:wrap; align-items:center;">
+            <label><input type="checkbox" bind:checked={editingChannel.enabled} onchange={markDirty} /> Enabled</label>
+            {#if channelTokenCleared}
+              <button class="btn sm" onclick={() => (channelTokenCleared = false)}>Undo Clear Token</button>
+            {:else}
+              <button
+                class="btn sm"
+                style="color:var(--danger);"
+                onclick={() => {
+                  channelTokenCleared = true;
+                  channelTokenInput = '';
+                }}
+                disabled={!editingChannel.token_or_secret}
+              >
+                Clear Stored Token
+              </button>
+            {/if}
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button class="btn sm primary" onclick={commitChannel}>Stage Channel</button>
+            <button class="btn sm" onclick={() => handleTestChannel(editingChannel!)}>Test This Channel</button>
+            <button class="btn sm" onclick={() => (editingChannel = null)}>Cancel</button>
+          </div>
+        </div>
+      {/if}
+
+      <div style="border-top:1px solid var(--border); padding-top:14px; margin-top:14px;">
+        <h3 class="panel-title" style="margin-bottom:10px;">Zero-Internet Local Alerts (LoRa / SMS / Beacon)</h3>
+        <div class="field-grid" style="margin-bottom:12px;">
+          <div class="field">
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+              <input type="checkbox" bind:checked={draft.offgrid.local_alerts.meshtastic_enabled} onchange={markDirty} /> Meshtastic / LoRa enabled
+            </label>
+          </div>
+          <div class="field">
+            <label for="la-mesh-ep">Meshtastic Endpoint</label>
+            <input id="la-mesh-ep" class="input mono" bind:value={draft.offgrid.local_alerts.meshtastic_endpoint} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label for="la-mesh-ch">Meshtastic Channel</label>
+            <input id="la-mesh-ch" type="number" min="0" max="255" class="input mono" bind:value={draft.offgrid.local_alerts.meshtastic_channel} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+              <input type="checkbox" bind:checked={draft.offgrid.local_alerts.sms_modem_enabled} onchange={markDirty} /> USB GSM SMS modem enabled
+            </label>
+          </div>
+          <div class="field">
+            <label for="la-sms-port">SMS Modem Port</label>
+            <input id="la-sms-port" class="input mono" bind:value={draft.offgrid.local_alerts.sms_modem_port} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label for="la-sms-to">SMS Recipient (E.164)</label>
+            <input id="la-sms-to" class="input mono" placeholder="+16041234567" bind:value={draft.offgrid.local_alerts.sms_recipient_e164} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+              <input type="checkbox" bind:checked={draft.offgrid.local_alerts.cabin_beacon_enabled} onchange={markDirty} /> Cabin beacon / buzzer enabled
+            </label>
+          </div>
+          <div class="field">
+            <label for="la-beacon-pin">Cabin Beacon GPIO Pin</label>
+            <input id="la-beacon-pin" type="number" min="0" max="27" class="input mono" bind:value={draft.offgrid.local_alerts.cabin_beacon_gpio_pin} oninput={markDirty} />
+          </div>
+        </div>
+        <p class="kpi-meta" style="margin-bottom:12px;">
+          SMS and the cabin beacon only report delivery when the hardware actually sends — a
+          dispatch that never reaches the modem is reported as undelivered, not as sent.
+        </p>
+        <button class="btn sm primary" onclick={() => saveOffGridSection('Local alert settings')} disabled={busy}>
+          Save Local Alert Settings
+        </button>
+      </div>
+    </section>
+  {:else if section === 'homestead'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Homestead Sensors &amp; Hardware Guard</h2>
+          <div class="panel-sub">
+            Cistern, fuel tank, battery-room sensors, the watchdog, and low-voltage shutdown — plus
+            the offline backup schedule. Previously display-only.
+          </div>
+        </div>
+        <button class="btn sm primary" onclick={() => saveOffGridSection('Homestead & hardware settings')} disabled={busy}>
+          Save Homestead Settings
+        </button>
+      </div>
+      <div class="field-grid" style="margin-bottom:12px;">
+        <div class="field">
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+            <input type="checkbox" bind:checked={draft.offgrid.homestead.enabled} onchange={markDirty} /> Homestead sensors enabled
+          </label>
+        </div>
+        <div class="field">
+          <label for="hs-cistern-ep">Cistern Level Endpoint (optional)</label>
+          <input id="hs-cistern-ep" class="input mono" placeholder="http://esphome.local/sensor/cistern_pct" bind:value={draft.offgrid.homestead.cistern_endpoint} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="hs-cistern-cap">Cistern Capacity (gal)</label>
+          <input id="hs-cistern-cap" type="number" step="100" class="input mono" bind:value={draft.offgrid.homestead.cistern_capacity_gallons} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="hs-cistern-stop">Stop Well Pump Above (%)</label>
+          <input id="hs-cistern-stop" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.homestead.cistern_stop_pump_pct} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="hs-cistern-low">Cistern Low Alert Below (%)</label>
+          <input id="hs-cistern-low" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.homestead.cistern_low_alert_pct} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="hs-fuel-ep">Fuel Tank Endpoint (optional)</label>
+          <input id="hs-fuel-ep" class="input mono" bind:value={draft.offgrid.homestead.fuel_tank_endpoint} oninput={markDirty} />
+          <div class="kpi-meta">Without a real fuel reading, AGS fuel interlocks stay open — see Generator.</div>
+        </div>
+        <div class="field">
+          <label for="hs-fuel-type">Fuel Tank Type</label>
+          <select id="hs-fuel-type" class="select" bind:value={draft.offgrid.homestead.fuel_tank_type} onchange={markDirty}>
+            <option value="propane">Propane</option>
+            <option value="diesel">Diesel</option>
+            <option value="gasoline">Gasoline</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="hs-fuel-cap">Fuel Tank Capacity (units)</label>
+          <input id="hs-fuel-cap" type="number" step="10" class="input mono" bind:value={draft.offgrid.homestead.fuel_tank_capacity_units} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="hs-fuel-low">Fuel Low Alert Below (%)</label>
+          <input id="hs-fuel-low" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.homestead.fuel_tank_low_alert_pct} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="hs-w1">Battery Room 1-Wire Path (optional)</label>
+          <input id="hs-w1" class="input mono" placeholder="/sys/bus/w1/devices/28-…/w1_slave" bind:value={draft.offgrid.homestead.battery_room_w1_path} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="hs-baro">Barometer Endpoint (optional)</label>
+          <input id="hs-baro" class="input mono" bind:value={draft.offgrid.homestead.barometer_endpoint} oninput={markDirty} />
+        </div>
+      </div>
+
+      <div style="border-top:1px solid var(--border); padding-top:14px; margin-bottom:14px;">
+        <h3 class="panel-title" style="margin-bottom:10px;">Hardware Guard</h3>
+        <div class="field-grid">
+          <div class="field">
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+              <input type="checkbox" bind:checked={draft.offgrid.hardware_guard.socketcan_tx_enabled} onchange={markDirty} /> SocketCAN TX enabled
+            </label>
+          </div>
+          <div class="field">
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+              <input type="checkbox" bind:checked={draft.offgrid.hardware_guard.watchdog_enabled} onchange={markDirty} /> Hardware watchdog enabled
+            </label>
+          </div>
+          <div class="field">
+            <label for="hg-wd">Watchdog Timeout (s)</label>
+            <input id="hg-wd" type="number" min="5" class="input mono" bind:value={draft.offgrid.hardware_guard.watchdog_timeout_seconds} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+              <input type="checkbox" bind:checked={draft.offgrid.hardware_guard.low_voltage_shutdown_enabled} onchange={markDirty} /> Low-voltage safe shutdown enabled
+            </label>
+            <div class="kpi-meta" style="margin-top:4px;">
+              Off by default on purpose — when on, the Pi checkpoints SQLite and powers itself off
+              below the critical voltage.
+            </div>
+          </div>
+          <div class="field">
+            <label for="hg-lvd">Critical Shutdown Voltage (V)</label>
+            <input id="hg-lvd" type="number" step="0.1" class="input mono" bind:value={draft.offgrid.hardware_guard.critical_shutdown_voltage_v} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label for="hg-dwell">Shutdown Dwell (s)</label>
+            <input id="hg-dwell" type="number" class="input mono" bind:value={draft.offgrid.hardware_guard.shutdown_dwell_seconds} oninput={markDirty} />
+            <div class="kpi-meta">Voltage must stay below the threshold this long before shutdown.</div>
+          </div>
+        </div>
+      </div>
+
+      <div style="border-top:1px solid var(--border); padding-top:14px;">
+        <h3 class="panel-title" style="margin-bottom:10px;">Offline Backup Schedule</h3>
+        <div class="field-grid">
+          <div class="field">
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+              <input type="checkbox" bind:checked={draft.offgrid.backup.enabled} onchange={markDirty} /> Scheduled backups enabled
+            </label>
+          </div>
+          <div class="field">
+            <label for="bk-dir">Backup Target Dir (blank = data dir)</label>
+            <input id="bk-dir" class="input mono" placeholder="/mnt/usb-backup" bind:value={draft.offgrid.backup.target_dir} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label for="bk-keep">Keep Last (backups)</label>
+            <input id="bk-keep" type="number" min="1" class="input mono" bind:value={draft.offgrid.backup.keep_last} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label for="bk-int">Interval (hours)</label>
+            <input id="bk-int" type="number" min="1" class="input mono" bind:value={draft.offgrid.backup.interval_hours} oninput={markDirty} />
+          </div>
+        </div>
+        <p class="kpi-meta">Run / verify / restore a backup now from the Off-Grid tab.</p>
+      </div>
+    </section>
+  {/if}
+
+  {#if section === 'mqtt'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">MQTT &amp; Home Assistant</h2>
+          <div class="panel-sub">
+            Broker connection, credentials, and discovery — previously only host, topic prefix, and
+            three checkboxes were editable; port, username, and password were missing.
+          </div>
+        </div>
+        <button class="btn sm primary" onclick={() => saveAppSection('MQTT settings')} disabled={busy}>
+          Save MQTT Settings
+        </button>
+      </div>
+      <div class="field-grid" style="margin-bottom:12px;">
+        <div class="field">
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+            <input type="checkbox" bind:checked={draft.mqtt.enabled} onchange={markDirty} /> MQTT enabled
+          </label>
+        </div>
+        <div class="field">
+          <label for="mq-host">Broker Host</label>
+          <input id="mq-host" class="input mono" bind:value={draft.mqtt.host} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="mq-port">Broker Port</label>
+          <input id="mq-port" type="number" min="1" max="65535" class="input mono" bind:value={draft.mqtt.port} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="mq-user">Username (optional)</label>
+          <input id="mq-user" class="input mono" bind:value={draft.mqtt.username} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="mq-pass">
+            Password — {draft.mqtt.password ? 'stored on the Pi' : 'none stored'}
+          </label>
+          <input
+            id="mq-pass"
+            type="password"
+            class="input mono"
+            placeholder="Leave blank to keep the stored password"
+            bind:value={mqttPasswordInput}
+            disabled={mqttPasswordCleared}
+          />
+        </div>
+        <div class="field" style="display:flex; align-items:flex-end;">
+          {#if mqttPasswordCleared}
+            <button class="btn sm" onclick={() => (mqttPasswordCleared = false)}>Undo Clear</button>
+          {:else}
+            <button
+              class="btn sm"
+              style="color:var(--danger);"
+              onclick={() => {
+                mqttPasswordCleared = true;
+                mqttPasswordInput = '';
+              }}
+              disabled={!draft.mqtt.password}
+            >
+              Clear Stored Password
+            </button>
+          {/if}
+        </div>
+        <div class="field">
+          <label for="mq-prefix">Topic Prefix</label>
+          <input id="mq-prefix" class="input mono" bind:value={draft.mqtt.topic_prefix} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+            <input type="checkbox" bind:checked={draft.mqtt.ha_discovery} onchange={markDirty} /> Home Assistant discovery
+          </label>
+        </div>
+        <div class="field">
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+            <input type="checkbox" bind:checked={draft.mqtt.allow_setting_writes} onchange={markDirty} /> Allow /set writes via MQTT
+          </label>
+          <div class="kpi-meta" style="margin-top:4px;">
+            Still gated by read-only mode and the write-safety gates — MQTT cannot bypass them.
+          </div>
+        </div>
+      </div>
+      {#if mqttBridgeConf}
+        <div>
+          <div class="kpi-label" style="margin-bottom:6px;">Generated Mosquitto Bridge Config</div>
+          <pre class="codebox">{mqttBridgeConf}</pre>
+        </div>
+      {/if}
+    </section>
+  {:else if section === 'plugins'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Ecosystem Plugins</h2>
+          <div class="panel-sub">
+            Spot tariffs, smart meter, and EV charging. Editing lives in the Ecosystem &amp; Pi tab
+            (one editor per setting, so two drafts can never clobber each other) — this is the
+            overview, including whether each API token is stored.
+          </div>
+        </div>
+      </div>
+      {#if draft.plugins}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Plugin</th><th>Enabled</th><th>Details</th><th>Token</th></tr>
+            </thead>
+            <tbody style="font-size:13px;">
+              <tr>
+                <td><strong>Spot Tariffs</strong></td>
+                <td>{draft.plugins.spot_tariff.enabled ? 'Yes' : 'No'}</td>
+                <td class="mono">{draft.plugins.spot_tariff.provider} · {draft.plugins.spot_tariff.zone} · {draft.plugins.spot_tariff.currency} · +{draft.plugins.spot_tariff.surcharge_per_kwh}/kWh</td>
+                <td>{draft.plugins.spot_tariff.api_token ? 'stored •••' : '—'}</td>
+              </tr>
+              <tr>
+                <td><strong>Smart Meter</strong></td>
+                <td>{draft.plugins.smart_meter.enabled ? 'Yes' : 'No'}</td>
+                <td class="mono">{draft.plugins.smart_meter.kind} · {draft.plugins.smart_meter.endpoint}</td>
+                <td>{draft.plugins.smart_meter.api_token ? 'stored •••' : '—'}</td>
+              </tr>
+              <tr>
+                <td><strong>EV Charger</strong></td>
+                <td>{draft.plugins.ev_charger.enabled ? 'Yes' : 'No'}</td>
+                <td class="mono">
+                  {draft.plugins.ev_charger.kind} · {draft.plugins.ev_charger.endpoint} ·
+                  {draft.plugins.ev_charger.min_charge_amps}–{draft.plugins.ev_charger.max_charge_amps} A @
+                  {draft.plugins.ev_charger.line_voltage_v} V · min SOC {draft.plugins.ev_charger.min_battery_soc_pct}% ·
+                  {draft.plugins.ev_charger.excess_solar_mode ? 'excess-solar' : 'manual'} · buffer {draft.plugins.ev_charger.export_buffer_w} W
+                </td>
+                <td>—</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="kpi-meta" style="margin-top:12px;">
+          Tokens are never shown back and never sent as blank over a stored value — the Ecosystem
+          editor and the server both preserve them. To change a token, edit it in the Ecosystem
+          &amp; Pi tab.
+        </p>
+      {:else}
+        <p class="kpi-meta">No plugin configuration on this daemon yet.</p>
+      {/if}
+    </section>
+  {:else if section === 'ota'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">OTA Updates &amp; Appliance</h2>
+          <div class="panel-sub">
+            Signed OTA channel, watchdog, SoftAP/BLE onboarding, and the signing-key rotation that
+            used to have no GUI path at all.
+          </div>
+        </div>
+        <button class="btn sm primary" onclick={() => saveAppSection('OTA & appliance settings')} disabled={busy}>
+          Save OTA &amp; Appliance Settings
+        </button>
+      </div>
+      {#if sysStatus}
+        <div class="kpi-meta mono" style="margin-bottom:12px;">
+          Active: <strong>v{sysStatus.ota.active_version}</strong>
+          {#if sysStatus.ota.previous_version} · Previous: v{sysStatus.ota.previous_version}{/if}
+          · Watchdog: {sysStatus.ota.watchdog_seconds}s · {sysStatus.ota.last_event}
+          {#if sysStatus.ota.installed_versions.length > 0}
+            · Installed: {sysStatus.ota.installed_versions.join(', ')}
+          {/if}
+        </div>
+      {/if}
+      {#if draft.appliance}
+        <div class="field-grid" style="margin-bottom:12px;">
+          <div class="field">
+            <label for="ota-channel">OTA Channel</label>
+            <input id="ota-channel" class="input mono" bind:value={draft.appliance.ota_channel} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label for="ota-manifest">OTA Manifest URL</label>
+            <input id="ota-manifest" class="input mono" bind:value={draft.appliance.ota_manifest_url} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label for="ota-wd">OTA Watchdog (s, server clamps 15–600)</label>
+            <input id="ota-wd" type="number" min="15" max="600" class="input mono" bind:value={draft.appliance.ota_watchdog_seconds} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label for="ota-hdmi">HDMI Mode (stored; apply live from Ecosystem &amp; Pi)</label>
+            <select id="ota-hdmi" class="select" bind:value={draft.appliance.hdmi_mode} onchange={markDirty}>
+              <option value="disabled">Disabled (headless)</option>
+              <option value="console">TTY Console</option>
+              <option value="kiosk">Touchscreen Kiosk</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="ota-softap">SoftAP SSID Prefix</label>
+            <input id="ota-softap" class="input mono" bind:value={draft.appliance.softap_ssid_prefix} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+              <input type="checkbox" bind:checked={draft.appliance.ble_onboarding_enabled} onchange={markDirty} /> BLE onboarding enabled
+            </label>
+          </div>
+        </div>
+        <div style="border-top:1px solid var(--border); padding-top:14px; margin-bottom:14px;">
+          <h3 class="panel-title" style="margin-bottom:8px;">OTA Signing Key</h3>
+          <p class="kpi-meta" style="margin-bottom:10px;">
+            Current key fingerprint:
+            <strong class="mono">
+              {draft.appliance.ota_public_key_hex
+                ? `${draft.appliance.ota_public_key_hex.slice(0, 8)}…`
+                : 'not set — OTA apply will fail closed until a key is set'}
+            </strong>
+            · The key itself is never displayed. Rotating it means future releases must be signed
+            with the new key; releases signed with the old key will be rejected.
+          </p>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end;">
+            <div class="field" style="flex:1; min-width:260px;">
+              <label for="ota-newkey">New Public Key (64 hex chars)</label>
+              <input
+                id="ota-newkey"
+                class="input mono"
+                placeholder="ab12… (64 hex characters)"
+                bind:value={otaKeyInput}
+                oninput={() => (otaKeyArmed = false)}
+              />
+            </div>
+            {#if otaKeyArmed}
+              <button
+                class="btn sm primary"
+                style="border-color:var(--danger); color:var(--danger);"
+                onclick={handleRotateOtaKey}
+                disabled={busy || otaKeyInput.trim().length !== 64}
+              >
+                Confirm Rotation — Old Key Stops Working
+              </button>
+              <button class="btn sm" onclick={() => (otaKeyArmed = false)}>Cancel</button>
+            {:else}
+              <button
+                class="btn sm primary"
+                onclick={handleRotateOtaKey}
+                disabled={busy || otaKeyInput.trim().length !== 64}
+              >
+                Rotate OTA Key…
+              </button>
+            {/if}
+          </div>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn sm" onclick={handleOtaRollback} disabled={busy || !sysStatus?.ota.previous_version}>
+            Restore Previous Version
+          </button>
+          <button class="btn sm" onclick={refreshSysStatus} disabled={busy}>Refresh OTA Status</button>
+        </div>
+        <p class="kpi-meta" style="margin-top:12px;">
+          Applying a new OTA release from a manifest is an Ecosystem &amp; Pi action; rollback is
+          here and there.
+        </p>
+      {:else}
+        <p class="kpi-meta">No appliance configuration on this daemon yet.</p>
+      {/if}
+    </section>
+  {:else if section === 'profiles'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Hardware Profiles</h2>
+          <div class="panel-sub">
+            The declarative YAML register maps the daemon polls. Every shipped map is unverified
+            until bench-tested against real hardware — the UI says so on every row, and writes to
+            unverified maps stay blocked unless explicitly allowed in Write Safety.
+          </div>
+        </div>
+        <button class="btn sm" onclick={refreshCustomProfiles} disabled={busy}>Refresh Custom Profiles</button>
+      </div>
+      <div class="table-wrap" style="margin-bottom:14px;">
+        <table>
+          <thead>
+            <tr><th>Profile ID</th><th>Vendor / Model</th><th>Kind</th><th>Map</th><th>Metrics / Settings</th><th>Source</th></tr>
+          </thead>
+          <tbody style="font-size:12.5px;">
+            {#each profiles as prof}
+              <tr>
+                <td class="mono">{prof.id}</td>
+                <td>{prof.vendor} {prof.model}</td>
+                <td class="mono">{prof.kind}</td>
+                <td>
+                  {#if prof.register_map_verified}
+                    <span class="badge active">VERIFIED</span>
+                  {:else}
+                    <span class="badge muted" title="Register addresses not bench-verified">UNVERIFIED</span>
+                  {/if}
+                </td>
+                <td class="mono">{prof.metrics?.length ?? 0} / {prof.settings?.length ?? 0}</td>
+                <td style="font-size:12px; color:var(--text-muted);">
+                  {prof.source_reference || prof.wiring_notes || '—'}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="panel-title" style="margin-bottom:8px;">Custom Profiles (Profile Studio)</h3>
+      {#if !customProfilesLoaded}
+        <p class="kpi-meta">Loading custom profiles…</p>
+      {:else if customProfiles.length === 0}
+        <p class="kpi-meta" style="margin-bottom:12px;">
+          No custom profiles saved yet. Write one in the Profile Studio on the Off-Grid tab — it
+          lands in <code class="mono">/data/profiles/</code> and takes effect after a daemon restart.
+        </p>
+      {:else}
+        <div class="table-wrap" style="margin-bottom:12px;">
+          <table>
+            <thead>
+              <tr><th>ID</th><th>Vendor / Model</th><th>Kind</th><th>Path</th><th></th></tr>
+            </thead>
+            <tbody class="mono" style="font-size:12.5px;">
+              {#each customProfiles as cp}
+                <tr>
+                  <td>{cp.id}</td>
+                  <td>{cp.vendor} {cp.model}</td>
+                  <td>{cp.kind}</td>
+                  <td style="font-size:11.5px;">{cp.path}</td>
+                  <td style="white-space:nowrap;">
+                    {#if cp.error}
+                      <span class="badge dry" title={cp.error}>INVALID</span>
+                    {/if}
+                    {#if confirmCustomDelete === cp.id}
+                      <button class="btn sm" style="color:var(--danger);" onclick={() => handleDeleteCustomProfile(cp.id)}>
+                        Confirm Delete?
+                      </button>
+                    {:else}
+                      <button class="btn sm" style="color:var(--danger);" onclick={() => (confirmCustomDelete = cp.id)}>
+                        Delete
+                      </button>
+                    {/if}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+        <p class="kpi-meta">
+          Deleting a custom profile removes the file; the running daemon keeps using it until
+          restart. Custom profiles can never be marked verified — the server refuses that.
+        </p>
+      {/if}
+    </section>
+  {:else if section === 'appearance'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Appearance</h2>
+          <div class="panel-sub">
+            Display theme for the 10-inch touchscreen. The choice is saved on this device and
+            applied before first paint, so the app never flashes back to the wrong theme.
+          </div>
+        </div>
+      </div>
+      <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+        <ThemePicker {theme} onSelect={onThemeSelect} />
+        <span class="kpi-meta">Current theme: <strong>{theme.name}</strong> — {theme.description}</span>
+      </div>
+      <p class="kpi-meta" style="margin-top:12px;">
+        Tap targets are 44px minimum (48px on coarse pointers) and nothing depends on hover, so
+        every control works with a fingertip.
+      </p>
+    </section>
+  {:else if section === 'security'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Security &amp; Two-Factor Sign-In</h2>
+          <div class="panel-sub">
+            The Edge admin password is the first factor. Add an authenticator app
+            (Google Authenticator or any TOTP app) as a second factor: sign-in then
+            needs the password plus a 6-digit code. Read-only data stays public —
+            only writes and settings need a sign-in.
+          </div>
+        </div>
+      </div>
+      {#if totpEnabled === null}
+        <p class="kpi-meta">Loading two-factor status…</p>
+      {:else if totpEnabled}
+        <p class="kpi-meta" style="margin-bottom:10px;">
+          Two-factor sign-in is <strong style="color:var(--battery);">on</strong> for the
+          Edge admin. Every sign-in needs a code from your authenticator app.
+        </p>
+        <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
+          <div class="field" style="flex:1; min-width:220px;">
+            <label for="totp-disable-pw">Admin password (to turn 2FA off)</label>
+            <input
+              id="totp-disable-pw"
+              class="input"
+              type="password"
+              placeholder="••••••••••••"
+              bind:value={totpDisablePassword}
+            />
+          </div>
+          <button
+            class="btn"
+            onclick={handleTotpDisable}
+            disabled={busy || !totpDisablePassword}
+          >
+            Disable Two-Factor Sign-In
+          </button>
+        </div>
+      {:else}
+        <p class="kpi-meta" style="margin-bottom:10px;">
+          Two-factor sign-in is <strong>off</strong>. Set it up below — it only turns
+          on after you scan the code and enter a correct 6-digit code.
+        </p>
+        {#key totpKey}
+          <TotpSetup
+            setup={setupEdgeTotp}
+            enable={enableEdgeTotp}
+            onEnabled={handleTotpEnabled}
+          />
+        {/key}
+      {/if}
+    </section>
+  {/if}
+{/if}

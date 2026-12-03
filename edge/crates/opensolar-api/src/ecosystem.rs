@@ -3,7 +3,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
-use opensolar_core::{ApplianceConfig, HdmiMode, PluginsConfig};
+use opensolar_core::{config::REDACTED_SECRET, ApplianceConfig, HdmiMode, PluginsConfig};
 use opensolar_plugins::{
     dispatch_ev_control, fetch_spot_tariff_schedule, poll_ev_charger, poll_smart_meter,
     EvControlCommand,
@@ -149,12 +149,31 @@ pub async fn post_sys_ota_rollback(State(state): State<Arc<SharedState>>) -> imp
     }
 }
 
+/// Restores a stored plugin API token when the client sends the redacted
+/// sentinel (`"***"`) back, exactly like `AppConfig::preserve_redacted_secrets_from`
+/// does for PUT /api/v1/config. Without this, the Ecosystem UI — which only
+/// ever receives the redacted value from GET /api/v1/config — would store the
+/// literal string `"***"` as the token (or `null`, wiping a stored Amber /
+/// Shelly token entirely) on every plugin save.
+pub fn preserve_redacted_plugin_tokens(incoming: &mut PluginsConfig, existing: &PluginsConfig) {
+    if incoming.spot_tariff.api_token.as_deref() == Some(REDACTED_SECRET) {
+        incoming.spot_tariff.api_token = existing.spot_tariff.api_token.clone();
+    }
+    if incoming.smart_meter.api_token.as_deref() == Some(REDACTED_SECRET) {
+        incoming.smart_meter.api_token = existing.smart_meter.api_token.clone();
+    }
+}
+
 pub async fn put_plugins_config(
     State(state): State<Arc<SharedState>>,
-    Json(plugins): Json<PluginsConfig>,
+    Json(mut plugins): Json<PluginsConfig>,
 ) -> impl IntoResponse {
     {
         let mut cfg = state.config.write().await;
+        // Never let a redacted sentinel or a draft `null` overwrite a stored
+        // token: "***" means "unchanged", and the web UI only ever sends
+        // `null` when the user explicitly clicks "Clear token".
+        preserve_redacted_plugin_tokens(&mut plugins, &cfg.plugins);
         cfg.plugins = plugins.clone();
         if let Err(e) = state.storage.save_config(&cfg) {
             return (
@@ -167,6 +186,63 @@ pub async fn put_plugins_config(
     let fresh = fetch_spot_tariff_schedule(&plugins.spot_tariff).await;
     *state.spot_schedule.write().await = Some(fresh);
     Json(plugins).into_response()
+}
+
+/// An Ed25519 OTA release-signing public key is 32 bytes = 64 hex chars.
+/// Anything else is rejected so a typo can never brick OTA verification.
+pub fn validate_ota_public_key_hex(key: &str) -> Result<(), String> {
+    let key = key.trim();
+    if key.len() != 64 || !key.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(
+            "OTA public key must be 64 hex characters (32-byte Ed25519 public key)".to_string(),
+        );
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RotateOtaKeyBody {
+    pub public_key_hex: String,
+}
+
+/// Dedicated OTA signing-key rotation. PUT /api/v1/config deliberately
+/// forbids changing `appliance.ota_public_key_hex` (see
+/// `validate_and_clamp_config`), so rotation goes through this endpoint
+/// only — admin-authenticated, validated, and persisted to the same config
+/// store. Rotating the key means future OTA manifests must be signed with
+/// the new key; manifests signed with the old key will fail verification.
+pub async fn post_sys_ota_rotate_key(
+    State(state): State<Arc<SharedState>>,
+    Json(body): Json<RotateOtaKeyBody>,
+) -> impl IntoResponse {
+    if let Err(e) = validate_ota_public_key_hex(&body.public_key_hex) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response();
+    }
+    let key = body.public_key_hex.trim().to_lowercase();
+    let fingerprint = key.chars().take(8).collect::<String>();
+    {
+        let mut cfg = state.config.write().await;
+        cfg.appliance.ota_public_key_hex = Some(key);
+        if let Err(e) = state.storage.save_config(&cfg) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "fingerprint": fingerprint,
+        "message": format!(
+            "OTA signing key rotated (fingerprint {fingerprint}…). Future OTA releases must be signed with the new key."
+        ),
+    }))
+    .into_response()
 }
 
 pub async fn get_spot_tariffs(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
@@ -269,4 +345,54 @@ pub fn spawn_ota_boot_watchdog(state: Arc<SharedState>) -> tokio::task::JoinHand
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn token_plugins(spot: Option<&str>, meter: Option<&str>) -> PluginsConfig {
+        let mut p = PluginsConfig::default();
+        p.spot_tariff.api_token = spot.map(|s| s.to_string());
+        p.smart_meter.api_token = meter.map(|s| s.to_string());
+        p
+    }
+
+    #[test]
+    fn redacted_sentinel_preserves_stored_plugin_tokens() {
+        let existing = token_plugins(Some("amber-live-token"), Some("shelly-token"));
+        let mut incoming = token_plugins(Some("***"), Some("***"));
+        preserve_redacted_plugin_tokens(&mut incoming, &existing);
+        assert_eq!(incoming.spot_tariff.api_token.as_deref(), Some("amber-live-token"));
+        assert_eq!(incoming.smart_meter.api_token.as_deref(), Some("shelly-token"));
+    }
+
+    #[test]
+    fn explicit_null_clears_token_and_new_token_replaces() {
+        let existing = token_plugins(Some("amber-live-token"), Some("shelly-token"));
+        // Explicit clear (user clicked "Clear token") is honoured.
+        let mut incoming = token_plugins(None, Some("new-meter-token"));
+        preserve_redacted_plugin_tokens(&mut incoming, &existing);
+        assert_eq!(incoming.spot_tariff.api_token, None);
+        assert_eq!(
+            incoming.smart_meter.api_token.as_deref(),
+            Some("new-meter-token")
+        );
+        // A fresh draft with no stored token stays null instead of gaining "***".
+        let existing_empty = token_plugins(None, None);
+        let mut incoming = token_plugins(Some("***"), Some("***"));
+        preserve_redacted_plugin_tokens(&mut incoming, &existing_empty);
+        assert_eq!(incoming.spot_tariff.api_token, None);
+        assert_eq!(incoming.smart_meter.api_token, None);
+    }
+
+    #[test]
+    fn ota_key_validation_accepts_64_hex_and_rejects_everything_else() {
+        assert!(validate_ota_public_key_hex(&"ab".repeat(32)).is_ok());
+        assert!(validate_ota_public_key_hex(&"AB".repeat(32)).is_ok());
+        assert!(validate_ota_public_key_hex("deadbeef").is_err());
+        assert!(validate_ota_public_key_hex(&"zz".repeat(32)).is_err());
+        assert!(validate_ota_public_key_hex("").is_err());
+        assert!(validate_ota_public_key_hex(&"ab".repeat(33)).is_err());
+    }
 }

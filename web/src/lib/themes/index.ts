@@ -3,6 +3,8 @@ import { darkTheme } from './dark';
 import { lightTheme } from './light';
 import { daylightTheme } from './daylight';
 import { lcarsTheme } from './lcars';
+import { mockupTheme } from './mockup';
+import { mockupDarkTheme } from './mockup-dark';
 
 /**
  * Theme plugin registry.
@@ -13,7 +15,14 @@ import { lcarsTheme } from './lcars';
  *
  * LCARS is listed first: it is the flagship / showcase theme.
  */
-export const THEMES: ThemePlugin[] = [lcarsTheme, darkTheme, lightTheme, daylightTheme];
+export const THEMES: ThemePlugin[] = [
+  lcarsTheme,
+  darkTheme,
+  lightTheme,
+  daylightTheme,
+  mockupTheme,
+  mockupDarkTheme
+];
 
 export const DEFAULT_THEME_ID = 'lcars';
 
