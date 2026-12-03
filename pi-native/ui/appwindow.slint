@@ -1,0 +1,534 @@
+// OpenSolarPi native Pi kiosk — LCARS Warp Core / Main Engineering power flow.
+//
+// ORIGINAL layout, inspired only by the general arrangement Kiel asked
+// for: a home-energy LCARS dashboard with sources in a left column, a
+// central core graphic with status lights, and loads/grid/battery in a
+// right column, connected by neon conduits — plus the classic LCARS
+// traits (black background, flat orange/peach/lavender/blue blocks, pill
+// buttons, elbow corners, uppercase labels, segmented status bars).
+// No Star Trek assets, branding, or copied artwork — only that
+// arrangement, drawn with this app's own theme table (copied from the
+// web theme plugins).
+//
+// Flow map (live daemon data only, never invented):
+//   SOLAR ARRAY (left) — one row per MPPT string of the primary inverter
+//     (RX-12K: 4 strings) — feeds right into the central core.
+//   CORE (centre) — the primary inverter (RX-12K) as the distribution
+//     bus / "warp core": fill column driven by live load %, status
+//     lights for solar/battery/grid, DC bus voltage, inverter temp,
+//     device mode.
+//   GRID / HOME / BATTERY (right) — fed out of the core. Battery is the
+//     RX-LFP48100 bank (pack count + capacity from the snapshot) with
+//     SOC and a CHARGING / DISCHARGING / STANDBY pill. Conduit colours
+//     and the moving dots follow the sign of the live power values.
+
+component FlowBox inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> meta;
+    in property <color> accent;
+    in property <color> fg;
+    in property <color> muted;
+
+    background: transparent;
+    border-width: 2px;
+    border-color: accent;
+    border-radius: 10px;
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 2px;
+        Text {
+            text: label;
+            font-size: 13px;
+            font-weight: 700;
+            letter-spacing: 2px;
+            color: muted;
+        }
+        Text {
+            text: value;
+            font-size: 40px;
+            font-weight: 700;
+            color: fg;
+        }
+        Text {
+            text: meta;
+            font-size: 13px;
+            color: muted;
+        }
+    }
+}
+
+component Pill inherits Rectangle {
+    in property <string> text;
+    in property <color> accent;
+
+    height: 22px;
+    background: transparent;
+    border-width: 1.5px;
+    border-color: accent;
+    border-radius: 11px;
+
+    Text {
+        text: text;
+        font-size: 11px;
+        font-weight: 700;
+        color: accent;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component ThemeButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <color> fg;
+    in property <color> muted;
+    in property <color> accent;
+    callback clicked();
+
+    width: 110px;
+    height: 48px;
+    background: active ? accent : transparent;
+    border-width: 2px;
+    border-color: accent;
+    border-radius: 8px;
+
+    Text {
+        text: label;
+        font-size: 15px;
+        font-weight: 700;
+        color: active ? #000000 : fg;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "OpenSolarPi";
+    width: 1024px;
+    height: 600px;
+    background: c-bg;
+
+    // --- theme (set from Rust; defaults = Victron-inspired dark) ---
+    in-out property <color> c-bg: #10151c;
+    in-out property <color> c-surface: #1a212b;
+    in-out property <color> c-border: #2c3846;
+    in-out property <color> c-text: #ffffff;
+    in-out property <color> c-muted: #9fb0c0;
+    in-out property <color> c-solar: #ffbf00;
+    in-out property <color> c-battery: #27ae60;
+    in-out property <color> c-load: #ff8c42;
+    in-out property <color> c-grid: #3498db;
+
+    // --- live data (set from Rust polling thread) ---
+    in-out property <string> pv-text: "—";
+    in-out property <string> load-text: "—";
+    in-out property <string> batt-text: "—";
+    in-out property <string> grid-text: "—";
+    in-out property <string> pv-meta: "PV array";
+    in-out property <string> load-meta: "Split-phase";
+    in-out property <string> batt-meta: "10 × RX-LFP48100";
+    in-out property <string> grid-meta: "Utility";
+    in-out property <string> batt-remain-text: "";
+    in-out property <string> solar-pill-text: "IDLE";
+    in-out property <string> grid-pill-text: "NORMAL";
+    in-out property <string> batt-pill-text: "STANDBY";
+    in-out property <string> str1-text: "STR-01 · —";
+    in-out property <string> str2-text: "STR-02 · —";
+    in-out property <string> str3-text: "STR-03 · —";
+    in-out property <string> str4-text: "STR-04 · —";
+    in-out property <float> str1-frac: 0;
+    in-out property <float> str2-frac: 0;
+    in-out property <float> str3-frac: 0;
+    in-out property <float> str4-frac: 0;
+    in-out property <string> inv-name-text: "RX-12K";
+    in-out property <string> mode-text: "—";
+    in-out property <string> dcbus-text: "DC BUS —";
+    in-out property <string> invtemp-text: "";
+    in-out property <float> core-frac: 0;
+    in-out property <float> soc-frac: 0;
+    in-out property <string> status-text: "Waiting for telemetry…";
+    in-out property <string> clock-text: "--:--";
+    in-out property <string> theme-id: "victron";
+    // LCARS sounds: off by default; footer toggle (LCARS only) flips it.
+    in-out property <bool> sound-on: false;
+    in-out property <bool> pv-active: false;
+    in-out property <bool> batt-charging: false;
+    in-out property <bool> batt-discharging: false;
+    in-out property <bool> grid-importing: false;
+    in-out property <bool> grid-exporting: false;
+    in-out property <bool> load-active: false;
+    in-out property <bool> pulse: false;
+
+    callback select-theme(string);
+    callback toggle-sound();
+    callback quit();
+
+    Timer {
+        interval: 700ms;
+        running: true;
+        triggered() => { root.pulse = !root.pulse; }
+    }
+
+    // --- header ---
+    Text {
+        x: 16px; y: 12px;
+        text: "OpenSolarPi";
+        font-size: 24px;
+        font-weight: 700;
+        color: c-text;
+    }
+    Text {
+        x: 16px; y: 40px;
+        text: status-text;
+        font-size: 13px;
+        color: c-muted;
+    }
+    Text {
+        x: 900px; y: 12px; width: 108px;
+        text: clock-text;
+        font-size: 24px;
+        font-weight: 700;
+        color: c-text;
+        horizontal-alignment: right;
+    }
+
+    // --- conduits (static geometry; colour follows the live data) ---
+    // Solar trunk: left column -> core, with an LCARS elbow.
+    Path {
+        x: 0px; y: 0px; width: 1024px; height: 600px;
+        viewbox-width: 1024; viewbox-height: 600;
+        fill: transparent;
+        stroke: pv-active ? c-solar : c-border;
+        stroke-width: 3px;
+        MoveTo { x: 266; y: 210; }
+        LineTo { x: 282; y: 210; }
+        LineTo { x: 282; y: 290; }
+        LineTo { x: 296; y: 290; }
+    }
+    // Core -> grid.
+    Path {
+        x: 0px; y: 0px; width: 1024px; height: 600px;
+        viewbox-width: 1024; viewbox-height: 600;
+        fill: transparent;
+        stroke: grid-importing || grid-exporting ? c-grid : c-border;
+        stroke-width: 3px;
+        MoveTo { x: 596; y: 126; }
+        LineTo { x: 758; y: 126; }
+    }
+    // Core -> home load.
+    Path {
+        x: 0px; y: 0px; width: 1024px; height: 600px;
+        viewbox-width: 1024; viewbox-height: 600;
+        fill: transparent;
+        stroke: load-active ? c-load : c-border;
+        stroke-width: 3px;
+        MoveTo { x: 596; y: 252; }
+        LineTo { x: 758; y: 252; }
+    }
+    // Core <-> battery.
+    Path {
+        x: 0px; y: 0px; width: 1024px; height: 600px;
+        viewbox-width: 1024; viewbox-height: 600;
+        fill: transparent;
+        stroke: batt-charging || batt-discharging ? c-battery : c-border;
+        stroke-width: 3px;
+        MoveTo { x: 596; y: 420; }
+        LineTo { x: 758; y: 420; }
+    }
+
+    // moving flow dots (pulse along each run; direction is shown by
+    // which runs are lit — the dots themselves mark live flow)
+    Rectangle {
+        x: 272px; y: 202px; width: 14px; height: 14px;
+        background: c-solar;
+        border-radius: 7px;
+        opacity: pv-active ? (pulse ? 1 : 0.25) : 0;
+        animate opacity { duration: 700ms; }
+    }
+    Rectangle {
+        x: 700px; y: 118px; width: 14px; height: 14px;
+        background: c-grid;
+        border-radius: 7px;
+        opacity: grid-importing || grid-exporting ? (pulse ? 1 : 0.25) : 0;
+        animate opacity { duration: 700ms; }
+    }
+    Rectangle {
+        x: 700px; y: 244px; width: 14px; height: 14px;
+        background: c-load;
+        border-radius: 7px;
+        opacity: load-active ? (pulse ? 1 : 0.25) : 0;
+        animate opacity { duration: 700ms; }
+    }
+    Rectangle {
+        x: 700px; y: 412px; width: 14px; height: 14px;
+        background: c-battery;
+        border-radius: 7px;
+        opacity: batt-charging || batt-discharging ? (pulse ? 1 : 0.25) : 0;
+        animate opacity { duration: 700ms; }
+    }
+
+    // --- LEFT: solar array, one row per MPPT string ---
+    Rectangle {
+        x: 16px; y: 72px; width: 250px; height: 320px;
+        background: transparent;
+        border-width: 2px;
+        border-color: c-solar;
+        border-radius: 10px;
+
+        Text {
+            x: 10px; y: 10px;
+            text: "SOLAR ARRAY";
+            font-size: 13px;
+            font-weight: 700;
+            letter-spacing: 2px;
+            color: c-muted;
+        }
+        Text {
+            x: 10px; y: 34px;
+            text: pv-text;
+            font-size: 40px;
+            font-weight: 700;
+            color: c-text;
+        }
+        Text {
+            x: 10px; y: 82px;
+            text: pv-meta;
+            font-size: 13px;
+            color: c-muted;
+        }
+        Text { x: 10px; y: 116px; text: str1-text; font-size: 13px; color: c-text; }
+        Rectangle { x: 10px; y: 136px; width: 210px * str1-frac; height: 5px; background: c-solar; border-radius: 2px; }
+        Text { x: 10px; y: 150px; text: str2-text; font-size: 13px; color: c-text; }
+        Rectangle { x: 10px; y: 170px; width: 210px * str2-frac; height: 5px; background: c-solar; border-radius: 2px; }
+        Text { x: 10px; y: 184px; text: str3-text; font-size: 13px; color: c-text; }
+        Rectangle { x: 10px; y: 204px; width: 210px * str3-frac; height: 5px; background: c-solar; border-radius: 2px; }
+        Text { x: 10px; y: 218px; text: str4-text; font-size: 13px; color: c-text; }
+        Rectangle { x: 10px; y: 238px; width: 210px * str4-frac; height: 5px; background: c-solar; border-radius: 2px; }
+        Text {
+            x: 10px; y: 268px;
+            text: "MPPT STRINGS · LIVE SNAPSHOT";
+            font-size: 11px;
+            color: c-muted;
+        }
+    }
+    Pill {
+        x: 186px; y: 82px; width: 72px;
+        text: solar-pill-text; accent: c-solar;
+    }
+
+    // --- CENTRE: the core (primary inverter as distribution bus) ---
+    Rectangle {
+        x: 296px; y: 72px; width: 300px; height: 430px;
+        background: c-surface;
+        border-width: 2px;
+        border-color: c-border;
+        border-radius: 10px;
+
+        Text {
+            x: 0px; y: 10px; width: 300px;
+            text: "CORE · INVERTER";
+            font-size: 13px;
+            font-weight: 700;
+            letter-spacing: 2px;
+            color: c-muted;
+            horizontal-alignment: center;
+        }
+        Text {
+            x: 0px; y: 26px; width: 300px;
+            text: inv-name-text;
+            font-size: 32px;
+            font-weight: 700;
+            color: c-text;
+            horizontal-alignment: center;
+        }
+        // status lights: solar / battery / grid
+        Rectangle {
+            x: 113px; y: 72px; width: 14px; height: 14px;
+            background: c-solar; border-radius: 7px;
+            opacity: pv-active ? 1 : 0.18;
+        }
+        Rectangle {
+            x: 143px; y: 72px; width: 14px; height: 14px;
+            background: c-battery; border-radius: 7px;
+            opacity: batt-charging || batt-discharging ? 1 : 0.18;
+        }
+        Rectangle {
+            x: 173px; y: 72px; width: 14px; height: 14px;
+            background: c-grid; border-radius: 7px;
+            opacity: grid-importing || grid-exporting ? 1 : 0.18;
+        }
+        // core column: fill height follows live load %
+        Rectangle {
+            x: 95px; y: 100px; width: 110px; height: 240px;
+            background: transparent;
+            border-width: 2px;
+            border-color: c-border;
+            border-radius: 6px;
+        }
+        Rectangle {
+            x: 97px;
+            y: 338px - 236px * root.core-frac;
+            width: 106px;
+            height: 236px * root.core-frac;
+            background: c-solar;
+            border-radius: 4px;
+        }
+        // segment dividers across the column
+        Rectangle { x: 95px; y: 158px; width: 110px; height: 2px; background: c-bg; }
+        Rectangle { x: 95px; y: 218px; width: 110px; height: 2px; background: c-bg; }
+        Rectangle { x: 95px; y: 278px; width: 110px; height: 2px; background: c-bg; }
+        Text {
+            x: 0px; y: 352px; width: 300px;
+            text: mode-text;
+            font-size: 13px;
+            color: c-muted;
+            horizontal-alignment: center;
+        }
+        Text {
+            x: 0px; y: 374px; width: 300px;
+            text: dcbus-text;
+            font-size: 13px;
+            color: c-muted;
+            horizontal-alignment: center;
+        }
+        Text {
+            x: 0px; y: 396px; width: 300px;
+            text: invtemp-text;
+            font-size: 13px;
+            color: c-muted;
+            horizontal-alignment: center;
+        }
+    }
+
+    // --- RIGHT, top: grid ---
+    FlowBox {
+        x: 758px; y: 72px; width: 250px; height: 110px;
+        label: "GRID"; value: grid-text; meta: grid-meta;
+        accent: c-grid; fg: c-text; muted: c-muted;
+    }
+    Pill {
+        x: 924px; y: 82px; width: 76px;
+        text: grid-pill-text; accent: c-grid;
+    }
+
+    // --- RIGHT, middle: home load ---
+    FlowBox {
+        x: 758px; y: 198px; width: 250px; height: 110px;
+        label: "HOME LOAD"; value: load-text; meta: load-meta;
+        accent: c-load; fg: c-text; muted: c-muted;
+    }
+    Pill {
+        x: 924px; y: 208px; width: 76px;
+        text: "NORMAL"; accent: c-load;
+    }
+
+    // --- RIGHT, bottom: battery bank ---
+    Rectangle {
+        x: 758px; y: 324px; width: 250px; height: 178px;
+        background: transparent;
+        border-width: 2px;
+        border-color: c-battery;
+        border-radius: 10px;
+
+        Text {
+            x: 10px; y: 10px;
+            text: "BATTERY BANK";
+            font-size: 13px;
+            font-weight: 700;
+            letter-spacing: 2px;
+            color: c-muted;
+        }
+        Text {
+            x: 10px; y: 34px;
+            text: batt-text;
+            font-size: 40px;
+            font-weight: 700;
+            color: c-text;
+        }
+        Rectangle {
+            x: 10px; y: 84px; width: 230px; height: 10px;
+            background: c-surface;
+            border-radius: 5px;
+            Rectangle {
+                x: 0px; y: 0px;
+                width: 230px * root.soc-frac;
+                height: 10px;
+                background: c-battery;
+                border-radius: 5px;
+            }
+        }
+        Text {
+            x: 10px; y: 102px;
+            text: batt-remain-text;
+            font-size: 13px;
+            color: c-muted;
+        }
+        Text {
+            x: 10px; y: 124px;
+            text: batt-meta;
+            font-size: 13px;
+            color: c-muted;
+        }
+    }
+    Pill {
+        x: 916px; y: 334px; width: 84px;
+        text: batt-pill-text; accent: c-battery;
+    }
+
+    // --- footer: themes + quit ---
+    Text {
+        x: 24px; y: 548px;
+        text: "Theme";
+        font-size: 14px;
+        color: c-muted;
+        vertical-alignment: center;
+    }
+    HorizontalLayout {
+        x: 90px; y: 536px;
+        spacing: 8px;
+        ThemeButton {
+            label: "Victron"; active: theme-id == "victron";
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.select-theme("victron"); }
+        }
+        ThemeButton {
+            label: "LCARS"; active: theme-id == "lcars";
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.select-theme("lcars"); }
+        }
+        ThemeButton {
+            label: "Dark"; active: theme-id == "dark";
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.select-theme("dark"); }
+        }
+        ThemeButton {
+            label: "Light"; active: theme-id == "light";
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.select-theme("light"); }
+        }
+        ThemeButton {
+            label: "Daylight"; active: theme-id == "daylight";
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.select-theme("daylight"); }
+        }
+    }
+    ThemeButton {
+        x: 770px; y: 536px;
+        label: sound-on ? "Sound: On" : "Sound: Off"; active: sound-on;
+        fg: c-text; muted: c-muted; accent: c-solar;
+        // LCARS only: sounds are an LCARS-theme feature.
+        visible: theme-id == "lcars";
+        clicked => { root.toggle-sound(); }
+    }
+    ThemeButton {
+        x: 890px; y: 536px;
+        label: "Quit"; active: false;
+        fg: c-text; muted: c-muted; accent: c-grid;
+        clicked => { root.quit(); }
+    }
+}

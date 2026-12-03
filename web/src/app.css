@@ -103,6 +103,22 @@ body {
   border-radius: 999px;
 }
 
+/* LCARS Warp Core power flow (WarpCoreFlow.svelte) — elbow corners and
+   uppercase labels, LCARS theme only. The component itself styles only
+   with theme variables, so other themes are unaffected. */
+[data-theme='lcars'] .warp-panel {
+  border-radius: 0 24px 24px 0;
+  border-left: 6px solid var(--solar);
+}
+[data-theme='lcars'] .warp-core {
+  border-radius: 0;
+}
+[data-theme='lcars'] .warp-label,
+[data-theme='lcars'] .warp-pill,
+[data-theme='lcars'] .warp-core-name {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
 /* ------------------------------------------------------------------ */
 /* Mockup themes (data-theme='mockup' / 'mockup-dark')                 */
 /* Ported from the GUI mockup (space opensolarpi-gui-mockup): warm      */
