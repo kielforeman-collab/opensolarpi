@@ -2,15 +2,17 @@
   import { onMount, onDestroy } from 'svelte';
   import uPlot from 'uplot';
   import type { HistoryPoint } from '../types';
+  import type { ThemePlugin } from '../themes';
+  import { darkTheme } from '../themes/dark';
 
   let {
     points,
     mode = 'power',
-    dark = true
+    theme = darkTheme
   }: {
     points: HistoryPoint[];
     mode?: 'power' | 'battery';
-    dark?: boolean;
+    theme?: ThemePlugin;
   } = $props();
 
   let container: HTMLDivElement;
@@ -98,23 +100,27 @@
       chart = null;
     }
     const width = Math.max(container.clientWidth, 300);
-    const axisColor = dark ? '#9aa3ad' : '#525b65';
-    const gridColor = dark ? 'rgba(255,255,255,0.06)' : 'rgba(17,19,21,0.07)';
+    // Chart colours come from the active theme plugin, so charts follow
+    // any theme (including LCARS) instead of a hardcoded dark/light pair.
+    const v = theme.vars;
+    const axisColor = v['--text-muted'];
+    const gridColor = v['--border'];
+    const hex = (name: '--solar' | '--battery' | '--load' | '--grid') => v[name];
 
     const series: uPlot.Series[] =
       mode === 'power'
         ? [
             {},
-            { label: 'PV (W)', stroke: '#f59e0b', fill: 'rgba(245,158,11,0.12)', width: 2 },
-            { label: 'Load (W)', stroke: '#f97316', width: 2 },
-            { label: 'Battery (W)', stroke: '#10b981', width: 2 },
-            { label: 'Grid (W)', stroke: '#38bdf8', width: 1.8 }
+            { label: 'PV (W)', stroke: hex('--solar'), fill: v['--solar-soft'], width: 2 },
+            { label: 'Load (W)', stroke: hex('--load'), width: 2 },
+            { label: 'Battery (W)', stroke: hex('--battery'), width: 2 },
+            { label: 'Grid (W)', stroke: hex('--grid'), width: 1.8 }
           ]
         : [
             {},
-            { label: 'SOC (%)', stroke: '#10b981', fill: 'rgba(16,185,129,0.12)', width: 2, scale: 'pct' },
-            { label: 'Voltage (V)', stroke: '#38bdf8', width: 2, scale: 'v' },
-            { label: 'Cell Δ (mV)', stroke: '#f59e0b', width: 1.5, scale: 'mv' }
+            { label: 'SOC (%)', stroke: hex('--battery'), fill: v['--battery-soft'], width: 2, scale: 'pct' },
+            { label: 'Voltage (V)', stroke: hex('--grid'), width: 2, scale: 'v' },
+            { label: 'Cell Δ (mV)', stroke: hex('--solar'), width: 1.5, scale: 'mv' }
           ];
 
     const opts: uPlot.Options = {
@@ -172,11 +178,18 @@
     resizeObserver.observe(container);
   });
 
+  let lastThemeId = $state<string | null>(null);
+
   $effect(() => {
-    // Re-render when points, mode, or theme changes
+    // Re-render when points, mode, or theme changes. A theme change
+    // rebuilds the chart so series/axis colours come from the new theme.
     void mode;
-    void dark;
     const len = points.length;
+    if (theme.id !== lastThemeId) {
+      lastThemeId = theme.id;
+      if (container && len > 0) createChart();
+      return;
+    }
     if (chart && len > 0) {
       chart.setData(buildData(points));
     } else if (container && len > 0) {
