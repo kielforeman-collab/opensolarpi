@@ -1937,6 +1937,8 @@ mod tests {
             "api/v1/settings",
             "api/v1/sys/status",
             "api/v1/diagnostics/modbus-scan",
+            "api/v1/profiles/custom",
+            "api/v1/offgrid/status",
         ] {
             let resp = client
                 .get(format!("http://{addr}/proxy/{}/{path}", site.site_id))
