@@ -395,6 +395,16 @@ impl EdgeAuthManager {
         if !(0..=BOOTSTRAP_TOKEN_TTL_SECS).contains(&age_s) {
             return false;
         }
+        // Fail closed behind an unconfigured reverse proxy (e.g. local Caddy/nginx on
+        // 127.0.0.1 or Docker bridge 172.17.0.1): if forwarding headers are present from
+        // a peer NOT listed in `OPENSOLAR_TRUSTED_PROXIES`, we cannot verify the real
+        // caller is local, so refuse token-free setup rather than trusting `peer.ip()`.
+        let has_proxy_header = headers.contains_key("x-forwarded-for")
+            || headers.contains_key("x-real-ip")
+            || headers.contains_key("forwarded");
+        if has_proxy_header && !self.trusted_proxies.contains(&peer.ip()) {
+            return false;
+        }
         let client = self.client_ip(peer, headers);
         client
             .parse::<IpAddr>()
@@ -1536,7 +1546,7 @@ mod tests {
             );
         }
 
-        // Token-free local setup is available on first boot from loopback…
+        // Token-free local setup is available on first boot from direct loopback…
         let loopback: SocketAddr = "127.0.0.1:54321".parse().unwrap();
         let empty = HeaderMap::new();
         assert!(mgr.local_setup_available(loopback, &empty).await);
@@ -1545,11 +1555,21 @@ mod tests {
         let mut spoofed_local = HeaderMap::new();
         spoofed_local.insert("x-forwarded-for", HeaderValue::from_static("127.0.0.1"));
         assert!(!mgr.local_setup_available(public_peer, &spoofed_local).await);
-        // …and a loopback peer stays local even with a spoofed public XFF
-        // (the header is ignored because the peer is not a trusted proxy).
-        let mut spoofed_public = HeaderMap::new();
-        spoofed_public.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.99"));
-        assert!(mgr.local_setup_available(loopback, &spoofed_public).await);
+        // …and a loopback/private peer carrying proxy forwarding headers when NOT in
+        // OPENSOLAR_TRUSTED_PROXIES MUST fail closed (prevents public internet takeover
+        // behind an unconfigured local Caddy/nginx/Docker reverse proxy).
+        let mut proxied_public = HeaderMap::new();
+        proxied_public.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.99"));
+        assert!(
+            !mgr.local_setup_available(loopback, &proxied_public).await,
+            "Unconfigured reverse proxy on loopback forwarding X-Forwarded-For must fail closed"
+        );
+        let mut forwarded_hdr = HeaderMap::new();
+        forwarded_hdr.insert("forwarded", HeaderValue::from_static("for=203.0.113.99"));
+        assert!(
+            !mgr.local_setup_available(loopback, &forwarded_hdr).await,
+            "Unconfigured reverse proxy forwarding RFC 7239 Forwarded header must fail closed"
+        );
 
         // Once the password is set, the local-setup window closes for good.
         mgr.set_password(&storage, "LocalSetupDone2026!").await.unwrap();
