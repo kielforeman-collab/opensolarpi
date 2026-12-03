@@ -5,6 +5,7 @@ import {
   type RelaySession
 } from './connection';
 import type {
+  AlertEventRecord,
   AppConfig,
   AutomationAuditRecord,
   AutomationRule,
@@ -233,6 +234,21 @@ export async function runModbusScan(params: {
     const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
     throw new Error(err.error || `Scan HTTP ${res.status}`);
   }
+  return res.json();
+}
+
+/**
+ * Persisted alert log (GET /api/v1/alerts/events, newest first, max 50).
+ * Auth-gated on the Edge API — callers must tolerate a 401 when logged
+ * out and treat that as "no events available", not an error.
+ * NOTE: there is no backend acknowledge/resolve endpoint — the
+ * alert_events table has a `resolved` column nothing ever sets. The UI
+ * acknowledge is therefore a local dismiss (localStorage); resolving
+ * server-side is a small backend addition (one route + storage method).
+ */
+export async function fetchAlertEvents(): Promise<AlertEventRecord[]> {
+  const res = await apiFetch('/api/v1/alerts/events');
+  if (!res.ok) throw new Error(`Alert events HTTP ${res.status}`);
   return res.json();
 }
 

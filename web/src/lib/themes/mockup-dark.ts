@@ -19,7 +19,7 @@ import type { ThemePlugin } from './types';
 export const mockupDarkTheme: ThemePlugin = {
   id: 'mockup-dark',
   name: 'Mockup Dark',
-  description: 'The GUI mockup look — warm sage and amber, dark.',
+  description: 'The GUI mockup, layout and all — warm sage and amber, dark.',
   isDark: true,
   vars: {
     '--bg': '#0d100d',

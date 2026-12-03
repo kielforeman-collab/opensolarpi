@@ -400,7 +400,7 @@
         </div>
         <div class="field">
           <label for="claim-name">Friendly Site Name (Optional)</label>
-          <input id="claim-name" class="input" bind:value={claimSiteName} placeholder="Cabin EG4 12000XP" />
+          <input id="claim-name" class="input" bind:value={claimSiteName} placeholder="Home RX-12K" />
         </div>
       </div>
       <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
