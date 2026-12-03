@@ -1526,6 +1526,39 @@ mod tests {
         assert_eq!(json["plugins"]["spot_tariff"]["api_token"], "***");
         assert_eq!(json["plugins"]["smart_meter"]["api_token"], "***");
 
+        // Round-tripping the redacted plugins payload through PUT /api/v1/plugins/config
+        // must preserve stored tokens AND never echo plaintext secrets back in the response.
+        let put_plugins_resp = client
+            .put(format!("http://{addr}/api/v1/plugins/config"))
+            .bearer_auth(&session_tok)
+            .json(&json["plugins"])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_plugins_resp.status(), StatusCode::OK);
+        let put_plugins_body = put_plugins_resp.text().await.unwrap();
+        assert!(
+            !put_plugins_body.contains("amber-token-12345"),
+            "PUT /api/v1/plugins/config leaked spot_tariff.api_token"
+        );
+        assert!(
+            !put_plugins_body.contains("shelly-meter-token-67890"),
+            "PUT /api/v1/plugins/config leaked smart_meter.api_token"
+        );
+        let put_plugins_json: serde_json::Value = serde_json::from_str(&put_plugins_body).unwrap();
+        assert_eq!(put_plugins_json["spot_tariff"]["api_token"], "***");
+        assert_eq!(put_plugins_json["smart_meter"]["api_token"], "***");
+        let saved_cfg = state.config.read().await;
+        assert_eq!(
+            saved_cfg.plugins.spot_tariff.api_token.as_deref(),
+            Some("amber-token-12345")
+        );
+        assert_eq!(
+            saved_cfg.plugins.smart_meter.api_token.as_deref(),
+            Some("shelly-meter-token-67890")
+        );
+        drop(saved_cfg);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

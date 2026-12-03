@@ -164,6 +164,30 @@ pub fn preserve_redacted_plugin_tokens(incoming: &mut PluginsConfig, existing: &
     }
 }
 
+/// Returns a cloned copy of `PluginsConfig` with non-empty API tokens replaced
+/// by `REDACTED_SECRET` (`"***"`) so `PUT /api/v1/plugins/config` never echoes
+/// plaintext stored secrets back to the caller.
+pub fn redact_plugins_config(plugins: &PluginsConfig) -> PluginsConfig {
+    let mut out = plugins.clone();
+    if out
+        .spot_tariff
+        .api_token
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        out.spot_tariff.api_token = Some(REDACTED_SECRET.to_string());
+    }
+    if out
+        .smart_meter
+        .api_token
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        out.smart_meter.api_token = Some(REDACTED_SECRET.to_string());
+    }
+    out
+}
+
 pub async fn put_plugins_config(
     State(state): State<Arc<SharedState>>,
     Json(mut plugins): Json<PluginsConfig>,
@@ -185,7 +209,7 @@ pub async fn put_plugins_config(
     }
     let fresh = fetch_spot_tariff_schedule(&plugins.spot_tariff).await;
     *state.spot_schedule.write().await = Some(fresh);
-    Json(plugins).into_response()
+    Json(redact_plugins_config(&plugins)).into_response()
 }
 
 /// An Ed25519 OTA release-signing public key is 32 bytes = 64 hex chars.
