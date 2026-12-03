@@ -1,0 +1,555 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light" />
+    <meta name="description" content="OpenSolarPi — open-source, local-first solar inverter & battery monitoring for Raspberry Pi. A SolarAssistant alternative, written in Rust + Svelte." />
+    <link rel="icon" href="data:," />
+    <title>OpenSolarPi — Solar &amp; Battery Monitoring for Raspberry Pi</title>
+    <style>
+      /* ================= Professional theme tokens =================
+         Clean light theme: neutral whites/greys, dark slate text and
+         one restrained solar-amber accent. */
+      :root {
+        color-scheme: light;
+        --bg: #f7f8f8;
+        --surface: #ffffff;
+        --surface-2: #eef1f4;
+        --ink: #1f2937;
+        --muted: #55636f;
+        --border: #dbe1e6;
+        /* Accent slots 1–4 (section tags, card caps, buttons, fills) */
+        --c1: #f59e0b; --on-c1: #231600;
+        --c2: #e8edf1; --on-c2: #26313d;
+        --c3: #e8edf1; --on-c3: #26313d;
+        --c4: #1e293b; --on-c4: #ffffff;
+        --accent: #b45309;
+        --focus: #b45309;
+        --h1-fg: #0f172a; --h1-accent: #d97706; --h2-fg: #0f172a;
+        --topbar-bg: #ffffff; --topbar-fg: #26313d;
+        --term-bg: #111827; --term-fg: #e5e7eb; --term-accent: #f59e0b;
+        --mocktitle-bg: #1e293b; --mocktitle-fg: #ffffff;
+        /* Dashboard stat blocks: solar / battery / load / grid.
+           Pale tints with dark text — high contrast. */
+        --stat1-bg: #fef3c7; --stat1-fg: #78350f;
+        --stat2-bg: #d1fae5; --stat2-fg: #064e3b;
+        --stat3-bg: #ffedd5; --stat3-fg: #7c2d12;
+        --stat4-bg: #e0f2fe; --stat4-fg: #0c4a6e;
+        --danger: #b91c1c; --on-danger: #ffffff;
+        --font-body: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        --font-head: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+        --body-fs: 17px; --card-fs: 16px; --cap-fs: 16px; --btn-fs: 16px; --btn-mh: 46px;
+        --h1-size: clamp(40px, 7.5vw, 76px); --h1-ls: -0.01em;
+        --radius-btn: 8px; --radius-card: 12px; --cap-radius: 0;
+        --tag-radius: 8px; --tag-width: 56px; --tag-justify: center; --tag-pr: 0px;
+        --bar-radius: 10px; --term-radius: 12px; --mock-radius: 12px;
+        --stat-radius: 10px; --rail-radius: 10px;
+        --btn-ring: inset 0 0 0 1px rgba(15, 23, 42, .16);
+        --gap: 6px;
+        --radius-pill: 999px;
+      }
+
+      * { box-sizing: border-box; }
+      html { scroll-behavior: smooth; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: var(--font-body);
+        font-size: var(--body-fs);
+        line-height: 1.45;
+        -webkit-text-size-adjust: 100%;
+      }
+      ::selection { background: var(--c1); color: var(--on-c1); }
+
+      .wrap { max-width: 1180px; margin: 0 auto; padding: 0 14px 48px; }
+
+      /* Top bar */
+      .topframe { display: flex; gap: var(--gap); margin-top: 14px; }
+      .topframe .bar {
+        flex: 1; min-height: 44px; background: var(--topbar-bg);
+        border: 1px solid var(--border);
+        border-radius: var(--bar-radius);
+        display: flex; align-items: center;
+        gap: 12px; padding: 4px 8px 4px 22px;
+      }
+      .topframe .bar .bar-label {
+        color: var(--topbar-fg); font-weight: 700; letter-spacing: .02em;
+        font-size: 15px; white-space: nowrap;
+      }
+
+      /* Section header: tag + big title + fill rule */
+      .sec-head { display: flex; align-items: stretch; gap: var(--gap); margin: 54px 0 18px; }
+      .sec-head .tag {
+        flex: none; width: var(--tag-width); border-radius: var(--tag-radius);
+        display: flex; align-items: center; justify-content: var(--tag-justify); padding-right: var(--tag-pr);
+        color: var(--on-c1); font-weight: 700; letter-spacing: .1em; font-size: 16px;
+      }
+      .sec-head h2 {
+        margin: 0; align-self: center;
+        font-family: var(--font-head);
+        font-size: clamp(28px, 4.6vw, 40px); font-weight: 700;
+        letter-spacing: .02em; color: var(--h2-fg);
+        line-height: 1.1;
+      }
+      .sec-head .fill { flex: 1; border-radius: 2px; min-height: 2px; align-self: center; background: #e2e8f0; }
+
+      .sec-head .tag-orange { background: var(--c1); color: var(--on-c1); }
+      .sec-head .tag-peach { background: var(--c2); color: var(--on-c2); }
+      .sec-head .tag-lav { background: var(--c3); color: var(--on-c3); }
+      .sec-head .tag-blue { background: var(--c4); color: var(--on-c4); }
+      .fill-orange { background: var(--c1); }
+      .fill-peach { background: var(--c2); }
+      .fill-lav { background: var(--c3); }
+      .fill-blue { background: var(--c4); }
+
+      p.lede { font-size: clamp(19px, 2.4vw, 22px); max-width: 62ch; }
+      p { max-width: 68ch; }
+      a { color: var(--accent); }
+      a:focus-visible, button:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+
+      /* Status chips */
+      .chip {
+        display: inline-flex; align-items: center; min-height: 32px;
+        padding: 4px 16px; border-radius: var(--radius-pill);
+        font-weight: 700;
+        letter-spacing: .1em; font-size: 14px; white-space: nowrap;
+      }
+      .chip-dev { background: var(--danger); color: var(--on-danger); }
+      .chip-goal { background: var(--c4); color: var(--on-c4); }
+      .chip-live { background: var(--c1); color: var(--on-c1); }
+
+      /* ---------- Hero ---------- */
+      .hero { padding: 34px 0 6px; }
+      .hero h1 {
+        margin: 0 0 6px;
+        font-family: var(--font-head);
+        font-size: var(--h1-size);
+        font-weight: 700; line-height: .98; letter-spacing: var(--h1-ls);
+        color: var(--h1-fg);
+      }
+      .hero h1 .pi { color: var(--h1-accent); }
+      .hero .sub {
+        font-size: clamp(21px, 3.2vw, 30px); font-weight: 500;
+        color: var(--ink); max-width: 26ch; line-height: 1.25; margin: 10px 0 4px;
+        letter-spacing: .02em;
+      }
+      .hero .alt { color: var(--muted); font-size: clamp(17px, 2.2vw, 20px); letter-spacing: .04em; margin: 6px 0 0; }
+      .hero .statusrow { margin: 20px 0 4px; display: flex; flex-wrap: wrap; gap: var(--gap); }
+      .cta-row { display: flex; flex-wrap: wrap; gap: var(--gap); margin-top: 22px; }
+      .btn {
+        display: inline-flex; align-items: center; justify-content: center;
+        min-height: var(--btn-mh); padding: 10px 26px;
+        border-radius: var(--radius-btn); border: 0; cursor: pointer;
+        box-shadow: var(--btn-ring);
+        font-family: inherit; font-size: var(--btn-fs); font-weight: 700;
+        letter-spacing: .05em; text-decoration: none;
+      }
+      .btn-orange { background: var(--c1); color: var(--on-c1); }
+      .btn-blue { background: var(--c4); color: var(--on-c4); }
+      .btn-lav { background: var(--c3); color: var(--on-c3); }
+      .btn-peach { background: var(--c2); color: var(--on-c2); }
+      .btn:active { filter: brightness(1.12); }
+
+      /* ---------- Feature / content blocks ---------- */
+      .grid { display: grid; gap: var(--gap); grid-template-columns: repeat(3, 1fr); }
+      .grid-2 { grid-template-columns: repeat(2, 1fr); }
+      .card {
+        background: var(--surface); display: flex; flex-direction: column;
+        border: 1px solid var(--border); border-radius: var(--radius-card); overflow: hidden;
+      }
+      .card .cap {
+        padding: 10px 16px;
+        font-weight: 700; letter-spacing: .06em; font-size: var(--cap-fs);
+        border-radius: var(--cap-radius);
+      }
+      .card p { margin: 0; padding: 14px 16px 18px; font-size: var(--card-fs); color: var(--ink); }
+      .cap-orange { background: var(--c1); color: var(--on-c1); }
+      .cap-peach { background: var(--c2); color: var(--on-c2); }
+      .cap-lav { background: var(--c3); color: var(--on-c3); }
+      .cap-blue { background: var(--c4); color: var(--on-c4); }
+
+      .hw-name { font-size: 22px; }
+      .hw-sub { display: block; font-size: 15px; font-weight: 500; letter-spacing: .04em; }
+
+      /* ---------- Install ---------- */
+      .term {
+        background: var(--term-bg); border-radius: var(--term-radius); padding: 20px;
+        display: flex; flex-direction: column; gap: 14px;
+      }
+      .term code {
+        font-family: var(--font-mono);
+        font-size: clamp(13px, 2vw, 16px); color: var(--term-fg);
+        word-break: break-all; line-height: 1.6; display: block;
+      }
+      .term code .prompt { color: var(--term-accent); }
+      .term .copyrow { display: flex; flex-wrap: wrap; gap: var(--gap); align-items: center; }
+      .note { display: flex; gap: 12px; align-items: flex-start; margin-top: 16px; }
+      .note p { margin: 4px 0 0; }
+
+      /* ---------- Dashboard mock ---------- */
+      .mock {
+        display: flex; gap: var(--gap); background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: var(--mock-radius); overflow: hidden;
+      }
+      .mock-rail { width: 118px; flex: none; display: flex; flex-direction: column; gap: var(--gap); }
+      .mock-rail .r {
+        flex: 1; min-height: 52px; display: flex; align-items: center; justify-content: flex-end;
+        padding-right: 12px; font-weight: 700; font-size: 14px;
+        letter-spacing: .06em; text-align: right;
+        border-radius: var(--rail-radius);
+      }
+      .mock-rail .r1 { background: var(--stat1-bg); color: var(--stat1-fg); }
+      .mock-rail .r2 { background: var(--stat2-bg); color: var(--stat2-fg); }
+      .mock-rail .r3 { background: var(--stat4-bg); color: var(--stat4-fg); }
+      .mock-rail .r4 { background: var(--stat3-bg); color: var(--stat3-fg); }
+      .mock-main { flex: 1; display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
+      .mock-title {
+        background: var(--mocktitle-bg); color: var(--mocktitle-fg); border-radius: 8px;
+        padding: 8px 20px; font-weight: 700; letter-spacing: .1em; font-size: 16px;
+        display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      }
+      .mock-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); }
+      .stat { padding: 16px 18px 14px; border-radius: var(--stat-radius); }
+      .stat .k { font-weight: 700; letter-spacing: .08em; font-size: 15px; }
+      .stat .v { font-family: var(--font-mono); font-size: clamp(30px, 5vw, 44px); line-height: 1.1; margin-top: 2px; }
+      .stat .u { font-size: 16px; font-weight: 600; letter-spacing: .04em; }
+      .stat-orange { background: var(--stat1-bg); color: var(--stat1-fg); }
+      .stat-lav { background: var(--stat2-bg); color: var(--stat2-fg); }
+      .stat-peach { background: var(--stat3-bg); color: var(--stat3-fg); }
+      .stat-blue { background: var(--stat4-bg); color: var(--stat4-fg); }
+      .mock-flow {
+        background: var(--surface); padding: 12px 18px; display: flex; flex-wrap: wrap; gap: 8px 22px;
+        font-family: var(--font-mono); font-size: 15px; color: var(--ink);
+        border-radius: var(--stat-radius);
+      }
+      .mock-flow b { color: var(--accent); font-weight: 400; }
+
+      .theme-row { display: flex; flex-wrap: wrap; gap: var(--gap); margin-top: 18px; }
+      .theme-pill {
+        min-height: 52px; padding: 10px 26px; border-radius: var(--radius-pill);
+        display: inline-flex; align-items: center; gap: 10px;
+        font-weight: 700; letter-spacing: .06em; font-size: 17px;
+      }
+      /* These pills always wear the colours of the app theme they name. */
+      .tp-lcars { background: #FF9900; color: #000000; }
+      .tp-dark { background: #111315; color: #eef1f4; box-shadow: inset 0 0 0 1px #3a4249; }
+      .tp-light { background: #f4f5f2; color: #14171a; box-shadow: inset 0 0 0 1px #c9cdc6; }
+      .tp-daylight { background: #ffffff; color: #000000; box-shadow: inset 0 0 0 2px #000000; }
+
+      /* ---------- Footer ---------- */
+      footer { padding: 26px 4px 10px; margin-top: 48px; border-top: 1px solid var(--border); }
+      footer p { margin: 6px 0; }
+      .foot-brand {
+        font-size: 24px; letter-spacing: .04em;
+        color: var(--accent); font-weight: 700;
+      }
+      .foot-note { color: var(--muted); letter-spacing: .06em; font-size: 14px; }
+      .foot-links { display: flex; flex-wrap: wrap; gap: var(--gap); margin: 14px 0; }
+
+      @media (max-width: 860px) {
+        .grid { grid-template-columns: repeat(2, 1fr); }
+      }
+      @media (max-width: 560px) {
+        .grid, .grid-2 { grid-template-columns: 1fr; }
+        .mock { flex-direction: column; }
+        .mock-rail { width: 100%; flex-direction: row; }
+        .mock-rail .r { justify-content: center; padding: 8px; text-align: center; border-radius: 0; min-height: 44px; }
+        .sec-head .fill { display: none; }
+        .btn { width: 100%; }
+        .topframe .bar { padding-left: 14px; }
+        .topframe .bar .bar-label { font-size: 13px; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        html { scroll-behavior: auto; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+
+      <!-- Top bar: wordmark -->
+      <div class="topframe">
+        <div class="bar">
+          <span class="bar-label">OpenSolarPi</span>
+        </div>
+      </div>
+
+      <!-- 1 · Hero -->
+      <header class="hero">
+        <h1>Open<span class="pi">Solar</span>Pi</h1>
+        <p class="sub">Solar inverter &amp; battery monitoring for Raspberry Pi</p>
+        <p class="alt">Open-source · Local-first · A SolarAssistant alternative</p>
+        <div class="statusrow">
+          <span class="chip chip-dev">Pre-release</span>
+          <span class="chip chip-live">No cloud required</span>
+          <span class="chip chip-goal">Your data stays on your Pi</span>
+        </div>
+        <div class="cta-row">
+          <a class="btn btn-orange" href="https://github.com/kielforeman-collab/opensolarpi">View on GitHub</a>
+          <a class="btn btn-blue" href="#install">Install on a Pi</a>
+        </div>
+      </header>
+
+      <!-- 2 · What it does -->
+      <section aria-labelledby="h-features">
+        <div class="sec-head">
+          <div class="tag tag-orange">01</div>
+          <h2 id="h-features">What it does</h2>
+          <div class="fill fill-peach"></div>
+        </div>
+        <div class="grid">
+          <div class="card">
+            <div class="cap cap-orange">Live telemetry</div>
+            <p>Live Modbus telemetry for inverters and battery management systems — solar, load, grid and battery data streamed to the dashboard as it happens.</p>
+          </div>
+          <div class="card">
+            <div class="cap cap-peach">Safe writes</div>
+            <p>A write pipeline with safety gates, so changing an inverter or charger setting goes through checks before anything is sent to the hardware.</p>
+          </div>
+          <div class="card">
+            <div class="cap cap-lav">Generator control</div>
+            <p>AGS generator control with start/stop rules, run limits and interlocks, driven by battery state instead of guesswork.</p>
+          </div>
+          <div class="card">
+            <div class="cap cap-blue">Load shedding</div>
+            <p>Load shedding that drops non-essential loads when the battery needs protecting, and brings them back when there is headroom.</p>
+          </div>
+          <div class="card">
+            <div class="cap cap-peach">CAN BMS</div>
+            <p>CAN bus battery support alongside Modbus, with per-pack state of charge, capacity and cell data read live from the BMS.</p>
+          </div>
+          <div class="card">
+            <div class="cap cap-orange">Solar forecast</div>
+            <p>Forecast views that put expected solar production next to your actual generation, so tomorrow's plan is based on more than hope.</p>
+          </div>
+          <div class="card">
+            <div class="cap cap-lav">MQTT + Home Assistant</div>
+            <p>MQTT publishing and Home Assistant integration, so your power data flows into the rest of your smart home.</p>
+          </div>
+          <div class="card">
+            <div class="cap cap-blue">Remote access</div>
+            <p>Relay remote access for checking in on your system from away — without handing your data to a cloud service.</p>
+          </div>
+          <div class="card">
+            <div class="cap cap-orange">Updates &amp; backups</div>
+            <p>Signed OTA updates with rollback, plus encrypted backups you can restore — your configuration is never one bad day away from gone.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3 · Hardware -->
+      <section aria-labelledby="h-hardware">
+        <div class="sec-head">
+          <div class="tag tag-lav">02</div>
+          <h2 id="h-hardware">Hardware it speaks to</h2>
+          <div class="fill fill-blue"></div>
+        </div>
+        <div class="grid grid-2">
+          <div class="card">
+            <div class="cap cap-lav"><span class="hw-name">RUiXU RX-12K</span><span class="hw-sub">Inverter · SAJ H2 platform</span></div>
+            <p>The flagship target. The RX-12K's register map is profiled in the repo, with telemetry and gated writes built around it.</p>
+          </div>
+          <div class="card">
+            <div class="cap cap-blue"><span class="hw-name">EG4 12000XP</span><span class="hw-sub">Inverter</span></div>
+            <p>Profiled and supported for monitoring. Register-map validation against live hardware is ongoing before write features are enabled for it.</p>
+          </div>
+          <div class="card">
+            <div class="cap cap-orange"><span class="hw-name">RX-LFP48100</span><span class="hw-sub">Rack-mount batteries</span></div>
+            <p>Each pack reports its own capacity, state of charge and cell voltages over the BMS — packs are counted automatically as they come online. A ten-pack rack is 51.2&nbsp;kWh.</p>
+          </div>
+          <div class="card">
+            <div class="cap cap-peach"><span class="hw-name">Raspberry Pi</span><span class="hw-sub">Zero 2 W → Pi 5</span></div>
+            <p>Runs on everything from a Pi Zero 2 W up to a Pi 5. Light enough for the small boards, at home on a touchscreen by the inverter.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4 · Install -->
+      <section aria-labelledby="h-install" id="install">
+        <div class="sec-head">
+          <div class="tag tag-peach">03</div>
+          <h2 id="h-install">Easy Pi install</h2>
+          <div class="fill fill-orange"></div>
+        </div>
+        <p class="lede">One command on a fresh Raspberry Pi OS install:</p>
+        <div class="term">
+          <code><span class="prompt">$</span> curl -fsSL https://raw.githubusercontent.com/kielforeman-collab/opensolarpi/main/install/install-pi.sh | sudo bash</code>
+          <div class="copyrow">
+            <button class="btn btn-orange" id="copyBtn" type="button">Copy command</button>
+            <span class="chip chip-dev">Installer in development</span>
+          </div>
+        </div>
+        <div class="note">
+          <span class="chip chip-goal">Goal</span>
+          <p><strong>A five-minute install is the goal for the installer work</strong> — the script and a prebuilt Pi image you can flash and boot are both in development and not yet released. Until they land, building from source via the repo is the way in.</p>
+        </div>
+        <div class="grid grid-2" style="margin-top:18px;">
+          <div class="card">
+            <div class="cap cap-peach">Option A · Script</div>
+            <p>Run the one-liner above on Raspberry Pi OS. It installs the daemon, the web UI and the system services in one pass.</p>
+          </div>
+          <div class="card">
+            <div class="cap cap-lav">Option B · Pi image</div>
+            <p>A prebuilt SD card image: flash it, boot the Pi, open the dashboard. In development alongside the installer script.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5 · Themes -->
+      <section aria-labelledby="h-themes">
+        <div class="sec-head">
+          <div class="tag tag-blue">04</div>
+          <h2 id="h-themes">Themes</h2>
+          <div class="fill fill-lav"></div>
+        </div>
+        <p class="lede">Themes are plugins. The flagship is LCARS — the interface this page is wearing — with Dark, Light and Daylight alongside it. Adding a theme takes <strong>one file plus one registry line</strong>.</p>
+
+        <div class="mock" role="img" aria-label="Mock-up of the LCARS dashboard: solar 4.82 kilowatts, battery 87 percent of a 51.2 kilowatt-hour bank, load 2.31 kilowatts, grid exporting 0.40 kilowatts.">
+          <div class="mock-rail" aria-hidden="true">
+            <div class="r r1">Status</div>
+            <div class="r r2">Power</div>
+            <div class="r r3">Alerts</div>
+            <div class="r r4">Setup</div>
+          </div>
+          <div class="mock-main">
+            <div class="mock-title"><span>OpenSolarPi · Main Power</span><span>LCARS theme — mock-up</span></div>
+            <div class="mock-grid">
+              <div class="stat stat-orange">
+                <div class="k">Solar</div>
+                <div class="v">4.82</div>
+                <div class="u">kW producing</div>
+              </div>
+              <div class="stat stat-lav">
+                <div class="k">Battery</div>
+                <div class="v">87%</div>
+                <div class="u">51.2 kWh bank · charging</div>
+              </div>
+              <div class="stat stat-peach">
+                <div class="k">Load</div>
+                <div class="v">2.31</div>
+                <div class="u">kW in use</div>
+              </div>
+              <div class="stat stat-blue">
+                <div class="k">Grid</div>
+                <div class="v">0.40</div>
+                <div class="u">kW exporting</div>
+              </div>
+            </div>
+            <div class="mock-flow" aria-hidden="true">
+              <span><b>FLOW</b> PV → HOME → BATT</span>
+              <span><b>GEN</b> STANDBY</span>
+              <span><b>PACKS</b> 10 ONLINE</span>
+              <span><b>RUNTIME</b> 19 HRS EST</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="theme-row">
+          <span class="theme-pill tp-lcars">LCARS · Flagship</span>
+          <span class="theme-pill tp-dark">Dark</span>
+          <span class="theme-pill tp-light">Light</span>
+          <span class="theme-pill tp-daylight">Daylight</span>
+          <span class="chip chip-dev" style="align-self:center;">LCARS theme in development</span>
+        </div>
+      </section>
+
+      <!-- 6 · GUI-first -->
+      <section aria-labelledby="h-gui">
+        <div class="sec-head">
+          <div class="tag tag-orange">05</div>
+          <h2 id="h-gui">GUI-first settings</h2>
+          <div class="fill fill-blue"></div>
+        </div>
+        <div class="note" style="margin:0 0 16px;">
+          <span class="chip chip-dev">In progress</span>
+          <p style="margin-top:4px;">The direction is set — <strong>every setting driven from the web UI, no YAML editing</strong> — and the migration of settings into the GUI is under way. Some values still live in the config file today.</p>
+        </div>
+        <div class="grid">
+          <div class="card">
+            <div class="cap cap-orange">Point &amp; tap</div>
+            <p>Settings screens sized for a 10-inch touchscreen by the inverter — big targets, plain labels, no config files to hand-edit.</p>
+          </div>
+          <div class="card">
+            <div class="cap cap-lav">Scan-to-config</div>
+            <p>Coming: scan the Modbus bus, get a suggested device profile from what answers, confirm it, and the basics configure themselves.</p>
+          </div>
+          <div class="card">
+            <div class="cap cap-peach">Batteries count themselves</div>
+            <p>RX-LFP48100 packs already report in live — the pack count is detected automatically. Bank capacity for runtime estimates gets its own GUI field as settings move over.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7 · Open source -->
+      <section aria-labelledby="h-open">
+        <div class="sec-head">
+          <div class="tag tag-lav">06</div>
+          <h2 id="h-open">Open source, local-first</h2>
+          <div class="fill fill-orange"></div>
+        </div>
+        <div class="grid">
+          <div class="card">
+            <div class="cap cap-lav">Rust + Svelte</div>
+            <p>A Rust core for the telemetry, safety and control work, with a Svelte web UI on top. Fast, small, and happy on a Pi Zero 2 W.</p>
+          </div>
+          <div class="card">
+            <div class="cap cap-blue">Apache-2.0 OR MIT</div>
+            <p>Dual-licensed under Apache-2.0 OR MIT. Read it, fork it, ship it — the code is yours to inspect end to end.</p>
+          </div>
+          <div class="card">
+            <div class="cap cap-orange">No cloud required</div>
+            <p>Everything runs on your Pi, on your network. No account, no subscription, no phoning home — your data stays on your Pi.</p>
+          </div>
+        </div>
+        <div class="cta-row">
+          <a class="btn btn-orange" href="https://github.com/kielforeman-collab/opensolarpi">View on GitHub</a>
+          <a class="btn btn-lav" href="#install">Install on a Pi</a>
+        </div>
+      </section>
+
+      <!-- Footer -->
+      <footer>
+        <p class="foot-brand">OpenSolarPi</p>
+        <p>Open-source, local-first solar inverter &amp; battery monitoring for Raspberry Pi.</p>
+        <div class="foot-links">
+          <a class="btn btn-orange" href="https://github.com/kielforeman-collab/opensolarpi">GitHub Repository</a>
+        </div>
+        <p><span class="chip chip-dev">Pre-release</span>&nbsp; OpenSolarPi is pre-release software under active development. Features marked in development — the installer, the LCARS theme and GUI-first settings — are not yet released.</p>
+        <p class="foot-note">Licensed Apache-2.0 OR MIT · Not affiliated with the Star Trek franchise — LCARS styling is a loving homage.</p>
+      </footer>
+
+    </div>
+
+    <script>
+      /* ---- Copy install command ---- */
+      (function () {
+        var cmd = "curl -fsSL https://raw.githubusercontent.com/kielforeman-collab/opensolarpi/main/install/install-pi.sh | sudo bash";
+        var btn = document.getElementById("copyBtn");
+        if (!btn) return;
+        btn.addEventListener("click", function () {
+          function done() {
+            var old = btn.textContent;
+            btn.textContent = "Copied";
+            setTimeout(function () { btn.textContent = old; }, 2000);
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(cmd).then(done, function () { fallback(); });
+          } else { fallback(); }
+          function fallback() {
+            var ta = document.createElement("textarea");
+            ta.value = cmd;
+            ta.style.position = "fixed"; ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand("copy"); done(); } catch (e) { btn.textContent = "Copy failed — select the command"; }
+            document.body.removeChild(ta);
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>
