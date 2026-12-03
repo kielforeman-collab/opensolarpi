@@ -218,7 +218,7 @@
       scanPort = 15021;
       scanSpace = 'input';
       scanStart = 0;
-      scanCount = 68;
+      scanCount = 139; // rebuilt map: input blocks run 0..139 (core/totals/BMS/gen+EPS)
     } else {
       scanHost = '127.0.0.1';
       scanPort = 15022;

@@ -56,25 +56,26 @@ async fn main() -> Result<()> {
         h.insert(13857, 45); // smart_load_off_soc = 45%
     }
 
-    // Seed realistic Phase 2 writable holding register defaults for EG4 12000XP
+    // Seed realistic Phase 2 writable holding register defaults for EG4 12000XP.
+    // Addresses/meanings are from the rebuilt map (official EG4 18KPV protocol):
+    // charge/discharge rates are PERCENT, not amps; the old work_mode /
+    // ac_charge_enable / smart_load / TOU-hour / gen-SOC settings do not
+    // exist in the protocol and are gone.
     {
         let mut b = eg4_bank.write().await;
         let h = &mut b.holding;
-        h.insert(20, 0); // work_mode = Solar + Battery (Off-Grid)
-        h.insert(21, 0); // ac_charge_enable = Disabled
-        h.insert(64, 200); // max_charge_current_a = 200 A
-        h.insert(65, 220); // max_discharge_current_a = 220 A
-        h.insert(66, 90); // max_ac_charge_current_a = 90 A
+        h.insert(20, 4); // pv_input_model = Two separate PV
+        h.insert(60, 100); // active_power_percent = 100%
+        h.insert(64, 100); // system_charge_rate_pct = 100%
+        h.insert(65, 100); // system_discharge_rate_pct = 100%
+        h.insert(66, 100); // ac_charge_rate_pct = 100%
         h.insert(67, 85); // ac_charge_soc_limit = 85%
-        h.insert(68, 20); // on_grid_cut_off_soc = 20%
-        h.insert(69, 10); // off_grid_cut_off_soc = 10%
-        h.insert(70, 1); // smart_load_enable = Enabled
-        h.insert(71, 70); // smart_load_start_soc = 70%
-        h.insert(72, 40); // smart_load_end_soc = 40%
-        h.insert(74, 0); // tou_ac_charge_start_hour = 00:00
-        h.insert(75, 6); // tou_ac_charge_end_hour = 06:00
-        h.insert(78, 15); // gen_start_soc = 15%
-        h.insert(79, 80); // gen_stop_soc = 80%
+        h.insert(105, 10); // discharge_cutoff_soc (EOD) = 10%
+        h.insert(194, 440); // gen_charge_start_voltage = 44.0 V
+        h.insert(195, 540); // gen_charge_end_voltage = 54.0 V
+        h.insert(196, 15); // gen_charge_start_soc = 15%
+        h.insert(197, 80); // gen_charge_end_soc = 80%
+        h.insert(198, 60); // max_gen_charge_current = 60 A
     }
 
     // Spawn live physics / telemetry updater (1 Hz)
@@ -100,13 +101,18 @@ async fn main() -> Result<()> {
                         b.holding.get(&13856).copied().unwrap_or(75) as f64,
                     )
                 };
-                let (eg_work_mode, eg_ac_chg, eg_sl_en, eg_sl_soc) = {
+                // EG4 AC charging follows the rebuilt map: active while the
+                // AC charge rate is non-zero and SOC is below the AC charge
+                // stop-SOC (hold 66/67). There is no work_mode, ac_charge_enable
+                // or smart-load setting in the official protocol, so the sim
+                // no longer models them; device_mode uses the Table 9 enum
+                // (40 PV + AC charge, 192 PV + battery off-grid, 64 battery
+                // off-grid).
+                let (eg_ac_chg, eg_ac_soc_limit) = {
                     let b = eg.read().await;
                     (
-                        b.holding.get(&20).copied().unwrap_or(0),
-                        b.holding.get(&21).copied().unwrap_or(0),
-                        b.holding.get(&70).copied().unwrap_or(1),
-                        b.holding.get(&71).copied().unwrap_or(70) as f64,
+                        b.holding.get(&66).copied().unwrap_or(100) > 0,
+                        b.holding.get(&67).copied().unwrap_or(85) as f64,
                     )
                 };
 
@@ -148,19 +154,18 @@ async fn main() -> Result<()> {
                 let eg_load_l1 = 1120.0 + 180.0 * (phase * 0.4).cos();
                 let eg_load_l2 = 960.0 + 150.0 * (phase * 0.7).sin();
                 let eg_load_total = eg_load_l1 + eg_load_l2;
-                let eg_smart_load = if eg_sl_en == 1 && soc_pct >= eg_sl_soc {
-                    650.0
+                // No smart load in the rebuilt EG4 map (thresholds are not
+                // in the official protocol); the sim models no smart load.
+                let eg_ac_charging = eg_ac_chg && soc_pct < eg_ac_soc_limit;
+                let (eg_batt_w, eg_grid_w, eg_dev_mode): (f64, f64, u16) = if eg_ac_charging {
+                    let batt = (eg_pv_total + 1800.0 - eg_load_total).clamp(-5000.0, 5200.0);
+                    (batt, 1800.0, 40u16) // PV + AC Charge mode
+                } else if eg_pv_total > 0.0 {
+                    let batt = (eg_pv_total - eg_load_total).clamp(-5000.0, 5000.0);
+                    (batt, 0.0, 192u16) // PV + Battery off-grid mode
                 } else {
-                    0.0
-                };
-                let (eg_batt_w, eg_grid_w, eg_dev_mode) = if eg_ac_chg == 1 || eg_work_mode == 2 {
-                    let batt = (eg_pv_total + 1800.0 - eg_load_total - eg_smart_load).clamp(-5000.0, 5200.0);
-                    (batt, 1800.0, 20u16) // AC + Solar Charging
-                } else if eg_work_mode == 1 {
-                    (eg_pv_total.clamp(0.0, 5000.0), eg_load_total + eg_smart_load, 12u16) // Grid Bypass + Solar Charge
-                } else {
-                    let batt = (eg_pv_total - eg_load_total - eg_smart_load).clamp(-5000.0, 5000.0);
-                    (batt, 0.0, 4u16) // Solar + Battery (Off-Grid)
+                    let batt = (-eg_load_total).clamp(-5000.0, 5000.0);
+                    (batt, 0.0, 64u16) // Battery off-grid mode
                 };
 
                 // Integrate simulated SOC slowly
@@ -217,7 +222,11 @@ async fn main() -> Result<()> {
                     h.insert(16436, (402.5 * 10.0) as u16);
                 }
 
-                // Update EG4 12000XP input registers (0..72)
+                // Update EG4 12000XP input registers (rebuilt map, official
+                // EG4 18KPV protocol Tables 7-9). Battery SOC/SOH share addr
+                // 5 as a packed byte pair; battery/grid power are split
+                // charge/discharge and import/export registers; load legs
+                // come from the EPS L1N/L2N block (127-130).
                 {
                     let mut b = eg.write().await;
                     let i = &mut b.input;
@@ -226,39 +235,60 @@ async fn main() -> Result<()> {
                     let v2 = 381.8f64;
                     i.insert(1, (v1 * 10.0) as u16);
                     i.insert(2, (v2 * 10.0) as u16);
-                    i.insert(3, ((eg_pv1 / v1) * 10.0) as u16);
-                    i.insert(4, ((eg_pv2 / v2) * 10.0) as u16);
-                    i.insert(5, (batt_v * 10.0) as u16);
-                    i.insert(6, soc_pct.round() as u16);
+                    // addr 4: battery voltage; addr 5: SOC (low) + SOH (high) packed.
+                    i.insert(4, (batt_v * 10.0) as u16);
+                    i.insert(5, (100u16 << 8) | (soc_pct.round() as u16));
+                    i.insert(6, 0); // internal fault: none
                     i.insert(7, eg_pv1.round() as u16);
                     i.insert(8, eg_pv2.round() as u16);
-                    i.insert(10, (eg_batt_w.round() as i16) as u16);
-                    i.insert(11, ((eg_batt_a * 10.0).round() as i16) as u16);
-                    i.insert(12, (25.8 * 10.0) as u16);
-                    // Grid pass-through
-                    i.insert(14, (121.3 * 10.0) as u16);
-                    i.insert(15, (121.0 * 10.0) as u16);
-                    i.insert(16, 6000);
-                    i.insert(17, ((eg_grid_w * 0.5).round() as i16) as u16);
-                    i.insert(18, ((eg_grid_w * 0.5).round() as i16) as u16);
-                    // Load L1/L2
-                    i.insert(20, (120.4 * 10.0) as u16);
-                    i.insert(21, (120.2 * 10.0) as u16);
-                    i.insert(22, 6000);
-                    i.insert(23, eg_load_l1.round() as u16);
-                    i.insert(24, eg_load_l2.round() as u16);
-                    i.insert(
-                        25,
-                        (((eg_load_total + eg_smart_load) / 12000.0) * 1000.0) as u16,
-                    );
-                    // Gen & Smart Load
-                    i.insert(30, 0);
-                    i.insert(31, 0);
-                    i.insert(32, eg_smart_load.round() as u16);
-                    // Temps
-                    i.insert(64, (43.5 * 10.0) as u16);
-                    i.insert(65, (39.1 * 10.0) as u16);
-                    i.insert(66, (398.0 * 10.0) as u16);
+                    // addr 10/11: charge / discharge power (unsigned, split).
+                    i.insert(10, eg_batt_w.max(0.0).round() as u16);
+                    i.insert(11, (-eg_batt_w).max(0.0).round() as u16);
+                    // Grid legs + frequency; addr 16 grid-port power,
+                    // addr 17 AC charge power, addr 26/27 export/import.
+                    i.insert(12, (121.3 * 10.0) as u16);
+                    i.insert(13, (121.0 * 10.0) as u16);
+                    i.insert(15, 6000);
+                    i.insert(16, eg_grid_w.round() as u16);
+                    i.insert(17, if eg_ac_charging { 1800 } else { 0 });
+                    // Load: frequency, total + apparent power, import/export.
+                    i.insert(23, 6000);
+                    i.insert(24, eg_load_total.round() as u16);
+                    i.insert(25, eg_load_total.round() as u16);
+                    i.insert(26, 0); // grid export: sim never exports
+                    i.insert(27, eg_grid_w.round() as u16);
+                    // DC bus + BMS limits/telemetry (scales per rebuilt map).
+                    i.insert(38, (402.5 * 10.0) as u16);
+                    i.insert(39, (401.0 * 10.0) as u16);
+                    i.insert(64, 43); // inverter temp, scale 1.0
+                    i.insert(65, 39); // radiator temp 1, scale 1.0
+                    i.insert(66, 38); // radiator temp 2, scale 1.0
+                    i.insert(67, 26); // battery temp, scale 1.0
+                    i.insert(81, 10000); // bms max charge current, 100.00 A @ 0.01
+                    i.insert(82, 10000); // bms max discharge current
+                    i.insert(83, 560); // bms charge voltage ref 56.0 V
+                    i.insert(84, 460); // bms discharge cutoff 46.0 V
+                    i.insert(96, 2); // battery pack count
+                    i.insert(97, 628); // battery capacity 628 Ah (2 x 314 Ah)
+                    i.insert(98, ((eg_batt_a * 100.0).round() as i16) as u16);
+                    i.insert(101, 3210); // max cell 3.210 V
+                    i.insert(102, 3190); // min cell 3.190 V
+                    i.insert(103, 261); // max cell temp 26.1 C
+                    i.insert(104, 254); // min cell temp 25.4 C
+                    i.insert(106, 47); // battery cycle count
+                    i.insert(107, (batt_v * 10.0) as u16); // battery voltage sample
+                    i.insert(108, 320); // inverter BT temp 32.0 C
+                    // Generator (idle) + EPS split-phase legs.
+                    i.insert(120, (201.3 * 10.0) as u16); // half bus voltage
+                    i.insert(121, 0); // gen voltage
+                    i.insert(122, 0); // gen frequency
+                    i.insert(123, 0); // gen power
+                    i.insert(127, (120.4 * 10.0) as u16); // load voltage L1
+                    i.insert(128, (120.2 * 10.0) as u16); // load voltage L2
+                    i.insert(129, eg_load_l1.round() as u16); // EPS power L1N
+                    i.insert(130, eg_load_l2.round() as u16); // EPS power L2N
+                    i.insert(131, eg_load_l1.round() as u16);
+                    i.insert(132, eg_load_l2.round() as u16);
                 }
 
                 // Update RUiXU Lithi2-16 16S LiFePO4 BMS holding registers (0..36)

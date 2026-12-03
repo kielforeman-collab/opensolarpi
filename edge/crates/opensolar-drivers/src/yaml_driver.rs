@@ -60,6 +60,14 @@ pub async fn poll_inverter(dev: &DeviceConfig, profile: &DeviceProfile) -> Inver
     metrics.poll_latency_ms = t0.elapsed().as_millis() as u64;
 
     let mut mppts: HashMap<u8, MpptReading> = HashMap::new();
+    // EG4 (Luxpower) profiles report battery/grid power as separate
+    // charge/discharge and import/export registers instead of a single
+    // signed value, so accumulate them here and combine after the loop
+    // (order-independent: charge is not guaranteed to precede discharge).
+    let mut batt_charge_w: Option<f64> = None;
+    let mut batt_discharge_w: Option<f64> = None;
+    let mut grid_import_w: Option<f64> = None;
+    let mut grid_export_w: Option<f64> = None;
 
     for binding in &profile.metrics {
         let Some((val, raw_u16)) = decode_metric(binding, &raw_map) else {
@@ -119,6 +127,28 @@ pub async fn poll_inverter(dev: &DeviceConfig, profile: &DeviceProfile) -> Inver
             "battery_current" => metrics.battery_current_a = val,
             "battery_power" => metrics.battery_power_w = val,
             "battery_soc" => metrics.battery_soc_pct = val.clamp(0.0, 100.0),
+            // EG4 (Luxpower) rebuilt map: addr 5 packs SOC (low byte) + SOH
+            // (high byte) in one register; the schema has no byte-select, so
+            // decode SOC from the low byte here. SOH has no canonical field
+            // yet and is not surfaced (battery-bank SOH defaults to 100%).
+            "battery_soc_soh_packed" => {
+                metrics.battery_soc_pct = ((raw_u16 & 0xFF) as f64).clamp(0.0, 100.0)
+            }
+            // EG4 charge/discharge power are separate unsigned registers;
+            // signed battery power (positive = charging) is combined below.
+            "battery_charge_power" => batt_charge_w = Some(val),
+            "battery_discharge_power" => batt_discharge_w = Some(val),
+            // EG4 grid import/export are separate unsigned registers;
+            // signed grid power (positive = importing) is combined below.
+            "grid_import_power" => grid_import_w = Some(val),
+            "grid_export_power" => grid_export_w = Some(val),
+            // EG4 EPS per-leg power is the real per-leg load power
+            // (the old load_power_l1/l2 registers have no equivalent in
+            // the official protocol); load_power_w total comes from addr 24.
+            "eps_power_l1n" => metrics.load_power_l1_w = val,
+            "eps_power_l2n" => metrics.load_power_l2_w = val,
+            // EG4 DC bus voltage (bus_voltage_1, addr 38).
+            "bus_voltage_1" => metrics.dc_bus_voltage_v = val,
             "battery_temp" => metrics.battery_temp_c = val,
             "gen_power" => metrics.gen_power_w = val,
             "gen_voltage" => metrics.gen_voltage_v = val,
@@ -135,6 +165,18 @@ pub async fn poll_inverter(dev: &DeviceConfig, profile: &DeviceProfile) -> Inver
     mppt_vec.sort_by_key(|m| m.index);
     metrics.pv_total_power_w = mppt_vec.iter().map(|m| m.power_w).sum();
     metrics.mppts = mppt_vec;
+
+    // Combine EG4-style split charge/discharge and import/export registers
+    // into the canonical signed totals (positive battery = charging,
+    // positive grid = importing). Profiles with a single signed register
+    // (battery_power / grid_power arms above) are untouched.
+    if batt_charge_w.is_some() || batt_discharge_w.is_some() {
+        metrics.battery_power_w =
+            batt_charge_w.unwrap_or(0.0) - batt_discharge_w.unwrap_or(0.0);
+    }
+    if grid_import_w.is_some() || grid_export_w.is_some() {
+        metrics.grid_power_w = grid_import_w.unwrap_or(0.0) - grid_export_w.unwrap_or(0.0);
+    }
 
     // Derive split-phase totals when per-leg registers are populated
     if metrics.grid_power_w == 0.0
@@ -323,5 +365,86 @@ fn transport_label(t: &TransportConfig) -> String {
             port, baud_rate, ..
         } => format!("RS485 ({port} @ {baud_rate})"),
         TransportConfig::PassiveRs485 { port, .. } => format!("Passive RS485 ({port})"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ProfileRegistry;
+    use opensolar_hal::{serve_modbus_tcp, RegisterBank};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+    use tokio::sync::RwLock;
+
+    /// The rebuilt EG4 map reports battery SOC as a packed SOC/SOH byte pair,
+    /// battery/grid power as split charge/discharge and import/export
+    /// registers, and load legs as EPS L1N/L2N power. Polling the real
+    /// profile against a seeded Modbus server must decode all of them into
+    /// the canonical signed telemetry (positive battery = charging,
+    /// positive grid = importing) instead of leaving them at zero.
+    #[tokio::test]
+    async fn eg4_rebuilt_map_decodes_packed_soc_and_split_power_registers() {
+        let bank = Arc::new(RwLock::new(RegisterBank::default()));
+        {
+            let mut b = bank.write().await;
+            let i = &mut b.input;
+            // addr 5: SOC 74% (low byte) + SOH 100% (high byte), packed.
+            i.insert(5, (100u16 << 8) | 74);
+            // addr 4: battery voltage 51.2 V; addr 98: battery current 19.53 A.
+            i.insert(4, 512);
+            i.insert(98, 1953);
+            // addr 10/11: charging 1500 W, discharging 500 W -> +1000 W net.
+            i.insert(10, 1500);
+            i.insert(11, 500);
+            // addr 26/27: export 200 W, import 1200 W -> +1000 W net.
+            i.insert(26, 200);
+            i.insert(27, 1200);
+            // addr 24: load total 3000 W; addr 129/130: EPS legs 1600/1400 W.
+            i.insert(24, 3000);
+            i.insert(129, 1600);
+            i.insert(130, 1400);
+            // addr 12/13: grid legs; addr 38: DC bus 402.5 V.
+            i.insert(12, 1213);
+            i.insert(13, 1210);
+            i.insert(38, 4025);
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let bind = format!("127.0.0.1:{port}");
+        let srv_bank = Arc::clone(&bank);
+        tokio::spawn(async move {
+            let _ = serve_modbus_tcp(&bind, srv_bank).await;
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+
+        let reg = ProfileRegistry::load(None).unwrap();
+        let profile = reg.get("eg4_12000xp_luxpower").unwrap();
+        let dev = DeviceConfig {
+            id: "inverter_2".into(),
+            name: "EG4 12000XP".into(),
+            profile_id: profile.id.clone(),
+            enabled: true,
+            allow_writes: false,
+            transport: TransportConfig::ModbusTcp {
+                host: "127.0.0.1".into(),
+                port,
+                unit_id: 1,
+            },
+        };
+
+        let m = poll_inverter(&dev, profile).await;
+        assert!(m.online, "EG4 poll against seeded server must be online");
+        assert_eq!(m.battery_soc_pct, 74.0, "packed SOC low byte");
+        assert_eq!(m.battery_voltage_v, 51.2);
+        assert_eq!(m.battery_power_w, 1000.0, "1500 charge - 500 discharge");
+        assert_eq!(m.grid_power_w, 1000.0, "1200 import - 200 export");
+        assert_eq!(m.load_power_w, 3000.0);
+        assert_eq!(m.load_power_l1_w, 1600.0, "EPS L1N leg power");
+        assert_eq!(m.load_power_l2_w, 1400.0, "EPS L2N leg power");
+        assert_eq!(m.dc_bus_voltage_v, 402.5);
+        assert_eq!(m.battery_current_a, 19.53);
     }
 }

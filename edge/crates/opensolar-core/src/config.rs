@@ -1145,21 +1145,22 @@ fn default_shed_tiers() -> Vec<LoadShedTier> {
             endpoint: "http://192.168.1.61".into(),
             estimated_watts: 1800.0,
         },
-        LoadShedTier {
-            id: "tier_water_heater".into(),
-            name: "Electric Water Heater / Smart Load".into(),
-            priority: 2,
-            shed_below_soc_pct: 28.0,
-            restore_above_soc_pct: 38.0,
-            min_dwell_seconds: 300,
-            relay_kind: "inverter_smart_load".into(),
-            endpoint: "inverter_2".into(),
-            estimated_watts: 3000.0,
-        },
+        // NOTE: a third default tier used to shed the water heater via the
+        // inverter smart-load port (`relay_kind: "inverter_smart_load"`,
+        // endpoint `inverter_2`, writing `smart_load_enable`). It is removed:
+        // no shipped profile defines a `smart_load_enable` setting — the
+        // rebuilt EG4 map has no smart-load enable (its thresholds live in
+        // hold 199-232, which are not in the official protocol PDF, and
+        // FuncEn is a bitfield the schema cannot represent) — so the write
+        // was always rejected and the tier only generated failure alerts
+        // below 28% SOC. Wire the water heater to a Shelly/Tasmota tier
+        // instead if it needs shedding. The `inverter_smart_load` relay
+        // kind itself is kept for custom profiles that do define the
+        // setting.
         LoadShedTier {
             id: "tier_non_critical".into(),
             name: "Laundry & Secondary Circuits".into(),
-            priority: 3,
+            priority: 2,
             shed_below_soc_pct: 18.0,
             restore_above_soc_pct: 28.0,
             min_dwell_seconds: 180,
