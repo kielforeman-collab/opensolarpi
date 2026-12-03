@@ -26,6 +26,14 @@
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
 }
 
+/*
+ * Theme variables are now owned by theme plugins (web/src/lib/themes/):
+ * the active plugin writes every --* variable onto <html> and sets
+ * data-theme="<id>". The :root block below is the static fallback
+ * (identical to the Dark plugin) for the brief moment before JS runs,
+ * and [data-theme='light'] is kept as a static fallback for Light.
+ */
+
 [data-theme='light'] {
   --bg: #f4f5f2;
   --surface: #ffffff;
@@ -35,7 +43,7 @@
   --text: #14171a;
   --text-muted: #525b65;
   --text-faint: #7c8691;
-  --solar: #d97706;
+  --solar: #b45309;
   --battery: #059669;
   --load: #ea580c;
   --grid: #0284c7;
@@ -57,6 +65,122 @@ body {
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* ------------------------------------------------------------------ */
+/* LCARS theme (data-theme='lcars')                                    */
+/* Flat colour blocks, pill buttons, uppercase labels, the classic     */
+/* elbow curve on panel corners, and ~6px black gaps between blocks.   */
+/* The palette itself comes from the LCARS theme plugin.               */
+/* ------------------------------------------------------------------ */
+[data-theme='lcars'] .panel,
+[data-theme='lcars'] .kpi {
+  border-radius: 0 24px 24px 0;
+  border-left: 6px solid var(--solar);
+}
+[data-theme='lcars'] .panel-title,
+[data-theme='lcars'] .btn,
+[data-theme='lcars'] .nav-btn,
+[data-theme='lcars'] th,
+[data-theme='lcars'] .field label {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+[data-theme='lcars'] .topbar {
+  border-bottom: 4px solid var(--solar);
+}
+[data-theme='lcars'] .main,
+[data-theme='lcars'] .kpi-grid,
+[data-theme='lcars'] .two-col {
+  gap: 6px;
+}
+[data-theme='lcars'] .btn.primary {
+  background: var(--solar);
+  color: #000000;
+}
+[data-theme='lcars'] .status-chip {
+  border-radius: 999px;
+}
+
+/* ------------------------------------------------------------------ */
+/* Mockup themes (data-theme='mockup' / 'mockup-dark')                 */
+/* Ported from the GUI mockup (space opensolarpi-gui-mockup): warm      */
+/* sage/amber palette in the theme plugins, plus the mockup's           */
+/* uppercase micro-labels, pill chips/buttons, and amber primary        */
+/* buttons with near-black (#1c1502) text.                             */
+/* ------------------------------------------------------------------ */
+[data-theme='mockup'] .panel-title,
+[data-theme='mockup'] .btn,
+[data-theme='mockup'] .nav-btn,
+[data-theme='mockup'] th,
+[data-theme='mockup'] .field label,
+[data-theme='mockup-dark'] .panel-title,
+[data-theme='mockup-dark'] .btn,
+[data-theme='mockup-dark'] .nav-btn,
+[data-theme='mockup-dark'] th,
+[data-theme='mockup-dark'] .field label {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+[data-theme='mockup'] .btn.primary,
+[data-theme='mockup-dark'] .btn.primary {
+  background: var(--solar);
+  color: #1c1502;
+}
+[data-theme='mockup'] .status-chip,
+[data-theme='mockup-dark'] .status-chip {
+  border-radius: 999px;
+}
+
+/* ------------------------------------------------------------------ */
+/* 10-inch touchscreen (approx. 1024–1280px landscape, touch input)    */
+/* 44px tap targets everywhere, 48px under coarse pointers; nothing    */
+/* depends on hover — hover styles are decoration only.                */
+/* ------------------------------------------------------------------ */
+.btn,
+.nav-btn,
+.status-chip {
+  min-height: 44px;
+  touch-action: manipulation;
+}
+.input,
+.select {
+  min-height: 44px;
+}
+input[type='checkbox'] {
+  width: 22px;
+  height: 22px;
+  accent-color: var(--solar);
+}
+
+@media (pointer: coarse) {
+  html,
+  body {
+    font-size: 15px;
+  }
+  .btn,
+  .nav-btn,
+  .input,
+  .select,
+  .status-chip {
+    min-height: 48px;
+  }
+  .btn.sm {
+    min-height: 48px;
+    padding: 10px 16px;
+    font-size: 13px;
+  }
+  .nav-btn {
+    padding: 12px 18px;
+    font-size: 14px;
+  }
+  .kpi-value {
+    font-size: 28px;
+  }
+  .field label {
+    font-size: 13px;
+  }
 }
 
 .mono {

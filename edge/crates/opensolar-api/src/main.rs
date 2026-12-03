@@ -14,14 +14,15 @@ use auth::{
 use ecosystem::{
     get_ev_charger_status, get_smart_meter_status, get_spot_tariffs, get_sys_ota, get_sys_status,
     post_ev_charger_control, post_refresh_spot_tariffs, post_sys_hdmi, post_sys_ota_apply,
-    post_sys_ota_rollback, post_sys_wifi_provision, put_plugins_config,
+    post_sys_ota_rollback, post_sys_ota_rotate_key, post_sys_wifi_provision, put_plugins_config,
     run_ota_boot_watchdog_check, spawn_ota_boot_watchdog,
 };
 use offgrid::{
-    get_offgrid_status, load_ags_stats, post_ags_command, post_load_override,
-    post_local_alert_dispatch, post_local_alert_silence, post_offgrid_backup_restore,
-    post_offgrid_backup_run, post_offgrid_backup_verify, post_save_custom_profile,
-    post_validate_profile_yaml, put_offgrid_config, spawn_offgrid_supervisor,
+    delete_custom_profile, get_offgrid_status, list_custom_profiles, load_ags_stats,
+    post_ags_command, post_load_override, post_local_alert_dispatch, post_local_alert_silence,
+    post_offgrid_backup_restore, post_offgrid_backup_run, post_offgrid_backup_verify,
+    post_save_custom_profile, post_validate_profile_yaml, put_offgrid_config,
+    spawn_offgrid_supervisor,
 };
 use opensolar_offgrid::{
     AgsController, HardwareGuardEngine, LocalAlertManager, OffGridLoadManager, VirtualCanBmsEngine,
@@ -30,7 +31,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
 use clap::Parser;
@@ -370,6 +371,7 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         .route("/api/v1/sys/ota", get(get_sys_ota))
         .route("/api/v1/sys/ota/apply", post(post_sys_ota_apply))
         .route("/api/v1/sys/ota/rollback", post(post_sys_ota_rollback))
+        .route("/api/v1/sys/ota/key", post(post_sys_ota_rotate_key))
         .route("/api/v1/plugins/config", put(put_plugins_config))
         .route("/api/v1/plugins/spot-tariffs", get(get_spot_tariffs))
         .route(
@@ -408,7 +410,11 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
             "/api/v1/profiles/validate-yaml",
             post(post_validate_profile_yaml),
         )
-        .route("/api/v1/profiles/custom", post(post_save_custom_profile))
+        .route(
+            "/api/v1/profiles/custom",
+            post(post_save_custom_profile).get(list_custom_profiles),
+        )
+        .route("/api/v1/profiles/custom/:id", delete(delete_custom_profile))
         .route("/api/v1/config", get(get_config).put(put_config))
         .route("/api/v1/discovery/serial", get(get_serial_ports))
         .route("/api/v1/diagnostics/modbus-scan", post(post_modbus_scan))
@@ -2091,6 +2097,75 @@ mod tests {
         let env: serde_json::Value = serde_json::from_str(&msg).unwrap();
         assert_eq!(env["kind"], "snapshot");
         let _ = ws.close(None).await;
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn first_boot_setup_without_token_from_loopback() {
+        // GUI-only first boot: open the UI, set a password, done — no
+        // bootstrap token, no terminal. The test server binds loopback,
+        // so the request arrives from a local IP, exactly like a browser
+        // on the Pi or on the LAN.
+        let dir = std::env::temp_dir().join(format!("osp_gui_setup_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let client = reqwest::Client::new();
+
+        // 1. Status says setup is required AND token-free GUI setup is
+        // available from this (local) device.
+        let status: serde_json::Value = client
+            .get(format!("http://{addr}/api/v1/auth/status"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status["setup_required"], true);
+        assert_eq!(status["local_setup_available"], true);
+
+        // 2. Set the admin password with NO bootstrap_token at all.
+        let setup_resp = client
+            .post(format!("http://{addr}/api/v1/auth/setup"))
+            .json(&serde_json::json!({ "password": "GuiFirstBoot2026!" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(setup_resp.status(), StatusCode::OK);
+        let setup_json: serde_json::Value = setup_resp.json().await.unwrap();
+        assert_eq!(setup_json["authenticated"], true);
+        let tok = setup_json["token"].as_str().unwrap().to_string();
+
+        // 3. The setup session unlocks protected calls immediately.
+        let cfg_resp = client
+            .get(format!("http://{addr}/api/v1/config"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cfg_resp.status(), StatusCode::OK);
+
+        // 4. Setup is one-shot: a second setup attempt is refused, and
+        // the status no longer offers token-free setup.
+        let again_resp = client
+            .post(format!("http://{addr}/api/v1/auth/setup"))
+            .json(&serde_json::json!({ "password": "AnotherPass2026!" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(again_resp.status(), StatusCode::CONFLICT);
+        let status2: serde_json::Value = client
+            .get(format!("http://{addr}/api/v1/auth/status"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status2["setup_required"], false);
+        assert_eq!(status2["local_setup_available"], false);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

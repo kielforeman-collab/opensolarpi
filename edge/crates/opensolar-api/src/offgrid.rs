@@ -879,3 +879,145 @@ pub async fn post_save_custom_profile(
             .into_response(),
     }
 }
+
+/// A custom profile id is used as a filename (`<data_dir>/profiles/<id>.yaml`),
+/// so it must be a plain slug — anything with a path separator or `..` is
+/// refused rather than resolved.
+pub fn validate_custom_profile_id(id: &str) -> Result<(), String> {
+    if id.is_empty()
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains("..")
+        || id.chars().any(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    {
+        return Err(format!("Invalid custom profile id '{id}'"));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct CustomProfileEntry {
+    pub id: String,
+    pub vendor: String,
+    pub model: String,
+    pub kind: String,
+    pub path: String,
+    /// Custom profiles can never be bench-verified: the registry refuses
+    /// `register_map_verified: true` in the writable custom directory.
+    pub register_map_verified: bool,
+    pub error: Option<String>,
+}
+
+/// Lists the YAML profiles a user saved through Profile Studio
+/// (`<data_dir>/profiles/*.yaml`). Shipped profiles are not listed here —
+/// they come from GET /api/v1/profiles. The in-memory registry only loads
+/// custom profiles at daemon startup, so a profile deleted here (or saved
+/// in Studio) takes effect after a restart.
+pub async fn list_custom_profiles(
+    State(state): State<Arc<SharedState>>,
+) -> impl IntoResponse {
+    let dir = state.data_dir.join("profiles");
+    let mut entries: Vec<CustomProfileEntry> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let is_yaml = matches!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("yaml" | "yml")
+            );
+            if !is_yaml {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            match ProfileRegistry::validate_profile_yaml_ex(&text, true) {
+                Ok(prof) => entries.push(CustomProfileEntry {
+                    id: prof.id,
+                    vendor: prof.vendor,
+                    model: prof.model,
+                    kind: format!("{:?}", prof.kind),
+                    path: path.display().to_string(),
+                    register_map_verified: false,
+                    error: None,
+                }),
+                Err(e) => entries.push(CustomProfileEntry {
+                    id: path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("?")
+                        .to_string(),
+                    vendor: String::new(),
+                    model: String::new(),
+                    kind: String::new(),
+                    path: path.display().to_string(),
+                    register_map_verified: false,
+                    error: Some(e.to_string()),
+                }),
+            }
+        }
+    }
+    entries.sort_by(|a, b| a.id.cmp(&b.id));
+    Json(serde_json::json!({ "profiles": entries })).into_response()
+}
+
+/// Deletes a user-saved custom profile file. Refuses unsafe ids, 404s when
+/// the file does not exist, and — like Studio saves — takes effect in the
+/// running daemon only after a restart (registry loads at startup).
+pub async fn delete_custom_profile(
+    State(state): State<Arc<SharedState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    if let Err(e) = validate_custom_profile_id(&id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response();
+    }
+    let dir = state.data_dir.join("profiles");
+    let yaml_path = dir.join(format!("{id}.yaml"));
+    let yml_path = dir.join(format!("{id}.yml"));
+    let target = if yaml_path.exists() {
+        Some(yaml_path)
+    } else if yml_path.exists() {
+        Some(yml_path)
+    } else {
+        None
+    };
+    let Some(target) = target else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("No custom profile '{id}' found") })),
+        )
+            .into_response();
+    };
+    match std::fs::remove_file(&target) {
+        Ok(()) => Json(serde_json::json!({
+            "ok": true,
+            "id": id,
+            "message": format!("Deleted custom profile '{id}'. Restart the daemon for the removal to take effect."),
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_profile_id_validation_rejects_paths() {
+        assert!(validate_custom_profile_id("custom_offgrid_mppt").is_ok());
+        assert!(validate_custom_profile_id("eg4-12000xp_v2").is_ok());
+        assert!(validate_custom_profile_id("").is_err());
+        assert!(validate_custom_profile_id("../etc/passwd").is_err());
+        assert!(validate_custom_profile_id("a/b").is_err());
+        assert!(validate_custom_profile_id("a\\b").is_err());
+        assert!(validate_custom_profile_id("a b").is_err());
+        assert!(validate_custom_profile_id("a.yaml").is_err());
+    }
+}

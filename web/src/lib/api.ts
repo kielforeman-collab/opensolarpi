@@ -137,6 +137,16 @@ export async function saveAutomation(rule: AutomationRule): Promise<AutomationRu
   return res.json();
 }
 
+export async function updateAutomation(id: string, rule: AutomationRule): Promise<AutomationRule> {
+  const res = await apiFetch(`/api/v1/automations/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...rule, id })
+  });
+  if (!res.ok) throw new Error(`Update automation HTTP ${res.status}`);
+  return res.json();
+}
+
 export async function deleteAutomation(id: string): Promise<void> {
   const res = await apiFetch(`/api/v1/automations/${encodeURIComponent(id)}`, {
     method: 'DELETE'
@@ -729,6 +739,37 @@ export async function saveCustomProfileYaml(
   });
   const body = await res.json();
   if (!res.ok) throw new Error(body.error || `Save profile HTTP ${res.status}`);
+  return body;
+}
+
+export async function fetchCustomProfiles(): Promise<
+  import('./types').CustomProfileEntry[]
+> {
+  const res = await apiFetch('/api/v1/profiles/custom');
+  if (!res.ok) throw new Error(`Custom profiles HTTP ${res.status}`);
+  const data = await res.json();
+  return data.profiles ?? [];
+}
+
+export async function deleteCustomProfile(id: string): Promise<{ ok: boolean; message: string }> {
+  const res = await apiFetch(`/api/v1/profiles/custom/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Delete profile HTTP ${res.status}`);
+  return body;
+}
+
+export async function rotateOtaKey(
+  publicKeyHex: string
+): Promise<{ ok: boolean; fingerprint: string; message: string }> {
+  const res = await apiFetch('/api/v1/sys/ota/key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ public_key_hex: publicKeyHex })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `OTA key rotation HTTP ${res.status}`);
   return body;
 }
 

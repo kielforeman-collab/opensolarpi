@@ -3,12 +3,15 @@
   import PowerFlow from './lib/components/PowerFlow.svelte';
   import UplotChart from './lib/components/UplotChart.svelte';
   import CellChart from './lib/components/CellChart.svelte';
+  import ThemePicker from './lib/components/ThemePicker.svelte';
+  import { applyTheme, getTheme, resolveInitialTheme } from './lib/themes';
   import PowerManagement from './lib/components/PowerManagement.svelte';
   import AutomationBuilder from './lib/components/AutomationBuilder.svelte';
   import TotalsAndForecast from './lib/components/TotalsAndForecast.svelte';
   import RemotePortal from './lib/components/RemotePortal.svelte';
   import EcosystemAndSystem from './lib/components/EcosystemAndSystem.svelte';
   import OffGridAutonomy from './lib/components/OffGridAutonomy.svelte';
+  import Settings from './lib/components/Settings.svelte';
   import {
     downloadAuthenticatedFile,
     getActiveConnection,
@@ -20,7 +23,6 @@
     fetchConfig,
     fetchEdgeAuthStatus,
     fetchHistory,
-    fetchMqttBridge,
     fetchProfiles,
     fetchSerialPorts,
     fetchTotals,
@@ -32,7 +34,6 @@
     runModbusScan,
     saveConfig,
     setupEdgeAdmin,
-    testAlertChannel
   } from './lib/api';
   import type {
     ActiveConnectionInfo,
@@ -60,7 +61,9 @@
 
   let activeTab = $state<Tab>('overview');
   let activeConn = $state<ActiveConnectionInfo>(getActiveConnection());
-  let dark = $state(true);
+  // Active display theme (a theme plugin from web/src/lib/themes).
+  // Applied to <html> + persisted in localStorage by applyTheme().
+  let theme = $state(resolveInitialTheme());
   let wsConnected = $state(false);
   let snap = $state<SiteSnapshot | null>(null);
   let historyPoints = $state<HistoryPoint[]>([]);
@@ -68,9 +71,7 @@
   let totals = $state<TotalsResponse | null>(null);
   let config = $state<AppConfig | null>(null);
   let profiles = $state<DeviceProfileSummary[]>([]);
-  let mqttBridgeConf = $state('');
   let serialPorts = $state<Array<{ path: string; persistent_by_id: string | null; description: string }>>([]);
-  let saveBanner = $state<string | null>(null);
 
   // Modbus scanner form state
   let scanHost = $state('127.0.0.1');
@@ -83,17 +84,14 @@
   let scanError = $state<string | null>(null);
   let scanResult = $state<ModbusScanResult | null>(null);
 
-  // Quick alert test state
-  let alertKind = $state('ntfy');
-  let alertEndpoint = $state('https://ntfy.sh/opensolarpi-alerts');
-  let alertToken = $state('');
-  let alertStatus = $state<string | null>(null);
-
   // Local Edge API auth state
   let edgeAuth = $state<EdgeAuthStatus | null>(null);
   let showAuthPanel = $state(false);
+  // First-boot setup opens itself once (below) so a fresh Pi greets the
+  // user with "set a password" instead of a collapsed chip.
+  let authPanelAutoOpened = $state(false);
   let authPassword = $state('');
-  let authBootstrapToken = $state('');
+  let authPasswordConfirm = $state('');
   let authError = $state<string | null>(null);
   let authBusy = $state(false);
 
@@ -131,9 +129,9 @@
     }, 45 * 60 * 1000);
   }
 
-  function toggleTheme() {
-    dark = !dark;
-    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  function selectTheme(id: string) {
+    theme = getTheme(id);
+    applyTheme(theme);
   }
 
   async function loadHistory(hours: number) {
@@ -152,18 +150,22 @@
         fetchTotals(),
         fetchProfiles()
       ]);
-      if (authRes.status === 'fulfilled') edgeAuth = authRes.value;
+      if (authRes.status === 'fulfilled') {
+        edgeAuth = authRes.value;
+        // First boot: open the setup panel on its own the first time we
+        // learn a password is needed. Never force it open again after the
+        // user closes it.
+        if (!authPanelAutoOpened && edgeAuth.setup_required && !edgeAuth.authenticated) {
+          authPanelAutoOpened = true;
+          showAuthPanel = true;
+        }
+      }
       if (tRes.status === 'fulfilled') totals = tRes.value;
       if (pRes.status === 'fulfilled') profiles = pRes.value;
 
       if (edgeAuth?.authenticated || activeConn.transport === 'relay') {
-        const [cRes, bridgeRes, portsRes] = await Promise.allSettled([
-          fetchConfig(),
-          fetchMqttBridge(),
-          fetchSerialPorts()
-        ]);
+        const [cRes, portsRes] = await Promise.allSettled([fetchConfig(), fetchSerialPorts()]);
         if (cRes.status === 'fulfilled') config = cRes.value;
-        if (bridgeRes.status === 'fulfilled') mqttBridgeConf = bridgeRes.value;
         if (portsRes.status === 'fulfilled') serialPorts = portsRes.value;
       } else {
         config = null;
@@ -177,14 +179,25 @@
     authBusy = true;
     authError = null;
     try {
+      if (edgeAuth?.setup_required) {
+        // GUI-only first boot: no token, no terminal — just a password.
+        // The server only accepts this from the local network inside the
+        // 24h first-boot window; anything else gets a 401 with the reason.
+        if (authPassword.length < 8) {
+          throw new Error('Password must be at least 8 characters long');
+        }
+        if (authPassword !== authPasswordConfirm) {
+          throw new Error('Passwords do not match');
+        }
+      }
       const res = edgeAuth?.setup_required
-        ? await setupEdgeAdmin(authPassword, authBootstrapToken)
+        ? await setupEdgeAdmin(authPassword)
         : await loginEdgeAdmin(authPassword);
       saveEdgeToken(res.token);
       scheduleEdgeTokenRefresh();
       restartLiveStream();
       authPassword = '';
-      authBootstrapToken = '';
+      authPasswordConfirm = '';
       showAuthPanel = false;
       await refreshAuxData();
     } catch (e: any) {
@@ -248,35 +261,6 @@
     }
   }
 
-  async function handleSaveConfig() {
-    if (!config) return;
-    try {
-      config = await saveConfig(config);
-      mqttBridgeConf = await fetchMqttBridge();
-      saveBanner = 'Configuration saved to SQLite WAL.';
-      setTimeout(() => (saveBanner = null), 3000);
-    } catch (e: any) {
-      saveBanner = `Save failed: ${e?.message}`;
-    }
-  }
-
-  async function handleTestAlert() {
-    alertStatus = 'Sending test notification...';
-    try {
-      const res = await testAlertChannel({
-        id: 'test',
-        name: 'Quick Test',
-        kind: alertKind,
-        endpoint: alertEndpoint,
-        token_or_secret: alertToken || null,
-        enabled: true
-      });
-      alertStatus = res.ok ? 'Notification delivered.' : `Error: ${res.error}`;
-    } catch (e: any) {
-      alertStatus = `Error: ${e?.message}`;
-    }
-  }
-
   function restartLiveStream() {
     stopStream?.();
     stopStream = connectLiveStream(
@@ -298,7 +282,7 @@
   }
 
   onMount(() => {
-    document.documentElement.setAttribute('data-theme', 'dark');
+    applyTheme(theme);
     scheduleEdgeTokenRefresh();
     restartLiveStream();
     loadHistory(6);
@@ -367,9 +351,7 @@
           </button>
         {/if}
       {/if}
-      <button class="btn sm" onclick={toggleTheme}>
-        {dark ? 'Light Mode' : 'Dark Mode'}
-      </button>
+      <ThemePicker {theme} onSelect={selectTheme} />
     </div>
   </header>
 
@@ -382,30 +364,21 @@
           </h2>
           <div class="panel-sub">
             {#if edgeAuth.setup_required}
-              Enter the bootstrap token from <code class="mono">{edgeAuth.token_file}</code> and set an admin password (8+ chars) to unlock inverter control, config, OTA, and off-grid actuation.
+              Welcome — this Pi has no admin password yet. Create one below and you're signed in. No terminal, no token, no copying keys.
+              {#if !edgeAuth.local_setup_available}
+                <span style="color:var(--danger);">Setup from this device isn't available right now — open this page from a device on your home network within 24 hours of first boot.</span>
+              {/if}
             {:else}
-              Sign in with your Edge Admin password or bootstrap token to unlock settings, configuration, OTA updates, and hardware control.
+              Sign in with your Edge Admin password to unlock settings, configuration, OTA updates, and hardware control.
             {/if}
           </div>
         </div>
         <button class="btn sm" onclick={() => (showAuthPanel = false)}>Close</button>
       </div>
       <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end;">
-        {#if edgeAuth.setup_required}
-          <div class="field" style="flex:1; min-width:220px;">
-            <label for="edge-boot-tok">Bootstrap Token (from Pi)</label>
-            <input
-              id="edge-boot-tok"
-              class="input mono"
-              type="password"
-              placeholder="osp_admin_..."
-              bind:value={authBootstrapToken}
-            />
-          </div>
-        {/if}
         <div class="field" style="flex:1; min-width:220px;">
           <label for="edge-admin-pw">
-            {edgeAuth.setup_required ? 'New Admin Password (min 8 chars)' : 'Admin Password or Bootstrap Token'}
+            {edgeAuth.setup_required ? 'New Admin Password (min 8 chars)' : 'Admin Password'}
           </label>
           <input
             id="edge-admin-pw"
@@ -416,8 +389,21 @@
             onkeydown={(e) => e.key === 'Enter' && handleEdgeAuthSubmit()}
           />
         </div>
+        {#if edgeAuth.setup_required}
+          <div class="field" style="flex:1; min-width:220px;">
+            <label for="edge-admin-pw2">Confirm Admin Password</label>
+            <input
+              id="edge-admin-pw2"
+              class="input"
+              type="password"
+              placeholder="••••••••••••"
+              bind:value={authPasswordConfirm}
+              onkeydown={(e) => e.key === 'Enter' && handleEdgeAuthSubmit()}
+            />
+          </div>
+        {/if}
         <button class="btn primary" onclick={handleEdgeAuthSubmit} disabled={authBusy}>
-          {authBusy ? 'Verifying...' : edgeAuth.setup_required ? 'Initialize Admin & Unlock' : 'Sign In'}
+          {authBusy ? 'Verifying...' : edgeAuth.setup_required ? 'Create Admin Password & Sign In' : 'Sign In'}
         </button>
       </div>
       {#if authError}
@@ -500,7 +486,7 @@
         refreshAuxData();
       }}
     >
-      Config
+      Settings
     </button>
   </nav>
 
@@ -511,12 +497,33 @@
         onConfigUpdated={(c) => (config = c)}
         onConnectionSwitched={handleConnectionSwitched}
       />
-    {:else if !snap}
+    {:else if !snap && activeTab !== 'charts' && activeTab !== 'totals'}
+      <!-- No live snapshot yet. Charts & Totals above render from public
+           REST data (history/totals) even while logged out; every other tab
+           needs the authenticated WebSocket stream. Say so plainly instead
+           of an endless "Connecting..." when the real blocker is sign-in. -->
       <section class="panel">
-        <h2 class="panel-title">Connecting to OpenSolarPi Daemon...</h2>
+        <h2 class="panel-title">
+          {edgeAuth && !edgeAuth.authenticated ? 'Sign In to See Live Data' : 'Connecting to OpenSolarPi Daemon...'}
+        </h2>
         <p class="panel-sub">
-          Waiting for live 2-second telemetry over WebSocket. Ensure your inverters or virtual Modbus simulators are running, or open <strong>Remote & Sites</strong> to connect via your Relay.
+          {#if edgeAuth && !edgeAuth.authenticated}
+            Live 2-second telemetry needs an admin session.
+            {#if edgeAuth.setup_required}
+              First boot: create your admin password — no terminal or token needed.
+            {:else}
+              Sign in to unlock the live stream.
+            {/if}
+            Charts &amp; Totals work without signing in.
+          {:else}
+            Waiting for live 2-second telemetry over WebSocket. Ensure your inverters or virtual Modbus simulators are running, or open <strong>Remote & Sites</strong> to connect via your Relay.
+          {/if}
         </p>
+        {#if edgeAuth && !edgeAuth.authenticated}
+          <button class="btn primary" onclick={() => (showAuthPanel = true)}>
+            {edgeAuth.setup_required ? 'Set Up Admin Password' : 'Sign In'}
+          </button>
+        {/if}
       </section>
     {:else if activeTab === 'overview'}
       <!-- KPI Strip -->
@@ -661,7 +668,7 @@
             </button>
           </div>
         </div>
-        <UplotChart points={historyPoints} mode="power" {dark} />
+        <UplotChart points={historyPoints} mode="power" {theme} />
       </section>
 
       <section class="panel">
@@ -671,7 +678,7 @@
             <div class="panel-sub">Tracks state of charge (%), DC bus voltage (V), and max cell delta (mV)</div>
           </div>
         </div>
-        <UplotChart points={historyPoints} mode="battery" {dark} />
+        <UplotChart points={historyPoints} mode="battery" {theme} />
       </section>
     {:else if activeTab === 'totals'}
       <TotalsAndForecast
@@ -855,168 +862,32 @@
         {/if}
       </section>
     {:else if activeTab === 'settings' && config}
-      {#if saveBanner}
-        <div class="panel" style="border-color: var(--battery);">{saveBanner}</div>
-      {/if}
-
-      <div class="two-col">
-        <!-- Remote Access & Hybrid Tunnel -->
-        <section class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">Remote App Access (Zero Port Forwarding)</h2>
-              <div class="panel-sub">Zero solar telemetry stored in cloud — data always stays on your Raspberry Pi</div>
-            </div>
-          </div>
-
-          <div class="field-grid" style="margin-bottom:12px;">
-            <div class="field">
-              <label for="remote-mode">Remote Mode</label>
-              <select id="remote-mode" class="select" bind:value={config.remote.mode}>
-                <option value="local_only">Local LAN Only (Offline)</option>
-                <option value="open_relay">OpenSolarPi mTLS Reverse-Tunnel Relay</option>
-                <option value="tailscale">Tailscale / Headscale Mesh VPN</option>
-                <option value="cloudflare_tunnel">Cloudflare Tunnel (cloudflared)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="relay-url">Self-Hosted Relay URL</label>
-              <input id="relay-url" class="input mono" bind:value={config.remote.relay_url} />
-            </div>
-          </div>
-
-          <div class="kpi-meta mono" style="margin-bottom:14px;">
-            Device Claim Code: <strong>{config.remote.claim_code}</strong> · Installable PWA ready via Safari / Chrome "Add to Home Screen"
-          </div>
-
-          <button class="btn primary" onclick={handleSaveConfig}>Save Configuration</button>
-        </section>
-
-        <!-- Raspberry Pi System & SD Card Longevity -->
-        <section class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">Raspberry Pi Health & SD-Card Protection</h2>
-              <div class="panel-sub">Batched {config.storage_flush_interval_s}s WAL flushes · Volatile logging recommended</div>
-            </div>
-          </div>
-          <div class="table-wrap">
-            <table class="mono">
-              <tbody>
-                <tr><td>Hostname / Arch</td><td>{snap.system.hostname} ({snap.system.arch})</td></tr>
-                <tr><td>RAM Usage</td><td>{snap.system.ram_used_mb} / {snap.system.ram_total_mb} MB</td></tr>
-                <tr><td>CPU Temp / Load</td><td>{snap.system.cpu_temp_c ?? '—'}°C · {snap.system.load_avg_1m.toFixed(2)}</td></tr>
-                <tr><td>SD Writes Recorded</td><td>{snap.system.sd_writes_mb_total} MB</td></tr>
-                <tr><td>Uptime</td><td>{Math.floor(snap.system.uptime_seconds / 3600)}h {Math.floor((snap.system.uptime_seconds % 3600) / 60)}m</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </div>
-
-      <div class="two-col">
-        <!-- MQTT & Home Assistant Auto-Discovery -->
-        <section class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">MQTT & Home Assistant Auto-Discovery</h2>
-              <div class="panel-sub">Embedded Mosquitto broker or paste bridge config into existing HA Mosquitto</div>
-            </div>
-            <span class="status-chip">
-              <span class="status-dot" class:live={snap.system.mqtt_connected}></span>
-              {snap.system.mqtt_connected ? 'Broker Connected' : 'Disabled / Standby'}
-            </span>
-          </div>
-
-          <div class="field-grid" style="margin-bottom:12px;">
-            <div class="field">
-              <label for="mqtt-host">Broker Host</label>
-              <input id="mqtt-host" class="input mono" bind:value={config.mqtt.host} />
-            </div>
-            <div class="field">
-              <label for="mqtt-prefix">Topic Prefix</label>
-              <input id="mqtt-prefix" class="input mono" bind:value={config.mqtt.topic_prefix} />
-            </div>
-          </div>
-
-          <div style="display:flex; gap:16px; margin-bottom:12px; font-size:13px; flex-wrap:wrap;">
-            <label><input type="checkbox" bind:checked={config.mqtt.enabled} /> Enable MQTT</label>
-            <label><input type="checkbox" bind:checked={config.mqtt.ha_discovery} /> HA Discovery</label>
-            <label><input type="checkbox" bind:checked={config.mqtt.allow_setting_writes} /> Allow /set Writes</label>
-          </div>
-
-          <pre class="codebox">{mqttBridgeConf}</pre>
-        </section>
-
-        <!-- Self-Hosted Alert Channels -->
-        <section class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">Self-Hosted Alerts (Zero Cloud)</h2>
-              <div class="panel-sub">Verify ntfy, Gotify, Telegram, Discord, or custom webhook directly from the Pi</div>
-            </div>
-          </div>
-
-          <div class="field-grid" style="margin-bottom:12px;">
-            <div class="field">
-              <label for="alert-kind">Channel Type</label>
-              <select id="alert-kind" class="select" bind:value={alertKind}>
-                <option value="ntfy">ntfy</option>
-                <option value="gotify">Gotify</option>
-                <option value="telegram">Telegram Bot</option>
-                <option value="discord">Discord Webhook</option>
-                <option value="webhook">Generic Webhook</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="alert-url">Endpoint URL</label>
-              <input id="alert-url" class="input mono" bind:value={alertEndpoint} />
-            </div>
-            <div class="field">
-              <label for="alert-tok">Token / Chat ID (Optional)</label>
-              <input id="alert-tok" class="input mono" bind:value={alertToken} />
-            </div>
-          </div>
-
-          <button class="btn" onclick={handleTestAlert}>Send Test Alert</button>
-          {#if alertStatus}
-            <p class="kpi-meta mono" style="margin-top:10px;">{alertStatus}</p>
-          {/if}
-        </section>
-      </div>
-
-      <!-- Loaded YAML Device Profiles -->
+      <Settings
+        {config}
+        {profiles}
+        {snap}
+        {theme}
+        onThemeSelect={selectTheme}
+        onConfigUpdated={refreshAuxData}
+      />
+    {:else}
+      <!-- Reached when a tab's data isn't loaded — e.g. Control/Settings
+           without a config (admin session missing or config fetch failed).
+           Never a blank main area. -->
       <section class="panel">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title">Loaded Declarative YAML Hardware Profiles</h2>
-            <div class="panel-sub">Drop custom YAML files into /data/profiles/ to add new inverters without recompiling</div>
-          </div>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Profile ID</th>
-                <th>Vendor</th>
-                <th>Model</th>
-                <th>Kind</th>
-                <th>Wiring Notes</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each profiles as prof}
-                <tr>
-                  <td class="mono">{prof.id}</td>
-                  <td>{prof.vendor}</td>
-                  <td>{prof.model}</td>
-                  <td class="mono">{prof.kind}</td>
-                  <td style="font-size:12px; color:var(--text-muted);">{prof.wiring_notes}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
+        <h2 class="panel-title">This Section Isn't Available Right Now</h2>
+        <p class="panel-sub">
+          {#if edgeAuth && !edgeAuth.authenticated}
+            It needs an admin session. Sign in above to unlock settings, control, and configuration — live charts and totals work without signing in.
+          {:else}
+            Its configuration data didn't load. Reload the page; if it keeps happening, check the daemon is running.
+          {/if}
+        </p>
+        {#if edgeAuth && !edgeAuth.authenticated}
+          <button class="btn primary" onclick={() => (showAuthPanel = true)}>
+            {edgeAuth.setup_required ? 'Set Up Admin Password' : 'Sign In'}
+          </button>
+        {/if}
       </section>
     {/if}
   </main>

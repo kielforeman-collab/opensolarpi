@@ -207,7 +207,10 @@ pub async fn poll_battery_bms(dev: &DeviceConfig, profile: &DeviceProfile) -> Ba
         voltage_v: 0.0,
         current_a: 0.0,
         remaining_ah: 0.0,
-        full_ah: 314.0,
+        // Pre-read placeholder: one RUiXU RX-LFP48100 pack = 100 Ah at
+        // 51.2 V (5.12 kWh). Overwritten by the live BMS read when available;
+        // never present it as a measured bank capacity.
+        full_ah: 100.0,
         cycles: 0,
         cell_voltages_mv: Vec::new(),
         cell_min_mv: 0,

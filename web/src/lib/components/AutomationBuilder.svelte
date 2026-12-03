@@ -6,7 +6,8 @@
     fetchAutomations,
     fetchAutomationsAudit,
     fetchSettings,
-    saveAutomation
+    saveAutomation,
+    updateAutomation
   } from '../api';
   import type {
     AutomationAuditRecord,
@@ -79,6 +80,21 @@
     if (sr) {
       availableSettings = sr.settings;
     }
+  }
+
+  function startEditRule(rule: AutomationRule) {
+    editId = rule.id;
+    editName = rule.name;
+    editDesc = rule.description;
+    editPriority = rule.priority;
+    editLogic = rule.logic;
+    editDwell = rule.min_dwell_s;
+    editCooldown = rule.cooldown_s;
+    editDryRun = rule.dry_run;
+    editEnabled = rule.enabled;
+    editConditions = JSON.parse(JSON.stringify(rule.conditions));
+    editActions = JSON.parse(JSON.stringify(rule.actions));
+    showEditor = true;
   }
 
   function startNewRule() {
@@ -165,7 +181,13 @@
       cooldown_s: Number(editCooldown),
       dry_run: editDryRun
     };
-    await saveAutomation(rule);
+    // Editing an existing rule uses PUT /api/v1/automations/:id; a blank
+    // id means a new rule (POST assigns one server-side).
+    if (editId) {
+      await updateAutomation(editId, rule);
+    } else {
+      await saveAutomation(rule);
+    }
     showEditor = false;
     statusMsg = `Saved rule "${rule.name}".`;
     setTimeout(() => (statusMsg = null), 3000);
@@ -304,6 +326,7 @@
               </td>
               <td>
                 <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button class="btn sm primary" onclick={() => startEditRule(rule)}>Edit</button>
                   <button class="btn sm" onclick={() => toggleRuleField(rule, 'enabled')}>
                     {rule.enabled ? 'Disable' : 'Enable'}
                   </button>

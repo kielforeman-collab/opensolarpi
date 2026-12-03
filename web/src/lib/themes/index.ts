@@ -1,0 +1,66 @@
+import type { ThemePlugin } from './types';
+import { darkTheme } from './dark';
+import { lightTheme } from './light';
+import { daylightTheme } from './daylight';
+import { lcarsTheme } from './lcars';
+import { mockupTheme } from './mockup';
+import { mockupDarkTheme } from './mockup-dark';
+
+/**
+ * Theme plugin registry.
+ *
+ * To add a theme plugin: create one file in this directory exporting a
+ * `ThemePlugin` (see `types.ts` for the shape and the worked example),
+ * import it here, and add it to `THEMES`. Nothing else changes.
+ *
+ * LCARS is listed first: it is the flagship / showcase theme.
+ */
+export const THEMES: ThemePlugin[] = [
+  lcarsTheme,
+  darkTheme,
+  lightTheme,
+  daylightTheme,
+  mockupTheme,
+  mockupDarkTheme
+];
+
+export const DEFAULT_THEME_ID = 'lcars';
+
+const STORAGE_KEY = 'opensolarpi_theme_v1';
+
+export function getTheme(id: string): ThemePlugin {
+  return THEMES.find((t) => t.id === id) ?? THEMES.find((t) => t.id === DEFAULT_THEME_ID)!;
+}
+
+/** The persisted theme id, or null when the user has never picked one. */
+export function loadSavedThemeId(): string | null {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    return saved && THEMES.some((t) => t.id === saved) ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Apply a theme: set `data-theme` on <html> (drives the per-theme CSS
+ * overrides in app.css) and write every theme variable onto
+ * documentElement.style, then persist the choice.
+ */
+export function applyTheme(theme: ThemePlugin): void {
+  const root = document.documentElement;
+  root.setAttribute('data-theme', theme.id);
+  for (const [key, value] of Object.entries(theme.vars)) {
+    root.style.setProperty(key, value);
+  }
+  try {
+    localStorage.setItem(STORAGE_KEY, theme.id);
+  } catch {
+    // Private mode / storage unavailable: theme still applies for this session.
+  }
+}
+
+/** Resolve the theme to use on first load: saved choice, else the default. */
+export function resolveInitialTheme(): ThemePlugin {
+  return getTheme(loadSavedThemeId() ?? DEFAULT_THEME_ID);
+}

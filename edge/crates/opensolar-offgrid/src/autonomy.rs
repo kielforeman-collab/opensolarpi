@@ -328,7 +328,7 @@ mod tests {
         };
 
         let auto = compute_autonomy_forecast(&cfg, Some(&snap), &[], None);
-        // 40% usable of 32.14 kWh = 12.86 kWh / 1.0 kW = ~12.9 hours
+        // 40% usable of 51.2 kWh = 20.48 kWh / 1.0 kW = ~20.5 hours
         assert!(auto.hours_until_reserve_no_solar > 12.0);
 
         let diag = evaluate_offgrid_diagnostics(Some(&snap), &[], Utc::now());
