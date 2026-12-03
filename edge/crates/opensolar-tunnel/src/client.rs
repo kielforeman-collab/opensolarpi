@@ -308,11 +308,13 @@ async fn run_tunnel_session(
                         ws_streams.write().await.insert(stream_id.clone(), in_tx);
                         let tx = out_tx.clone();
                         let base = local_base.clone();
+                        let tok = local_token.clone();
                         let streams = Arc::clone(&ws_streams);
                         tokio::spawn(async move {
                             open_local_ws_bridge(
                                 stream_id,
                                 base,
+                                tok,
                                 path_and_query,
                                 actor_role,
                                 in_rx,
@@ -408,10 +410,10 @@ async fn proxy_local_http(
     actor_role: SiteRole,
 ) -> TunnelFrame {
     // Defense-in-depth RBAC check on the Pi side too: Viewers are strictly read-only
-    let is_mutation = !matches!(method, "GET" | "HEAD" | "OPTIONS");
-    if is_mutation && !actor_role.can_control() {
+    // AND cannot read admin-only endpoints (/config, /remote/*, /integrations/*, /settings, /sys/*, /diagnostics/*).
+    if !actor_role.can_access_proxy_request(method, path_and_query) {
         let err_body = serde_json::json!({
-            "error": "Forbidden: Viewer role cannot modify inverter settings or configuration"
+            "error": "Forbidden: Viewer role cannot modify settings or access admin/configuration endpoints"
         })
         .to_string();
         let mut resp_headers = BTreeMap::new();
@@ -484,15 +486,20 @@ async fn proxy_local_http(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn open_local_ws_bridge(
     stream_id: String,
     local_base: String,
+    local_token: Option<String>,
     path_and_query: String,
     actor_role: SiteRole,
     mut in_rx: mpsc::Receiver<String>,
     out_tx: mpsc::Sender<TunnelFrame>,
     streams: Arc<RwLock<HashMap<String, mpsc::Sender<String>>>>,
 ) {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
+
     let ws_base = local_base
         .replacen("https://", "wss://", 1)
         .replacen("http://", "ws://", 1);
@@ -503,7 +510,17 @@ async fn open_local_ws_bridge(
     };
     let url = format!("{ws_base}{safe_path}");
 
-    let Ok((ws, _)) = connect_async(&url).await else {
+    let Ok(mut req) = url.into_client_request() else {
+        streams.write().await.remove(&stream_id);
+        return;
+    };
+    if let Some(tok) = local_token.as_deref().filter(|t| !t.is_empty()) {
+        if let Ok(hv) = HeaderValue::from_str(tok) {
+            req.headers_mut().insert("x-opensolar-token", hv);
+        }
+    }
+
+    let Ok((ws, _)) = connect_async(req).await else {
         streams.write().await.remove(&stream_id);
         let _ = out_tx
             .send(TunnelFrame::WsClose {
@@ -626,3 +643,43 @@ async fn open_local_tcp_bridge(
         })
         .await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn viewer_cannot_get_admin_endpoints_via_tunnel() {
+        let client = reqwest::Client::new();
+        let headers = BTreeMap::new();
+        for path in [
+            "/api/v1/config",
+            "/api/v1/remote/status",
+            "/api/v1/integrations/mqtt-bridge",
+            "/api/v1/settings",
+            "/api/v1/sys/status",
+            "/api/v1/diagnostics/modbus-scan",
+            "/api/v1/metrics/../config",
+        ] {
+            let frame = proxy_local_http(
+                &client,
+                "http://127.0.0.1:9",
+                Some("local-token"),
+                "req-1",
+                "GET",
+                path,
+                &headers,
+                "",
+                SiteRole::Viewer,
+            )
+            .await;
+            match frame {
+                TunnelFrame::HttpResponse { status, .. } => {
+                    assert_eq!(status, 403, "Expected 403 for Viewer GET {path}");
+                }
+                other => panic!("Expected HttpResponse(403), got {other:?}"),
+            }
+        }
+    }
+}
+

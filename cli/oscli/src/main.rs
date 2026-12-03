@@ -405,7 +405,7 @@ async fn main() -> Result<()> {
             match action {
                 SiteAction::Metrics { filter, watch } => {
                     if *watch {
-                        run_watch(&proxy_base, filter, Some(&token)).await?;
+                        run_watch(&proxy_base, filter, Some(&token), true).await?;
                     } else {
                         run_metrics(&proxy_base, filter, Some(&token)).await?;
                     }
@@ -433,7 +433,8 @@ async fn main() -> Result<()> {
             run_metrics(&local_base, filter, None).await?;
         }
         Commands::Watch { filter } => {
-            run_watch(&local_base, filter, None).await?;
+            let local_tok = resolve_local_api_token(&cli);
+            run_watch(&local_base, filter, local_tok.as_deref(), false).await?;
         }
         Commands::Settings => {
             let local_tok = resolve_local_api_token(&cli);
@@ -562,17 +563,36 @@ async fn run_metrics(base: &str, filter: &str, bearer: Option<&str>) -> Result<(
     Ok(())
 }
 
-async fn run_watch(base: &str, filter: &str, bearer: Option<&str>) -> Result<()> {
+async fn run_watch(
+    base: &str,
+    filter: &str,
+    bearer: Option<&str>,
+    use_query_token: bool,
+) -> Result<()> {
     use std::io::Write;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::{header, HeaderValue};
+
     let ws_base = base
         .replacen("https://", "wss://", 1)
         .replacen("http://", "ws://", 1);
     let mut ws_url = format!("{ws_base}/api/v1/ws/stream?topics={filter}");
-    if let Some(tok) = bearer {
-        ws_url.push_str(&format!("&token={tok}"));
+    if use_query_token {
+        if let Some(tok) = bearer {
+            ws_url.push_str(&format!("&token={tok}"));
+        }
     }
     eprintln!("Connecting to {ws_base}/api/v1/ws/stream?topics={filter} ...");
-    let (mut ws, _) = connect_async(&ws_url).await?;
+    let mut req = ws_url.into_client_request()?;
+    if !use_query_token {
+        if let Some(tok) = bearer {
+            req.headers_mut().insert(
+                header::AUTHORIZATION,
+                HeaderValue::from_str(&format!("Bearer {tok}"))?,
+            );
+        }
+    }
+    let (mut ws, _) = connect_async(req).await?;
     let mut stdout = std::io::stdout();
     while let Some(msg) = ws.next().await {
         let msg = msg?;

@@ -1,0 +1,16 @@
+# Optional LAN HTTPS reverse proxy for OpenSolarPi Edge API (:8080).
+# Terminates TLS (using Caddy's internal CA or your own certificate) in front of
+# `opensolarpi --bind 127.0.0.1:8080` so browsers can store the `__Host-osp_session`
+# (`HttpOnly; Secure; SameSite=Strict`) cookie on the LAN.
+#
+# Usage:
+#   EDGE_HOST=solarpi.local caddy run --config deploy/Caddyfile.edge
+#
+# Note: Over plain HTTP (`http://<pi-ip>:8080`), the PWA automatically uses the
+# Bearer token returned in the JSON body of `POST /api/v1/auth/login` + `/refresh`
+# and authenticates WebSockets via `Sec-WebSocket-Protocol: opensolar.v1, opensolar-auth.<token>`.
+
+{$EDGE_HOST:localhost} {
+    tls internal
+    reverse_proxy 127.0.0.1:8080
+}

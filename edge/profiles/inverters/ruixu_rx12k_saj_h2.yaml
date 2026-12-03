@@ -23,6 +23,12 @@ read_blocks:
     start: 16384 # 0x4000 (SAJ H2 real-time block)
     count: 64
 
+settings_blocks:
+  - name: saj_holding_settings
+    space: holding
+    start: 13824 # 0x3600 (SAJ H2 configuration block)
+    count: 40
+
 metrics:
   - field: device_mode
     space: holding

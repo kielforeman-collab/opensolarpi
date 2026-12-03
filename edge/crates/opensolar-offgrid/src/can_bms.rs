@@ -43,9 +43,45 @@ pub struct VirtualCanBmsEngine {
     pub heater_pad_active: bool,
 }
 
+fn extract_min_temp_c(snap: Option<&SiteSnapshot>) -> f64 {
+    if let Some(s) = snap {
+        let min_t = s
+            .battery_bank
+            .packs
+            .iter()
+            .flat_map(|p| p.temperatures_c.iter().copied())
+            .fold(f64::INFINITY, f64::min);
+        if min_t.is_finite() {
+            min_t
+        } else {
+            s.battery_bank.max_temp_c
+        }
+    } else {
+        22.0
+    }
+}
+
 impl VirtualCanBmsEngine {
     pub fn evaluate(
         &mut self,
+        cfg: &VirtualCanBmsConfig,
+        snap: Option<&SiteSnapshot>,
+    ) -> VirtualCanBmsStatus {
+        let min_temp_c = extract_min_temp_c(snap);
+
+        // Cold-weather warming pad hysteresis (e.g. ON < 2.0°C, OFF >= 8.0°C)
+        if min_temp_c < cfg.heater_on_c {
+            self.heater_pad_active = true;
+        } else if min_temp_c >= cfg.heater_off_c {
+            self.heater_pad_active = false;
+        }
+
+        self.status(cfg, snap)
+    }
+
+    /// Pure read-only CAN-BMS status projection (does not mutate heater hysteresis state).
+    pub fn status(
+        &self,
         cfg: &VirtualCanBmsConfig,
         snap: Option<&SiteSnapshot>,
     ) -> VirtualCanBmsStatus {
@@ -56,10 +92,7 @@ impl VirtualCanBmsEngine {
         let (packs_count, soc, soh, voltage_v, current_a, min_cell_mv, max_cell_mv, min_temp_c, max_temp_c) =
             if let Some(s) = snap {
                 let packs = &s.battery_bank.packs;
-                let min_t = packs
-                    .iter()
-                    .flat_map(|p| p.temperatures_c.iter().copied())
-                    .fold(f64::INFINITY, f64::min);
+                let min_t = extract_min_temp_c(snap);
                 let max_t = packs
                     .iter()
                     .flat_map(|p| p.temperatures_c.iter().copied())
@@ -77,7 +110,7 @@ impl VirtualCanBmsEngine {
                     s.battery_bank.current_a,
                     s.battery_bank.cell_min_mv.unwrap_or(3300),
                     s.battery_bank.cell_max_mv.unwrap_or(3310),
-                    if min_t.is_finite() { min_t } else { s.battery_bank.max_temp_c },
+                    min_t,
                     if max_t.is_finite() { max_t } else { s.battery_bank.max_temp_c },
                 )
             } else {
@@ -85,13 +118,6 @@ impl VirtualCanBmsEngine {
             };
 
         let delta_mv = max_cell_mv.saturating_sub(min_cell_mv);
-
-        // Cold-weather warming pad hysteresis (e.g. ON < 2.0°C, OFF >= 8.0°C)
-        if min_temp_c < cfg.heater_on_c {
-            self.heater_pad_active = true;
-        } else if min_temp_c >= cfg.heater_off_c {
-            self.heater_pad_active = false;
-        }
 
         // Dynamic Charge Current Limit (CCL) & Target Voltage calculation
         let mut ccl = cfg.max_charge_current_a;
@@ -135,11 +161,11 @@ impl VirtualCanBmsEngine {
             derate_reason = format!("BALANCE GUARD: cell delta {delta_mv}mV > 80mV -> CCL limited to {ccl:.0}A");
         }
 
-        // Low-cell discharge taper to prevent sudden LVD blackout
-        if min_cell_mv < 2950 {
-            dcl = (cfg.max_discharge_current_a * 0.25).round();
-        } else if min_cell_mv < 2800 {
+        // Low-cell discharge cutoff & taper to prevent sudden LVD blackout
+        if min_cell_mv < 2800 {
             dcl = 0.0;
+        } else if min_cell_mv < 2950 {
+            dcl = (cfg.max_discharge_current_a * 0.25).round();
         }
 
         let frames = encode_pylontech_can_frames(
@@ -361,5 +387,35 @@ mod tests {
         // Warmed above 8.0°C -> heater turns OFF
         let warm = engine.evaluate(&cfg, Some(&make_snap(3330, 8.5)));
         assert!(!warm.heater_pad_active);
+    }
+
+    #[test]
+    fn can_bms_cuts_discharge_to_zero_below_2800mv_and_tapers_below_2950mv() {
+        let cfg = VirtualCanBmsConfig::default();
+        let mut engine = VirtualCanBmsEngine::default();
+
+        // 2700 mV/cell -> hard discharge cutoff DCL = 0A
+        let mut low_snap = make_snap(3100, 22.0);
+        low_snap.battery_bank.cell_min_mv = Some(2700);
+        low_snap.battery_bank.packs[0].cell_min_mv = 2700;
+        low_snap.battery_bank.packs[0].cell_voltages_mv = vec![2700, 3100];
+
+        let cutoff = engine.evaluate(&cfg, Some(&low_snap));
+        assert_eq!(cutoff.discharge_current_limit_a, 0.0);
+        // Verify 0x351 bytes 4..6 (DCL in 0.1A LE) are also 0
+        assert_eq!(cutoff.frames[0].bytes[4], 0);
+        assert_eq!(cutoff.frames[0].bytes[5], 0);
+
+        // 2900 mV/cell -> 25% discharge taper
+        let mut taper_snap = make_snap(3100, 22.0);
+        taper_snap.battery_bank.cell_min_mv = Some(2900);
+        taper_snap.battery_bank.packs[0].cell_min_mv = 2900;
+        taper_snap.battery_bank.packs[0].cell_voltages_mv = vec![2900, 3100];
+
+        let tapered = engine.evaluate(&cfg, Some(&taper_snap));
+        assert_eq!(
+            tapered.discharge_current_limit_a,
+            (cfg.max_discharge_current_a * 0.25).round()
+        );
     }
 }

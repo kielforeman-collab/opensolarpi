@@ -62,7 +62,7 @@ impl ProfileRegistry {
                 Some("yaml" | "yml")
             ) {
                 let text = std::fs::read_to_string(&path)?;
-                match serde_yaml::from_str::<DeviceProfile>(&text) {
+                match Self::validate_profile_yaml_ex(&text, true) {
                     Ok(prof) => {
                         tracing::info!(
                             "Loaded external profile {} from {}",
@@ -72,7 +72,7 @@ impl ProfileRegistry {
                         self.profiles.insert(prof.id.clone(), prof);
                     }
                     Err(e) => {
-                        tracing::warn!("Skipping invalid profile {}: {e}", path.display());
+                        tracing::warn!("Skipping invalid external profile {}: {e}", path.display());
                     }
                 }
             }
@@ -88,10 +88,21 @@ impl ProfileRegistry {
         self.profiles.values().collect()
     }
 
-    /// Validates a YAML profile string for the Interactive Modbus Profile Studio:
-    /// checks schema syntax, non-empty read blocks & metrics, and ensures every metric
-    /// address is covered by a declared `read_block`.
+    /// Validates a YAML profile string (non-custom context).
     pub fn validate_profile_yaml(raw_yaml: &str) -> Result<DeviceProfile> {
+        Self::validate_profile_yaml_ex(raw_yaml, false)
+    }
+
+    /// Validates a YAML profile string with full safety invariants:
+    /// - Valid slug `id`, non-empty `read_blocks` and `metrics`
+    /// - Every metric address covered by a declared `read_block`
+    /// - If `is_custom_writable_dir == true`, refuses `register_map_verified: true`
+    /// - If `register_map_verified: true`, requires a non-empty `source_reference`
+    /// - Every setting address must fall inside a declared `read_block` with `scale != 0` and `min <= max`
+    pub fn validate_profile_yaml_ex(
+        raw_yaml: &str,
+        is_custom_writable_dir: bool,
+    ) -> Result<DeviceProfile> {
         let prof: DeviceProfile =
             serde_yaml::from_str(raw_yaml).context("YAML syntax or schema error")?;
         if prof.id.trim().is_empty()
@@ -100,6 +111,18 @@ impl ProfileRegistry {
             || prof.id.contains(' ')
         {
             anyhow::bail!("Profile `id` must be a non-empty slug without spaces or path separators");
+        }
+        if prof.register_map_verified && is_custom_writable_dir {
+            anyhow::bail!(
+                "Custom writable profile `{}` cannot set `register_map_verified: true`",
+                prof.id
+            );
+        }
+        if prof.register_map_verified && prof.source_reference.trim().is_empty() {
+            anyhow::bail!(
+                "Profile `{}` sets `register_map_verified: true` without a `source_reference` citing the OEM manual",
+                prof.id
+            );
         }
         if prof.read_blocks.is_empty() {
             anyhow::bail!("Profile `{}` must define at least one read_block", prof.id);
@@ -119,6 +142,54 @@ impl ProfileRegistry {
                     metric.field,
                     metric.space,
                     metric.address
+                );
+            }
+        }
+        for block in &prof.settings_blocks {
+            if block.space != opensolar_core::RegisterSpace::Holding {
+                anyhow::bail!(
+                    "Settings block `{}` must use `space: holding`",
+                    block.name
+                );
+            }
+            if block.count == 0 || block.count > 125 {
+                anyhow::bail!(
+                    "Settings block `{}` count {} must be in 1..=125",
+                    block.name,
+                    block.count
+                );
+            }
+        }
+        for setting in &prof.settings {
+            if !setting.scale.is_finite() || setting.scale == 0.0 {
+                anyhow::bail!(
+                    "Setting `{}` has invalid scale {} (must be finite and non-zero)",
+                    setting.key,
+                    setting.scale
+                );
+            }
+            if let (Some(min), Some(max)) = (setting.min, setting.max) {
+                if min > max {
+                    anyhow::bail!(
+                        "Setting `{}` has inverted bounds (min {min} > max {max})",
+                        setting.key
+                    );
+                }
+            }
+            let covered = prof
+                .read_blocks
+                .iter()
+                .chain(prof.settings_blocks.iter())
+                .any(|b| {
+                    b.space == opensolar_core::RegisterSpace::Holding
+                        && setting.address >= b.start
+                        && setting.address < b.start.saturating_add(b.count)
+                });
+            if !covered {
+                anyhow::bail!(
+                    "Setting `{}` at Holding:{} is not covered by any declared holding read_block or settings_block",
+                    setting.key,
+                    setting.address
                 );
             }
         }
@@ -180,5 +251,78 @@ mod tests {
                 );
             }
         }
+
+        for raw in BUILTIN_PROFILES {
+            let prof = ProfileRegistry::validate_profile_yaml(raw)
+                .expect("every shipped built-in YAML profile must pass validate_profile_yaml");
+            assert!(
+                !prof.register_map_verified,
+                "shipped profile `{}` should remain unverified until bench-tested",
+                prof.id
+            );
+        }
+
+        // Explicitly verify both flagship profiles pass both standard and custom-dir validation
+        let rx12k = include_str!("../../../profiles/inverters/ruixu_rx12k_saj_h2.yaml");
+        let eg4 = include_str!("../../../profiles/inverters/eg4_12000xp_luxpower.yaml");
+        assert!(ProfileRegistry::validate_profile_yaml_ex(rx12k, true).is_ok());
+        assert!(ProfileRegistry::validate_profile_yaml_ex(eg4, true).is_ok());
+    }
+
+    #[test]
+    fn profile_validation_enforces_source_reference_custom_dir_and_setting_bounds() {
+        let base_ok = r#"
+id: test_verified_inv
+vendor: TestVendor
+model: ModelX
+kind: inverter
+register_map_verified: true
+source_reference: "TestVendor Modbus Manual Rev 2.1, pp. 14-18"
+transport_defaults: {}
+read_blocks:
+  - name: main_block
+    space: holding
+    start: 100
+    count: 10
+metrics:
+  - field: pv_power_w
+    space: holding
+    address: 100
+    data_type: u16
+    scale: 1.0
+settings:
+  - key: charge_current_a
+    label: Charge Current
+    category: charging
+    address: 105
+    data_type: u16
+    scale: 1.0
+    min: 0.0
+    max: 100.0
+"#;
+        // Valid non-custom verified profile passes
+        assert!(ProfileRegistry::validate_profile_yaml_ex(base_ok, false).is_ok());
+
+        // Custom writable dir MUST refuse register_map_verified: true
+        assert!(ProfileRegistry::validate_profile_yaml_ex(base_ok, true).is_err());
+
+        // Verified profile without source_reference MUST fail
+        let no_ref = base_ok.replace(
+            "source_reference: \"TestVendor Modbus Manual Rev 2.1, pp. 14-18\"",
+            "source_reference: \"\"",
+        );
+        assert!(ProfileRegistry::validate_profile_yaml_ex(&no_ref, false).is_err());
+
+        // Setting with inverted bounds (min > max) MUST fail
+        let bad_bounds = base_ok.replace("min: 0.0\n    max: 100.0", "min: 200.0\n    max: 100.0");
+        assert!(ProfileRegistry::validate_profile_yaml_ex(&bad_bounds, false).is_err());
+
+        // Setting with scale == 0 MUST fail
+        let zero_scale = base_ok.replace("    scale: 1.0\n    min: 0.0", "    scale: 0.0\n    min: 0.0");
+        assert!(ProfileRegistry::validate_profile_yaml_ex(&zero_scale, false).is_err());
+
+        // Setting address outside declared read_block MUST fail
+        let outside_block = base_ok.replace("address: 105", "address: 500");
+        assert!(ProfileRegistry::validate_profile_yaml_ex(&outside_block, false).is_err());
     }
 }

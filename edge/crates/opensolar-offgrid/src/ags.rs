@@ -1,7 +1,6 @@
 use chrono::{DateTime, Duration, Timelike, Utc};
 use opensolar_core::{AgsRelayMode, GeneratorAgsConfig, SiteSnapshot};
 use serde::{Deserialize, Serialize};
-use std::time::Duration as StdDuration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,13 +52,18 @@ pub struct AgsStatus {
     pub cost_per_kwh_usd: f64,
     pub hours_until_oil_change: f64,
     pub oil_change_due: bool,
+    pub fault_reason: Option<String>,
+    pub actuation_failures: u32,
+    #[serde(default)]
+    pub interlock_warnings: Vec<String>,
     pub stats: AgsPersistedStats,
     pub updated_at: DateTime<Utc>,
 }
 
 /// Stateful Smart Generator Auto-Start (AGS) engine.
 /// Evaluates SOC, voltage sag, sustained L1/L2 overload, quiet hours with emergency override,
-/// bulk-only fuel saver stop, scheduled exercises, warm-up/cool-down, and fuel/oil maintenance.
+/// bulk-only fuel saver stop, scheduled exercises, warm-up/cool-down, safety interlocks
+/// (max runtime, low fuel, over-temperature, actuation fault), and fuel/oil maintenance.
 #[derive(Debug, Clone)]
 pub struct AgsController {
     pub state: AgsRunState,
@@ -69,6 +73,9 @@ pub struct AgsController {
     pub run_started_at: Option<DateTime<Utc>>,
     pub overload_since: Option<DateTime<Utc>>,
     pub last_tick_at: DateTime<Utc>,
+    pub fault_reason: Option<String>,
+    pub actuation_failures: u32,
+    pub interlock_warnings: Vec<String>,
     pub stats: AgsPersistedStats,
 }
 
@@ -83,7 +90,58 @@ impl AgsController {
             run_started_at: None,
             overload_since: None,
             last_tick_at: now,
+            fault_reason: None,
+            actuation_failures: 0,
+            interlock_warnings: Vec::new(),
             stats,
+        }
+    }
+
+    pub fn set_interlock_warnings(&mut self, warnings: Vec<String>) {
+        self.interlock_warnings = warnings;
+    }
+
+    /// Records the outcome of a physical AGS actuation attempt.
+    /// Returns `true` ONCE when consecutive failures first reach the alert threshold (`== 3`).
+    pub fn record_actuation_result(&mut self, ok: bool, detail: &str, now: DateTime<Utc>) -> bool {
+        if ok {
+            self.actuation_failures = 0;
+            self.fault_reason = None;
+            false
+        } else {
+            self.actuation_failures = self.actuation_failures.saturating_add(1);
+            self.fault_reason = Some(detail.to_string());
+            if matches!(
+                self.state,
+                AgsRunState::WarmingUp | AgsRunState::Running | AgsRunState::ExerciseRun
+            ) {
+                self.manual_override = None;
+                self.transition(
+                    AgsRunState::CoolingDown,
+                    format!("AGS FAULT: {detail} — forcing cool-down"),
+                    now,
+                );
+            }
+            self.actuation_failures == 3
+        }
+    }
+
+    /// Records a permanent configuration refusal (e.g., `InverterDryContact` configured on a
+    /// profile with no `generator_dry_contact_enable` register) so it faults clearly once.
+    pub fn record_unsupported_mode(&mut self, detail: &str, now: DateTime<Utc>) {
+        self.fault_reason = Some(detail.to_string());
+        self.manual_override = None;
+        if matches!(
+            self.state,
+            AgsRunState::WarmingUp | AgsRunState::Running | AgsRunState::ExerciseRun
+        ) {
+            self.transition(
+                AgsRunState::CoolingDown,
+                format!("AGS UNSUPPORTED: {detail}"),
+                now,
+            );
+        } else {
+            self.active_reason = format!("AGS UNSUPPORTED: {detail}");
         }
     }
 
@@ -154,14 +212,28 @@ impl AgsController {
         self.active_reason = reason.into();
     }
 
-    /// Evaluates one AGS control tick and returns the current `AgsStatus` plus whether
-    /// the physical generator relay should currently be energized.
+    /// Evaluates one AGS control tick (without external fuel/temp sensors).
     pub fn evaluate(
         &mut self,
         cfg: &GeneratorAgsConfig,
         snap: Option<&SiteSnapshot>,
         tz_offset_hours: i32,
         now: DateTime<Utc>,
+    ) -> AgsStatus {
+        self.evaluate_with_interlocks(cfg, snap, tz_offset_hours, now, None, None)
+    }
+
+    /// Evaluates one AGS control tick with hard safety interlocks (`max_run_minutes`,
+    /// low fuel cutoff, over-temperature cutoff, and actuation fault) that force
+    /// `CoolingDown` EVEN when `force_start` manual override is active.
+    pub fn evaluate_with_interlocks(
+        &mut self,
+        cfg: &GeneratorAgsConfig,
+        snap: Option<&SiteSnapshot>,
+        tz_offset_hours: i32,
+        now: DateTime<Utc>,
+        fuel_pct: Option<f64>,
+        gen_temp_c: Option<f64>,
     ) -> AgsStatus {
         let dt_secs = (now - self.last_tick_at).num_milliseconds().clamp(0, 60_000) as f64 / 1000.0;
         self.last_tick_at = now;
@@ -221,6 +293,57 @@ impl AgsController {
                 .unwrap_or(false);
 
         let elapsed_in_state_s = (now - self.state_entered_at).num_seconds().max(0) as u64;
+        let run_elapsed_min = self
+            .run_started_at
+            .map(|t| (now - t).num_seconds().max(0) as f64 / 60.0)
+            .unwrap_or(0.0);
+
+        // Hard safety interlocks (override EVEN manual `force_start`)
+        let fuel_interlock = fuel_pct.filter(|&f| f <= cfg.min_fuel_cutoff_pct);
+        let temp_interlock = gen_temp_c.filter(|&t| t >= cfg.max_temp_cutoff_c);
+        let max_run_exceeded = cfg.max_run_minutes > 0 && run_elapsed_min >= f64::from(cfg.max_run_minutes);
+
+        if matches!(
+            self.state,
+            AgsRunState::WarmingUp | AgsRunState::Running | AgsRunState::ExerciseRun
+        ) {
+            if let Some(f) = fuel_interlock {
+                self.manual_override = None;
+                self.transition(
+                    AgsRunState::CoolingDown,
+                    format!(
+                        "SAFETY INTERLOCK: Fuel level {f:.1}% ≤ {:.0}% cutoff — forcing cool-down",
+                        cfg.min_fuel_cutoff_pct
+                    ),
+                    now,
+                );
+                return self.status(cfg, snap, tz_offset_hours, now);
+            }
+            if let Some(t) = temp_interlock {
+                self.manual_override = None;
+                self.transition(
+                    AgsRunState::CoolingDown,
+                    format!(
+                        "SAFETY INTERLOCK: Temperature {t:.1}°C ≥ {:.0}°C cutoff — forcing cool-down",
+                        cfg.max_temp_cutoff_c
+                    ),
+                    now,
+                );
+                return self.status(cfg, snap, tz_offset_hours, now);
+            }
+            if max_run_exceeded {
+                self.manual_override = None;
+                self.transition(
+                    AgsRunState::CoolingDown,
+                    format!(
+                        "SAFETY INTERLOCK: Max generator runtime ({} min) reached — forcing cool-down",
+                        cfg.max_run_minutes
+                    ),
+                    now,
+                );
+                return self.status(cfg, snap, tz_offset_hours, now);
+            }
+        }
 
         // State machine transitions
         match self.state {
@@ -259,7 +382,11 @@ impl AgsController {
                 }
             }
             AgsRunState::Stopped | AgsRunState::QuietHoursDeferred => {
-                if cfg.enabled && self.manual_override.as_deref() != Some("force_stop") {
+                let start_blocked = fuel_interlock.is_some() || temp_interlock.is_some();
+                if cfg.enabled
+                    && !start_blocked
+                    && self.manual_override.as_deref() != Some("force_stop")
+                {
                     if emergency_low {
                         self.run_started_at = Some(now);
                         self.stats.total_starts += 1;
@@ -300,6 +427,19 @@ impl AgsController {
             }
         }
 
+        self.status(cfg, snap, tz_offset_hours, now)
+    }
+
+    /// Pure read-only AGS status projection (never transitions state, never accrues runtime/fuel).
+    pub fn status(
+        &self,
+        cfg: &GeneratorAgsConfig,
+        snap: Option<&SiteSnapshot>,
+        tz_offset_hours: i32,
+        now: DateTime<Utc>,
+    ) -> AgsStatus {
+        let quiet = Self::is_quiet_hours(now, tz_offset_hours, cfg);
+        let gen_w = snap.map(|s| s.totals.generator_power_w).unwrap_or(0.0);
         let relay_energized = matches!(
             self.state,
             AgsRunState::WarmingUp | AgsRunState::Running | AgsRunState::ExerciseRun | AgsRunState::CoolingDown
@@ -332,6 +472,9 @@ impl AgsController {
             cost_per_kwh_usd: (cost_per_kwh_usd * 100.0).round() / 100.0,
             hours_until_oil_change: (hours_until_oil_change * 10.0).round() / 10.0,
             oil_change_due: self.stats.hours_since_oil_change >= cfg.oil_change_interval_hours,
+            fault_reason: self.fault_reason.clone(),
+            actuation_failures: self.actuation_failures,
+            interlock_warnings: self.interlock_warnings.clone(),
             stats: self.stats.clone(),
             updated_at: now,
         }
@@ -344,12 +487,7 @@ pub async fn dispatch_shelly_relay(endpoint: &str, turn_on: bool) -> bool {
     if !base.starts_with("http://") && !base.starts_with("https://") {
         return false;
     }
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(StdDuration::from_secs(2))
-        .build()
-    else {
-        return false;
-    };
+    let client = crate::shared_http_client();
     let on_str = if turn_on { "true" } else { "false" };
     let url = format!("{base}/rpc/Switch.Set?id=0&on={on_str}");
     client
@@ -456,5 +594,91 @@ mod tests {
         let st5 = ags.evaluate(&cfg, Some(&mock_snap(86.0, 54.0, 900.0)), 0, morning + Duration::seconds(65));
         assert_eq!(st5.state, AgsRunState::Stopped);
         assert!(!st5.relay_energized);
+    }
+
+    #[test]
+    fn ags_safety_interlocks_override_force_start_and_track_actuation_faults() {
+        let mut cfg = GeneratorAgsConfig::default();
+        cfg.enabled = true;
+        cfg.max_run_minutes = 60;
+        cfg.min_fuel_cutoff_pct = 10.0;
+        cfg.max_temp_cutoff_c = 90.0;
+        cfg.warmup_seconds = 10;
+        cfg.cooldown_seconds = 30;
+
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap();
+
+        // 1. max_run_minutes forces CoolingDown even under force_start
+        let mut ags1 = AgsController::new(AgsPersistedStats::default());
+        ags1.apply_manual_command("start", None, t0);
+        let st_run = ags1.evaluate_with_interlocks(
+            &cfg,
+            Some(&mock_snap(50.0, 52.0, 1000.0)),
+            0,
+            t0 + Duration::seconds(20),
+            Some(80.0),
+            Some(55.0),
+        );
+        assert_eq!(st_run.state, AgsRunState::Running);
+        assert_eq!(st_run.manual_override.as_deref(), Some("force_start"));
+
+        let st_max = ags1.evaluate_with_interlocks(
+            &cfg,
+            Some(&mock_snap(50.0, 52.0, 1000.0)),
+            0,
+            t0 + Duration::minutes(61),
+            Some(80.0),
+            Some(55.0),
+        );
+        assert_eq!(st_max.state, AgsRunState::CoolingDown);
+        assert!(st_max.manual_override.is_none());
+        assert!(st_max.active_reason.contains("Max generator runtime"));
+
+        // 2. Low fuel interlock forces CoolingDown even under force_start
+        let mut ags2 = AgsController::new(AgsPersistedStats::default());
+        ags2.apply_manual_command("start", None, t0);
+        let _ = ags2.evaluate_with_interlocks(&cfg, Some(&mock_snap(50.0, 52.0, 1000.0)), 0, t0 + Duration::seconds(20), Some(80.0), Some(55.0));
+        let st_fuel = ags2.evaluate_with_interlocks(
+            &cfg,
+            Some(&mock_snap(50.0, 52.0, 1000.0)),
+            0,
+            t0 + Duration::minutes(5),
+            Some(8.0),
+            Some(55.0),
+        );
+        assert_eq!(st_fuel.state, AgsRunState::CoolingDown);
+        assert!(st_fuel.manual_override.is_none());
+        assert!(st_fuel.active_reason.contains("Fuel level"));
+
+        // 3. Over-temperature interlock forces CoolingDown even under force_start
+        let mut ags3 = AgsController::new(AgsPersistedStats::default());
+        ags3.apply_manual_command("start", None, t0);
+        let _ = ags3.evaluate_with_interlocks(&cfg, Some(&mock_snap(50.0, 52.0, 1000.0)), 0, t0 + Duration::seconds(20), Some(80.0), Some(55.0));
+        let st_temp = ags3.evaluate_with_interlocks(
+            &cfg,
+            Some(&mock_snap(50.0, 52.0, 1000.0)),
+            0,
+            t0 + Duration::minutes(5),
+            Some(80.0),
+            Some(95.0),
+        );
+        assert_eq!(st_temp.state, AgsRunState::CoolingDown);
+        assert!(st_temp.manual_override.is_none());
+        assert!(st_temp.active_reason.contains("Temperature"));
+
+        // 4. Failed actuation records fault, forces CoolingDown, and triggers alert at 3 failures
+        let mut ags4 = AgsController::new(AgsPersistedStats::default());
+        ags4.apply_manual_command("start", None, t0);
+        assert!(!ags4.record_actuation_result(false, "Modbus write rejected", t0 + Duration::seconds(5)));
+        assert_eq!(ags4.state, AgsRunState::CoolingDown);
+        assert_eq!(ags4.actuation_failures, 1);
+        assert!(ags4.fault_reason.as_deref().unwrap().contains("Modbus write rejected"));
+        assert!(!ags4.record_actuation_result(false, "Modbus write rejected", t0 + Duration::seconds(10)));
+        assert!(ags4.record_actuation_result(false, "Modbus write rejected", t0 + Duration::seconds(15)));
+        assert_eq!(ags4.actuation_failures, 3);
+        // Recovery clears fault and counter
+        assert!(!ags4.record_actuation_result(true, "ok", t0 + Duration::seconds(20)));
+        assert_eq!(ags4.actuation_failures, 0);
+        assert!(ags4.fault_reason.is_none());
     }
 }

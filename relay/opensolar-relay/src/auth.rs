@@ -10,14 +10,83 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::Sha256;
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration as StdDuration, Instant};
+use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
 type HmacSha1 = Hmac<Sha1>;
+
+/// Shortened Relay JWT TTL: 24 hours (paired with `POST /api/v1/auth/refresh`).
+pub const RELAY_JWT_TTL_SECS: i64 = 24 * 3600;
+const RATE_LIMIT_FREE_ATTEMPTS: u32 = 5;
+const RATE_LIMIT_MAX_BACKOFF_SECS: u64 = 900;
+
+#[derive(Debug, Default)]
+struct RateBucket {
+    failures: u32,
+    locked_until: Option<Instant>,
+}
+
+/// Per-IP + per-account exponential backoff lockout tracker for Relay auth & claim endpoints.
+#[derive(Debug, Default)]
+pub struct AuthRateLimiter {
+    buckets: Mutex<HashMap<String, RateBucket>>,
+}
+
+impl AuthRateLimiter {
+    pub fn check(&self, keys: &[&str]) -> std::result::Result<(), u64> {
+        let now = Instant::now();
+        let map = self.buckets.lock().unwrap();
+        let mut max_wait = 0u64;
+        for k in keys {
+            if let Some(b) = map.get(*k) {
+                if let Some(until) = b.locked_until {
+                    if until > now {
+                        let rem = until.duration_since(now).as_secs().max(1);
+                        max_wait = max_wait.max(rem);
+                    }
+                }
+            }
+        }
+        if max_wait > 0 {
+            Err(max_wait)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn record_failure(&self, keys: &[&str]) -> u32 {
+        let now = Instant::now();
+        let mut map = self.buckets.lock().unwrap();
+        let mut worst = 0u32;
+        for k in keys {
+            let entry = map.entry((*k).to_string()).or_default();
+            entry.failures = entry.failures.saturating_add(1);
+            if entry.failures >= RATE_LIMIT_FREE_ATTEMPTS {
+                let exp = (entry.failures - RATE_LIMIT_FREE_ATTEMPTS).min(10);
+                let delay_s = (5u64.saturating_mul(1u64 << exp)).min(RATE_LIMIT_MAX_BACKOFF_SECS);
+                entry.locked_until = Some(now + StdDuration::from_secs(delay_s));
+            }
+            worst = worst.max(entry.failures);
+        }
+        worst
+    }
+
+    pub fn record_success(&self, keys: &[&str]) {
+        let mut map = self.buckets.lock().unwrap();
+        for k in keys {
+            map.remove(*k);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JwtClaims {
     pub sub: String,
     pub email: String,
+    pub jti: String,
     pub exp: i64,
     pub iat: i64,
 }
@@ -43,13 +112,14 @@ pub fn verify_password(password: &str, phc_hash: &str) -> bool {
         .is_ok()
 }
 
-/// Issue an HS256-signed JWT valid for `ttl_seconds`.
+/// Issue an HS256-signed JWT with unique `jti` valid for `ttl_seconds`.
 pub fn issue_jwt(user_id: &str, email: &str, secret: &[u8], ttl_seconds: i64) -> Result<String> {
     let now = Utc::now().timestamp();
     let header_b64 = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
     let claims = JwtClaims {
         sub: user_id.to_string(),
         email: email.to_string(),
+        jti: Uuid::new_v4().to_string(),
         iat: now,
         exp: now + ttl_seconds,
     };
@@ -112,22 +182,35 @@ pub fn totp_code_for_step(secret_b32: &str, step: u64) -> Result<String> {
     Ok(format!("{:06}", bin_code % 1_000_000))
 }
 
-/// Verify a 6-digit TOTP code allowing ±1 time step (30s clock skew tolerance).
+fn constant_time_str_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Verify a 6-digit TOTP code allowing ±1 time step (30s clock skew tolerance)
+/// using constant-time byte comparison across all candidate windows.
 pub fn verify_totp(secret_b32: &str, code: &str) -> bool {
     let cleaned = code.trim();
-    if cleaned.len() != 6 {
+    if cleaned.len() != 6 || !cleaned.bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }
     let now_step = (Utc::now().timestamp().max(0) as u64) / 30;
+    let mut matched = false;
     for delta in [-1i64, 0, 1] {
         let step = (now_step as i64 + delta).max(0) as u64;
         if let Ok(expected) = totp_code_for_step(secret_b32, step) {
-            if expected == cleaned {
-                return true;
-            }
+            matched |= constant_time_str_eq(&expected, cleaned);
         }
     }
-    false
+    matched
 }
 
 pub fn random_challenge_b64() -> String {
@@ -200,6 +283,14 @@ mod tests {
         let code = totp_code_for_step(&totp_secret, step).unwrap();
         assert_eq!(code.len(), 6);
         assert!(verify_totp(&totp_secret, &code));
-        assert!(!verify_totp(&totp_secret, "000000"));
+        let mut wrong_bytes = code.as_bytes().to_vec();
+        wrong_bytes[5] = if wrong_bytes[5] == b'0' { b'1' } else { b'0' };
+        let wrong_code = String::from_utf8(wrong_bytes).unwrap();
+        assert!(!verify_totp(&totp_secret, &wrong_code));
+        assert!(!verify_totp(&totp_secret, "00000"));
+        assert!(!verify_totp(&totp_secret, "abcdef"));
+        assert!(constant_time_str_eq("123456", "123456"));
+        assert!(!constant_time_str_eq("123456", "123457"));
+        assert!(!constant_time_str_eq("123456", "12345"));
     }
 }

@@ -34,6 +34,17 @@ pub struct AlertEventRecord {
     pub resolved: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetentionReport {
+    pub cutoff_ts: i64,
+    pub raw_deleted: usize,
+    pub downsampled_inserted: usize,
+    pub vacuumed: bool,
+}
+
+/// Ordered raw telemetry tuple `(ts, pv_w, grid_w, load_w, battery_w, gen_w)` for daily resampling.
+pub type ResampleTelemetryRow = (i64, f64, f64, f64, f64, f64);
+
 /// SD-card-friendly SQLite WAL store.
 /// Live 1-2s snapshots buffer in RAM and flush in transactions every 60s.
 pub struct Storage {
@@ -194,6 +205,11 @@ impl Storage {
         let conn = self.conn.lock().unwrap();
         let escaped = dest.to_string_lossy().replace('\'', "''");
         conn.execute(&format!("VACUUM INTO '{escaped}'"), [])?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o600));
+        }
         Ok(())
     }
 
@@ -287,12 +303,113 @@ impl Storage {
         Ok(out)
     }
 
+    /// Downsample raw telemetry points older than `raw_keep_days` into 5-minute (300s) buckets,
+    /// delete the raw high-frequency rows, and optionally checkpoint + `VACUUM` the database.
+    pub fn run_telemetry_retention(
+        &self,
+        now_ts: i64,
+        raw_keep_days: i64,
+        run_vacuum: bool,
+    ) -> Result<RetentionReport> {
+        const BUCKET_S: i64 = 300;
+        let keep_days = raw_keep_days.max(1);
+        let cutoff_ts = now_ts.saturating_sub(keep_days * 86_400);
+
+        let mut conn = self.conn.lock().unwrap();
+        let (raw_count, bucket_count, unaligned_count): (i64, i64, i64) = conn.query_row(
+            "SELECT COUNT(*),
+                    COUNT(DISTINCT (ts / ?2) * ?2),
+                    COALESCE(SUM(CASE WHEN ts % ?2 != 0 THEN 1 ELSE 0 END), 0)
+             FROM telemetry_points
+             WHERE ts < ?1",
+            params![cutoff_ts, BUCKET_S],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+
+        let mut raw_deleted: usize = 0;
+        let mut downsampled_inserted: usize = 0;
+
+        if raw_count > 0 && (raw_count > bucket_count || unaligned_count > 0) {
+            let tx = conn.transaction()?;
+            let mut buckets = Vec::with_capacity(bucket_count.max(0) as usize);
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT (ts / ?2) * ?2 AS bucket,
+                            AVG(pv_w), AVG(grid_w), AVG(load_w), AVG(battery_w),
+                            AVG(soc_pct), AVG(battery_v), AVG(load_l1_w), AVG(load_l2_w),
+                            MAX(cell_delta_mv)
+                     FROM telemetry_points
+                     WHERE ts < ?1
+                     GROUP BY bucket
+                     ORDER BY bucket ASC",
+                )?;
+                let mut rows = stmt.query(params![cutoff_ts, BUCKET_S])?;
+                while let Some(r) = rows.next()? {
+                    buckets.push(HistoryPoint {
+                        ts: r.get(0)?,
+                        pv_w: r.get(1)?,
+                        grid_w: r.get(2)?,
+                        load_w: r.get(3)?,
+                        battery_w: r.get(4)?,
+                        soc_pct: r.get(5)?,
+                        battery_v: r.get(6)?,
+                        load_l1_w: r.get(7)?,
+                        load_l2_w: r.get(8)?,
+                        cell_delta_mv: r.get(9)?,
+                    });
+                }
+            }
+
+            raw_deleted = tx.execute(
+                "DELETE FROM telemetry_points WHERE ts < ?1",
+                params![cutoff_ts],
+            )?;
+
+            {
+                let mut ins = tx.prepare_cached(
+                    "INSERT OR REPLACE INTO telemetry_points
+                     (ts, pv_w, grid_w, load_w, battery_w, soc_pct, battery_v, load_l1_w, load_l2_w, cell_delta_mv)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                )?;
+                for b in &buckets {
+                    ins.execute(params![
+                        b.ts,
+                        b.pv_w,
+                        b.grid_w,
+                        b.load_w,
+                        b.battery_w,
+                        b.soc_pct,
+                        b.battery_v,
+                        b.load_l1_w,
+                        b.load_l2_w,
+                        b.cell_delta_mv,
+                    ])?;
+                }
+                downsampled_inserted = buckets.len();
+            }
+            tx.commit()?;
+        }
+
+        let mut vacuumed = false;
+        if run_vacuum && raw_deleted > 0 {
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
+            vacuumed = true;
+        }
+
+        Ok(RetentionReport {
+            cutoff_ts,
+            raw_deleted,
+            downsampled_inserted,
+            vacuumed,
+        })
+    }
+
     /// Return ordered raw telemetry tuples `(ts, pv_w, grid_w, load_w, battery_w, gen_w)` for Resample Totals.
     pub fn query_telemetry_for_resample(
         &self,
         from_ts: Option<i64>,
         to_ts: Option<i64>,
-    ) -> Result<Vec<(i64, f64, f64, f64, f64, f64)>> {
+    ) -> Result<Vec<ResampleTelemetryRow>> {
         let conn = self.conn.lock().unwrap();
         let lo = from_ts.unwrap_or(0);
         let hi = to_ts.unwrap_or(i64::MAX);
@@ -786,6 +903,81 @@ mod tests {
         assert_eq!(db.recent_automation_audits(5).unwrap().len(), 1);
         assert!(db.delete_automation_rule("r1").unwrap());
         assert!(db.load_automation_rules().unwrap().is_empty());
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn telemetry_retention_downsamples_old_rows_and_preserves_recent_raw_points() {
+        let tmp = std::env::temp_dir().join(format!(
+            "osp_retention_test_{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        let db = Storage::open(&tmp).unwrap();
+
+        let now_ts: i64 = 1_750_000_000;
+        let old_bucket_a = ((now_ts - 35 * 86_400) / 300) * 300;
+        let old_bucket_b = old_bucket_a + 300;
+        let recent_base = now_ts - 3600;
+
+        let make_snap = |ts: i64, pv_w: f64, cell_delta_mv: u16| SiteSnapshot {
+            site_id: "home".into(),
+            site_name: "Test".into(),
+            timestamp: DateTime::<Utc>::from_timestamp(ts, 0).unwrap(),
+            totals: TotalsMetrics {
+                pv_power_w: pv_w,
+                load_power_w: 1000.0,
+                battery_soc_pct: 75.0,
+                battery_voltage_v: 52.8,
+                ..Default::default()
+            },
+            inverters: vec![],
+            battery_bank: BatteryBankMetrics {
+                cell_delta_mv: Some(cell_delta_mv),
+                ..Default::default()
+            },
+            system: SystemMetrics::default(),
+            active_tou_tier: None,
+            active_tou_rate_usd: None,
+        };
+
+        let mut batch = Vec::new();
+        // 10 high-frequency raw points in old bucket A (avg pv = 1000..1900 -> 1450, max delta = 39)
+        for i in 0..10 {
+            batch.push(make_snap(old_bucket_a + i * 2, 1000.0 + (i as f64) * 100.0, 30 + i as u16));
+        }
+        // 10 high-frequency raw points in old bucket B (pv = 2000)
+        for i in 0..10 {
+            batch.push(make_snap(old_bucket_b + i * 2, 2000.0, 18));
+        }
+        // 5 recent high-frequency raw points (must stay untouched)
+        for i in 0..5 {
+            batch.push(make_snap(recent_base + i * 2, 3500.0, 12));
+        }
+        db.flush_snapshots(&batch).unwrap();
+
+        let rep = db.run_telemetry_retention(now_ts, 30, true).unwrap();
+        assert_eq!(rep.raw_deleted, 20);
+        assert_eq!(rep.downsampled_inserted, 2);
+        assert!(rep.vacuumed);
+
+        let old_pts = db.query_history(old_bucket_a - 10, old_bucket_b + 300, 1).unwrap();
+        assert_eq!(old_pts.len(), 2, "Old raw rows must be collapsed into 2 five-minute buckets");
+        assert_eq!(old_pts[0].ts, old_bucket_a);
+        assert!((old_pts[0].pv_w - 1450.0).abs() < 1e-6);
+        assert!((old_pts[0].cell_delta_mv - 39.0).abs() < 1e-6);
+        assert_eq!(old_pts[1].ts, old_bucket_b);
+        assert!((old_pts[1].pv_w - 2000.0).abs() < 1e-6);
+
+        let recent_pts = db.query_history(recent_base - 10, now_ts, 1).unwrap();
+        assert_eq!(recent_pts.len(), 5, "Recent (<30d) raw 2s points must be preserved");
+
+        // Second run is a no-op (no unnecessary SD-card rewrite)
+        let rep2 = db.run_telemetry_retention(now_ts, 30, true).unwrap();
+        assert_eq!(rep2.raw_deleted, 0);
+        assert_eq!(rep2.downsampled_inserted, 0);
+        assert!(!rep2.vacuumed);
 
         let _ = std::fs::remove_file(&tmp);
     }

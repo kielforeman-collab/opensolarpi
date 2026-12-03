@@ -3,7 +3,6 @@ use chrono::{DateTime, Utc};
 use opensolar_core::LocalAlertingConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -151,23 +150,19 @@ impl LocalAlertManager {
                 if cfg.meshtastic_endpoint.starts_with("http://")
                     || cfg.meshtastic_endpoint.starts_with("https://")
                 {
-                    if let Ok(client) = reqwest::Client::builder()
-                        .timeout(Duration::from_secs(2))
-                        .build()
-                    {
-                        let url = format!(
-                            "{}/json/send",
-                            cfg.meshtastic_endpoint.trim_end_matches('/')
-                        );
-                        let payload = serde_json::json!({
-                            "channel": cfg.meshtastic_channel,
-                            "text": format!("[OpenSolarPi/{}] {}", severity.to_uppercase(), message),
-                        });
-                        if let Ok(resp) = client.post(&url).json(&payload).send().await {
-                            if resp.status().is_success() {
-                                delivered = true;
-                                detail = format!("Delivered to Meshtastic node at {url}");
-                            }
+                    let client = crate::shared_http_client();
+                    let url = format!(
+                        "{}/json/send",
+                        cfg.meshtastic_endpoint.trim_end_matches('/')
+                    );
+                    let payload = serde_json::json!({
+                        "channel": cfg.meshtastic_channel,
+                        "text": format!("[OpenSolarPi/{}] {}", severity.to_uppercase(), message),
+                    });
+                    if let Ok(resp) = client.post(&url).json(&payload).send().await {
+                        if resp.status().is_success() {
+                            delivered = true;
+                            detail = format!("Delivered to Meshtastic node at {url}");
                         }
                     }
                 }

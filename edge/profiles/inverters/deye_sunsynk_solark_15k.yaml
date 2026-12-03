@@ -25,6 +25,16 @@ read_blocks:
     start: 580
     count: 100
 
+settings_blocks:
+  - name: deye_charge_settings
+    space: holding
+    start: 108
+    count: 40
+  - name: deye_tou_settings
+    space: holding
+    start: 248
+    count: 8
+
 metrics:
   - field: device_mode
     space: holding

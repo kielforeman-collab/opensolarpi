@@ -1,6 +1,19 @@
 use anyhow::{bail, Result};
 use opensolar_core::{AlertChannelConfig, AlertChannelKind};
 use serde_json::json;
+use std::sync::{Arc, OnceLock};
+
+fn shared_alert_client() -> Arc<reqwest::Client> {
+    static CLIENT: OnceLock<Arc<reqwest::Client>> = OnceLock::new();
+    Arc::clone(CLIENT.get_or_init(|| {
+        Arc::new(
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .expect("Failed initializing shared alert HTTP client"),
+        )
+    }))
+}
 
 /// Dispatch a notification directly from the Raspberry Pi to self-hosted alert channels
 /// (ntfy, Gotify, Telegram, Discord, or generic Webhook) — zero cloud required.
@@ -13,9 +26,7 @@ pub async fn send_alert(
     if !channel.enabled {
         return Ok(());
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()?;
+    let client = shared_alert_client();
 
     match channel.kind {
         AlertChannelKind::Ntfy => {

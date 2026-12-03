@@ -20,6 +20,12 @@ read_blocks:
     start: 0
     count: 85
 
+settings_blocks:
+  - name: growatt_holding_settings
+    space: holding
+    start: 1
+    count: 40
+
 metrics:
   - field: device_mode
     space: input

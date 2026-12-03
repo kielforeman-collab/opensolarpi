@@ -9,9 +9,9 @@ use opensolar_plugins::{
     EvControlCommand,
 };
 use opensolar_sys::{
-    apply_hdmi_mode, apply_signed_ota_update, detect_wifi_status, get_ota_state, provision_wifi,
-    read_hdmi_status, rollback_ota_version, HdmiStatus, OtaReleaseManifest, OtaState,
-    WifiProvisionRequest, WifiProvisioningStatus,
+    apply_hdmi_mode, detect_wifi_status, get_ota_state, provision_wifi, read_hdmi_status,
+    rollback_ota_version, HdmiStatus, OtaReleaseManifest, OtaState, WifiProvisionRequest,
+    WifiProvisioningStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -102,19 +102,32 @@ pub async fn get_sys_ota(State(state): State<Arc<SharedState>>) -> impl IntoResp
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ApplyOtaBody {
     pub manifest: OtaReleaseManifest,
-    /// Optional override public key for one-off verification; defaults to `config.appliance.ota_public_key_hex`.
-    pub public_key_hex: Option<String>,
 }
 
 pub async fn post_sys_ota_apply(
     State(state): State<Arc<SharedState>>,
     Json(body): Json<ApplyOtaBody>,
 ) -> impl IntoResponse {
+    // Strictly verify ONLY against the configured appliance OTA key; fail closed if unset.
     let cfg_key = state.config.read().await.appliance.ota_public_key_hex.clone();
-    let pk = body.public_key_hex.as_deref().or(cfg_key.as_deref());
-    match apply_signed_ota_update(&state.data_dir, &body.manifest, pk).await {
+    let allow_offline_file = std::env::var("OPENSOLAR_OTA_ALLOW_OFFLINE_FILE")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let opts = opensolar_sys::OtaApplyOptions {
+        allow_offline_file,
+        ..Default::default()
+    };
+    match opensolar_sys::apply_signed_ota_update_with_options(
+        &state.data_dir,
+        &body.manifest,
+        cfg_key.as_deref(),
+        &opts,
+    )
+    .await
+    {
         Ok(res) => Json(res).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
@@ -125,7 +138,8 @@ pub async fn post_sys_ota_apply(
 }
 
 pub async fn post_sys_ota_rollback(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    match rollback_ota_version(&state.data_dir) {
+    let cfg_key = state.config.read().await.appliance.ota_public_key_hex.clone();
+    match rollback_ota_version(&state.data_dir, cfg_key.as_deref()) {
         Ok(res) => Json(res).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
@@ -200,4 +214,59 @@ pub async fn post_ev_charger_control(
         )
             .into_response(),
     }
+}
+
+/// Evaluate the OTA boot watchdog once: if an upgrade slot is still `pending_health_confirm`
+/// past `appliance.ota_watchdog_seconds`, roll back `versions/current` to the verified previous slot.
+pub fn run_ota_boot_watchdog_check(
+    data_dir: &std::path::Path,
+    appliance: &ApplianceConfig,
+    now: chrono::DateTime<chrono::Utc>,
+) -> anyhow::Result<Option<opensolar_sys::OtaActionResult>> {
+    opensolar_sys::enforce_ota_boot_watchdog(
+        data_dir,
+        appliance.ota_watchdog_seconds.max(15),
+        appliance.ota_public_key_hex.as_deref(),
+        now,
+    )
+}
+
+/// Spawn a periodic 15-second OTA boot watchdog loop so any staged/booted slot that fails to
+/// confirm healthy within `ota_watchdog_seconds` is automatically rolled back to the verified previous slot.
+pub fn spawn_ota_boot_watchdog(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+        loop {
+            interval.tick().await;
+            let appliance = state.config.read().await.appliance.clone();
+            let data_dir = state.data_dir.clone();
+            let now = chrono::Utc::now();
+            match tokio::task::spawn_blocking(move || {
+                run_ota_boot_watchdog_check(&data_dir, &appliance, now)
+            })
+            .await
+            {
+                Ok(Ok(Some(res))) => {
+                    tracing::error!(
+                        "OTA boot watchdog rolled back unconfirmed slot to {}: {}",
+                        res.active_version,
+                        res.message
+                    );
+                    let storage = Arc::clone(&state.storage);
+                    let msg = res.message.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        storage.record_alert("critical", "OTA Boot Watchdog Rollback", &msg)
+                    })
+                    .await;
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!("OTA boot watchdog check error: {e}");
+                }
+                Err(e) => {
+                    tracing::error!("OTA boot watchdog task join error: {e}");
+                }
+                Ok(Ok(None)) => {}
+            }
+        }
+    })
 }

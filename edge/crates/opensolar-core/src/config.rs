@@ -103,6 +103,109 @@ impl Default for AppConfig {
     }
 }
 
+/// Sentinel returned by `GET /api/v1/config` for any configured secret field.
+pub const REDACTED_SECRET: &str = "***";
+
+fn redact_opt(opt: &mut Option<String>) {
+    if let Some(s) = opt.as_ref() {
+        if !s.is_empty() {
+            *opt = Some(REDACTED_SECRET.to_string());
+        }
+    }
+}
+
+fn preserve_opt(incoming: &mut Option<String>, existing: &Option<String>) {
+    if incoming.as_deref() == Some(REDACTED_SECRET) {
+        *incoming = existing.clone();
+    }
+}
+
+impl AppConfig {
+    /// Returns a cloned copy of `AppConfig` with every password, API key, token, secret,
+    /// and claim code replaced by `"***"` (never returning plaintext secret values).
+    pub fn redacted(&self) -> Self {
+        let mut out = self.clone();
+        redact_opt(&mut out.mqtt.password);
+        redact_opt(&mut out.forecast.solcast_api_key);
+        if !out.remote.claim_code.is_empty() {
+            out.remote.claim_code = REDACTED_SECRET.to_string();
+        }
+        for ch in &mut out.alert_channels {
+            redact_opt(&mut ch.token_or_secret);
+        }
+        redact_opt(&mut out.plugins.spot_tariff.api_token);
+        redact_opt(&mut out.plugins.smart_meter.api_token);
+        out
+    }
+
+    /// Serializes `self.redacted()` to JSON and applies a recursive key-name safeguard
+    /// ensuring no field matching `password|api_key|token|secret|claim_code` ever leaks plaintext.
+    pub fn to_redacted_json(&self) -> serde_json::Value {
+        let mut val = serde_json::to_value(self.redacted()).unwrap_or(serde_json::Value::Null);
+        redact_secret_keys_in_json(&mut val);
+        val
+    }
+
+    /// Restores existing secret values when a client submits `"***"` back on `PUT /api/v1/config`.
+    pub fn preserve_redacted_secrets_from(&mut self, existing: &AppConfig) {
+        preserve_opt(&mut self.mqtt.password, &existing.mqtt.password);
+        preserve_opt(
+            &mut self.forecast.solcast_api_key,
+            &existing.forecast.solcast_api_key,
+        );
+        if self.remote.claim_code == REDACTED_SECRET {
+            self.remote.claim_code = existing.remote.claim_code.clone();
+        }
+        for ch in &mut self.alert_channels {
+            if ch.token_or_secret.as_deref() == Some(REDACTED_SECRET) {
+                if let Some(prev) = existing.alert_channels.iter().find(|p| p.id == ch.id) {
+                    ch.token_or_secret = prev.token_or_secret.clone();
+                } else {
+                    ch.token_or_secret = None;
+                }
+            }
+        }
+        preserve_opt(
+            &mut self.plugins.spot_tariff.api_token,
+            &existing.plugins.spot_tariff.api_token,
+        );
+        preserve_opt(
+            &mut self.plugins.smart_meter.api_token,
+            &existing.plugins.smart_meter.api_token,
+        );
+    }
+}
+
+fn redact_secret_keys_in_json(val: &mut serde_json::Value) {
+    match val {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                let lower = k.to_ascii_lowercase();
+                let is_secret_key = lower.contains("password")
+                    || lower.contains("api_key")
+                    || lower.contains("token")
+                    || lower.contains("secret")
+                    || lower == "claim_code";
+                if is_secret_key {
+                    if let serde_json::Value::String(s) = v {
+                        if !s.is_empty() {
+                            *s = REDACTED_SECRET.to_string();
+                        }
+                    }
+                } else {
+                    redact_secret_keys_in_json(v);
+                }
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                redact_secret_keys_in_json(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Phase 2 bidirectional control & EEPROM wear guard settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ControlConfig {
@@ -773,6 +876,15 @@ pub struct GeneratorAgsConfig {
     pub fuel_unit: String,
     #[serde(default = "default_oil_hours")]
     pub oil_change_interval_hours: f64,
+    /// Hard safety cap on continuous generator runtime (minutes); forces CoolDown even under force_start.
+    #[serde(default = "default_max_run_minutes")]
+    pub max_run_minutes: u32,
+    /// Minimum fuel tank level (%) below which AGS forces CoolDown and blocks start.
+    #[serde(default = "default_min_fuel_cutoff_pct")]
+    pub min_fuel_cutoff_pct: f64,
+    /// Maximum generator/inverter temperature (°C) above which AGS forces CoolDown even under force_start.
+    #[serde(default = "default_max_temp_cutoff_c")]
+    pub max_temp_cutoff_c: f64,
 }
 
 fn default_ags_target() -> String {
@@ -829,6 +941,15 @@ fn default_fuel_unit() -> String {
 fn default_oil_hours() -> f64 {
     100.0
 }
+fn default_max_run_minutes() -> u32 {
+    480
+}
+fn default_min_fuel_cutoff_pct() -> f64 {
+    10.0
+}
+fn default_max_temp_cutoff_c() -> f64 {
+    95.0
+}
 
 impl Default for GeneratorAgsConfig {
     fn default() -> Self {
@@ -854,6 +975,9 @@ impl Default for GeneratorAgsConfig {
             fuel_price_per_unit: default_fuel_price(),
             fuel_unit: default_fuel_unit(),
             oil_change_interval_hours: default_oil_hours(),
+            max_run_minutes: default_max_run_minutes(),
+            min_fuel_cutoff_pct: default_min_fuel_cutoff_pct(),
+            max_temp_cutoff_c: default_max_temp_cutoff_c(),
         }
     }
 }
@@ -1021,21 +1145,22 @@ fn default_shed_tiers() -> Vec<LoadShedTier> {
             endpoint: "http://192.168.1.61".into(),
             estimated_watts: 1800.0,
         },
-        LoadShedTier {
-            id: "tier_water_heater".into(),
-            name: "Electric Water Heater / Smart Load".into(),
-            priority: 2,
-            shed_below_soc_pct: 28.0,
-            restore_above_soc_pct: 38.0,
-            min_dwell_seconds: 300,
-            relay_kind: "inverter_smart_load".into(),
-            endpoint: "inverter_2".into(),
-            estimated_watts: 3000.0,
-        },
+        // NOTE: a third default tier used to shed the water heater via the
+        // inverter smart-load port (`relay_kind: "inverter_smart_load"`,
+        // endpoint `inverter_2`, writing `smart_load_enable`). It is removed:
+        // no shipped profile defines a `smart_load_enable` setting — the
+        // rebuilt EG4 map has no smart-load enable (its thresholds live in
+        // hold 199-232, which are not in the official protocol PDF, and
+        // FuncEn is a bitfield the schema cannot represent) — so the write
+        // was always rejected and the tier only generated failure alerts
+        // below 28% SOC. Wire the water heater to a Shelly/Tasmota tier
+        // instead if it needs shedding. The `inverter_smart_load` relay
+        // kind itself is kept for custom profiles that do define the
+        // setting.
         LoadShedTier {
             id: "tier_non_critical".into(),
             name: "Laundry & Secondary Circuits".into(),
-            priority: 3,
+            priority: 2,
             shed_below_soc_pct: 18.0,
             restore_above_soc_pct: 28.0,
             min_dwell_seconds: 180,

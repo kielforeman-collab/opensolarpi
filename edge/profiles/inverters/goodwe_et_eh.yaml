@@ -26,6 +26,16 @@ read_blocks:
     start: 37000
     count: 16
 
+settings_blocks:
+  - name: goodwe_battery_settings
+    space: holding
+    start: 45356
+    count: 8
+  - name: goodwe_work_mode_settings
+    space: holding
+    start: 47510
+    count: 8
+
 metrics:
   - field: pv_voltage_1
     space: holding

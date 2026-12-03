@@ -9,7 +9,12 @@
   import RemotePortal from './lib/components/RemotePortal.svelte';
   import EcosystemAndSystem from './lib/components/EcosystemAndSystem.svelte';
   import OffGridAutonomy from './lib/components/OffGridAutonomy.svelte';
-  import { buildDownloadUrl, getActiveConnection, saveEdgeToken } from './lib/connection';
+  import {
+    downloadAuthenticatedFile,
+    getActiveConnection,
+    loadEdgeToken,
+    saveEdgeToken
+  } from './lib/connection';
   import {
     connectLiveStream,
     fetchConfig,
@@ -23,6 +28,7 @@
     fmtWatts,
     loginEdgeAdmin,
     logoutEdgeAdmin,
+    refreshEdgeAdmin,
     runModbusScan,
     saveConfig,
     setupEdgeAdmin,
@@ -92,6 +98,38 @@
   let authBusy = $state(false);
 
   let stopStream: (() => void) | null = null;
+  let edgeRefreshTimer: ReturnType<typeof setInterval> | null = null;
+
+  function stopEdgeTokenRefresh() {
+    if (edgeRefreshTimer) {
+      clearInterval(edgeRefreshTimer);
+      edgeRefreshTimer = null;
+    }
+  }
+
+  function scheduleEdgeTokenRefresh() {
+    stopEdgeTokenRefresh();
+    if (activeConn.transport !== 'lan' || !loadEdgeToken()) return;
+    // Edge session TTL is 60 min; refresh via Bearer token every 45 min (works over plain HTTP & HTTPS)
+    edgeRefreshTimer = setInterval(async () => {
+      if (activeConn.transport !== 'lan' || !loadEdgeToken()) {
+        stopEdgeTokenRefresh();
+        return;
+      }
+      try {
+        const refreshed = await refreshEdgeAdmin();
+        if (refreshed?.token) {
+          saveEdgeToken(refreshed.token);
+          restartLiveStream();
+        }
+      } catch {
+        // Session expired or revoked; prompt re-auth on next status refresh
+        saveEdgeToken(null);
+        stopEdgeTokenRefresh();
+        await refreshAuxData();
+      }
+    }, 45 * 60 * 1000);
+  }
 
   function toggleTheme() {
     dark = !dark;
@@ -143,6 +181,8 @@
         ? await setupEdgeAdmin(authPassword, authBootstrapToken)
         : await loginEdgeAdmin(authPassword);
       saveEdgeToken(res.token);
+      scheduleEdgeTokenRefresh();
+      restartLiveStream();
       authPassword = '';
       authBootstrapToken = '';
       showAuthPanel = false;
@@ -158,8 +198,10 @@
     try {
       await logoutEdgeAdmin();
     } finally {
+      stopEdgeTokenRefresh();
       saveEdgeToken(null);
       config = null;
+      restartLiveStream();
       await refreshAuxData();
     }
   }
@@ -176,7 +218,7 @@
       scanPort = 15021;
       scanSpace = 'input';
       scanStart = 0;
-      scanCount = 68;
+      scanCount = 139; // rebuilt map: input blocks run 0..139 (core/totals/BMS/gen+EPS)
     } else {
       scanHost = '127.0.0.1';
       scanPort = 15022;
@@ -257,12 +299,14 @@
 
   onMount(() => {
     document.documentElement.setAttribute('data-theme', 'dark');
+    scheduleEdgeTokenRefresh();
     restartLiveStream();
     loadHistory(6);
     refreshAuxData();
   });
 
   onDestroy(() => {
+    stopEdgeTokenRefresh();
     stopStream?.();
   });
 </script>
@@ -612,9 +656,9 @@
                 </button>
               {/each}
             </div>
-            <a class="btn sm" href={buildDownloadUrl('/api/v1/history/export.csv')} download="opensolarpi-history.csv">
+            <button class="btn sm" onclick={() => downloadAuthenticatedFile('/api/v1/history/export.csv', 'opensolarpi-history.csv')}>
               Export CSV
-            </a>
+            </button>
           </div>
         </div>
         <UplotChart points={historyPoints} mode="power" {dark} />

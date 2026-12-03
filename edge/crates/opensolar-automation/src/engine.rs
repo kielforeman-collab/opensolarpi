@@ -51,6 +51,7 @@ impl AutomationEngine {
     }
 
     /// Evaluate all rules in priority order (lowest priority number first) and emit trigger/clear events.
+    #[allow(clippy::too_many_arguments)]
     pub fn evaluate_tick(
         &mut self,
         now: DateTime<Utc>,
@@ -526,18 +527,22 @@ pub fn default_demo_rules() -> Vec<AutomationRule> {
         },
         AutomationRule {
             id: "rule-grid-outage-alert".into(),
-            name: "Utility Grid Outage & Smart-Load Shed".into(),
-            description: "Detect utility grid loss across split-phase legs, shed EG4 Smart Load, and send deduplicated outage/restoration alert.".into(),
+            name: "Utility Grid Outage Alert".into(),
+            // NOTE: this rule used to shed the EG4 Smart Load by writing
+            // `smart_load_enable` on inverter_2, but no shipped profile
+            // defines that setting — the rebuilt EG4 map has no smart-load
+            // enable (its thresholds live in hold 199-232, which are not in
+            // the official protocol PDF, and FuncEn is a bitfield the schema
+            // cannot represent), so the write was always rejected. The
+            // shed action is removed rather than retargeted at a setting
+            // that does not exist; shed the load via a Shelly/Tasmota
+            // load-shed tier instead. Alert-only now.
+            description: "Detect utility grid loss across split-phase legs and send deduplicated outage/restoration alert. (Smart-load shed removed: no shipped profile defines a smart_load_enable setting.)".into(),
             enabled: true,
             priority: 1,
             logic: LogicOp::And,
             conditions: vec![RuleCondition::GridPresent { expected: false }],
             actions: vec![
-                RuleAction::SetInverterSetting {
-                    device_id: "inverter_2".into(),
-                    setting_key: "smart_load_enable".into(),
-                    value: 0.0,
-                },
                 RuleAction::SendAlert {
                     severity: "critical".into(),
                     title: "Utility Grid Outage Detected".into(),

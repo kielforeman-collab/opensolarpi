@@ -1,3 +1,106 @@
+# =============================================================================
+# EG4 12000XP — rebuilt 2026-12-02 from the official EG4/Luxpower spec.
+#
+# SOURCE (see also `source_reference` below):
+#   EG4 18KPV-12LV Modbus RTU Protocol (official EG4/Luxpower document, 28 pp)
+#   — Table 7 input registers, Table 8 hold registers, Table 9 working modes.
+#   Cross-checked address-by-address against luxmodbus
+#   (github.com/totaldebug/luxmodbus, src/luxmodbus/registers.py), which is
+#   derived from the same official Luxpower spec. The two sources agree except
+#   where noted below; the PDF wins on conflicts.
+#
+# VERIFICATION STATUS:
+#   register_map_verified: false — DESK validation against the official spec
+#   only. This is NOT bench verification against inverter firmware: the
+#   codebase requires register_map_verified: true to mean bench-verified
+#   (profile.rs) and its own tests assert shipped profiles stay unverified
+#   until bench-tested (registry.rs). A live read-only scan against a real
+#   12000XP is still required before writes are enabled. Until then the write
+#   pipeline blocks these settings unless the operator explicitly opts into
+#   allow_unverified_register_writes (and read_only_mode is on by default).
+#   NOTE: the PDF is the 18KPV protocol applied here to the 12000XP (also a
+#   Luxpower platform). The 12000XP map needs a live scan against a real
+#   12000XP to confirm it — especially PVInputModel (see below).
+#
+# R/S/T -> SPLIT-PHASE (L1/L2) MAPPING:
+#   The PDF is written for a 3-phase unit (R/S/T). These inverters run US
+#   120/240 V split-phase, so:
+#   - Grid R (addr 12) -> L1, grid S (addr 13) -> L2. Grid T (addr 14, VacT)
+#     is DROPPED: a split-phase unit has no T leg; addr 14 is not mapped.
+#     (Confirm on a live scan that L2 reads ~120 V, not noise.)
+#   - EPS leg voltages come from the PDF's native split-phase block:
+#     addr 127 (EPSVoltL1N) -> load L1, addr 128 (EPSVoltL2N) -> load L2.
+#     VepsR/VepsS (addrs 20/21) are NOT used: luxmodbus live-confirmed that
+#     on a single-phase unit regs 21/22 read noise (4423 V / 1547 V) and
+#     ships 20-22 default-off, using 127/128 for EPS L1/L2 instead.
+#     VepsT (addr 22) has no split-phase equivalent — dropped.
+#     Per-leg EPS power/energy come from addrs 129-138; total EPS power
+#     from addr 24 (Peps) and frequency from addr 23 (Feps).
+#   - Per-leg grid power (old grid_power_l1/l2) has NO equivalent in the
+#     PDF: addrs 16/17 are Pinv (inverter grid-port power) and Prec (AC
+#     charge rectified power). Grid import/export totals live at 26/27.
+#
+# KNOWN SOURCE CONFLICTS (PDF followed over luxmodbus, unless noted):
+#   - Input 82 MaxDischgCurr and input 81 MaxChgCurr: PDF 0.01 A; luxmodbus
+#     uses 0.1 A. luxmodbus documents this as MODEL-DEPENDENT: EU EAAB-family
+#     units report deci-amps (confirmed live: raw 1000 -> 100.0 A), other
+#     models centi-amps. The EG4 PDF is the model-specific source, so 0.01
+#     is used here — but a live scan MUST confirm it (10x difference).
+#   - Input 98 BatCurrent_BMS: PDF 0.01 A (signed); luxmodbus uses 0.1 A
+#     (dec-amp, live-confirmed on EU hardware). Same model-dependence caveat;
+#     PDF followed, live scan must confirm.
+#   - Input 130 Peps_L2N: PDF 1 W; luxmodbus says scale 0.1.
+#   - Input 19 power factor: NOT a plain scale. The PDF encodes it folded
+#     (raw <= 1000 -> raw/1000; raw > 1000 -> (1000-raw)/1000, signed ratio
+#     in [-1, 1]); luxmodbus implements this as a transform. The profile
+#     schema has scale only, no transform — so the metric is OMITTED (see
+#     below) rather than exposed with a wrong value.
+#   - Input 81 MaxChgCurr (0.01 A) is in the PDF but luxmodbus's map only
+#     lists it with the deci-amp scale (see model-dependence above).
+#   - Input 67 Tbat (battery temp, scale 1) is in the PDF but absent from
+#     luxmodbus. Input 114 is blank in the PDF; luxmodbus's on_grid_load_power
+#     there is NOT used.
+#
+# DELIBERATELY OMITTED (with reason — do not re-add without a source):
+#   - Packed HH:MM time windows (hold 68-73 AC charge, 76-81 charge
+#     priority, 84-89 forced discharge, 152-157 AC-first): each window edge
+#     is ONE register packing hour (low byte) + minute (high byte). The
+#     profile schema has no time type, so these cannot be represented
+#     faithfully as scalar settings. Needs a schema extension, not a hack.
+#   - FuncEn (hold 21) and FuncEn1 (hold 110) bitfields — incl. the old
+#     ac_charge_enable (bit 7 of FuncEn) and work_mode: the schema has no
+#     bitfield setting type. Exposing the whole register as a raw u16 would
+#     let one write flip 16 unrelated functions at once. Same for
+#     ResetSetting (hold 11), stSysEnable (hold 120) and FuncEn2 (hold 178).
+#   - Old settings with NO basis in the PDF (dropped as unfounded):
+#     on/off_grid_cut_off_soc (were hold 68/69 = AC charge clock),
+#     tou_ac_charge_start/end_hour (were hold 74/75 = charge-priority
+#     rate/SOC limit), gen_start/stop_soc (were hold 78/79 = charge-priority
+#     window 2), smart_load_enable/start/end_soc (were hold 70-72 = AC
+#     charge window 2/3). The PDF's real generator controls are the
+#     gen_charge_* voltage/SOC thresholds at hold 194-197. Hold registers
+#     199-232 (smart-load thresholds, peak shaving, AC couple, stop-charge)
+#     are NOT in this 28-page PDF at all — they exist only in luxmodbus
+#     (newer spec revision) and are left out until confirmed against a PDF
+#     revision that contains them.
+#   - Grid-protection levels 1-3, Q(V)/PF curves, volt-watt, frequency
+#     derate, AutoTest (hold 29-59, 92-98, 115-137, 179-193) and the
+#     optimal charge/discharge timetable (hold 126-131): grid-code
+#     engineering settings, out of scope for this rebuild.
+#   - power_factor (input 19): folded encoding (see conflicts above) needs
+#     a transform; the schema has scale only. Omitted rather than wrong.
+#   - battery_soc / battery_soh split: input 5 packs SOC (low byte) and SOH
+#     (high byte) in ONE register. The schema has no byte-select, so the
+#     register is exposed as battery_soc_soh_packed with the packing
+#     documented; a byte-select field type is needed to split it cleanly.
+#   - PVInputModel (hold 20) enum: the PDF gives a general 0-4 enum (0 No
+#     PV, 1 PV1, 2 PV2, 3 two parallel PV, 4 two separate PV) and a
+#     12KHybrid 0-7 enum that names PV3. The 12000XP has 2 MPPTs, so the
+#     0-4 enum is used here — confirm against a live 12000XP.
+#   - Scales: min/max on settings are PHYSICAL (scaled) units, matching how
+#     the write pipeline validates (value vs min/max, then value/scale to
+#     raw). Enum values are RAW register values.
+# =============================================================================
 id: eg4_12000xp_luxpower
 vendor: EG4 Electronics
 model: 12000XP (12kW Split-Phase Off-Grid / Luxpower)
@@ -6,6 +109,11 @@ phase_config: split_phase120_240
 description: >
   EG4 12000XP 12kW US Split-Phase (120/240V, 60Hz) Off-Grid Inverter with 2 MPPTs
   (24kW PV input), 100A grid pass-through, smart load & generator ports, and closed-loop BMS.
+  Register map rebuilt 2026-12-02 from the official EG4 18KPV Modbus Protocol (Tables 7-9),
+  cross-checked against luxmodbus. DESK-VALIDATED ONLY — a live read-only scan against a real
+  12000XP is still required before writes are enabled; see the header comment in this file.
+register_map_verified: false
+source_reference: "EG4 18KPV-12LV Modbus RTU Protocol (official EG4/Luxpower spec, 28 pp), Tables 7-9; cross-checked against luxmodbus (github.com/totaldebug/luxmodbus) registers.py, derived from the same official Luxpower spec. Desk validation only — not bench-verified against inverter firmware."
 wiring_notes: >
   Connect USB-RS485 or Waveshare RS485-to-Ethernet adapter to internal RS485 RJ45
   (Pin 7 = RS485B, Pin 8 = RS485A, 19200 8N1). Unplug the factory Wi-Fi/Ethernet dongle
@@ -18,12 +126,52 @@ transport_defaults:
   poll_interval_ms: 2000
 
 read_blocks:
+  # Input registers are queried in groups of 40, as the protocol document does.
   - name: luxpower_input_core
     space: input
     start: 0
-    count: 72
+    count: 40
+  - name: luxpower_input_totals
+    space: input
+    start: 40
+    count: 40
+  - name: luxpower_input_bms
+    space: input
+    start: 80
+    count: 40
+  - name: luxpower_input_gen_eps
+    space: input
+    start: 120
+    count: 19
+
+settings_blocks:
+  - name: luxpower_holding_model
+    space: holding
+    start: 20
+    count: 9
+  - name: luxpower_holding_power
+    space: holding
+    start: 60
+    count: 24
+  - name: luxpower_holding_battery
+    space: holding
+    start: 90
+    count: 16
+  - name: luxpower_holding_priority
+    space: holding
+    start: 144
+    count: 8
+  - name: luxpower_holding_thresholds
+    space: holding
+    start: 158
+    count: 12
+  - name: luxpower_holding_generator
+    space: holding
+    start: 194
+    count: 5
 
 metrics:
+  # Operating state (Table 9 working modes)
   - field: device_mode
     space: input
     address: 0
@@ -31,13 +179,20 @@ metrics:
     enum_map:
       0: Standby
       1: Fault
-      4: Solar + Battery (Off-Grid)
-      12: Grid Bypass + Solar Charge
-      16: Solar Charging
-      20: AC + Solar Charging
-      32: Generator Assist
+      2: Programming
+      4: PV on-grid mode
+      8: PV Charge mode
+      12: PV Charge + on-grid mode
+      16: Battery on-grid mode
+      20: PV + Battery on-grid mode
+      32: AC Charge mode
+      40: PV + AC charge mode
+      64: Battery off-grid mode
+      128: PV off-grid mode
+      136: PV charge + off-grid mode
+      192: PV + battery off-grid mode
 
-  # 2 High-Power MPPT Strings (24kW combined)
+  # PV (2 MPPT strings, 24kW combined)
   - field: pv_voltage_1
     space: input
     address: 1
@@ -46,16 +201,6 @@ metrics:
   - field: pv_voltage_2
     space: input
     address: 2
-    data_type: u16
-    scale: 0.1
-  - field: pv_current_1
-    space: input
-    address: 3
-    data_type: u16
-    scale: 0.1
-  - field: pv_current_2
-    space: input
-    address: 4
     data_type: u16
     scale: 0.1
   - field: pv_power_1
@@ -69,186 +214,607 @@ metrics:
     data_type: u16
     scale: 1.0
 
-  # Battery Closed-Loop
+  # Battery (closed-loop BMS). Addr 5 packs SOC (low byte) + SOH (high byte);
+  # the schema has no byte-select, so the raw packed value is exposed — see header.
   - field: battery_voltage
+    space: input
+    address: 4
+    data_type: u16
+    scale: 0.1
+  - field: battery_soc_soh_packed
     space: input
     address: 5
     data_type: u16
-    scale: 0.1
-  - field: battery_soc
+    scale: 1.0
+  - field: internal_fault
     space: input
     address: 6
     data_type: u16
-    scale: 1.0
-  - field: battery_power
+  - field: battery_charge_power
     space: input
     address: 10
-    data_type: i16
+    data_type: u16
     scale: 1.0
-  - field: battery_current
+  - field: battery_discharge_power
     space: input
     address: 11
-    data_type: i16
-    scale: 0.1
-  - field: battery_temp
-    space: input
-    address: 12
-    data_type: i16
-    scale: 0.1
+    data_type: u16
+    scale: 1.0
 
-  # Split-Phase Grid Pass-Through (L1/L2)
+  # Grid (split-phase L1/L2 = PDF R/S; T-phase addr 14 dropped — see header)
   - field: grid_voltage_l1
     space: input
-    address: 14
+    address: 12
     data_type: u16
     scale: 0.1
   - field: grid_voltage_l2
     space: input
-    address: 15
+    address: 13
     data_type: u16
     scale: 0.1
   - field: grid_frequency
     space: input
-    address: 16
+    address: 15
     data_type: u16
     scale: 0.01
-  - field: grid_power_l1
+  - field: inverter_grid_port_power
+    space: input
+    address: 16
+    data_type: u16
+    scale: 1.0
+  - field: ac_charge_power
     space: input
     address: 17
-    data_type: i16
+    data_type: u16
     scale: 1.0
-  - field: grid_power_l2
+  - field: inverter_current
     space: input
     address: 18
-    data_type: i16
-    scale: 1.0
-
-  # Split-Phase Load Output (L1/L2)
+    data_type: u16
+    scale: 0.01
+  # EPS / load output. Load leg voltages come from the PDF's native
+  # split-phase block (127/128), NOT from VepsR/VepsS (20/21): luxmodbus
+  # live-confirmed 21/22 read noise on single-phase units, and 20-22 ship
+  # default-off there. VepsT (22) has no split-phase equivalent — dropped.
   - field: load_voltage_l1
     space: input
-    address: 20
+    address: 127
     data_type: u16
     scale: 0.1
   - field: load_voltage_l2
     space: input
-    address: 21
+    address: 128
     data_type: u16
     scale: 0.1
   - field: load_frequency
     space: input
-    address: 22
-    data_type: u16
-    scale: 0.01
-  - field: load_power_l1
-    space: input
     address: 23
     data_type: u16
-    scale: 1.0
-  - field: load_power_l2
+    scale: 0.01
+  - field: load_power
     space: input
     address: 24
     data_type: u16
     scale: 1.0
-  - field: load_percentage
+  - field: load_apparent_power
     space: input
     address: 25
     data_type: u16
-    scale: 0.1
-
-  # Generator & Smart Load
-  - field: gen_power
+    scale: 1.0
+  - field: grid_export_power
     space: input
-    address: 30
+    address: 26
     data_type: u16
     scale: 1.0
-  - field: gen_voltage
+  - field: grid_import_power
+    space: input
+    address: 27
+    data_type: u16
+    scale: 1.0
+
+  # Daily energy (0.1 kWh)
+  - field: pv_energy_today_1
+    space: input
+    address: 28
+    data_type: u16
+    scale: 0.1
+  - field: pv_energy_today_2
+    space: input
+    address: 29
+    data_type: u16
+    scale: 0.1
+  - field: inverter_energy_today
     space: input
     address: 31
     data_type: u16
     scale: 0.1
-  - field: smart_load_power
+  - field: ac_charge_energy_today
     space: input
     address: 32
     data_type: u16
-    scale: 1.0
+    scale: 0.1
+  - field: battery_charge_energy_today
+    space: input
+    address: 33
+    data_type: u16
+    scale: 0.1
+  - field: battery_discharge_energy_today
+    space: input
+    address: 34
+    data_type: u16
+    scale: 0.1
+  - field: load_energy_today
+    space: input
+    address: 35
+    data_type: u16
+    scale: 0.1
+  - field: grid_export_energy_today
+    space: input
+    address: 36
+    data_type: u16
+    scale: 0.1
+  - field: grid_import_energy_today
+    space: input
+    address: 37
+    data_type: u16
+    scale: 0.1
 
-  # Internal Temperatures & DC Bus
+  # DC bus
+  - field: bus_voltage_1
+    space: input
+    address: 38
+    data_type: u16
+    scale: 0.1
+  - field: bus_voltage_2
+    space: input
+    address: 39
+    data_type: u16
+    scale: 0.1
+
+  # Cumulative energy (32-bit, low word first, 0.1 kWh)
+  - field: pv_energy_total_1
+    space: input
+    address: 40
+    data_type: u32_le
+    scale: 0.1
+  - field: pv_energy_total_2
+    space: input
+    address: 42
+    data_type: u32_le
+    scale: 0.1
+  - field: inverter_energy_total
+    space: input
+    address: 46
+    data_type: u32_le
+    scale: 0.1
+  - field: ac_charge_energy_total
+    space: input
+    address: 48
+    data_type: u32_le
+    scale: 0.1
+  - field: battery_charge_energy_total
+    space: input
+    address: 50
+    data_type: u32_le
+    scale: 0.1
+  - field: battery_discharge_energy_total
+    space: input
+    address: 52
+    data_type: u32_le
+    scale: 0.1
+  - field: load_energy_total
+    space: input
+    address: 54
+    data_type: u32_le
+    scale: 0.1
+  - field: grid_export_energy_total
+    space: input
+    address: 56
+    data_type: u32_le
+    scale: 0.1
+  - field: grid_import_energy_total
+    space: input
+    address: 58
+    data_type: u32_le
+    scale: 0.1
+
+  # Fault / warning codes (32-bit, Table 10 bit definitions) and temperatures
+  - field: fault_code
+    space: input
+    address: 60
+    data_type: u32_le
+    scale: 1.0
+  - field: warning_code
+    space: input
+    address: 62
+    data_type: u32_le
+    scale: 1.0
   - field: inverter_temp
     space: input
     address: 64
     data_type: i16
-    scale: 0.1
-  - field: mppt_temp
+    scale: 1.0
+  - field: radiator_temp_1
     space: input
     address: 65
     data_type: i16
-    scale: 0.1
-  - field: dc_bus_voltage
+    scale: 1.0
+  - field: radiator_temp_2
     space: input
     address: 66
+    data_type: i16
+    scale: 1.0
+  - field: battery_temp
+    space: input
+    address: 67
+    data_type: i16
+    scale: 1.0
+  - field: runtime_seconds
+    space: input
+    address: 69
+    data_type: u32_le
+    scale: 1.0
+
+  # AC input type (0 Grid, 1 Generator — per PDF, for 12KHybrid)
+  - field: ac_input_type
+    space: input
+    address: 76
     data_type: u16
+    enum_map:
+      0: Grid
+      1: Generator
+
+  # BMS limits and battery pack telemetry
+  - field: bms_max_charge_current
+    space: input
+    address: 81
+    data_type: u16
+    scale: 0.01
+    # Scale is model-dependent (0.01 per EG4 PDF vs 0.1 on EU hardware per
+    # luxmodbus) — confirm on a live scan; a wrong factor reads 10x off.
+  - field: bms_max_discharge_current
+    space: input
+    address: 82
+    data_type: u16
+    scale: 0.01
+    # Scale is model-dependent — see bms_max_charge_current above.
+  - field: bms_charge_voltage_ref
+    space: input
+    address: 83
+    data_type: u16
+    scale: 0.1
+  - field: bms_discharge_cutoff_voltage
+    space: input
+    address: 84
+    data_type: u16
+    scale: 0.1
+  - field: battery_pack_count
+    space: input
+    address: 96
+    data_type: u16
+    scale: 1.0
+  - field: battery_capacity_ah
+    space: input
+    address: 97
+    data_type: u16
+    scale: 1.0
+  - field: battery_current
+    space: input
+    address: 98
+    data_type: i16
+    scale: 0.01
+    # Scale is model-dependent (0.01 per EG4 PDF vs 0.1 on EU hardware per
+    # luxmodbus) — confirm on a live scan; a wrong factor reads 10x off.
+  - field: bms_fault_code
+    space: input
+    address: 99
+    data_type: u16
+    scale: 1.0
+  - field: bms_warning_code
+    space: input
+    address: 100
+    data_type: u16
+    scale: 1.0
+  - field: max_cell_voltage
+    space: input
+    address: 101
+    data_type: u16
+    scale: 0.001
+  - field: min_cell_voltage
+    space: input
+    address: 102
+    data_type: u16
+    scale: 0.001
+  - field: max_cell_temp
+    space: input
+    address: 103
+    data_type: i16
+    scale: 0.1
+  - field: min_cell_temp
+    space: input
+    address: 104
+    data_type: i16
+    scale: 0.1
+  - field: bms_fw_update_state
+    space: input
+    address: 105
+    data_type: u16
+    scale: 1.0
+  - field: battery_cycle_count
+    space: input
+    address: 106
+    data_type: u16
+    scale: 1.0
+  - field: battery_voltage_sample
+    space: input
+    address: 107
+    data_type: u16
+    scale: 0.1
+  - field: inverter_bt_temp
+    space: input
+    address: 108
+    data_type: i16
+    scale: 0.1
+
+  # Half bus voltage and generator
+  - field: half_bus_voltage
+    space: input
+    address: 120
+    data_type: u16
+    scale: 0.1
+  - field: gen_voltage
+    space: input
+    address: 121
+    data_type: u16
+    scale: 0.1
+  - field: gen_frequency
+    space: input
+    address: 122
+    data_type: u16
+    scale: 0.01
+  - field: gen_power
+    space: input
+    address: 123
+    data_type: u16
+    scale: 1.0
+  - field: gen_energy_today
+    space: input
+    address: 124
+    data_type: u16
+    scale: 0.1
+  - field: gen_energy_total
+    space: input
+    address: 125
+    data_type: u32_le
+    scale: 0.1
+
+  # EPS split-phase per-leg power/energy (native L1N/L2N block, addrs 129-138).
+  # Leg voltages live at 127/128 as load_voltage_l1/l2 above.
+  - field: eps_power_l1n
+    space: input
+    address: 129
+    data_type: u16
+    scale: 1.0
+  - field: eps_power_l2n
+    space: input
+    address: 130
+    data_type: u16
+    scale: 1.0
+  - field: eps_apparent_power_l1n
+    space: input
+    address: 131
+    data_type: u16
+    scale: 1.0
+  - field: eps_apparent_power_l2n
+    space: input
+    address: 132
+    data_type: u16
+    scale: 1.0
+  - field: eps_energy_today_l1n
+    space: input
+    address: 133
+    data_type: u16
+    scale: 0.1
+  - field: eps_energy_today_l2n
+    space: input
+    address: 134
+    data_type: u16
+    scale: 0.1
+  - field: eps_energy_total_l1n
+    space: input
+    address: 135
+    data_type: u32_le
+    scale: 0.1
+  - field: eps_energy_total_l2n
+    space: input
+    address: 137
+    data_type: u32_le
     scale: 0.1
 
 settings:
-  - key: work_mode
-    label: Inverter Operating Mode
+  # PV input model — general 0-4 enum (2-MPPT unit). Confirm on live hardware.
+  - key: pv_input_model
+    label: PV Input Model
     category: mode
-    description: Off-Grid Solar/Battery priority, AC First bypass, TOU AC Charge, or Backup Reserve
+    description: PV string wiring model (0 No PV, 1 PV1 only, 2 PV2 only, 3 two parallel PV, 4 two separate PV). General enum from the protocol; confirm against a live 12000XP.
     address: 20
     data_type: u16
     enum_values:
-      0: Solar + Battery (Off-Grid)
-      1: AC First (Grid Bypass)
-      2: TOU Scheduled Charge
-      3: Backup Reserve
+      0: No PV
+      1: PV1 only
+      2: PV2 only
+      3: Two parallel PV
+      4: Two separate PV
     eeprom_cooldown_s: 30
     daily_write_limit: 24
 
-  - key: ac_charge_enable
-    label: AC Grid Charge Enable
+  - key: start_pv_voltage
+    label: PV Start Voltage
     category: charging
-    description: Enable battery charging from AC utility input
-    address: 21
+    unit: V
+    description: PV working start voltage (90-500 V)
+    address: 22
     data_type: u16
-    enum_values:
-      0: Disabled
-      1: Enabled
+    scale: 0.1
+    min: 90
+    max: 500
     eeprom_cooldown_s: 30
     daily_write_limit: 24
 
-  - key: max_charge_current_a
-    label: Max Combined Charge Current
+  - key: grid_connect_time
+    label: Grid Connect Wait Time
+    category: grid
+    unit: s
+    description: Grid connection waiting time (30-600 s)
+    address: 23
+    data_type: u16
+    min: 30
+    max: 600
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: grid_reconnect_time
+    label: Grid Reconnect Wait Time
+    category: grid
+    unit: s
+    description: Reconnection waiting time (0-900 s)
+    address: 24
+    data_type: u16
+    min: 0
+    max: 900
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  # Grid connect window limits. The protocol gives no numeric range
+  # ("according to grid regulation"), so no min/max is set here.
+  - key: grid_voltage_connect_low
+    label: Grid Voltage Connect Low
+    category: grid
+    unit: V
+    description: Lower limit of the allowable grid-connected mains voltage range (range per grid regulation)
+    address: 25
+    data_type: u16
+    scale: 0.1
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: grid_voltage_connect_high
+    label: Grid Voltage Connect High
+    category: grid
+    unit: V
+    description: Upper limit of the allowable grid-connected mains voltage range (range per grid regulation)
+    address: 26
+    data_type: u16
+    scale: 0.1
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: grid_frequency_connect_low
+    label: Grid Frequency Connect Low
+    category: grid
+    unit: Hz
+    description: Lower limit of the allowable grid-connected mains frequency range (range per grid regulation)
+    address: 27
+    data_type: u16
+    scale: 0.01
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: grid_frequency_connect_high
+    label: Grid Frequency Connect High
+    category: grid
+    unit: Hz
+    description: Upper limit of the allowable grid-connected mains frequency range (range per grid regulation)
+    address: 28
+    data_type: u16
+    scale: 0.01
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  # Power commands (percent of rated power)
+  - key: active_power_percent
+    label: Active Power Percent
+    category: power
+    unit: "%"
+    description: Active power percentage set value (0-100%)
+    address: 60
+    data_type: u16
+    min: 0
+    max: 100
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: reactive_power_percent
+    label: Reactive Power Percent
+    category: power
+    unit: "%"
+    description: Reactive power percentage setting value (0-60%)
+    address: 61
+    data_type: u16
+    min: 0
+    max: 60
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: power_factor_command
+    label: Power Factor Command
+    category: power
+    description: PF setting value. Valid bands are 0.75-1.0 (under-excited) and 1.75-2.0 (over-excited); the gap between them is not a valid setting.
+    address: 62
+    data_type: u16
+    scale: 0.001
+    min: 0.75
+    max: 2.0
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: power_soft_start_slope
+    label: Power Soft-Start Slope
+    category: power
+    unit: "‰/min"
+    description: Loading rate, percent power increase per minute (1-4000 per-mille/min)
+    address: 63
+    data_type: u16
+    min: 1
+    max: 4000
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  # Charge / discharge rate limits — PERCENT of rated power, not amps.
+  # The old map wrote amp values (0-250 A) into these percent registers.
+  - key: system_charge_rate_pct
+    label: Charge Power Percent
     category: charging
-    unit: A
-    description: Maximum combined Solar + AC battery charge current (0-250A)
+    unit: "%"
+    description: Charging power percentage setting (0-100%)
     address: 64
     data_type: u16
     min: 0
-    max: 250
+    max: 100
     eeprom_cooldown_s: 30
     daily_write_limit: 24
 
-  - key: max_discharge_current_a
-    label: Max Battery Discharge Current
+  - key: system_discharge_rate_pct
+    label: Discharge Power Percent
     category: charging
-    unit: A
-    description: Maximum battery discharge current (10-250A)
+    unit: "%"
+    description: Discharge power percentage setting (0-100%)
     address: 65
     data_type: u16
-    min: 10
-    max: 250
+    min: 0
+    max: 100
     eeprom_cooldown_s: 30
     daily_write_limit: 24
 
-  - key: max_ac_charge_current_a
-    label: Max AC Charge Current
+  - key: ac_charge_rate_pct
+    label: AC Charge Power Percent
     category: charging
-    unit: A
-    description: Maximum DC battery charge current drawn from AC input (0-250A)
+    unit: "%"
+    description: AC charge percentage setting (0-100%)
     address: 66
     data_type: u16
     min: 0
-    max: 250
+    max: 100
     eeprom_cooldown_s: 30
     daily_write_limit: 24
 
@@ -256,118 +822,499 @@ settings:
     label: AC Charge Stop SOC
     category: charging
     unit: "%"
-    description: Stop AC grid charging once battery reaches this SOC
+    description: Stop AC grid charging once battery reaches this SOC (0-100%)
     address: 67
     data_type: u16
-    min: 10
+    min: 0
     max: 100
     eeprom_cooldown_s: 30
     daily_write_limit: 24
 
-  - key: on_grid_cut_off_soc
-    label: On-Grid EOD Cutoff SOC
+  # Charge-priority (charge-first) controls. The time windows (hold 76-81)
+  # are packed HH:MM registers and are not representable in this schema.
+  - key: charge_priority_rate_pct
+    label: Charge Priority Power Percent
     category: charging
     unit: "%"
-    description: Switch to grid bypass when battery discharges to this SOC
-    address: 68
-    data_type: u16
-    min: 10
-    max: 90
-    eeprom_cooldown_s: 30
-    daily_write_limit: 24
-
-  - key: off_grid_cut_off_soc
-    label: Off-Grid Cutoff SOC
-    category: charging
-    unit: "%"
-    description: Minimum battery discharge SOC during utility grid outage
-    address: 69
-    data_type: u16
-    min: 5
-    max: 80
-    eeprom_cooldown_s: 30
-    daily_write_limit: 24
-
-  - key: tou_ac_charge_start_hour
-    label: TOU AC Charge Start Hour
-    category: tou
-    unit: hr
-    description: Local hour (0-23) to begin scheduled AC charging
+    description: Charging priority percentage setting (0-100%)
     address: 74
     data_type: u16
     min: 0
-    max: 23
-    eeprom_cooldown_s: 30
-    daily_write_limit: 16
-
-  - key: tou_ac_charge_end_hour
-    label: TOU AC Charge End Hour
-    category: tou
-    unit: hr
-    description: Local hour (0-23) to end scheduled AC charging
-    address: 75
-    data_type: u16
-    min: 0
-    max: 23
-    eeprom_cooldown_s: 30
-    daily_write_limit: 16
-
-  - key: gen_start_soc
-    label: Generator Auto-Start SOC
-    category: generator
-    unit: "%"
-    description: Start generator dry-contact relay when battery drops below SOC
-    address: 78
-    data_type: u16
-    min: 5
-    max: 60
-    eeprom_cooldown_s: 60
-    daily_write_limit: 12
-
-  - key: gen_stop_soc
-    label: Generator Auto-Stop SOC
-    category: generator
-    unit: "%"
-    description: Stop generator once battery charges to this SOC
-    address: 79
-    data_type: u16
-    min: 30
     max: 100
-    eeprom_cooldown_s: 60
-    daily_write_limit: 12
-
-  - key: smart_load_enable
-    label: Smart Load Port Enable
-    category: smart_load
-    description: Enable or disable the auxiliary Smart Load breaker output
-    address: 70
-    data_type: u16
-    enum_values:
-      0: Disabled
-      1: Enabled
     eeprom_cooldown_s: 30
     daily_write_limit: 24
 
-  - key: smart_load_start_soc
-    label: Smart Load Start SOC
-    category: smart_load
+  - key: charge_priority_soc_limit
+    label: Charge Priority SOC Limit
+    category: charging
     unit: "%"
-    description: Energize Smart Load port when battery SOC is at or above threshold
-    address: 71
+    description: Charging priority SOC limit (0-100%)
+    address: 75
     data_type: u16
-    min: 30
+    min: 0
     max: 100
     eeprom_cooldown_s: 30
-    daily_write_limit: 20
+    daily_write_limit: 24
 
-  - key: smart_load_end_soc
-    label: Smart Load End SOC
-    category: smart_load
+  # Forced discharge controls. The time windows (hold 84-89) are packed
+  # HH:MM registers and are not representable in this schema.
+  - key: forced_discharge_rate_pct
+    label: Forced Discharge Power Percent
+    category: charging
     unit: "%"
-    description: Shed Smart Load port when battery SOC drops below threshold
-    address: 72
+    description: Forced discharge percentage setting (0-100%)
+    address: 82
+    data_type: u16
+    min: 0
+    max: 100
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: forced_discharge_soc_limit
+    label: Forced Discharge SOC Limit
+    category: charging
+    unit: "%"
+    description: Forced discharge SOC limit (0-100%)
+    address: 83
+    data_type: u16
+    min: 0
+    max: 100
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  # EPS output level
+  - key: eps_voltage_set
+    label: EPS Output Voltage
+    category: mode
+    unit: V
+    description: Off-grid output voltage level (208, 230, 240 or 277 V)
+    address: 90
+    data_type: u16
+    enum_values:
+      208: 208 V
+      230: 230 V
+      240: 240 V
+      277: 277 V
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: eps_frequency_set
+    label: EPS Output Frequency
+    category: mode
+    unit: Hz
+    description: Off-grid output frequency system setting (50 or 60 Hz)
+    address: 91
+    data_type: u16
+    enum_values:
+      50: 50 Hz
+      60: 60 Hz
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  # Battery limits (lead-acid / unmatched-battery parameters)
+  - key: charge_voltage
+    label: Charge Voltage Reference
+    category: charging
+    unit: V
+    description: Battery charging given voltage (50.0-59.0 V)
+    address: 99
+    data_type: u16
+    scale: 0.1
+    min: 50.0
+    max: 59.0
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: discharge_cutoff_voltage
+    label: Discharge Cut-off Voltage
+    category: charging
+    unit: V
+    description: Battery discharge cut-off voltage (40.0-50.0 V)
+    address: 100
+    data_type: u16
+    scale: 0.1
+    min: 40.0
+    max: 50.0
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: charge_current_limit
+    label: Charge Current Limit
+    category: charging
+    unit: A
+    description: Battery charging current limit (0-140 A)
+    address: 101
+    data_type: u16
+    min: 0
+    max: 140
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: discharge_current_limit
+    label: Discharge Current Limit
+    category: charging
+    unit: A
+    description: Battery discharge current limit (0-140 A)
+    address: 102
+    data_type: u16
+    min: 0
+    max: 140
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: feed_in_power_rate_pct
+    label: Feed-in Grid Power Percent
+    category: grid
+    unit: "%"
+    description: Feed-in grid power set (0-100%)
+    address: 103
+    data_type: u16
+    min: 0
+    max: 100
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: discharge_charge_switch
+    label: Discharge/Charge Switch Command
+    category: charging
+    description: 0 No action, 1 discharge to charge, 2 charge to discharge
+    address: 104
+    data_type: u16
+    enum_values:
+      0: No action
+      1: Discharge to charge
+      2: Charge to discharge
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: discharge_cutoff_soc
+    label: Discharge Cut-off SOC (EOD)
+    category: charging
+    unit: "%"
+    description: Cut SOC for discharge — end-of-discharge limit (10-90%)
+    address: 105
     data_type: u16
     min: 10
     max: 90
     eeprom_cooldown_s: 30
-    daily_write_limit: 20
+    daily_write_limit: 24
+
+  # Output priority, line mode, unmatched-battery setup, equalization
+  - key: float_charge_voltage
+    label: Float Charge Voltage
+    category: charging
+    unit: V
+    description: Float given voltage (50.0-56.0 V)
+    address: 144
+    data_type: u16
+    scale: 0.1
+    min: 50.0
+    max: 56.0
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: output_priority
+    label: Output Priority
+    category: mode
+    description: 0 Battery first, 1 PV first, 2 AC first
+    address: 145
+    data_type: u16
+    enum_values:
+      0: Battery first
+      1: PV first
+      2: AC first
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: line_mode
+    label: Line Mode
+    category: mode
+    description: 0 APL (90-280 V, 20 ms), 1 UPS (170-280 V, 10 ms), 2 GEN (90-280 V, 20 ms)
+    address: 146
+    data_type: u16
+    enum_values:
+      0: APL
+      1: UPS
+      2: GEN
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: battery_capacity_ah
+    label: Battery Capacity
+    category: charging
+    unit: Ah
+    description: Battery capacity in Ah, for unmatched batteries (0-10000 Ah)
+    address: 147
+    data_type: u16
+    min: 0
+    max: 10000
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: battery_nominal_voltage
+    label: Battery Nominal Voltage
+    category: charging
+    unit: V
+    description: Battery rated voltage for unmatched batteries (40.0-59.0 V)
+    address: 148
+    data_type: u16
+    scale: 0.1
+    min: 40.0
+    max: 59.0
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: equalization_voltage
+    label: Equalization Voltage
+    category: charging
+    unit: V
+    description: Cell balancing voltage (50.0-59.0 V)
+    address: 149
+    data_type: u16
+    scale: 0.1
+    min: 50.0
+    max: 59.0
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: equalization_interval_days
+    label: Equalization Interval
+    category: charging
+    unit: day
+    description: Equalization interval (0-365 days)
+    address: 150
+    data_type: u16
+    min: 0
+    max: 365
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: equalization_time_hours
+    label: Equalization Duration
+    category: charging
+    unit: hr
+    description: Equalization duration (0-24 hours)
+    address: 151
+    data_type: u16
+    min: 0
+    max: 24
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  # AC-charge thresholds (valid after selecting AC charge by voltage or SOC
+  # in stSysEnable, hold 120 — a bitfield not representable in this schema)
+  - key: ac_charge_start_voltage
+    label: AC Charge Start Voltage
+    category: charging
+    unit: V
+    description: AC charging starting battery voltage, valid after selecting AC charge by voltage (38.4-52.0 V)
+    address: 158
+    data_type: u16
+    scale: 0.1
+    min: 38.4
+    max: 52.0
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: ac_charge_end_voltage
+    label: AC Charge End Voltage
+    category: charging
+    unit: V
+    description: AC charging cut-off battery voltage, valid after selecting AC charge by voltage (48.0-59.0 V)
+    address: 159
+    data_type: u16
+    scale: 0.1
+    min: 48.0
+    max: 59.0
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: ac_charge_start_soc
+    label: AC Charge Start SOC
+    category: charging
+    unit: "%"
+    description: AC charging starting SOC, valid after selecting AC charge by SOC (0-90%)
+    address: 160
+    data_type: u16
+    min: 0
+    max: 90
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: ac_charge_end_soc
+    label: AC Charge End SOC
+    category: charging
+    unit: "%"
+    description: AC charging stop SOC, valid after selecting AC charge by SOC (20-100%)
+    address: 161
+    data_type: u16
+    min: 20
+    max: 100
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: battery_low_voltage
+    label: Battery Low Voltage Alarm
+    category: charging
+    unit: V
+    description: Battery undervoltage alarm point (40.0-50.0 V)
+    address: 162
+    data_type: u16
+    scale: 0.1
+    min: 40.0
+    max: 50.0
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: battery_low_back_voltage
+    label: Battery Low Voltage Recovery
+    category: charging
+    unit: V
+    description: Battery undervoltage alarm recovery point (42.0-52.0 V)
+    address: 163
+    data_type: u16
+    scale: 0.1
+    min: 42.0
+    max: 52.0
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: battery_low_soc
+    label: Battery Low SOC Alarm
+    category: charging
+    unit: "%"
+    description: Battery undervoltage alarm point by SOC (0-90%)
+    address: 164
+    data_type: u16
+    min: 0
+    max: 90
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: battery_low_back_soc
+    label: Battery Low SOC Recovery
+    category: charging
+    unit: "%"
+    description: Battery undervoltage alarm recovery point by SOC (20-100%)
+    address: 165
+    data_type: u16
+    min: 20
+    max: 100
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: battery_low_to_utility_voltage
+    label: Battery Low to Utility Voltage
+    category: charging
+    unit: V
+    description: Battery undervoltage point for switch to mains voltage (44.4-51.4 V)
+    address: 166
+    data_type: u16
+    scale: 0.1
+    min: 44.4
+    max: 51.4
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: battery_low_to_utility_soc
+    label: Battery Low to Utility SOC
+    category: charging
+    unit: "%"
+    description: Battery undervoltage point for switch to mains, by SOC (0-100%)
+    address: 167
+    data_type: u16
+    min: 0
+    max: 100
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: ac_charge_battery_current
+    label: AC Charge Battery Current
+    category: charging
+    unit: A
+    description: Charge current from AC (0-140 A)
+    address: 168
+    data_type: u16
+    min: 0
+    max: 140
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  - key: ongrid_eod_voltage
+    label: On-Grid EOD Voltage
+    category: charging
+    unit: V
+    description: On-grid end-of-discharge voltage, active when TakeLoadTogether is enabled (40.0-56.0 V)
+    address: 169
+    data_type: u16
+    scale: 0.1
+    min: 40.0
+    max: 56.0
+    eeprom_cooldown_s: 30
+    daily_write_limit: 24
+
+  # Generator charging thresholds (valid after selecting generator charge by
+  # voltage or SOC in stSysEnable, hold 120 — a bitfield not in this schema).
+  # These replace the old gen_start/stop_soc, which pointed at charge-priority
+  # time registers and had no basis in the protocol.
+  - key: gen_charge_start_voltage
+    label: Generator Charge Start Voltage
+    category: generator
+    unit: V
+    description: Generator charging starting battery voltage, valid after selecting generator charge by voltage (38.4-52.0 V)
+    address: 194
+    data_type: u16
+    scale: 0.1
+    min: 38.4
+    max: 52.0
+    eeprom_cooldown_s: 60
+    daily_write_limit: 12
+
+  - key: gen_charge_end_voltage
+    label: Generator Charge End Voltage
+    category: generator
+    unit: V
+    description: Battery voltage cut-off for generator charging, valid after selecting generator charge by voltage (48.0-59.0 V)
+    address: 195
+    data_type: u16
+    scale: 0.1
+    min: 48.0
+    max: 59.0
+    eeprom_cooldown_s: 60
+    daily_write_limit: 12
+
+  - key: gen_charge_start_soc
+    label: Generator Charge Start SOC
+    category: generator
+    unit: "%"
+    description: Generator charging starting SOC, valid after selecting generator charge by SOC (0-90%)
+    address: 196
+    data_type: u16
+    min: 0
+    max: 90
+    eeprom_cooldown_s: 60
+    daily_write_limit: 12
+
+  - key: gen_charge_end_soc
+    label: Generator Charge End SOC
+    category: generator
+    unit: "%"
+    description: Generator charging stop SOC, valid after selecting generator charge by SOC (20-100%)
+    address: 197
+    data_type: u16
+    min: 20
+    max: 100
+    eeprom_cooldown_s: 60
+    daily_write_limit: 12
+
+  - key: max_gen_charge_current
+    label: Max Generator Charge Current
+    category: generator
+    unit: A
+    description: Charge current from generator (0-60 A)
+    address: 198
+    data_type: u16
+    min: 0
+    max: 60
+    eeprom_cooldown_s: 60
+    daily_write_limit: 12
