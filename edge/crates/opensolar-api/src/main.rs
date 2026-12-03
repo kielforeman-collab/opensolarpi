@@ -29,7 +29,8 @@ use opensolar_offgrid::{
     AgsController, HardwareGuardEngine, LocalAlertManager, OffGridLoadManager, VirtualCanBmsEngine,
 };
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
+use axum::middleware::Next;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -90,6 +91,23 @@ struct Args {
     /// Seed 12 hours of realistic diurnal history when database is empty (helpful for testing/demo).
     #[arg(long, env = "OPENSOLAR_SEED_DEMO", default_value_t = false)]
     seed_demo_history: bool,
+}
+
+
+/// The PWA shell (`/` / `index.html`) and the service worker itself must never
+/// be served stale: browsers + the SW cache a shell under a fixed name, so a
+/// rebuild would otherwise keep rendering the previous UI until the cache is
+/// manually cleared. Hashed JS/CSS assets stay cacheable as usual.
+async fn no_cache_shell(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_owned();
+    let mut res = next.run(req).await;
+    if path == "/" || path.ends_with("/index.html") || path.ends_with("/sw.js") {
+        res.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-cache"),
+        );
+    }
+    res
 }
 
 #[tokio::main]
@@ -295,9 +313,12 @@ async fn main() -> Result<()> {
             "Serving bundled PWA frontend from {}",
             args.web_dir.display()
         );
-        api_router.fallback_service(
-            ServeDir::new(&args.web_dir).not_found_service(ServeFile::new(index_file)),
-        )
+        let web_router = Router::new()
+            .fallback_service(
+                ServeDir::new(&args.web_dir).not_found_service(ServeFile::new(index_file)),
+            )
+            .layer(axum::middleware::from_fn(no_cache_shell));
+        api_router.fallback_service(web_router)
     } else {
         tracing::warn!(
             "Web build dir {} not found — running API-only mode",
