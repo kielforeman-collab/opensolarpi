@@ -6,6 +6,8 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main]
+  # Manual runs let the installer jobs be tested without cutting a release.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -13,7 +15,7 @@ permissions:
 jobs:
   rust-and-web-ci:
     name: Rust Workspace Tests & Svelte 5 PWA Build
-    runs-on: ubuntu-latest
+    runs-on: groundbox-4vcpu
     steps:
       - uses: actions/checkout@v4
 
@@ -48,7 +50,7 @@ jobs:
 
   arm64-deb-and-pi-image:
     name: Raspberry Pi ARM64 Cross-Build, .deb & pi-gen SD Image
-    runs-on: ubuntu-latest
+    runs-on: groundbox-4vcpu
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [rust-and-web-ci]
     steps:
@@ -81,6 +83,10 @@ jobs:
             --bin opensolarpi --bin oscli --bin opensolar-sim
 
       - name: Build arm64 .deb & OTA Tarball
+        # TODO(ota-signing): the tarball below is NOT signed yet, despite the
+        # workflow name. Before the first real OTA release, add a signing
+        # step here (e.g. minisign/Ed25519 with the release signing key from
+        # GitHub Secrets) and verify the daemon rejects an unsigned tarball.
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           chmod +x deploy/build-deb.sh
@@ -108,3 +114,117 @@ jobs:
           files: |
             dist/*
             deploy/*.img.xz
+
+  linux-rpm:
+    name: Linux x64 .rpm for Fedora (TODO — no rpm packaging in repo yet)
+    # TODO(rpm): no .rpm packaging exists in this repo today — there is no
+    # nfpm config, cargo-rpm setup, or .spec file, and deploy/build-deb.sh
+    # is Debian-only. To enable this job: add deploy/nfpm.yaml mirroring
+    # the build-deb.sh layout (/opt/opensolar/versions/<ver>,
+    # /usr/local/bin, deploy/opensolarpi.service, deploy/99-opensolarpi.rules),
+    # install nfpm on the runner, run it against target/release, then flip
+    # this job's `if: false` to the tag/dispatch condition below and verify
+    # the .rpm installs on a Fedora machine (Kiel's desktop/laptop).
+    # Deliberately disabled rather than a fake step.
+    if: false
+    runs-on: groundbox-4vcpu
+    needs: [rust-and-web-ci]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Svelte 5 PWA
+        working-directory: web
+        run: |
+          npm ci || npm install
+          npm run build
+
+      - name: Build Release Binaries (amd64)
+        run: cargo build --release --locked --bin opensolarpi --bin oscli --bin opensolar-sim --bin opensolar-relay
+
+      - name: Package amd64 .rpm with nfpm
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          # TODO(rpm): install nfpm and point it at deploy/nfpm.yaml here.
+          echo "rpm packaging not implemented yet (see job comment)"
+
+  windows-portable:
+    name: Windows x64 Build & Portable Zip
+    # Tag builds + manual dispatch only — a release artifact, not a per-push
+    # check. Windows compile has never been verified; the first run of this
+    # job is the test.
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: groundbox-windows-4vcpu
+    needs: [rust-and-web-ci]
+    steps:
+      - uses: actions/checkout@v4
+
+      # dtolnay/rust-toolchain is a pure-JavaScript action. Do NOT swap in a
+      # bash-based toolchain action: Groundbox Windows runners have no bash
+      # and it fails in ~20s (hit before on decor-pos).
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Svelte 5 PWA
+        working-directory: web
+        shell: pwsh
+        run: |
+          npm ci; if ($LASTEXITCODE -ne 0) { npm install }
+          npm run build
+
+      - name: Build Release Binaries (Windows x64)
+        shell: pwsh
+        run: cargo build --release --locked --bin opensolarpi --bin oscli --bin opensolar-sim --bin opensolar-relay
+
+      - name: Package Portable Zip
+        # TODO(msi): no Windows installer exists yet — no cargo-wix config,
+        # no WiX .wxs, no code-signing cert, so an MSI would be unsigned and
+        # trip SmartScreen. The portable zip below is the shippable artifact
+        # until a signed MSI is set up. Also TODO: Windows needs COM-port
+        # discovery, a Service wrapper, firewall rule and data dir before a
+        # real installer makes sense (see Dec 2 installers plan).
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          if ($version -eq "${{ github.ref_name }}") { $version = "0.1.0-dev" }
+          $stage = "dist\opensolarpi-$version-windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target\release\opensolarpi.exe, target\release\oscli.exe, target\release\opensolar-sim.exe, target\release\opensolar-relay.exe $stage
+          Copy-Item -Recurse web\build "$stage\web-build"
+          Copy-Item -Recurse edge\profiles "$stage\profiles"
+          Compress-Archive -Path $stage -DestinationPath "dist\opensolarpi-$version-windows-x64.zip"
+          Get-FileHash "dist\opensolarpi-$version-windows-x64.zip" -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  opensolarpi-$version-windows-x64.zip" } | Out-File -Encoding ascii dist\SHA256SUMS-windows.txt
+
+      - name: Upload Windows Zip Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opensolarpi-windows-x64-zip
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS-windows.txt
+
+  publish-windows:
+    name: Publish Windows Artifact to GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: groundbox-4vcpu
+    needs: [windows-portable]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: opensolarpi-windows-x64-zip
+          path: dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS-windows.txt
