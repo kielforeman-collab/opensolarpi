@@ -3,6 +3,9 @@
   import type { SiteSnapshot } from '../types';
   import { fetchHistory, fetchTotals, fmtWatts } from '../api';
   import { THEMES } from '../themes';
+  import WarpCoreFlow, { warpFromSnapshot, type WarpFlowData } from './WarpCoreFlow.svelte';
+  import SoundToggle from './SoundToggle.svelte';
+  import { playUiSound } from '../sounds';
 
   /**
    * KioskFlow — glanceable power-flow screen for the Pi touchscreen.
@@ -68,6 +71,45 @@
           live: true
         }
       : hist
+  );
+
+  // Warp Core data: live snapshot when signed in (includes per-string
+  // MPPTs), otherwise the history fallback — strings stay empty there
+  // because /api/v1/history carries no per-string values, and the
+  // component shows a single "live link needed" row instead of guessing.
+  const warp = $derived<WarpFlowData | null>(
+    snap
+      ? warpFromSnapshot(snap)
+      : flow
+        ? {
+            pvW: flow.pvW,
+            pvTodayKwh: flow.pvTodayKwh,
+            strings: [],
+            battW: flow.battW,
+            soc: flow.soc,
+            battV: flow.battV,
+            battRemainingKwh: null,
+            battFullKwh: null,
+            battPacks: 0,
+            battRuntimeMin: null,
+            gridW: flow.gridW,
+            gridImpTodayKwh: null,
+            gridExpTodayKwh: null,
+            loadW: flow.loadW,
+            loadTodayKwh: flow.loadTodayKwh,
+            smartW: 0,
+            invName: 'RX-12K',
+            invModel: '',
+            dcBusV: null,
+            invTempC: null,
+            loadPct: 0,
+            deviceMode: '—',
+            invOnline: false,
+            faultCount: 0,
+            live: false,
+            ts: flow.ts
+          }
+        : null
   );
 
   async function pollHistory() {
@@ -141,6 +183,11 @@
   </header>
 
   <div class="flow-stage">
+    {#if themeId === 'lcars'}
+      <!-- LCARS theme only: Warp Core layout. Other themes keep the
+           classic kiosk flow below. -->
+      <WarpCoreFlow data={warp} />
+    {:else}
     <svg viewBox="0 0 1000 560" class="flow-svg" aria-hidden="true">
       <!-- guide tracks -->
       <path d="M 280 100 H 400 V 280 H 400" fill="none" stroke="var(--border-strong)" stroke-width="3" />
@@ -192,10 +239,20 @@
       <div class="flow-value mono">{flow ? fmtWatts(flow.loadW) : '—'}</div>
       <div class="flow-meta mono">{flow?.loadTodayKwh != null ? `${flow.loadTodayKwh.toFixed(1)} kWh today` : 'Split-phase'}</div>
     </div>
+    {/if}
   </div>
 
   <footer class="kiosk-foot">
-    <button class="kiosk-btn" onclick={onExit}>← Full app</button>
+    <button
+      class="kiosk-btn"
+      onclick={() => {
+        playUiSound('view');
+        onExit();
+      }}>← Full app</button>
+    {#if themeId === 'lcars'}
+      <!-- LCARS only: synthesized sounds, off by default -->
+      <SoundToggle />
+    {/if}
     <div class="kiosk-themes" role="group" aria-label="Theme">
       {#each THEMES as t}
         <button

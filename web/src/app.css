@@ -103,6 +103,23 @@ body {
   border-radius: 999px;
 }
 
+/* LCARS Warp Core power flow (WarpCoreFlow.svelte) — elbow corners and
+   uppercase labels, LCARS theme only. The component itself styles only
+   with theme variables, so other themes are unaffected. */
+[data-theme='lcars'] .warp-panel {
+  border-radius: 0 24px 24px 0;
+  border-left: 6px solid var(--solar);
+}
+[data-theme='lcars'] .warp-core {
+  border-radius: 0;
+}
+[data-theme='lcars'] .warp-label,
+[data-theme='lcars'] .warp-pill,
+[data-theme='lcars'] .warp-core-name {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
 /* ------------------------------------------------------------------ */
 /* 10-inch touchscreen (approx. 1024–1280px landscape, touch input)    */
 /* 44px tap targets everywhere, 48px under coarse pointers; nothing    */

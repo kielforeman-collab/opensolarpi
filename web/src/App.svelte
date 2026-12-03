@@ -5,6 +5,8 @@
   import UplotChart from './lib/components/UplotChart.svelte';
   import CellChart from './lib/components/CellChart.svelte';
   import ThemePicker from './lib/components/ThemePicker.svelte';
+  import SoundToggle from './lib/components/SoundToggle.svelte';
+  import { playUiSound, playAlertSound, setLcarsActive } from './lib/sounds';
   import { applyTheme, getTheme, resolveInitialTheme } from './lib/themes';
   import PowerManagement from './lib/components/PowerManagement.svelte';
   import AutomationBuilder from './lib/components/AutomationBuilder.svelte';
@@ -145,6 +147,54 @@
   function selectTheme(id: string) {
     theme = getTheme(id);
     applyTheme(theme);
+    setLcarsActive(theme.id === 'lcars');
+    playUiSound('blip');
+  }
+
+  // LCARS sounds are theme-gated in sounds.ts; keep the gate in sync
+  // whenever the theme changes (including the initial theme on load).
+  $effect(() => {
+    setLcarsActive(theme.id === 'lcars');
+  });
+
+  // Soft alert chirp on status transitions — battery low (SOC < 20%),
+  // grid outage (primary inverter reports no grid), or a new inverter
+  // fault. Edge-triggered: one chirp per transition, not per snapshot.
+  // playAlertSound() itself enforces off-by-default, LCARS-only, and
+  // the autoplay rule (silent until the user has interacted once).
+  let prevAlert = { battLow: false, gridOut: false, fault: false };
+  $effect(() => {
+    if (!snap) return;
+    const inv =
+      snap.inverters.find((i) => i.model.includes('RX-12K')) ?? snap.inverters[0];
+    const battLow = snap.totals.battery_soc_pct < 20;
+    const gridOut = inv ? !inv.grid_present : false;
+    const fault = (inv?.fault_codes.length ?? 0) > 0;
+    if (
+      (battLow && !prevAlert.battLow) ||
+      (gridOut && !prevAlert.gridOut) ||
+      (fault && !prevAlert.fault)
+    ) {
+      playAlertSound();
+    }
+    prevAlert = { battLow, gridOut, fault };
+  });
+
+  // Tab navigation with a view-change chirp (a user gesture, so the
+  // AudioContext may start here). Preserves each tab's refresh behaviour.
+  function goTab(tab: Tab) {
+    activeTab = tab;
+    playUiSound('view');
+    if (tab === 'charts') loadHistory(historyHours);
+    if (
+      tab === 'totals' ||
+      tab === 'control' ||
+      tab === 'remote' ||
+      tab === 'ecosystem' ||
+      tab === 'settings'
+    ) {
+      refreshAuxData();
+    }
   }
 
   async function loadHistory(hours: number) {
@@ -391,6 +441,10 @@
         {/if}
       {/if}
       <ThemePicker {theme} onSelect={selectTheme} />
+      {#if theme.id === 'lcars'}
+        <!-- LCARS only: synthesized sounds, off by default -->
+        <SoundToggle />
+      {/if}
     </div>
   </header>
 
@@ -448,78 +502,60 @@
   {/if}
 
   <nav class="nav" aria-label="Primary Navigation">
-    <button class="nav-btn" class:active={activeTab === 'overview'} onclick={() => (activeTab = 'overview')}>
+    <button class="nav-btn" class:active={activeTab === 'overview'} onclick={() => goTab('overview')}>
       Overview
     </button>
     <button
       class="nav-btn"
       class:active={activeTab === 'charts'}
-      onclick={() => {
-        activeTab = 'charts';
-        loadHistory(historyHours);
-      }}
+      onclick={() => goTab('charts')}
     >
       Charts
     </button>
     <button
       class="nav-btn"
       class:active={activeTab === 'totals'}
-      onclick={() => {
-        activeTab = 'totals';
-        refreshAuxData();
-      }}
+      onclick={() => goTab('totals')}
     >
       Totals & Forecast
     </button>
-    <button class="nav-btn" class:active={activeTab === 'battery'} onclick={() => (activeTab = 'battery')}>
+    <button class="nav-btn" class:active={activeTab === 'battery'} onclick={() => goTab('battery')}>
       Battery & Cells
     </button>
-    <button class="nav-btn" class:active={activeTab === 'offgrid'} onclick={() => (activeTab = 'offgrid')}>
+    <button class="nav-btn" class:active={activeTab === 'offgrid'} onclick={() => goTab('offgrid')}>
       Off-Grid
     </button>
     <button
       class="nav-btn"
       class:active={activeTab === 'control'}
-      onclick={() => {
-        activeTab = 'control';
-        refreshAuxData();
-      }}
+      onclick={() => goTab('control')}
     >
       Power & Control
     </button>
-    <button class="nav-btn" class:active={activeTab === 'automations'} onclick={() => (activeTab = 'automations')}>
+    <button class="nav-btn" class:active={activeTab === 'automations'} onclick={() => goTab('automations')}>
       Automations
     </button>
     <button
       class="nav-btn"
       class:active={activeTab === 'remote'}
-      onclick={() => {
-        activeTab = 'remote';
-        refreshAuxData();
-      }}
+      onclick={() => goTab('remote')}
     >
       Remote & Sites
     </button>
     <button
       class="nav-btn"
       class:active={activeTab === 'ecosystem'}
-      onclick={() => {
-        activeTab = 'ecosystem';
-        refreshAuxData();
-      }}
+      onclick={() => goTab('ecosystem')}
     >
       Ecosystem & Pi
     </button>
-    <button class="nav-btn" class:active={activeTab === 'diagnostics'} onclick={() => (activeTab = 'diagnostics')}>
+    <button class="nav-btn" class:active={activeTab === 'diagnostics'} onclick={() => goTab('diagnostics')}>
       Modbus Scanner
     </button>
     <button
       class="nav-btn"
       class:active={activeTab === 'settings'}
-      onclick={() => {
-        activeTab = 'settings';
-        refreshAuxData();
-      }}
+      onclick={() => goTab('settings')}
     >
       Config
     </button>
@@ -583,7 +619,7 @@
             Cell Δ: {snap.battery_bank.cell_delta_mv !== null ? `${snap.battery_bank.cell_delta_mv} mV` : 'Closed-Loop'}
           </div>
         </div>
-        <PowerFlow {snap} />
+        <PowerFlow {snap} themeId={theme.id} />
       </section>
 
       <!-- Per-Inverter Split-Phase Cards -->

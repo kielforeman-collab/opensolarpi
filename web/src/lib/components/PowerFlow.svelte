@@ -1,8 +1,9 @@
 <script lang="ts">
   import type { SiteSnapshot } from '../types';
   import { fmtWatts, fmtDuration } from '../api';
+  import WarpCoreFlow, { warpFromSnapshot } from './WarpCoreFlow.svelte';
 
-  let { snap }: { snap: SiteSnapshot } = $props();
+  let { snap, themeId }: { snap: SiteSnapshot; themeId: string } = $props();
 
   const pvW = $derived(snap.totals.pv_power_w);
   const battW = $derived(snap.totals.battery_power_w);
@@ -20,6 +21,11 @@
 </script>
 
 <div class="flow-wrap">
+  {#if themeId === 'lcars'}
+    <!-- LCARS theme only: Warp Core layout. Every other theme keeps the
+         classic flow below, so the default Professional theme is untouched. -->
+    <WarpCoreFlow data={warpFromSnapshot(snap)} />
+  {:else}
   <svg viewBox="0 0 760 280" class="flow-svg" role="img" aria-label="Live Solar Power Flow Diagram">
     <!-- Static guide tracks -->
     <path d="M 170 68 H 320 V 140 H 345" fill="none" stroke="var(--border-strong)" stroke-width="2.5" />
@@ -137,6 +143,7 @@
       </text>
     </g>
   </svg>
+  {/if}
 </div>
 
 <style>
