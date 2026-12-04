@@ -109,7 +109,7 @@ jobs:
           hostname: opensolar
           keyboard-keymap: us
           keyboard-layout: English (US)
-          timezone: UTC
+          timezone: Etc/UTC
           username: opensolar
           password: opensolar
           wpa-country: US
