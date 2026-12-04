@@ -1,9 +1,11 @@
 //! OpenSolarPi native app in Rust + egui — full-featured companion to the
 //! Slint native app (`pi-native`), built alongside it, not replacing it.
 //!
-//! - Warp-core LCARS power flow drawn to match Kiel's reference photo
-//!   (USS SEKVAL NCC-1923): left pill-button column, elbow-framed central
-//!   panel, core column, Bussard-collector rows, top/bottom bars.
+//! - Power-flow LCARS main screen drawn to match the LCARS Website
+//!   Template Classic theme (thelcars.com main screen) and Kiel's warp
+//!   reference photo (USS SEKVAL NCC-1923): left pill-button column,
+//!   elbow-framed battery rack at centre, inverter row to its right,
+//!   PV string input far right, animated flow between them.
 //! - Energy, Devices, Controls (safety-gated writes), Alerts, Settings
 //!   (all 14 sections, incl. TOTP with a scannable QR).
 //!
@@ -41,7 +43,7 @@ pub enum View {
 impl View {
     fn label(self) -> &'static str {
         match self {
-            View::WarpCore => "Warp Core",
+            View::WarpCore => "Power Flow",
             View::Energy => "Energy",
             View::Devices => "Devices",
             View::Controls => "Controls",
@@ -49,6 +51,19 @@ impl View {
             View::Settings => "Settings",
         }
     }
+}
+
+/// One battery pack (RX-LFP48100 battery module) as the BMS reports it.
+/// The power-flow view draws one rack pod per pack; with no per-pack
+/// data the bank-level values stand in.
+#[derive(Clone, Default)]
+pub struct Pack {
+    pub voltage_v: f64,
+    pub soc_pct: f64,
+    pub current_a: f64,
+    pub soh_pct: f64,
+    pub online: bool,
+    pub alarms: bool,
 }
 
 #[derive(Clone, Default)]
@@ -75,6 +90,13 @@ pub struct Sample {
     pub live: bool,
     pub site_name: String,
     pub generator_w: f64,
+    pub packs: Vec<Pack>,
+    pub inv_online: bool,
+    pub grid_l1_w: f64,
+    pub grid_l2_w: f64,
+    pub load_l1_w: f64,
+    pub load_l2_w: f64,
+    pub grid_freq_hz: f64,
 }
 
 fn now_unix() -> u64 {
@@ -118,7 +140,6 @@ fn sample_from_snapshot(snap: &Value) -> Option<Sample> {
         .map(|mppts| {
             mppts
                 .iter()
-                .take(4)
                 .enumerate()
                 .map(|(idx, m)| {
                     (
@@ -131,6 +152,28 @@ fn sample_from_snapshot(snap: &Value) -> Option<Sample> {
         })
         .unwrap_or_default();
     let bank = snap.get("battery_bank");
+    // Per-pack data (battery_bank.packs) — one pod per pack on the
+    // power-flow view; the count comes from the BMS, never hardcoded.
+    let packs: Vec<Pack> = bank
+        .and_then(|b| b.get("packs"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|p| Pack {
+                    voltage_v: p.get("voltage_v").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    soc_pct: p.get("soc_pct").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    current_a: p.get("current_a").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    soh_pct: p.get("soh_pct").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    online: p.get("online").and_then(|v| v.as_bool()).unwrap_or(true),
+                    alarms: p
+                        .get("alarms")
+                        .and_then(|v| v.as_array())
+                        .map(|a| !a.is_empty())
+                        .unwrap_or(false),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Some(Sample {
         pv_w: f("pv_power_w"),
         load_w: f("load_power_w"),
@@ -187,6 +230,31 @@ fn sample_from_snapshot(snap: &Value) -> Option<Sample> {
             .unwrap_or("Home Solar")
             .to_string(),
         generator_w: f("generator_power_w"),
+        packs,
+        inv_online: inv
+            .and_then(|i| i.get("online"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        grid_l1_w: inv
+            .and_then(|i| i.get("grid_power_l1_w"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0),
+        grid_l2_w: inv
+            .and_then(|i| i.get("grid_power_l2_w"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0),
+        load_l1_w: inv
+            .and_then(|i| i.get("load_power_l1_w"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0),
+        load_l2_w: inv
+            .and_then(|i| i.get("load_power_l2_w"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0),
+        grid_freq_hz: inv
+            .and_then(|i| i.get("grid_frequency_hz"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0),
     })
 }
 
@@ -219,6 +287,13 @@ struct App {
     api: Api,
     daemon: DaemonHandle,
     daemon_state: DaemonState,
+    /// Base text styles captured at startup (unscaled); the sub-views
+    /// scale them by `scale` each frame, so scaling never compounds.
+    base_text: Vec<(egui::TextStyle, egui::FontId)>,
+    /// Window scale factor s = min(width/1024, height/600); every
+    /// sub-view derives its sizes from this, the way the power-flow
+    /// view already did.
+    scale: f32,
     view: View,
     sample: Sample,
     snapshot: Option<Value>,
@@ -324,6 +399,8 @@ impl App {
             api,
             daemon,
             daemon_state: DaemonState::Starting,
+            base_text: Vec::new(), // captured lazily on the first frame
+            scale: 1.0,
             view: View::WarpCore,
             sample: Sample::default(),
             snapshot: None,
@@ -461,27 +538,27 @@ impl App {
     }
 }
 
-fn pill_button(ui: &mut egui::Ui, label: &str, color: Color32, active: bool) -> bool {
+fn pill_button(ui: &mut egui::Ui, label: &str, color: Color32, active: bool, s: f32) -> bool {
     let mut btn = egui::Button::new(RichText::new(label).color(Color32::BLACK).strong())
         .fill(color)
-        .corner_radius(egui::CornerRadius::same(12));
+        .corner_radius(egui::CornerRadius::same((12.0 * s) as u8));
     if active {
-        btn = btn.stroke(egui::Stroke::new(2.0, Color32::WHITE));
+        btn = btn.stroke(egui::Stroke::new(2.0 * s, Color32::WHITE));
     }
-    ui.add_sized([ui.available_width(), 34.0], btn).clicked()
+    ui.add_sized([ui.available_width(), 34.0 * s], btn).clicked()
 }
 
-fn stat_card(ui: &mut egui::Ui, label: &str, value: &str, sub: &str, color: Color32) {
+fn stat_card(ui: &mut egui::Ui, label: &str, value: &str, sub: &str, color: Color32, s: f32) {
     egui::Frame::new()
         .fill(Color32::from_rgb(0x16, 0x16, 0x16))
-        .stroke(egui::Stroke::new(1.0, color))
-        .corner_radius(egui::CornerRadius::same(10))
-        .inner_margin(egui::Margin::same(10))
+        .stroke(egui::Stroke::new(1.0 * s, color))
+        .corner_radius(egui::CornerRadius::same((10.0 * s) as u8))
+        .inner_margin(egui::Margin::same((10.0 * s) as i8))
         .show(ui, |ui| {
             ui.label(RichText::new(label).small().color(Color32::from_rgb(0xCC, 0x99, 0xCC)));
             ui.label(
                 RichText::new(value)
-                    .font(egui::FontId::monospace(26.0))
+                    .font(egui::FontId::monospace(26.0 * s))
                     .color(color),
             );
             ui.label(RichText::new(sub).small().color(Color32::from_rgb(0x99, 0x99, 0x99)));
@@ -507,7 +584,41 @@ impl eframe::App for App {
                 Msg::Daemon(s) => self.daemon_state = s,
             }
         }
-        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        // Scale factor, shared with the power-flow view's drawing:
+        // s = min(width/1024, height/600). The warp view repaints at
+        // ~10 Hz for its animated flow lines; the sub-views only need
+        // 1 Hz, and their text styles are re-derived from the startup
+        // base sizes each frame so the scaling never compounds.
+        let s = {
+            let r = ui.ctx().content_rect();
+            (r.width() / 1024.0).min(r.height() / 600.0).clamp(0.5, 3.0)
+        };
+        self.scale = s;
+        if self.view == View::WarpCore {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        } else {
+            // Capture the unscaled base styles on the first frame, then
+            // re-derive the scaled style from them each frame.
+            if self.base_text.is_empty() {
+                self.base_text = ui
+                    .style()
+                    .text_styles
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+            }
+            let mut style = (**ui.style()).clone();
+            for (k, base) in &self.base_text {
+                style
+                    .text_styles
+                    .insert(k.clone(), egui::FontId::new(base.size * s, base.family.clone()));
+            }
+            let sp = style.spacing.item_spacing;
+            style.spacing.item_spacing = egui::Vec2::new(sp.x * s, sp.y * s);
+            let bp = style.spacing.button_padding;
+            style.spacing.button_padding = egui::Vec2::new(bp.x * s, bp.y * s);
+            ui.set_style(std::sync::Arc::new(style));
+        }
 
         if self.view == View::WarpCore {
             egui::CentralPanel::default()
@@ -564,11 +675,11 @@ impl eframe::App for App {
                     let pw = ui.add(
                         egui::TextEdit::singleline(&mut self.login_password)
                             .password(true)
-                            .desired_width(160.0),
+                            .desired_width(160.0 * s),
                     );
                     ui.label("TOTP (if enabled):");
                     ui.add(
-                        egui::TextEdit::singleline(&mut self.login_totp).desired_width(90.0),
+                        egui::TextEdit::singleline(&mut self.login_totp).desired_width(90.0 * s),
                     );
                     if ui.button("Log in").clicked() || (pw.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                         let code = if self.login_totp.trim().is_empty() {
@@ -602,9 +713,9 @@ impl eframe::App for App {
 
         egui::Panel::left("nav")
             .resizable(false)
-            .default_size(150.0)
+            .default_size(150.0 * s)
             .show(ui, |ui| {
-                ui.add_space(8.0);
+                ui.add_space(8.0 * s);
                 for v in [
                     View::WarpCore,
                     View::Energy,
@@ -621,7 +732,7 @@ impl eframe::App for App {
                         View::Alerts => warp::LCARS_PINK,
                         View::Settings => warp::LCARS_BLUE,
                     };
-                    if pill_button(ui, v.label(), color, self.view == v) {
+                    if pill_button(ui, v.label(), color, self.view == v, s) {
                         self.view = v;
                         if v == View::Settings && !self.settings_loaded {
                             self.refresh_settings();
@@ -633,13 +744,13 @@ impl eframe::App for App {
                             self.load_control_state();
                         }
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(6.0 * s);
                 }
-                ui.add_space(16.0);
+                ui.add_space(16.0 * s);
                 ui.label(RichText::new(format!("PV {}", fmt_w(self.sample.pv_w))).monospace().small());
                 ui.label(RichText::new(format!("Load {}", fmt_w(self.sample.load_w))).monospace().small());
                 ui.label(RichText::new(format!("Batt {:.0}%", self.sample.soc)).monospace().small());
-                ui.add_space(16.0);
+                ui.add_space(16.0 * s);
                 if ui.button("Quit").clicked() {
                     std::process::exit(0);
                 }
@@ -696,19 +807,19 @@ impl App {
         ui.heading("Energy");
         let s = self.sample.clone();
         ui.horizontal(|ui| {
-            stat_card(ui, "SOLAR", &fmt_w(s.pv_w), &format!("{:.1} kWh today", s.pv_today_kwh.unwrap_or(0.0)), warp::LCARS_ORANGE);
-            stat_card(ui, "LOAD", &fmt_w(s.load_w), &format!("{:.1} kWh today", s.load_today_kwh.unwrap_or(0.0)), warp::LCARS_PEACH);
-            stat_card(ui, "BATTERY", &format!("{:.0}%", s.soc), &format!("{} · {:.1} V", fmt_w(s.batt_w), s.batt_v), warp::LCARS_LAVENDER);
-            stat_card(ui, "GRID", &fmt_w(s.grid_w), if s.grid_w > 20.0 { "Importing" } else if s.grid_w < -20.0 { "Exporting" } else { "Idle" }, warp::LCARS_BLUE);
+            stat_card(ui, "SOLAR", &fmt_w(s.pv_w), &format!("{:.1} kWh today", s.pv_today_kwh.unwrap_or(0.0)), warp::LCARS_ORANGE, self.scale);
+            stat_card(ui, "LOAD", &fmt_w(s.load_w), &format!("{:.1} kWh today", s.load_today_kwh.unwrap_or(0.0)), warp::LCARS_PEACH, self.scale);
+            stat_card(ui, "BATTERY", &format!("{:.0}%", s.soc), &format!("{} · {:.1} V", fmt_w(s.batt_w), s.batt_v), warp::LCARS_LAVENDER, self.scale);
+            stat_card(ui, "GRID", &fmt_w(s.grid_w), if s.grid_w > 20.0 { "Importing" } else if s.grid_w < -20.0 { "Exporting" } else { "Idle" }, warp::LCARS_BLUE, self.scale);
         });
-        ui.add_space(10.0);
+        ui.add_space(10.0 * self.scale);
         // SOC bar.
         ui.label("Battery state of charge");
         let soc_bar = egui::ProgressBar::new((s.soc / 100.0).clamp(0.0, 1.0) as f32)
             .text(format!("{:.0}%  •  {:.1} / {:.1} kWh", s.soc, s.batt_remaining_kwh.unwrap_or(0.0), s.batt_full_kwh.unwrap_or(0.0)))
             .fill(warp::LCARS_LAVENDER);
-        ui.add_sized([ui.available_width(), 22.0], soc_bar);
-        ui.add_space(10.0);
+        ui.add_sized([ui.available_width(), 22.0 * self.scale], soc_bar);
+        ui.add_space(10.0 * self.scale);
         // Per-string solar (RX-12K has 4 MPPTs).
         ui.heading("Solar strings");
         if s.strings.is_empty() {
@@ -718,11 +829,11 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(label).monospace());
                 let frac = (*pw / 3000.0).clamp(0.0, 1.0) as f32;
-                ui.add(egui::ProgressBar::new(frac).fill(warp::LCARS_ORANGE).desired_width(260.0));
+                ui.add(egui::ProgressBar::new(frac).fill(warp::LCARS_ORANGE).desired_width(260.0 * self.scale));
                 ui.label(RichText::new(format!("{} · {:.0} V", fmt_w(*pw), v)).monospace());
             });
         }
-        ui.add_space(10.0);
+        ui.add_space(10.0 * self.scale);
         // 24 h history chart.
         ui.horizontal(|ui| {
             ui.heading("Last 24 h");
@@ -782,7 +893,7 @@ impl App {
             return;
         }
         let (resp, painter) = ui.allocate_painter(
-            egui::Vec2::new(ui.available_width(), 180.0),
+            egui::Vec2::new(ui.available_width(), 180.0 * self.scale),
             egui::Sense::hover(),
         );
         let rect = resp.rect;
@@ -810,7 +921,7 @@ impl App {
                     map(p.0, w)
                 })
                 .collect();
-            painter.add(egui::Shape::line(line, egui::Stroke::new(1.5, color)));
+            painter.add(egui::Shape::line(line, egui::Stroke::new(1.5 * self.scale, color)));
         }
         ui.label(RichText::new("— solar    — load    — battery").small().color(Color32::from_rgb(0x99, 0x99, 0x99)));
     }
@@ -847,7 +958,7 @@ impl App {
                 });
             }
         }
-        ui.add_space(8.0);
+        ui.add_space(8.0 * self.scale);
         ui.heading("Battery packs");
         if let Some(packs) = snap
             .get("battery_bank")
@@ -868,7 +979,7 @@ impl App {
         } else {
             ui.label("No per-pack data.");
         }
-        ui.add_space(8.0);
+        ui.add_space(8.0 * self.scale);
         if let Ok(sys) = self.api.sys_status() {
             ui.label(format!(
                 "System: {}",
@@ -901,7 +1012,7 @@ impl App {
             ui.label(RichText::new(&self.ctl_msg).color(warp::LCARS_PEACH));
         }
         let enabled = self.authed && !ro;
-        ui.add_space(8.0);
+        ui.add_space(8.0 * self.scale);
         ui.heading("Generator (AGS)");
         ui.horizontal(|ui| {
             for cmd in ["start", "stop", "exercise", "auto"] {
@@ -924,7 +1035,7 @@ impl App {
         });
         ui.horizontal(|ui| {
             ui.label("Fuel added (units):");
-            ui.add(egui::TextEdit::singleline(&mut self.ags_fuel).desired_width(60.0));
+            ui.add(egui::TextEdit::singleline(&mut self.ags_fuel).desired_width(60.0 * self.scale));
             if ui.add_enabled(enabled, egui::Button::new("Log fuel")).clicked() {
                 let fuel = self.ags_fuel.trim().parse::<f64>().ok();
                 match self.api.ags_command("log_fuel", fuel) {
@@ -933,7 +1044,7 @@ impl App {
                 }
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(8.0 * self.scale);
         ui.heading("Load shedding");
         if let Some(st) = self.offgrid_status.clone() {
             let loads = st.get("loads").cloned().unwrap_or(Value::Null);
@@ -959,7 +1070,7 @@ impl App {
                 }
             }
         }
-        ui.add_space(8.0);
+        ui.add_space(8.0 * self.scale);
         ui.heading("EV charger");
         if let Ok(ev) = self.api.ev_status() {
             ui.label(format!(
@@ -970,7 +1081,7 @@ impl App {
         }
         ui.horizontal(|ui| {
             ui.label("Amps:");
-            ui.add(egui::TextEdit::singleline(&mut self.ev_amps).desired_width(50.0));
+            ui.add(egui::TextEdit::singleline(&mut self.ev_amps).desired_width(50.0 * self.scale));
             for mode in ["auto_solar", "charge", "pause"] {
                 if ui.add_enabled(enabled, egui::Button::new(mode)).clicked() {
                     let amps = self.ev_amps.trim().parse::<f64>().ok();
@@ -981,16 +1092,16 @@ impl App {
                 }
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(8.0 * self.scale);
         ui.heading("Write a device setting");
         ui.label("Writes are capped by the daemon (daily cap, cooldown) and audited. Dry-run first is recommended.");
         ui.horizontal(|ui| {
             ui.label("Device:");
-            ui.add(egui::TextEdit::singleline(&mut self.ws_device).desired_width(120.0).hint_text("e.g. rx-12k"));
+            ui.add(egui::TextEdit::singleline(&mut self.ws_device).desired_width(120.0 * self.scale).hint_text("e.g. rx-12k"));
             ui.label("Key:");
-            ui.add(egui::TextEdit::singleline(&mut self.ws_key).desired_width(140.0));
+            ui.add(egui::TextEdit::singleline(&mut self.ws_key).desired_width(140.0 * self.scale));
             ui.label("Value:");
-            ui.add(egui::TextEdit::singleline(&mut self.ws_value).desired_width(80.0));
+            ui.add(egui::TextEdit::singleline(&mut self.ws_value).desired_width(80.0 * self.scale));
             ui.checkbox(&mut self.ws_dry_run, "Dry run");
             if ui.add_enabled(enabled, egui::Button::new("Write")).clicked() {
                 if let Ok(v) = self.ws_value.trim().parse::<f64>() {
@@ -1046,7 +1157,7 @@ impl App {
         } else {
             ui.label("Loading…");
         }
-        ui.add_space(10.0);
+        ui.add_space(10.0 * self.scale);
         ui.heading("Test an alert channel");
         ui.horizontal(|ui| {
             ui.label("Kind:");
@@ -1058,7 +1169,7 @@ impl App {
                     }
                 });
             ui.label("Endpoint:");
-            ui.add(egui::TextEdit::singleline(&mut self.test_endpoint).desired_width(260.0));
+            ui.add(egui::TextEdit::singleline(&mut self.test_endpoint).desired_width(260.0 * self.scale));
             if ui.button("Send test").clicked() {
                 let ch = serde_json::json!({
                     "id": "test", "name": "test", "kind": self.test_kind,
@@ -1073,7 +1184,7 @@ impl App {
                 ui.label(&self.test_msg);
             }
         });
-        ui.add_space(10.0);
+        ui.add_space(10.0 * self.scale);
         ui.heading("Local alert (no internet needed)");
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("dispatch_ch")
@@ -1090,7 +1201,7 @@ impl App {
                         ui.selectable_value(&mut self.dispatch_severity, k.to_string(), k);
                     }
                 });
-            ui.add(egui::TextEdit::singleline(&mut self.dispatch_text).desired_width(220.0).hint_text("message"));
+            ui.add(egui::TextEdit::singleline(&mut self.dispatch_text).desired_width(220.0 * self.scale).hint_text("message"));
             if ui.button("Dispatch").clicked() {
                 match self.api.dispatch_local_alert(&self.dispatch_channel.clone(), &self.dispatch_severity.clone(), &self.dispatch_text.clone()) {
                     Ok(_) => self.dispatch_result = "Dispatched.".to_string(),
@@ -1134,7 +1245,7 @@ impl App {
                 let section = self.settings_section;
                 ui.heading(settings::SECTION_TITLES[section]);
                 ui.label(settings::section_note(section));
-                ui.add_space(6.0);
+                ui.add_space(6.0 * self.scale);
                 match section {
                     1 => self.settings_devices(ui),
                     11 => self.settings_profiles(ui),
@@ -1162,7 +1273,7 @@ impl App {
                     }
                     _ => {
                         let resp = ui.add(
-                            egui::TextEdit::singleline(&mut text).desired_width(280.0),
+                            egui::TextEdit::singleline(&mut text).desired_width(280.0 * self.scale),
                         );
                         if resp.changed() {
                             self.drafts.insert(key.clone(), text);
@@ -1174,7 +1285,7 @@ impl App {
                 }
             });
         }
-        ui.add_space(8.0);
+        ui.add_space(8.0 * self.scale);
         if ui.button(format!("Save {}", settings::SECTION_TITLES[section])).clicked() {
             self.save_settings_section(section);
         }
@@ -1195,11 +1306,11 @@ impl App {
                 }
             }
         }
-        ui.add_space(8.0);
+        ui.add_space(8.0 * self.scale);
         ui.heading("Add device");
         ui.horizontal(|ui| {
             ui.label("ID:");
-            ui.add(egui::TextEdit::singleline(&mut self.dev_name).desired_width(110.0).hint_text("rx-12k"));
+            ui.add(egui::TextEdit::singleline(&mut self.dev_name).desired_width(110.0 * self.scale).hint_text("rx-12k"));
             ui.label("Transport:");
             egui::ComboBox::from_id_salt("dev_transport")
                 .selected_text(&self.dev_transport)
@@ -1209,11 +1320,11 @@ impl App {
                     }
                 });
             ui.label("Host:");
-            ui.add(egui::TextEdit::singleline(&mut self.dev_host).desired_width(120.0));
+            ui.add(egui::TextEdit::singleline(&mut self.dev_host).desired_width(120.0 * self.scale));
             ui.label("Port:");
-            ui.add(egui::TextEdit::singleline(&mut self.dev_port).desired_width(50.0));
+            ui.add(egui::TextEdit::singleline(&mut self.dev_port).desired_width(50.0 * self.scale));
             ui.label("Unit:");
-            ui.add(egui::TextEdit::singleline(&mut self.dev_unit).desired_width(40.0));
+            ui.add(egui::TextEdit::singleline(&mut self.dev_unit).desired_width(40.0 * self.scale));
         });
         if ui.button("Add device").clicked() {
             let mut dev = serde_json::json!({
@@ -1285,9 +1396,9 @@ impl App {
                 }
             }
         }
-        ui.add_space(6.0);
+        ui.add_space(6.0 * self.scale);
         ui.label("New custom profile (YAML):");
-        ui.add(egui::TextEdit::multiline(&mut self.profile_yaml).desired_width(560.0).desired_rows(8));
+        ui.add(egui::TextEdit::multiline(&mut self.profile_yaml).desired_width(560.0 * self.scale).desired_rows(8));
         ui.horizontal(|ui| {
             if ui.button("Validate YAML").clicked() {
                 match self.api.validate_profile_yaml(&self.profile_yaml.clone()) {
@@ -1311,7 +1422,7 @@ impl App {
     }
 
     fn settings_appearance(&mut self, ui: &mut egui::Ui) {
-        ui.label("Display theme for this device (saved on this device only). The warp-core view is always LCARS.");
+        ui.label("Display theme for this device (saved on this device only). The power-flow view is always LCARS.");
         for t in ["lcars", "dark", "light", "daylight", "mockup"] {
             if ui.selectable_label(self.theme_id == t, t).clicked() {
                 self.theme_id = t.to_string();
@@ -1331,7 +1442,7 @@ impl App {
                 self.authed = false;
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(8.0 * self.scale);
         ui.heading("Two-factor (TOTP)");
         if !self.authed {
             ui.label("Sign in first (top bar).");
@@ -1357,14 +1468,14 @@ impl App {
                 }
             }
             if let Some(tex) = &self.totp_tex {
-                ui.image((tex.id(), egui::Vec2::new(180.0, 180.0)));
+                ui.image((tex.id(), egui::Vec2::new(180.0 * self.scale, 180.0 * self.scale)));
             }
             if let Some(secret) = &self.totp_secret {
                 ui.label(format!("Secret (type it in if you cannot scan): {secret}"));
             }
             ui.horizontal(|ui| {
                 ui.label("Code:");
-                ui.add(egui::TextEdit::singleline(&mut self.totp_code).desired_width(100.0));
+                ui.add(egui::TextEdit::singleline(&mut self.totp_code).desired_width(100.0 * self.scale));
                 if ui.button("Enable TOTP").clicked() {
                     match self.api.enable_totp(&self.totp_code.clone()) {
                         Ok(_) => {
