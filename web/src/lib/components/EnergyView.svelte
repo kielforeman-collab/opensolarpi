@@ -57,6 +57,17 @@
 
   const genDay = $derived(last7.find((d) => d.generator_kwh > 0.01));
 
+  // MTD generator total: the daemon's period summaries carry no generator
+  // total (PeriodSummary has no generator_kwh field), so sum it from the
+  // daily rows in the current month. Falls back to 0 when there are no rows.
+  const mtdGeneratorKwh = $derived.by(() => {
+    if (!totals) return 0;
+    const prefix = todayStr.slice(0, 7);
+    return totals.days
+      .filter((d) => d.date.startsWith(prefix))
+      .reduce((s, d) => s + (d.generator_kwh ?? 0), 0);
+  });
+
   // "Where today's solar went": house = solar − stored − exported (all
   // from today's totals); losses are not separately metered.
   const solarSplit = $derived.by(() => {
@@ -112,7 +123,7 @@
     </div>
     <div class="kpi-meta">
       {#if totals}
-        Generator ran {totals.mtd.generator_kwh.toFixed(1)} kWh · {totals.mtd.load_kwh.toFixed(0)} kWh used
+        Generator ran {mtdGeneratorKwh.toFixed(1)} kWh · {totals.mtd.load_kwh.toFixed(0)} kWh used
       {:else}Waiting for totals…{/if}
     </div>
   </div>
