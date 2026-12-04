@@ -10,8 +10,14 @@
 //! - Right side: two rows of oval Bussard-collector segments
 //! - Bottom bar with STARDATE, TIME, ALERT STATUS
 //!
-//! The geometry is drawn with egui shapes (rounded rects with per-corner
-//! radii, pills, ellipses) — colours alone are not the theme here.
+//! The geometry is drawn with egui paths (arcs sampled explicitly):
+//! the central panel's corners are true LCARS elbows — a vertical strip
+//! sweeping 90 deg into a horizontal bar, one path with a convex outer
+//! arc (r=28) and a concave inner arc (r=10) — and the buttons are
+//! bar-end pills (rectangle + semicircle) or segmented pill strips.
+//! Colours alone are not the theme here; the shapes are the theme.
+//! (lcarsde is GPL-2.0, so none of its code is copied — only the
+//! geometry and constants, re-derived here in Rust/egui.)
 
 use crate::{Sample, View};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2};
@@ -46,9 +52,154 @@ impl Map {
     }
 }
 
-fn pill(p: &Painter, rect: Rect, color: Color32) {
+/// Append points along an arc to `pts`. Angles are radians in egui's
+/// y-down coordinate space (0 = +x/right, PI/2 = +y/down).
+fn arc_pts(pts: &mut Vec<Pos2>, center: Pos2, r: f32, a0: f32, a1: f32) {
+    use std::f32::consts::PI;
+    let _ = PI;
+    let span = (a1 - a0).abs();
+    let n = ((r * span / 3.0).ceil() as usize).clamp(4, 64);
+    for i in 0..=n {
+        let a = a0 + (a1 - a0) * (i as f32 / n as f32);
+        pts.push(Pos2::new(center.x + r * a.cos(), center.y + r * a.sin()));
+    }
+}
+
+fn path_fill(p: &Painter, pts: Vec<Pos2>, color: Color32) {
+    p.add(egui::Shape::Path(egui::epaint::PathShape {
+        points: pts,
+        closed: true,
+        fill: color,
+        stroke: egui::Stroke::NONE.into(),
+    }));
+}
+
+/// Rounded-rect outline as a path, with an independent radius per corner
+/// (nw/ne/se/sw, in live pixels). Arcs are sampled explicitly — this is
+/// the primitive the LCARS elbow is built from, not a fill shortcut.
+fn rounded_rect_path(rect: Rect, nw: f32, ne: f32, se: f32, sw: f32) -> Vec<Pos2> {
+    use std::f32::consts::PI;
+    let mut pts = Vec::new();
+    // NW corner: left point -> top point.
+    arc_pts(&mut pts, Pos2::new(rect.min.x + nw, rect.min.y + nw), nw, PI, 3.0 * PI / 2.0);
+    // NE corner: top point -> right point.
+    arc_pts(&mut pts, Pos2::new(rect.max.x - ne, rect.min.y + ne), ne, -PI / 2.0, 0.0);
+    // SE corner: right point -> bottom point.
+    arc_pts(&mut pts, Pos2::new(rect.max.x - se, rect.max.y - se), se, 0.0, PI / 2.0);
+    // SW corner: bottom point -> left point.
+    arc_pts(&mut pts, Pos2::new(rect.min.x + sw, rect.max.y - sw), sw, PI / 2.0, PI);
+    pts
+}
+
+/// Bar-end pill (lcarsde `drawBarEndLeft`/`drawBarEndRight`): a rectangle
+/// with a semicircle of radius height/2 at each end.
+fn pill_path(rect: Rect) -> Vec<Pos2> {
+    use std::f32::consts::PI;
     let r = rect.height() / 2.0;
-    p.rect_filled(rect, r, color);
+    let mut pts = Vec::new();
+    // Right end: top -> bottom through +x.
+    arc_pts(&mut pts, Pos2::new(rect.max.x - r, rect.center().y), r, -PI / 2.0, PI / 2.0);
+    // Left end: bottom -> top through -x.
+    arc_pts(&mut pts, Pos2::new(rect.min.x + r, rect.center().y), r, PI / 2.0, 3.0 * PI / 2.0);
+    pts
+}
+
+/// Left segment of a segmented pill strip: rounded on the left end only,
+/// square on the right where it joins the next segment.
+fn seg_left_path(rect: Rect) -> Vec<Pos2> {
+    use std::f32::consts::PI;
+    let r = rect.height() / 2.0;
+    let mut pts = vec![
+        Pos2::new(rect.max.x, rect.min.y),
+        Pos2::new(rect.max.x, rect.max.y),
+    ];
+    arc_pts(&mut pts, Pos2::new(rect.min.x + r, rect.center().y), r, PI / 2.0, 3.0 * PI / 2.0);
+    pts
+}
+
+/// Right segment: square on the left, rounded on the right end only.
+fn seg_right_path(rect: Rect) -> Vec<Pos2> {
+    use std::f32::consts::PI;
+    let r = rect.height() / 2.0;
+    let mut pts = vec![
+        Pos2::new(rect.min.x, rect.max.y),
+        Pos2::new(rect.min.x, rect.min.y),
+    ];
+    arc_pts(&mut pts, Pos2::new(rect.max.x - r, rect.center().y), r, -PI / 2.0, PI / 2.0);
+    pts
+}
+
+/// lcarsde colours come in (base, light, dark) triples: hover uses the
+/// light variant, pressed the dark one. These mix toward white/black.
+fn lighten(c: Color32) -> Color32 {
+    let mix = |v: u8| (v as f32 * 0.65 + 255.0 * 0.35) as u8;
+    Color32::from_rgb(mix(c.r()), mix(c.g()), mix(c.b()))
+}
+
+fn darken(c: Color32) -> Color32 {
+    let mix = |v: u8| (v as f32 * 0.65) as u8;
+    Color32::from_rgb(mix(c.r()), mix(c.g()), mix(c.b()))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum BtnShape {
+    Pill,
+    SegLeft,
+    SegRight,
+}
+
+fn shape_path(shape: BtnShape, rect: Rect) -> Vec<Pos2> {
+    match shape {
+        BtnShape::Pill => pill_path(rect),
+        BtnShape::SegLeft => seg_left_path(rect),
+        BtnShape::SegRight => seg_right_path(rect),
+    }
+}
+
+fn pill(p: &Painter, rect: Rect, color: Color32) {
+    path_fill(p, pill_path(rect), color);
+}
+
+fn seg_fill(p: &Painter, shape: BtnShape, rect: Rect, color: Color32) {
+    path_fill(p, shape_path(shape, rect), color);
+}
+
+/// Draw a button from an explicit path shape and return true when clicked.
+/// The colour follows the lcarsde triple rule: light on hover, dark while
+/// pressed, base otherwise. Interaction is resolved before drawing so the
+/// feedback colour is the one painted.
+#[allow(clippy::too_many_arguments)]
+fn shape_btn(
+    p: &Painter,
+    ui: &mut egui::Ui,
+    rect: Rect,
+    base: Color32,
+    shape: BtnShape,
+    label: &str,
+    font_size: f32,
+    text_color: Color32,
+) -> bool {
+    let resp = ui.interact(
+        rect,
+        ui.id().with((rect.min.x as i32, rect.min.y as i32)),
+        egui::Sense::click(),
+    );
+    let color = if resp.is_pointer_button_down_on() {
+        darken(base)
+    } else if resp.hovered() {
+        lighten(base)
+    } else {
+        base
+    };
+    path_fill(p, shape_path(shape, rect), color);
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(font_size),
+        text_color,
+    );
+    resp.clicked()
 }
 
 fn pill_btn(
@@ -60,16 +211,7 @@ fn pill_btn(
     font_size: f32,
     text_color: Color32,
 ) -> bool {
-    pill(p, rect, color);
-    p.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(font_size),
-        text_color,
-    );
-    let resp = ui.interact(rect, ui.id().with((rect.min.x as i32, rect.min.y as i32)), egui::Sense::click());
-    resp.clicked()
+    shape_btn(p, ui, rect, color, BtnShape::Pill, label, font_size, text_color)
 }
 
 fn text(p: &Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32) {
@@ -98,6 +240,7 @@ pub fn draw_warp_core(
     clock: &str,
     stardate: &str,
     alert_green: bool,
+    daemon_state: &str,
 ) -> Option<View> {
     let avail = ui.available_rect_before_wrap();
     let s = (avail.width() / 1024.0).min(avail.height() / 600.0);
@@ -139,19 +282,23 @@ pub fn draw_warp_core(
             }
         }
     }
-    // Elbow curve under the column: the photo's left frame sweeps down and
-    // right along the bottom.
-    let frame = m.r(8.0, 428.0, 108.0, 164.0);
-    p.rect_filled(
-        frame,
-        egui::CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: (24.0 * s) as u8,
-            se: 0,
-        },
-        LCARS_PINK,
+    // Elbow under the column: the photo's left frame sweeps down and
+    // right along the bottom — a big convex outer arc (r=40), one path,
+    // not a rounded rect.
+    let mut frame_pts = vec![
+        m.p(8.0, 428.0),
+        m.p(116.0, 428.0),
+        m.p(116.0, 592.0),
+        m.p(48.0, 592.0),
+    ];
+    arc_pts(
+        &mut frame_pts,
+        m.p(48.0, 552.0),
+        40.0 * s,
+        std::f32::consts::PI / 2.0,
+        std::f32::consts::PI,
     );
+    path_fill(&p, frame_pts, LCARS_PINK);
 
     // ---- Top bar (photo: long salmon bar, ship name right) ----
     let top = m.r(124.0, 8.0, 892.0, 32.0);
@@ -175,35 +322,55 @@ pub fn draw_warp_core(
         m.fs(12.0),
         LCARS_BLACK,
     );
-    // Thin horizontal bar next to it.
+    // Thin horizontal bar next to it (bar-end pill).
     let bar2 = m.r(282.0, 48.0, 734.0, 24.0);
-    p.rect_filled(bar2, 12.0 * s, LCARS_PINK);
+    pill(&p, bar2, LCARS_PINK);
 
-    // ---- Central black panel with elbow corners (photo frame) ----
-    // Outer frame: pink, big radius top-left + bottom-left (the elbows).
+    // ---- Central black panel with true LCARS elbow corners ----
+    // lcarsde's corner is not a rounded rect: it is a vertical strip
+    // sweeping 90 deg into a horizontal bar, one path with two arcs — a
+    // convex outer arc (r=28) and a concave inner arc (r=10). A thin
+    // frame cannot carry those two arcs (they pinch), so the frame
+    // thickens at the corners: the top/bottom bars are 24 deep and the
+    // left strip 20 wide at the elbows, stepping back to 6 on the
+    // straight runs. The pink outer path and the black inner path below
+    // are the two arcs of the same elbow; the step between them is the
+    // sweep. Interior layout is untouched — the elbows were sized to
+    // fit the existing readouts (labels start x=146, first row y=108).
     let outer = m.r(124.0, 80.0, 592.0, 456.0);
-    p.rect_filled(
-        outer,
-        egui::CornerRadius {
-            nw: (44.0 * s) as u8,
-            ne: (6.0 * s) as u8,
-            sw: (44.0 * s) as u8,
-            se: (6.0 * s) as u8,
-        },
+    path_fill(
+        &p,
+        rounded_rect_path(outer, 28.0 * s, 6.0 * s, 6.0 * s, 28.0 * s),
         LCARS_PINK,
     );
-    // Inner black panel, inset.
-    let inner = outer.shrink(6.0 * s);
-    p.rect_filled(
-        inner,
-        egui::CornerRadius {
-            nw: (38.0 * s) as u8,
-            ne: (4.0 * s) as u8,
-            sw: (38.0 * s) as u8,
-            se: (4.0 * s) as u8,
-        },
-        LCARS_BLACK,
+    // Inner black panel: the top/bottom edges step in at x=204 where the
+    // elbow bars end; the TL/BL corners are concave arcs (r=10).
+    let mut inner_pts: Vec<Pos2> = vec![
+        m.p(154.0, 104.0),
+        m.p(204.0, 104.0),
+        m.p(204.0, 86.0),
+        m.p(710.0, 86.0),
+        m.p(710.0, 530.0),
+        m.p(204.0, 530.0),
+        m.p(204.0, 512.0),
+        m.p(154.0, 512.0),
+    ];
+    arc_pts(
+        &mut inner_pts,
+        m.p(154.0, 502.0),
+        10.0 * s,
+        std::f32::consts::PI / 2.0,
+        std::f32::consts::PI,
     );
+    inner_pts.push(m.p(144.0, 114.0));
+    arc_pts(
+        &mut inner_pts,
+        m.p(154.0, 114.0),
+        10.0 * s,
+        std::f32::consts::PI,
+        3.0 * std::f32::consts::PI / 2.0,
+    );
+    path_fill(&p, inner_pts, LCARS_BLACK);
 
     // ---- Readouts on the left inside the panel ----
     // (label pill, value) rows mapped to live data.
@@ -237,9 +404,10 @@ pub fn draw_warp_core(
         );
     }
     // Small status text block (photo has tiny lines beside the core).
+    // Sits above the bottom strip so the two never overlap.
     mono(
         &p,
-        m.p(146.0, 500.0),
+        m.p(146.0, 472.0),
         Align2::LEFT_TOP,
         &format!("{}\n{}", sample.inv_name, sample.mode),
         m.fs(10.0),
@@ -309,14 +477,16 @@ pub fn draw_warp_core(
             p.rect_filled(fill, 4.0 * s, LCARS_ORANGE);
         }
     }
-    // Bottom strip inside the panel.
+    // Bottom strip inside the panel: mode + battery energy. (The
+    // inverter name already sits in the status text above; including it
+    // here too overflows the pill.)
     let strip = m.r(300.0, 500.0, 380.0, 20.0);
     pill(&p, strip, LCARS_ORANGE);
     mono(
         &p,
         strip.center(),
         Align2::CENTER_CENTER,
-        &format!("{}  •  {}  •  {:.1} / {:.1} kWh", sample.inv_name, sample.mode, sample.batt_remaining_kwh.unwrap_or(0.0), sample.batt_full_kwh.unwrap_or(0.0)),
+        &format!("{}  •  {:.1} / {:.1} kWh", sample.mode, sample.batt_remaining_kwh.unwrap_or(0.0), sample.batt_full_kwh.unwrap_or(0.0)),
         m.fs(11.0),
         LCARS_BLACK,
     );
@@ -356,8 +526,11 @@ pub fn draw_warp_core(
     );
 
     // ---- Right side controls: POWER / SHUTDOWN / EJECT / RESTART ----
+    // Segmented pill strips (lcarsde): the POWER box is the left segment
+    // (rounded on the left only), the number is the middle segment, and
+    // SHUTDOWN/EJECT is the right segment (rounded on the right only).
     let pw = m.r(724.0, 300.0, 90.0, 28.0);
-    p.rect_filled(pw, 4.0 * s, LCARS_BLUE);
+    seg_fill(&p, BtnShape::SegLeft, pw, LCARS_BLUE);
     text(&p, pw.center(), Align2::CENTER_CENTER, "POWER", m.fs(12.0), LCARS_BLACK);
     mono(
         &p,
@@ -368,12 +541,12 @@ pub fn draw_warp_core(
         LCARS_ORANGE,
     );
     let sd = m.r(860.0, 300.0, 156.0, 28.0);
-    if pill_btn(&p, ui, sd, LCARS_PINK, "SHUTDOWN", m.fs(13.0), LCARS_BLACK) {
+    if shape_btn(&p, ui, sd, LCARS_PINK, BtnShape::SegRight, "SHUTDOWN", m.fs(13.0), LCARS_BLACK) {
         // Shutdown is a Controls action; jump there.
         nav = Some(View::Controls);
     }
     let pw2 = m.r(724.0, 344.0, 90.0, 28.0);
-    p.rect_filled(pw2, 4.0 * s, LCARS_BLUE);
+    seg_fill(&p, BtnShape::SegLeft, pw2, LCARS_BLUE);
     text(&p, pw2.center(), Align2::CENTER_CENTER, "Power", m.fs(12.0), LCARS_BLACK);
     mono(
         &p,
@@ -384,7 +557,7 @@ pub fn draw_warp_core(
         LCARS_ORANGE,
     );
     let ej = m.r(860.0, 344.0, 156.0, 28.0);
-    pill_btn(&p, ui, ej, LCARS_BLUE, "EJECT", m.fs(13.0), LCARS_BLACK);
+    shape_btn(&p, ui, ej, LCARS_BLUE, BtnShape::SegRight, "EJECT", m.fs(13.0), LCARS_BLACK);
     let rs = m.r(860.0, 388.0, 156.0, 28.0);
     if pill_btn(&p, ui, rs, LCARS_BLUE, "RESTART", m.fs(13.0), LCARS_BLACK) {
         nav = Some(View::Controls);
@@ -413,7 +586,7 @@ pub fn draw_warp_core(
         &p,
         Pos2::new(bot.min.x + 16.0 * s, bot.center().y),
         Align2::LEFT_CENTER,
-        &format!("STARDATE: {}  •  TIME: {}", stardate, clock),
+        &format!("STARDATE: {}  •  TIME: {}  •  DAEMON: {}", stardate, clock, daemon_state),
         m.fs(14.0),
         LCARS_BLACK,
     );

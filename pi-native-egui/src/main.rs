@@ -15,10 +15,12 @@
 
 mod api;
 mod auth;
+mod daemon;
 mod settings;
 mod warp;
 
 use api::Api;
+use daemon::{DaemonHandle, DaemonState};
 use chrono::{Datelike, Local, Timelike};
 use egui::{Color32, RichText};
 use serde_json::Value;
@@ -210,10 +212,13 @@ fn clock() -> String {
 enum Msg {
     Sample(Sample, Value),
     Auth(bool),
+    Daemon(DaemonState),
 }
 
 struct App {
     api: Api,
+    daemon: DaemonHandle,
+    daemon_state: DaemonState,
     view: View,
     sample: Sample,
     snapshot: Option<Value>,
@@ -299,18 +304,26 @@ impl App {
         // Telemetry poll thread: live snapshot every 3 s.
         {
             let api3 = api.clone();
+            let tx3 = tx.clone();
             std::thread::spawn(move || loop {
                 if let Some((s, snap)) = fetch_sample(&api3) {
-                    if tx.send(Msg::Sample(s, snap)).is_err() {
+                    if tx3.send(Msg::Sample(s, snap)).is_err() {
                         return;
                     }
                 }
                 std::thread::sleep(Duration::from_secs(3));
             });
         }
+        // Sidecar daemon: if nothing answers on the configured URL and
+        // a daemon binary sits next to this executable, start it in
+        // demo mode. Never spawns a second daemon when one is already
+        // running (e.g. the laptop's warp-core daemon on 8080).
+        let daemon = daemon::manage(base.clone(), api.clone(), tx.clone());
         let theme_id = api::load_theme().unwrap_or_else(|| "lcars".to_string());
         let mut app = App {
             api,
+            daemon,
+            daemon_state: DaemonState::Starting,
             view: View::WarpCore,
             sample: Sample::default(),
             snapshot: None,
@@ -476,6 +489,12 @@ fn stat_card(ui: &mut egui::Ui, label: &str, value: &str, sub: &str, color: Colo
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        // If this app started its own daemon, stop it. A daemon it merely
+        // connected to is left alone.
+        self.daemon.kill();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Drain poll/auth messages.
         while let Ok(msg) = self.rx.try_recv() {
@@ -485,6 +504,7 @@ impl eframe::App for App {
                     self.snapshot = Some(snap);
                 }
                 Msg::Auth(ok) => self.authed = ok,
+                Msg::Daemon(s) => self.daemon_state = s,
             }
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -501,6 +521,7 @@ impl eframe::App for App {
                         &clock(),
                         &stardate(),
                         alert_green,
+                        self.daemon_state.label(),
                     ) {
                         self.view = v;
                         if v == View::Settings && !self.settings_loaded {
@@ -533,6 +554,7 @@ impl eframe::App for App {
                     } else {
                         Color32::from_rgb(0xCC, 0x66, 0x66)
                     }));
+                    ui.label(RichText::new(self.daemon_state.describe()).small().color(warp::LCARS_PEACH));
                     ui.label(RichText::new(clock()).monospace());
                 });
             });
