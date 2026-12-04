@@ -49,25 +49,18 @@ jobs:
           path: dist/*.deb
 
   arm64-deb-and-pi-image:
-    name: Raspberry Pi ARM64 Cross-Build, .deb & pi-gen SD Image
-    runs-on: groundbox-4vcpu
+    name: Raspberry Pi ARM64 Native Build, .deb & pi-gen SD Image
+    runs-on: groundbox-arm
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [rust-and-web-ci]
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-unknown-linux-gnu
 
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-
-      - name: Install ARM64 Cross Linker
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
 
       - name: Build Svelte 5 PWA
         working-directory: web
@@ -75,11 +68,9 @@ jobs:
           npm ci || npm install
           npm run build
 
-      - name: Cross-Compile ARM64 Binaries
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+      - name: Build ARM64 Binaries (native)
         run: |
-          cargo build --release --locked --target aarch64-unknown-linux-gnu \
+          cargo build --release --locked \
             --bin opensolarpi --bin oscli --bin opensolar-sim
 
       - name: Build arm64 .deb & OTA Tarball
@@ -90,11 +81,10 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           chmod +x deploy/build-deb.sh
-          ./deploy/build-deb.sh "${VERSION}" arm64 target/aarch64-unknown-linux-gnu/release
+          ./deploy/build-deb.sh "${VERSION}" arm64 target/release
           mkdir -p os-image/stage-opensolar/01-install-appliance/files/dist
-          cp target/aarch64-unknown-linux-gnu/release/opensolarpi \
-             target/aarch64-unknown-linux-gnu/release/oscli \
-             target/aarch64-unknown-linux-gnu/release/opensolar-sim \
+          cp target/release/opensolarpi \
+             target/release/oscli \
              os-image/stage-opensolar/01-install-appliance/files/dist/
           cp -a web/build os-image/stage-opensolar/01-install-appliance/files/dist/web-build
           cp -a edge/profiles os-image/stage-opensolar/01-install-appliance/files/dist/profiles
