@@ -11,7 +11,7 @@
 //! and sound models).
 //!
 //! Every colour resolves from the active `Theme` (default Picard).
-//! Button shapes (Standard/Pill/Flatside) and elbows are identical in
+//! Button shapes (Standard/Pill/Sidebar) and elbows are identical in
 //! every theme; only the palette changes. Status/alert colours
 //! (LED green, alert yellow) stay semantically the same in every theme.
 //!

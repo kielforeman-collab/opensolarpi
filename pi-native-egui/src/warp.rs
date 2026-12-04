@@ -6,13 +6,12 @@
 //! Layout — the LCARdS Picard Split Screen (live demo), in the
 //! 1024x600 design space, scaled to the window: four stat pills, then
 //! a status table beside a gauge bank; then the power-flow schematic
-//! in the display sweep — battery rack at centre (10 RX-LFP48100
-//! pods), RX-12K inverter to its right, solar strings across the top,
-//! sub generator and home load at the right — and today's-output chart
-//! + subsystems on the right. Animated flow runs PV string input ->
-//! inverter -> battery rack; charging flows into the rack, discharging
-//! flows back out toward the loads. Stand-alone system: the sub
-//! generator replaces every grid element — no grid anywhere.
+//! in the display sweep — solar array left, RX-12K inverter centre,
+//! battery bank lower right, sub generator lower left as an input,
+//! subsystems on the left. Power flows left to right: solar and the
+//! generator feed the inverter, the inverter feeds the battery and
+//! the home load. Stand-alone system: the sub generator replaces
+//! every grid element — no grid anywhere.
 //!
 //! Labels use the manufacturers' own terms (RUiXU RX series User Manual
 //! and RX-LFP48100 Operation and Maintenance Manual), not invented ones:
@@ -148,22 +147,17 @@ pub(crate) enum BtnShape {
     Standard,
     /// Fully round (`border-radius: 100vmax`); no side bar (SDK `.pill`).
     Pill,
-    /// Rounding only on the right edge; 15 px orange-red side bar + 15 px
-    /// black strip (SDK `.flatside`). Vertical stacks use this.
-    Flatside,
     /// Square rectangle, no rounding at all; 15 px orange-red side bar +
     /// 15 px black strip (site `.sidebar-nav button` — the SDK rule has
-    /// no `border-radius`). Top nav uses this: the rounded Flatside end
-    /// overlapped the elbow curves and looked wrong.
+    /// no `border-radius`). All six nav buttons use this: the rounded
+    /// Flatside end overlapped the elbow curves and looked wrong.
     Sidebar,
 }
 
 fn shape_path(shape: BtnShape, rect: Rect) -> Vec<Pos2> {
-    let r = rect.height() / 2.0;
     match shape {
         BtnShape::Standard => rounded_rect_path(rect, 0.0, 0.0, 0.0, 0.0),
         BtnShape::Pill => pill_path(rect),
-        BtnShape::Flatside => rounded_rect_path(rect, 0.0, r, r, 0.0),
         BtnShape::Sidebar => rounded_rect_path(rect, 0.0, 0.0, 0.0, 0.0),
     }
 }
@@ -174,7 +168,6 @@ fn bar_strip_w(shape: BtnShape, height: f32) -> (f32, f32) {
     let unit = height / 58.0;
     match shape {
         BtnShape::Standard => (12.0 * unit, 12.0 * unit),
-        BtnShape::Flatside => (15.0 * unit, 15.0 * unit),
         BtnShape::Sidebar => (15.0 * unit, 15.0 * unit),
         BtnShape::Pill => (0.0, 0.0),
     }
@@ -368,8 +361,10 @@ fn flow_pipe(
     s: f32,
     color: Color32,
 ) {
-    let pipe = Rect::from_min_size(Pos2::new(x0, y - 3.0 * s), Vec2::new(x1 - x0, 6.0 * s));
-    p.rect_filled(pipe, 3.0 * s, Color32::from_rgb(0x2A, 0x2A, 0x2A));
+    // 8 px pipe, 6 px dashes — slightly wider than the old 6/4 px
+    // stroke, so the flow reads at a glance on a 10-inch screen.
+    let pipe = Rect::from_min_size(Pos2::new(x0, y - 4.0 * s), Vec2::new(x1 - x0, 8.0 * s));
+    p.rect_filled(pipe, 4.0 * s, Color32::from_rgb(0x2A, 0x2A, 0x2A));
     let frac = (power_w.abs() / max_w).clamp(0.0, 1.0) as f32;
     if frac < 0.02 {
         return; // dim and still at zero power (night / idle)
@@ -385,10 +380,10 @@ fn flow_pipe(
         let d1 = (x + dash).min(x1);
         if d1 > d0 {
             let r = Rect::from_min_size(
-                Pos2::new(d0, y - 2.0 * s),
-                Vec2::new(d1 - d0, 4.0 * s),
+                Pos2::new(d0, y - 3.0 * s),
+                Vec2::new(d1 - d0, 6.0 * s),
             );
-            p.rect_filled(r, 2.0 * s, bright);
+            p.rect_filled(r, 3.0 * s, bright);
         }
         x += spacing;
     }
@@ -577,7 +572,7 @@ pub fn draw_shell_top_frame(
         &m,
         CONTENT_X,
         pill_w,
-        48.0,
+        NAV_TOP_Y,
         pal.light_gray,
         "PV PRODUCTION",
         pv_num,
@@ -592,7 +587,7 @@ pub fn draw_shell_top_frame(
         &m,
         CONTENT_X + (pill_w + lcars::GAP),
         pill_w,
-        48.0,
+        NAV_TOP_Y,
         pal.light_gray,
         "HOME CONSUMPTION",
         load_num,
@@ -605,7 +600,7 @@ pub fn draw_shell_top_frame(
         &m,
         CONTENT_X + 2.0 * (pill_w + lcars::GAP),
         pill_w,
-        48.0,
+        NAV_TOP_Y,
         pal.light_gray,
         "BATTERY",
         &format!("{:.0}", sample.soc),
@@ -620,7 +615,7 @@ pub fn draw_shell_top_frame(
         &m,
         CONTENT_X + 3.0 * (pill_w + lcars::GAP),
         pill_w,
-        48.0,
+        NAV_TOP_Y,
         pal.light_gray,
         "SUB GENERATOR",
         gen_num,
@@ -879,17 +874,17 @@ pub fn draw_shell_nav(
     );
     path_fill(p, frame_pts, pal.quaternary);
     for (i, (target, label)) in col.iter().enumerate() {
-        // Top frame holds buttons 0-2, bottom frame 3-5. The top
-        // buttons are 50 px (site `.sidebar-nav button`, min-height
-        // 2.25rem) starting at NAV_TOP_Y, below the top elbow — the
-        // elbow curve sits above POWER FLOW, fully visible, and no
-        // button covers any part of either elbow. Top buttons are
+        // Top frame holds buttons 0-2, bottom frame 3-5. All six are
+        // 50 px (site `.sidebar-nav button`, min-height 2.25rem): the
+        // top three start at NAV_TOP_Y, below the top elbow, and the
+        // bottom three start at BOT_Y + BOT_ELBOW_R + GAP, between
+        // the bottom column's two elbows — 58 px buttons leave no
+        // room for two elbows in the 254 px column. All six are
         // square (`BtnShape::Sidebar`: the site rule has no
         // border-radius) — the rounded Flatside end overlapped the
-        // elbow curves. The bottom buttons are 50 px too, starting at
-        // BOT_Y + BOT_ELBOW_R + GAP, between the bottom column's two
-        // elbows — 58 px buttons leave no room for two elbows in the
-        // 254 px column. They keep their Flatside shape.
+        // elbow curves. The bottom three get a black separator line
+        // in the gap below each button but the last, so each reads
+        // as its own rectangle inside the column.
         let (y, h) = if i < 3 {
             (NAV_TOP_Y + i as f32 * (NAV_BTN_H + lcars::GAP), NAV_BTN_H)
         } else {
@@ -903,11 +898,7 @@ pub fn draw_shell_nav(
         // Active view is the accent fill; every inactive button is the
         // SDK default light-gray fill. No white outlines.
         let fill = if active { pal.primary } else { pal.light_gray };
-        let shape = if i < 3 {
-            BtnShape::Sidebar
-        } else {
-            BtnShape::Flatside
-        };
+        let shape = BtnShape::Sidebar;
         if shape_btn(
             p,
             ui,
@@ -921,18 +912,22 @@ pub fn draw_shell_nav(
         ) {
             nav = Some(*target);
         }
+        if i >= 3 && i < 5 {
+            // Black separator line in the gap below this button, so
+            // each bottom button reads as its own rectangle inside
+            // the column.
+            let sep = Rect::from_min_size(
+                Pos2::new(rect.min.x, rect.max.y),
+                Vec2::new(rect.width(), lcars::GAP * s),
+            );
+            p.rect_filled(sep, 0.0, Color32::BLACK);
+        }
         if active {
-            // Toggle-tab line along the flat top. On square buttons it
-            // spans the full width; on Flatside buttons it stops where
-            // the right curve starts, not overhanging it.
-            let line_w = if i < 3 {
-                rect.width()
-            } else {
-                rect.width() - rect.height() / 2.0
-            };
+            // Toggle-tab line along the flat top, full width — all
+            // six buttons are square now.
             let line = Rect::from_min_size(
                 Pos2::new(rect.min.x, rect.min.y),
-                Vec2::new(line_w, 3.0 * s),
+                Vec2::new(rect.width(), 3.0 * s),
             );
             p.rect_filled(line, 0.0, pal.text_on_dark);
         }
@@ -1164,8 +1159,8 @@ fn flow_pipe_v(
     s: f32,
     color: Color32,
 ) {
-    let pipe = Rect::from_min_size(Pos2::new(x - 3.0 * s, y0), Vec2::new(6.0 * s, y1 - y0));
-    p.rect_filled(pipe, 3.0 * s, Color32::from_rgb(0x2A, 0x2A, 0x2A));
+    let pipe = Rect::from_min_size(Pos2::new(x - 4.0 * s, y0), Vec2::new(8.0 * s, y1 - y0));
+    p.rect_filled(pipe, 4.0 * s, Color32::from_rgb(0x2A, 0x2A, 0x2A));
     let frac = (power_w.abs() / max_w).clamp(0.0, 1.0) as f32;
     if frac < 0.02 {
         return; // dim and still at zero power
@@ -1180,8 +1175,8 @@ fn flow_pipe_v(
         let d0 = y.max(y0);
         let d1 = (y + dash).min(y1);
         if d1 > d0 {
-            let r = Rect::from_min_size(Pos2::new(x - 2.0 * s, d0), Vec2::new(4.0 * s, d1 - d0));
-            p.rect_filled(r, 2.0 * s, bright);
+            let r = Rect::from_min_size(Pos2::new(x - 3.0 * s, d0), Vec2::new(6.0 * s, d1 - d0));
+            p.rect_filled(r, 3.0 * s, bright);
         }
         y += spacing;
     }
@@ -1306,9 +1301,10 @@ pub fn draw_warp_core(
     }
 
     // ---- Solar node (single): total PV only. Per-string MPPT detail
-    // lives one tap away on Devices, not on the overview. Far right,
-    // where the strings row was.
-    let solar_rect = m.r(745.0, 316.0, 271.0, 80.0);
+    // lives one tap away on Devices, not on the overview. Upper left:
+    // power flows left to right — solar and the generator are the
+    // inputs, the inverter is centre, the battery is lower right.
+    let solar_rect = m.r(196.0, 316.0, 204.0, 76.0);
     p.rect_filled(solar_rect, 0.0, pal.dark);
     text(
         &p,
@@ -1338,24 +1334,13 @@ pub fn draw_warp_core(
         m.fs(9.0),
         pal.text_dim,
     );
-    // Flow: solar -> inverter (bus left, drop into the inverter head).
+    // Flow: solar -> inverter, left to right into the inverter head
+    // pill. Dashes march right (+1) while the array produces.
     flow_pipe(
         &p,
-        m.p(457.0, 0.0).x,
-        m.p(745.0, 0.0).x,
+        m.p(400.0, 0.0).x,
+        m.p(480.0, 0.0).x,
         m.p(0.0, 340.0).y,
-        -1.0,
-        sample.pv_w,
-        17100.0,
-        now,
-        s,
-        lcars::bright_blue(),
-    );
-    flow_pipe_v(
-        &p,
-        m.p(0.0, 340.0).y,
-        m.p(0.0, 360.0).y,
-        m.p(457.0, 0.0).x,
         1.0,
         sample.pv_w,
         17100.0,
@@ -1365,9 +1350,9 @@ pub fn draw_warp_core(
     );
 
     // ---- Battery bank node (single): the 10-pack rack lives on
-    // Devices; the overview shows the bank as one node.
+    // Devices; the overview shows the bank as one node. Lower right.
     let bank_online = sample.batt_v > 1.0;
-    let bank_rect = m.r(196.0, 360.0, 180.0, 110.0);
+    let bank_rect = m.r(780.0, 400.0, 236.0, 110.0);
     p.rect_filled(bank_rect, 0.0, pal.dark);
     text(
         &p,
@@ -1421,10 +1406,11 @@ pub fn draw_warp_core(
     );
 
     // ---- Inverter node (minimal): model + live throughput only. The
-    // readings table, manual limits and LEDs live on Devices.
-    let inv_x = 410.0;
-    let inv_w = 95.0;
-    let head = m.r(inv_x, 360.0, inv_w, 20.0);
+    // readings table, manual limits and LEDs live on Devices. Centre
+    // of the diagram.
+    let inv_x = 480.0;
+    let inv_w = 140.0;
+    let head = m.r(inv_x, 330.0, inv_w, 20.0);
     pill(&p, head, pal.blue);
     text_bold(
         &p,
@@ -1436,7 +1422,7 @@ pub fn draw_warp_core(
     );
     text(
         &p,
-        m.p(inv_x, 382.0),
+        m.p(inv_x, 354.0),
         Align2::LEFT_TOP,
         if sample.inv_name.contains("RX-12K") {
             "SPLIT-PHASE HYBRID"
@@ -1446,7 +1432,7 @@ pub fn draw_warp_core(
         m.fs(9.0),
         pal.text_on_dark,
     );
-    let mut iy = 398.0;
+    let mut iy = 370.0;
     for (label, value) in [
         ("PV", fmt_w(sample.pv_w)),
         ("LOAD", format!("{:.0}%", sample.load_pct)),
@@ -1487,13 +1473,14 @@ pub fn draw_warp_core(
         pal.text_number,
     );
 
-    // Flow: inverter <-> battery bank (charging flows left into the
-    // bank; discharging flows right, back out toward the loads).
-    let batt_dir_flow = if sample.batt_w > 50.0 { -1.0 } else { 1.0 };
+    // Flow: inverter <-> battery bank, left to right. Charging flows
+    // right, into the bank (+1); discharging flows left, back out
+    // toward the inverter and loads (-1).
+    let batt_dir_flow = if sample.batt_w > 50.0 { 1.0 } else { -1.0 };
     flow_pipe(
         &p,
-        m.p(376.0, 0.0).x,
-        m.p(410.0, 0.0).x,
+        m.p(620.0, 0.0).x,
+        m.p(780.0, 0.0).x,
         m.p(0.0, 415.0).y,
         batt_dir_flow,
         sample.batt_w.abs(),
@@ -1503,8 +1490,9 @@ pub fn draw_warp_core(
         lcars::blue(),
     );
 
-    // ---- Sub generator node (right of the inverter) ----
-    let gen_rect = m.r(525.0, 360.0, 95.0, 50.0);
+    // ---- Sub generator node (lower left, an input: it feeds straight
+    // up into the inverter's bottom edge) ----
+    let gen_rect = m.r(430.0, 480.0, 140.0, 60.0);
     p.rect_filled(gen_rect, 0.0, pal.dark);
     text(
         &p,
@@ -1534,12 +1522,14 @@ pub fn draw_warp_core(
         m.fs(9.0),
         pal.text_dim,
     );
-    // Flow: generator -> inverter (dim and still while on standby).
-    flow_pipe(
+    // Flow: generator -> inverter, straight up into the inverter's
+    // bottom edge. Dashes march up (-1) while it runs; dim and still
+    // while on standby.
+    flow_pipe_v(
         &p,
-        m.p(505.0, 0.0).x,
-        m.p(525.0, 0.0).x,
-        m.p(0.0, 385.0).y,
+        m.p(0.0, 410.0).y,
+        m.p(0.0, 480.0).y,
+        m.p(520.0, 0.0).x,
         -1.0,
         sample.generator_w,
         11400.0,
@@ -1548,8 +1538,9 @@ pub fn draw_warp_core(
         lcars::med_dark_blue(),
     );
 
-    // ---- Home load node ----
-    let load_rect = m.r(640.0, 492.0, 100.0, 48.0);
+    // ---- Home load node (below-right of the inverter, clear of the
+    // battery node) ----
+    let load_rect = m.r(650.0, 484.0, 120.0, 56.0);
     p.rect_filled(load_rect, 0.0, pal.dark);
     text(
         &p,
@@ -1575,13 +1566,14 @@ pub fn draw_warp_core(
         m.fs(9.0),
         pal.text_dim,
     );
-    // Flow: inverter -> home load (drop from the inverter node, then
-    // the bus right into the load node).
+    // Flow: inverter -> home load (drop from the inverter's bottom,
+    // then the bus right into the load node). Dashes march down, then
+    // right (+1).
     flow_pipe_v(
         &p,
-        m.p(0.0, 435.0).y,
-        m.p(0.0, 517.0).y,
-        m.p(457.0, 0.0).x,
+        m.p(0.0, 410.0).y,
+        m.p(0.0, 512.0).y,
+        m.p(590.0, 0.0).x,
         1.0,
         sample.load_w,
         11400.0,
@@ -1591,9 +1583,9 @@ pub fn draw_warp_core(
     );
     flow_pipe(
         &p,
-        m.p(457.0, 0.0).x,
-        m.p(640.0, 0.0).x,
-        m.p(0.0, 517.0).y,
+        m.p(590.0, 0.0).x,
+        m.p(650.0, 0.0).x,
+        m.p(0.0, 512.0).y,
         1.0,
         sample.load_w,
         11400.0,
@@ -1602,10 +1594,10 @@ pub fn draw_warp_core(
         lcars::orange_red(),
     );
 
-    // ---- Subsystems summary (right column) ----
+    // ---- Subsystems summary (left column, below the solar node) ----
     text(
         &p,
-        m.p(745.0, 426.0),
+        m.p(196.0, 398.0),
         Align2::LEFT_TOP,
         "SUBSYSTEMS",
         m.fs(13.0),
@@ -1613,7 +1605,7 @@ pub fn draw_warp_core(
     );
     text_bold(
         &p,
-        m.p(1016.0, 426.0),
+        m.p(420.0, 398.0),
         Align2::RIGHT_TOP,
         if sample.fault { "FAULT" } else { "ALL NOMINAL" },
         m.fs(11.0),
@@ -1668,9 +1660,9 @@ pub fn draw_warp_core(
         subsystem_row(
             &p,
             &m,
-            745.0,
-            271.0,
-            444.0 + i as f32 * 24.0,
+            196.0,
+            224.0,
+            416.0 + i as f32 * 24.0,
             badge,
             *badge_color,
             name,
