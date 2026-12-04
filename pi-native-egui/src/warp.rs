@@ -600,15 +600,30 @@ pub fn shell_scale(avail: Rect) -> (Pos2, f32) {
 // buttons); the accent is used sparingly (active button, alert).
 // ---------------------------------------------------------------------------
 
-/// Shell layout constants (1024x600 design space). The top frame is
-/// y 8..212; the separator elbow row y 217..275; the spacer 275..286;
-/// the bottom frame y 286..540; the baseboard y 548..584.
+/// Shell layout constants (1024x600 design space). The top-left column
+/// is ONE continuous shape, y 8..275: top elbow (top-left corner
+/// rounded 39 px) above the nav, three nav buttons, then the bottom
+/// elbow (bottom-left corner rounded 58 px) turning into the separator
+/// bar row — the mirrored elbow pair with the nav between them. The
+/// old black foot strip is gone: it severed the bottom elbow from the
+/// column and made the elbow read as a floating slab. The separator
+/// elbow row is y 217..275; the spacer 275..286; the bottom frame
+/// y 286..540; the baseboard y 548..584.
 pub(crate) const NAV_X: f32 = 8.0;
 pub(crate) const NAV_W: f32 = 180.0;
 pub(crate) const CONTENT_X: f32 = 196.0;
 pub(crate) const CONTENT_R: f32 = 1016.0;
 pub(crate) const CONTENT_W: f32 = CONTENT_R - CONTENT_X; // 820
-pub(crate) const TOP_END: f32 = 212.0;
+/// Top elbow radius (= its height): the block y 8..47, then the nav
+/// below it on the same grey column. The arc is fully visible — no
+/// button, bar or strip covers any part of it.
+pub(crate) const TOP_ELBOW_R: f32 = 39.0;
+/// Top nav buttons: 50 px tall, the site's sidebar-nav height
+/// (`.sidebar-nav button`, min-height 2.25rem) — 58 px buttons leave
+/// no room for the top elbow in the 204 px column. First button at
+/// y 52; the three end at y 212.
+pub(crate) const NAV_TOP_Y: f32 = 52.0;
+pub(crate) const NAV_BTN_H: f32 = 50.0;
 pub(crate) const SEP_Y: f32 = 217.0;
 pub(crate) const SEP_H: f32 = 58.0;
 pub(crate) const BOT_Y: f32 = 286.0;
@@ -632,11 +647,36 @@ pub fn draw_shell_top_frame(
     pal: &Palette,
 ) {
     let m = Map { origin, s };
-    // Left column block (site `.top-display-left`: primary-gray).
-    p.rect_filled(m.r(NAV_X, 8.0, NAV_W, TOP_END - 8.0), 0.0, pal.quaternary);
-    // Black strip at the column foot (site `.top-display-left::after`).
-    p.rect_filled(m.r(NAV_X, 192.0, NAV_W, 20.0), 0.0, lcars::BLACK);
-    // Heading + site name (site `.top-display-right` heading/access).
+    // Left column + elbows, ONE continuous shape (site
+    // `.top-display-left` + `.bar-elbow`): the top-left corner rounds
+    // TOP_ELBOW_R (the top elbow, fully visible above the nav) and the
+    // bottom-left corner rounds SEP_H (the bottom elbow, turning the
+    // corner into the separator bar row). No black foot strip: the old
+    // strip severed the bottom elbow from the column, so the elbow
+    // read as a grey slab floating in black. The arc cuts are the
+    // elbow curves — nothing covers any part of either one.
+    let mut col_pts: Vec<Pos2> = vec![
+        m.p(NAV_X + TOP_ELBOW_R, 8.0),
+        m.p(NAV_X + NAV_W, 8.0),
+        m.p(NAV_X + NAV_W, SEP_Y + SEP_H),
+        m.p(NAV_X + SEP_H, SEP_Y + SEP_H),
+    ];
+    arc_pts(
+        &mut col_pts,
+        m.p(NAV_X + SEP_H, SEP_Y),
+        SEP_H * s,
+        std::f32::consts::PI / 2.0,
+        std::f32::consts::PI,
+    );
+    col_pts.push(m.p(NAV_X, 8.0 + TOP_ELBOW_R));
+    arc_pts(
+        &mut col_pts,
+        m.p(NAV_X + TOP_ELBOW_R, 8.0 + TOP_ELBOW_R),
+        TOP_ELBOW_R * s,
+        std::f32::consts::PI,
+        3.0 * std::f32::consts::PI / 2.0,
+    );
+    path_fill(p, col_pts, pal.quaternary);
     text_bold(
         &p,
         m.p(CONTENT_X, 10.0),
@@ -883,36 +923,26 @@ pub fn draw_shell_top_frame(
     );
 }
 
-/// The elbow bar row dividing the top frame from the bottom frame
-/// (site `.top-display-bottom`): the bar-elbow — a structure-gray block
-/// whose bottom-left corner rounds (radius = block height, 58 px) — and
-/// five segmented bars (22 px, 8 px black gaps) in the SDK's bar
-/// colours (bar-1 primary-gray, bar-2 ghost-gray, bar-3 medium-dark
-/// gray, bar-4 light-gray, bar-5 medium-dark-gray). The current view's
-/// name sits right-aligned on the ghost-gray bar, black on light, like
-/// an SDK button label. No diagonal piece: the old footer elbow's outer
-/// arc started at 3π/4 and left a straight diagonal chord where it met
-/// the bar — this elbow's arc runs the full quarter, π/2 to π.
+/// The separator bar row dividing the top frame from the bottom frame
+/// (site `.top-display-bottom`): five segmented bars (22 px, 8 px black
+/// gaps) in the SDK's bar colours (bar-1 primary-gray, bar-2 ghost-gray,
+/// bar-3 medium-dark gray, bar-4 light-gray, bar-5 medium-dark-gray).
+/// The bar-elbow itself is NOT drawn here any more: it is part of the
+/// left column shape in `draw_shell_top_frame` (one continuous shape,
+/// so the elbow joins the frame instead of floating as a separate
+/// slab). Bar-1 starts at x 204, not 196: a 16 px clear black gap from
+/// the elbow's right edge, not the old 8 px near-touch in the same
+/// #6d748c that read as one overlapping shape at the joint. The
+/// current view's name sits right-aligned on the ghost-gray bar, black
+/// on light, like an SDK button label. No diagonal piece: the old
+/// footer elbow's outer arc started at 3π/4 and left a straight
+/// diagonal chord where it met the bar — this elbow's arc runs the
+/// full quarter, π/2 to π.
 pub fn draw_shell_separator(p: &Painter, origin: Pos2, s: f32, label: &str, pal: &Palette) {
     let m = Map { origin, s };
-    // Bar-elbow (site `.bar-elbow::after`).
-    let mut pts: Vec<Pos2> = vec![
-        m.p(NAV_X, SEP_Y),
-        m.p(NAV_X + NAV_W, SEP_Y),
-        m.p(NAV_X + NAV_W, SEP_Y + SEP_H),
-        m.p(NAV_X + SEP_H, SEP_Y + SEP_H),
-    ];
-    arc_pts(
-        &mut pts,
-        m.p(NAV_X + SEP_H, SEP_Y),
-        SEP_H * s,
-        std::f32::consts::PI / 2.0,
-        std::f32::consts::PI,
-    );
-    path_fill(p, pts, pal.quaternary);
     // Segmented bars (site `.bar-1`..`.bar-5`), 22 px tall, 8 px gaps.
     let bars: [(f32, f32, Color32); 5] = [
-        (196.0, 96.0, pal.quaternary),
+        (204.0, 88.0, pal.quaternary),
         (300.0, 216.0, pal.ghost_gray),
         (524.0, 96.0, pal.med_dark_gray),
         (628.0, 216.0, pal.light_gray),
@@ -934,15 +964,15 @@ pub fn draw_shell_separator(p: &Painter, origin: Pos2, s: f32, label: &str, pal:
 
 /// Left nav, split across the two frames exactly as the site splits
 /// its left column (site `.top-display-left` nav + `.left-frame`
-/// buttons): three `flatside` buttons on the top frame's column, three
-/// on the bottom frame's column. The bottom column is the site's
-/// `.left-frame` — a structure-gray block whose top-left corner rounds
-/// 80 px, the mirror of the separator's bar-elbow across the spacer
-/// (the mirrored elbow pair at the top-left). Below the last button,
-/// two filler slabs echo the site's panel-7/panel-8. All buttons take
-/// the SDK default fill (light gray) with the orange-red side bar;
-/// only the active view takes the accent fill, plus a toggle-tab line.
-/// Returns a navigation target on click.
+/// buttons): three `flatside` buttons on the top frame's column — below
+/// the top elbow, so the mirrored elbow pair (top elbow above the nav,
+/// bottom elbow below it) is fully visible — and three on the bottom
+/// frame's column. The bottom column is the site's `.left-frame` — a
+/// structure-gray block whose top-left corner rounds 80 px. Below the
+/// last button, two filler slabs echo the site's panel-7/panel-8. All
+/// buttons take the SDK default fill (light gray) with the orange-red
+/// side bar; only the active view takes the accent fill, plus a
+/// toggle-tab line. Returns a navigation target on click.
 pub fn draw_shell_nav(
     p: &Painter,
     ui: &mut egui::Ui,
@@ -979,14 +1009,18 @@ pub fn draw_shell_nav(
     );
     path_fill(p, frame_pts, pal.quaternary);
     for (i, (target, label)) in col.iter().enumerate() {
-        // Flatside at the SDK 58 px baseline; 5 px gaps (the single
-        // gap constant). Top frame holds buttons 0-2, bottom frame 3-5.
-        let y = if i < 3 {
-            8.0 + i as f32 * (58.0 + lcars::GAP)
+        // Top frame holds buttons 0-2, bottom frame 3-5. The top
+        // buttons are 50 px (site `.sidebar-nav button`, min-height
+        // 2.25rem) starting at NAV_TOP_Y, below the top elbow — the
+        // elbow curve sits above POWER FLOW, fully visible, and no
+        // button covers any part of either elbow. The bottom buttons
+        // stay at the SDK 58 px baseline.
+        let (y, h) = if i < 3 {
+            (NAV_TOP_Y + i as f32 * (NAV_BTN_H + lcars::GAP), NAV_BTN_H)
         } else {
-            291.0 + (i - 3) as f32 * (58.0 + lcars::GAP)
+            (291.0 + (i - 3) as f32 * (58.0 + lcars::GAP), 58.0)
         };
-        let rect = m.r(NAV_X, y, NAV_W, 58.0);
+        let rect = m.r(NAV_X, y, NAV_W, h);
         let active = *target == current;
         // Active view is the accent fill; every inactive button is the
         // SDK default light-gray fill. No white outlines.
