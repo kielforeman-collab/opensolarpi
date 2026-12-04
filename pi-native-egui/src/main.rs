@@ -1835,6 +1835,14 @@ impl App {
 }
 
 fn main() -> eframe::Result<()> {
+    // Windows: wgpu's default backend set (DX12 + GL) hangs during adapter
+    // enumeration on some machines — Kiel's work PC: process alive, no
+    // window, no error, and both WGPU_BACKEND=opengl and =dx12 start fine.
+    // Restrict to DX12 unless the user set WGPU_BACKEND explicitly.
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        std::env::set_var("WGPU_BACKEND", "dx12");
+    }
     let mut base = std::env::var("OPENSOLAR_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".to_string());
     let mut initial_view = View::WarpCore;
     let mut args = std::env::args().skip(1);
