@@ -6,7 +6,12 @@ set -euo pipefail
 # Example: ./deploy/build-deb.sh 0.4.0 arm64 target/aarch64-unknown-linux-gnu/release
 
 RAW_VERSION="${1:-0.1.0}"
-if [[ "${RAW_VERSION}" =~ ^[0-9] ]]; then
+# A raw ref name is only usable as a Debian version if it is entirely made
+# of version characters. PR refs like "12/merge" start with a digit but
+# contain a slash, which dpkg-deb rejects ("invalid character in version
+# number") and which also nests the staging dir. Anything else falls
+# through to the sanitized 0.1.0+<ref>.<sha> form below.
+if [[ "${RAW_VERSION}" =~ ^[0-9][A-Za-z0-9.+~-]*$ ]]; then
   VERSION="${RAW_VERSION}"
 else
   SHORT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
