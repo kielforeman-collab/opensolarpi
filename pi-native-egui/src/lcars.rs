@@ -130,6 +130,9 @@ pub struct ThemeColors {
     pub light_gray: Color32,
     pub ghost_gray: Color32,
     pub primary_gray: Color32,
+    /// Medium-dark gray (Picard `--medium-dark-gray`; other themes
+    /// derive it as the midpoint of their primary gray and dark tones).
+    pub med_dark_gray: Color32,
     pub starlight: Color32,
     pub dark: Color32,
     pub text: Color32,
@@ -149,6 +152,7 @@ impl ThemeColors {
                 light_gray: Color32::from_rgb(0x9E, 0xA5, 0xBA), // --light-gray
                 ghost_gray: Color32::from_rgb(0xD2, 0xD5, 0xDF), // --ghost-gray
                 primary_gray: Color32::from_rgb(0x6D, 0x74, 0x8C), // --primary-gray
+                med_dark_gray: Color32::from_rgb(0x52, 0x59, 0x6E), // --medium-dark-gray
                 starlight: Color32::from_rgb(0xF3, 0xF4, 0xF7), // --starlight
                 dark: Color32::from_rgb(0x2F, 0x37, 0x49), // --dark-gray
                 text: Color32::from_rgb(0x9E, 0xA5, 0xBA), // --light-gray (body)
@@ -164,6 +168,7 @@ impl ThemeColors {
                 light_gray: Color32::from_rgb(0xD2, 0x9B, 0x7F), // --almond
                 ghost_gray: Color32::from_rgb(0xED, 0xB3, 0x78), // --barley
                 primary_gray: Color32::from_rgb(0xC4, 0x7D, 0x69), // --subdued-sienna
+                med_dark_gray: mix(Color32::from_rgb(0xC4, 0x7D, 0x69), darken(Color32::from_rgb(0x89, 0x51, 0x29), 0.6), 0.5),
                 starlight: Color32::from_rgb(0xFC, 0xC1, 0x9F), // --almond-creme
                 dark: darken(Color32::from_rgb(0x89, 0x51, 0x29), 0.6), // --brown, darkened
                 text: Color32::from_rgb(0xBA, 0xA4, 0xE5), // --african-violet (--font-color)
@@ -179,6 +184,7 @@ impl ThemeColors {
                 light_gray: Color32::from_rgb(0xD1, 0xA1, 0x6C), // --wheat
                 ghost_gray: Color32::from_rgb(0xEB, 0xF0, 0xFF), // --moonbeam
                 primary_gray: Color32::from_rgb(0x52, 0x52, 0x6A), // --galaxy-gray
+                med_dark_gray: mix(Color32::from_rgb(0x52, 0x52, 0x6A), darken(Color32::from_rgb(0x52, 0x52, 0x6A), 0.55), 0.5),
                 starlight: Color32::from_rgb(0xEB, 0xF0, 0xFF), // --moonbeam
                 dark: darken(Color32::from_rgb(0x52, 0x52, 0x6A), 0.55), // --galaxy-gray, darkened
                 text: Color32::from_rgb(0x66, 0x99, 0xFF), // --cool (--font-color)
@@ -194,6 +200,7 @@ impl ThemeColors {
                 light_gray: Color32::from_rgb(0xFF, 0xEE, 0xCC), // --butter
                 ghost_gray: Color32::from_rgb(0xFF, 0x77, 0x00), // --orange
                 primary_gray: Color32::from_rgb(0xFF, 0x77, 0x00), // --orange
+                med_dark_gray: mix(Color32::from_rgb(0xFF, 0x77, 0x00), darken(Color32::from_rgb(0xCC, 0x55, 0x00), 0.6), 0.5),
                 starlight: Color32::from_rgb(0xFF, 0xEE, 0xCC), // --butter
                 dark: darken(Color32::from_rgb(0xCC, 0x55, 0x00), 0.6), // --pumpkin-pie, darkened
                 text: Color32::from_rgb(0xFF, 0x99, 0x11), // --daybreak (--font-color)
@@ -209,6 +216,7 @@ impl ThemeColors {
                 light_gray: Color32::from_rgb(0x66, 0xCC, 0xFF), // --arctic-ice
                 ghost_gray: Color32::from_rgb(0xF3, 0xF3, 0xFC), // --starship-white
                 primary_gray: Color32::from_rgb(0x45, 0x55, 0x80), // --night-rain
+                med_dark_gray: mix(Color32::from_rgb(0x45, 0x55, 0x80), Color32::from_rgb(0x34, 0x44, 0x70), 0.5),
                 starlight: Color32::from_rgb(0xF3, 0xF3, 0xFC), // --starship-white
                 dark: Color32::from_rgb(0x34, 0x44, 0x70), // --night-cloud
                 text: Color32::from_rgb(0x77, 0x99, 0xDD), // --beta-blue (--font-color)
@@ -224,6 +232,7 @@ impl ThemeColors {
                 light_gray: Color32::from_rgb(0xBE, 0xC2, 0xCF), // --luna
                 ghost_gray: Color32::from_rgb(0xE6, 0xF2, 0xFF), // --frozen-pond
                 primary_gray: Color32::from_rgb(0x82, 0x8C, 0xAD), // --silver
+                med_dark_gray: mix(Color32::from_rgb(0x82, 0x8C, 0xAD), darken(Color32::from_rgb(0x58, 0x5A, 0x68), 0.55), 0.5),
                 starlight: Color32::from_rgb(0xE6, 0xF2, 0xFF), // --frozen-pond
                 dark: darken(Color32::from_rgb(0x58, 0x5A, 0x68), 0.55), // --smoke, darkened
                 text: Color32::from_rgb(0x70, 0xB5, 0xFF), // --sky (--font-color)
@@ -406,6 +415,7 @@ pub struct Palette {
     pub pale: Color32,
     pub light_gray: Color32,
     pub ghost_gray: Color32,
+    pub med_dark_gray: Color32,
     pub text_dim: Color32,
 }
 
@@ -429,6 +439,7 @@ impl Palette {
             pale: c.pale,
             light_gray: c.light_gray,
             ghost_gray: c.ghost_gray,
+            med_dark_gray: c.med_dark_gray,
             text_dim: mix(c.primary_gray, c.starlight, 0.45),
         }
     }

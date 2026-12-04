@@ -587,88 +587,362 @@ pub fn shell_scale(avail: Rect) -> (Pos2, f32) {
     (origin, s)
 }
 
-/// Top bar: facing sweeps header (LCARdS patterns) — a `header-left`
-/// elbow and its mirror, a `header-right` elbow, with the site name in
-/// the black space between them. Each elbow is a true arc-sampled sweep
-/// (SDK `.bar-elbow`: radius = block height, 72 px); the legs descend
-/// clear of the nav column to y=80, framing the header + stat-pill area.
-/// No segmented arm — its segments carried no data.
-pub fn draw_shell_top(p: &Painter, origin: Pos2, s: f32, site_name: &str, pal: &Palette) {
+// ---------------------------------------------------------------------------
+// Shared shell — one frame for every view (warp + sub-views)
+//
+// The frame follows the LCARS-26 SDK site (picard.html) exactly: a top
+// frame (left column + information area), an elbow bar row dividing
+// top from bottom, a spacer, a bottom frame (left column + main area),
+// and a straight baseboard. The elbows ARE the frames — no
+// facing-sweeps header, no segmented arms, no closed sweep frame, no
+// diagonal pieces. The site's colours rule the balance: structure and
+// default fills are the theme's grays (primary-gray columns, light-gray
+// buttons); the accent is used sparingly (active button, alert).
+// ---------------------------------------------------------------------------
+
+/// Shell layout constants (1024x600 design space). The top frame is
+/// y 8..212; the separator elbow row y 217..275; the spacer 275..286;
+/// the bottom frame y 286..540; the baseboard y 548..584.
+pub(crate) const NAV_X: f32 = 8.0;
+pub(crate) const NAV_W: f32 = 180.0;
+pub(crate) const CONTENT_X: f32 = 196.0;
+pub(crate) const CONTENT_R: f32 = 1016.0;
+pub(crate) const CONTENT_W: f32 = CONTENT_R - CONTENT_X; // 820
+pub(crate) const TOP_END: f32 = 212.0;
+pub(crate) const SEP_Y: f32 = 217.0;
+pub(crate) const SEP_H: f32 = 58.0;
+pub(crate) const BOT_Y: f32 = 286.0;
+pub(crate) const BOT_END: f32 = 540.0;
+pub(crate) const BASE_Y: f32 = 548.0;
+pub(crate) const BASE_H: f32 = 36.0;
+
+/// Top frame (site `.top-wrapper`): the left column in the theme's
+/// structure gray (the first three nav buttons are drawn on it by
+/// `draw_shell_nav`), and the information area on the right — app
+/// heading + site name, four stat pills, the status table beside the
+/// gauge bank, and the big PV NOW total. The nav buttons' fills are
+/// the SDK default (light gray) for every button; only the active view
+/// takes the accent fill.
+pub fn draw_shell_top_frame(
+    p: &Painter,
+    origin: Pos2,
+    s: f32,
+    sample: &Sample,
+    site_name: &str,
+    pal: &Palette,
+) {
     let m = Map { origin, s };
-    // Left elbow (primary): bar x=188..406, y=8..40, leg x=188..220
-    // down to y=80. Outer convex arc r=72 centred (260,80); inner
-    // concave arc r=40, same centre — one even 32 px width round the
-    // bend (LCARdS §1.5: the inner curve follows when the curve is
-    // bigger than the bar).
-    let mut pts: Vec<Pos2> = Vec::new();
-    arc_pts(&mut pts, m.p(260.0, 80.0), 72.0 * s, std::f32::consts::PI, 3.0 * std::f32::consts::PI / 2.0);
-    pts.push(m.p(406.0, 8.0));
-    pts.push(m.p(406.0, 40.0));
-    arc_pts(&mut pts, m.p(260.0, 80.0), 40.0 * s, 3.0 * std::f32::consts::PI / 2.0, std::f32::consts::PI);
-    path_fill(p, pts, pal.primary);
+    // Left column block (site `.top-display-left`: primary-gray).
+    p.rect_filled(m.r(NAV_X, 8.0, NAV_W, TOP_END - 8.0), 0.0, pal.quaternary);
+    // Black strip at the column foot (site `.top-display-left::after`).
+    p.rect_filled(m.r(NAV_X, 192.0, NAV_W, 20.0), 0.0, lcars::BLACK);
+    // Heading + site name (site `.top-display-right` heading/access).
     text_bold(
         &p,
-        Pos2::new(m.p(406.0, 0.0).x - 8.0 * s, m.p(0.0, 40.0).y - 5.0 * s),
-        Align2::RIGHT_BOTTOM,
+        m.p(CONTENT_X, 10.0),
+        Align2::LEFT_TOP,
         "OPEN SOLAR PI",
         m.fs(15.0),
-        pal.text_on_light,
+        pal.text_number,
     );
-    // Right elbow (secondary): the mirror — bar x=618..836, y=8..40,
-    // leg x=804..836 down to y=80. Outer arc r=72 centred (764,80);
-    // inner concave arc r=40, same centre.
-    let mut pts: Vec<Pos2> = vec![m.p(836.0, 80.0)];
-    arc_pts(&mut pts, m.p(764.0, 80.0), 72.0 * s, 0.0, -std::f32::consts::PI / 2.0);
-    pts.push(m.p(618.0, 8.0));
-    pts.push(m.p(618.0, 40.0));
-    arc_pts(&mut pts, m.p(764.0, 80.0), 40.0 * s, -std::f32::consts::PI / 2.0, 0.0);
-    path_fill(p, pts, pal.secondary);
-    // Title: the site name only, centred in the black space between the
-    // two elbows (x=406..618). Shrink until it fits.
-    let title = site_name.to_uppercase();
-    let title_cx = m.p(512.0, 0.0).x;
-    let title_max_w = (212.0 * s).max(40.0 * s);
-    let fit_title = |p: &Painter, text: &str, fs: f32| {
-        p.layout_no_wrap(
-            text.to_string(),
-            FontId::new(fs, FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())),
-            pal.text_number,
-        )
+    text(
+        &p,
+        m.p(CONTENT_X, 28.0),
+        Align2::LEFT_TOP,
+        &site_name.to_uppercase(),
+        m.fs(11.0),
+        pal.text_dim,
+    );
+
+    let batt_dir = if sample.batt_w > 50.0 {
+        "CHARGING"
+    } else if sample.batt_w < -50.0 {
+        "DISCHARGING"
+    } else {
+        "IDLE"
     };
-    let mut fs = m.fs(14.0);
-    let mut galley = fit_title(p, &title, fs);
-    while galley.size().x > title_max_w && fs > m.fs(10.0) {
-        fs -= 1.0 * s;
-        galley = fit_title(p, &title, fs);
+    let gen_running = sample.generator_w > 50.0;
+    let strings_online = sample
+        .strings
+        .iter()
+        .filter(|(_, pw, _)| *pw > 50.0)
+        .count();
+    let n_str = sample.strings.len();
+
+    // ---- Stat pills (SDK `.pill` — fully round, default light-gray
+    // fill, black text; the quantities are told apart by their labels,
+    // not by fill colour, as on the site) ----
+    let pill_w = (CONTENT_W - 3.0 * lcars::GAP) / 4.0;
+    let pv_str = fmt_w(sample.pv_w);
+    let (pv_num, pv_unit) = split_w_str(&pv_str);
+    stat_pill(
+        &p,
+        &m,
+        CONTENT_X,
+        pill_w,
+        48.0,
+        pal.light_gray,
+        "PV PRODUCTION",
+        pv_num,
+        pv_unit,
+        &format!("{:.1} kWh today", sample.pv_today_kwh.unwrap_or(0.0)),
+        pal,
+    );
+    let load_str = fmt_w(sample.load_w);
+    let (load_num, load_unit) = split_w_str(&load_str);
+    stat_pill(
+        &p,
+        &m,
+        CONTENT_X + (pill_w + lcars::GAP),
+        pill_w,
+        48.0,
+        pal.light_gray,
+        "HOME CONSUMPTION",
+        load_num,
+        load_unit,
+        &format!("{:.1} kWh today", sample.load_today_kwh.unwrap_or(0.0)),
+        pal,
+    );
+    stat_pill(
+        &p,
+        &m,
+        CONTENT_X + 2.0 * (pill_w + lcars::GAP),
+        pill_w,
+        48.0,
+        pal.light_gray,
+        "BATTERY",
+        &format!("{:.0}", sample.soc),
+        "%",
+        &format!("{} · {}", batt_dir, fmt_w(sample.batt_w)),
+        pal,
+    );
+    let gen_str = fmt_w(sample.generator_w);
+    let (gen_num, gen_unit) = split_w_str(&gen_str);
+    stat_pill(
+        &p,
+        &m,
+        CONTENT_X + 3.0 * (pill_w + lcars::GAP),
+        pill_w,
+        48.0,
+        pal.light_gray,
+        "SUB GENERATOR",
+        gen_num,
+        gen_unit,
+        if gen_running {
+            "RUNNING"
+        } else {
+            "STANDBY · AUTO-START ARMED"
+        },
+        pal,
+    );
+
+    // ---- Status table (left) + gauge bank (right) ----
+    let table_rows: [(&str, String, &str, Color32); 6] = [
+        (
+            "PV ARRAY",
+            fmt_w(sample.pv_w),
+            if sample.pv_w > 50.0 { "NOMINAL" } else { "IDLE" },
+            pal.text_on_dark,
+        ),
+        (
+            "BATTERY BANK",
+            format!("{:.0}% · {:.1} V", sample.soc, sample.batt_v),
+            batt_dir,
+            pal.text_on_dark,
+        ),
+        (
+            "RX-12K INVERTER",
+            "97.2% EFF".to_string(),
+            if sample.inv_online { "ONLINE" } else { "OFFLINE" },
+            if sample.inv_online {
+                pal.text_on_dark
+            } else {
+                lcars::orange_red()
+            },
+        ),
+        (
+            "HOME LOAD",
+            fmt_w(sample.load_w),
+            "NOMINAL",
+            pal.text_on_dark,
+        ),
+        (
+            "SUB GENERATOR",
+            fmt_w(sample.generator_w),
+            if gen_running { "RUNNING" } else { "STANDBY" },
+            if gen_running {
+                pal.text_on_dark
+            } else {
+                pal.text_dim
+            },
+        ),
+        (
+            "SOLAR STRINGS",
+            if n_str == 0 {
+                "—".to_string()
+            } else {
+                format!("{} / {}", strings_online, n_str)
+            },
+            if n_str == 0 {
+                "NO DATA"
+            } else if strings_online == n_str {
+                "ONLINE"
+            } else {
+                "PARTIAL"
+            },
+            pal.text_on_dark,
+        ),
+    ];
+    for (i, (label, value, state, state_color)) in table_rows.iter().enumerate() {
+        status_row(
+            &p,
+            &m,
+            CONTENT_X,
+            544.0,
+            110.0 + i as f32 * 17.0,
+            &format!("{:02}", i + 1),
+            label,
+            value,
+            state,
+            *state_color,
+            pal,
+        );
     }
-    p.galley(
-        Pos2::new(title_cx - galley.size().x / 2.0, m.p(0.0, 24.0).y - galley.size().y / 2.0),
-        galley,
+    text(
+        &p,
+        m.p(745.0, 110.0),
+        Align2::LEFT_TOP,
+        "OUTPUT",
+        m.fs(11.0),
+        pal.text_on_dark,
+    );
+    gauge_row(
+        &p,
+        &m,
+        745.0,
+        271.0,
+        122.0,
+        "SOLAR",
+        (sample.pv_w / 17100.0) as f32,
+        &fmt_w_short(sample.pv_w),
+        lcars::accent(),
+        pal,
+    );
+    gauge_row(
+        &p,
+        &m,
+        745.0,
+        271.0,
+        140.0,
+        "BATTERY",
+        (sample.soc / 100.0) as f32,
+        &format!("{:.0}%", sample.soc),
+        lcars::blue(),
+        pal,
+    );
+    gauge_row(
+        &p,
+        &m,
+        745.0,
+        271.0,
+        158.0,
+        "LOAD",
+        (sample.load_w / 11400.0) as f32,
+        &fmt_w_short(sample.load_w),
+        lcars::orange_red(),
+        pal,
+    );
+    gauge_row(
+        &p,
+        &m,
+        745.0,
+        271.0,
+        176.0,
+        "GEN",
+        (sample.generator_w / 11400.0) as f32,
+        &fmt_w_short(sample.generator_w),
+        lcars::med_dark_blue(),
+        pal,
+    );
+    // PV NOW — the live total, below the gauge bank.
+    text(
+        &p,
+        m.p(880.0, 196.0),
+        Align2::RIGHT_TOP,
+        "PV NOW",
+        m.fs(10.0),
+        pal.text_dim,
+    );
+    text_bold(
+        &p,
+        m.p(CONTENT_R, 190.0),
+        Align2::RIGHT_TOP,
+        &fmt_w(sample.pv_w),
+        m.fs(22.0),
         pal.text_number,
     );
 }
 
-/// Section bar (second row): a `bar-label` naming the current view.
-/// The label bar starts clear of the top bar's elbow leg (x=220). No
-/// segmented arm — its segments carried no data.
-pub fn draw_shell_section(p: &Painter, origin: Pos2, s: f32, label: &str, pal: &Palette) {
+/// The elbow bar row dividing the top frame from the bottom frame
+/// (site `.top-display-bottom`): the bar-elbow — a structure-gray block
+/// whose bottom-left corner rounds (radius = block height, 58 px) — and
+/// five segmented bars (22 px, 8 px black gaps) in the SDK's bar
+/// colours (bar-1 primary-gray, bar-2 ghost-gray, bar-3 medium-dark
+/// gray, bar-4 light-gray, bar-5 medium-dark-gray). The current view's
+/// name sits right-aligned on the ghost-gray bar, black on light, like
+/// an SDK button label. No diagonal piece: the old footer elbow's outer
+/// arc started at 3π/4 and left a straight diagonal chord where it met
+/// the bar — this elbow's arc runs the full quarter, π/2 to π.
+pub fn draw_shell_separator(p: &Painter, origin: Pos2, s: f32, label: &str, pal: &Palette) {
     let m = Map { origin, s };
-    let bar = m.r(228.0, 48.0, 133.0, 24.0);
-    p.rect_filled(bar, 0.0, pal.blue);
+    // Bar-elbow (site `.bar-elbow::after`).
+    let mut pts: Vec<Pos2> = vec![
+        m.p(NAV_X, SEP_Y),
+        m.p(NAV_X + NAV_W, SEP_Y),
+        m.p(NAV_X + NAV_W, SEP_Y + SEP_H),
+        m.p(NAV_X + SEP_H, SEP_Y + SEP_H),
+    ];
+    arc_pts(
+        &mut pts,
+        m.p(NAV_X + SEP_H, SEP_Y),
+        SEP_H * s,
+        std::f32::consts::PI / 2.0,
+        std::f32::consts::PI,
+    );
+    path_fill(p, pts, pal.quaternary);
+    // Segmented bars (site `.bar-1`..`.bar-5`), 22 px tall, 8 px gaps.
+    let bars: [(f32, f32, Color32); 5] = [
+        (196.0, 96.0, pal.quaternary),
+        (300.0, 216.0, pal.ghost_gray),
+        (524.0, 96.0, pal.med_dark_gray),
+        (628.0, 216.0, pal.light_gray),
+        (852.0, 164.0, pal.med_dark_gray),
+    ];
+    for (x, w, c) in bars {
+        p.rect_filled(m.r(x, 253.0, w, 22.0), 0.0, c);
+    }
+    // View label, right-aligned on the ghost-gray bar.
     text_bold(
         &p,
-        Pos2::new(bar.max.x - 8.0 * s, bar.max.y - 4.0 * s),
-        Align2::RIGHT_BOTTOM,
+        Pos2::new(m.p(516.0, 0.0).x - 8.0 * s, m.p(0.0, 264.0).y),
+        Align2::RIGHT_CENTER,
         label,
         m.fs(13.0),
         pal.text_on_light,
     );
 }
 
-/// Left nav: `flatside` buttons (round right, flat left), 180x58 at a
-/// 30 px pitch so the column breathes now the code blocks are gone;
-/// the bottom-left frame elbow (SDK `.left-frame`, radius 80). Returns a
-/// navigation target on click.
+/// Left nav, split across the two frames exactly as the site splits
+/// its left column (site `.top-display-left` nav + `.left-frame`
+/// buttons): three `flatside` buttons on the top frame's column, three
+/// on the bottom frame's column. The bottom column is the site's
+/// `.left-frame` — a structure-gray block whose top-left corner rounds
+/// 80 px, the mirror of the separator's bar-elbow across the spacer
+/// (the mirrored elbow pair at the top-left). Below the last button,
+/// two filler slabs echo the site's panel-7/panel-8. All buttons take
+/// the SDK default fill (light gray) with the orange-red side bar;
+/// only the active view takes the accent fill, plus a toggle-tab line.
+/// Returns a navigation target on click.
 pub fn draw_shell_nav(
     p: &Painter,
     ui: &mut egui::Ui,
@@ -679,24 +953,55 @@ pub fn draw_shell_nav(
 ) -> Option<View> {
     let m = Map { origin, s };
     let mut nav: Option<View> = None;
-    let col: [(View, &str, Color32); 6] = [
-        (View::WarpCore, "POWER FLOW", pal.pale),
-        (View::Energy, "ENERGY", pal.light_gray),
-        (View::Devices, "DEVICES", pal.tertiary),
-        (View::Controls, "CONTROLS", pal.blue),
-        (View::Alerts, "ALERTS", pal.brick),
-        (View::Settings, "SETTINGS", pal.ghost_gray),
+    let col: [(View, &str); 6] = [
+        (View::WarpCore, "POWER FLOW"),
+        (View::Energy, "ENERGY"),
+        (View::Devices, "DEVICES"),
+        (View::Controls, "CONTROLS"),
+        (View::Alerts, "ALERTS"),
+        (View::Settings, "SETTINGS"),
     ];
-    for (i, (target, label, color)) in col.iter().enumerate() {
-        // Flatside at the SDK 58 px baseline; 30 px gaps spread the
-        // stack down the column.
-        let y = 8.0 + i as f32 * (58.0 + 30.0);
-        let rect = m.r(8.0, y, 180.0, 58.0);
+    // Bottom frame's left column (site `.left-frame`): structure gray,
+    // top-left corner rounded 80 px — the mirror of the bar-elbow.
+    let mut frame_pts = vec![
+        m.p(88.0, BOT_Y),
+        m.p(188.0, BOT_Y),
+        m.p(188.0, BOT_END),
+        m.p(8.0, BOT_END),
+        m.p(8.0, 366.0),
+    ];
+    arc_pts(
+        &mut frame_pts,
+        m.p(88.0, 366.0),
+        80.0 * s,
+        std::f32::consts::PI,
+        3.0 * std::f32::consts::PI / 2.0,
+    );
+    path_fill(p, frame_pts, pal.quaternary);
+    for (i, (target, label)) in col.iter().enumerate() {
+        // Flatside at the SDK 58 px baseline; 5 px gaps (the single
+        // gap constant). Top frame holds buttons 0-2, bottom frame 3-5.
+        let y = if i < 3 {
+            8.0 + i as f32 * (58.0 + lcars::GAP)
+        } else {
+            291.0 + (i - 3) as f32 * (58.0 + lcars::GAP)
+        };
+        let rect = m.r(NAV_X, y, NAV_W, 58.0);
         let active = *target == current;
-        // Active view is the primary fill (plus a toggle-tab line on top);
-        // inactive buttons cycle the theme's light fills. No white outlines.
-        let fill = if active { pal.primary } else { *color };
-        if shape_btn(p, ui, rect, fill, pal.brick, BtnShape::Flatside, label, m.fs(16.0), pal.text_on_light) {
+        // Active view is the accent fill; every inactive button is the
+        // SDK default light-gray fill. No white outlines.
+        let fill = if active { pal.primary } else { pal.light_gray };
+        if shape_btn(
+            p,
+            ui,
+            rect,
+            fill,
+            pal.brick,
+            BtnShape::Flatside,
+            label,
+            m.fs(16.0),
+            pal.text_on_light,
+        ) {
             nav = Some(*target);
         }
         if active {
@@ -709,28 +1014,24 @@ pub fn draw_shell_nav(
             p.rect_filled(line, 0.0, pal.text_on_dark);
         }
     }
-    // Elbow under the column (SDK `.left-frame`: radius = block height,
-    // 80 px): strip x=8..116, y=512..592, one path, not a rounded rect.
-    let mut frame_pts = vec![
-        m.p(8.0, 512.0),
-        m.p(116.0, 512.0),
-        m.p(116.0, 592.0),
-        m.p(88.0, 592.0),
-    ];
-    arc_pts(
-        &mut frame_pts,
-        m.p(88.0, 512.0),
-        80.0 * s,
-        std::f32::consts::PI / 2.0,
-        std::f32::consts::PI,
-    );
-    path_fill(p, frame_pts, pal.primary);
+    // Filler slabs below the last button (site panel-7/panel-8): the
+    // first carries three small squares, the second is plain. Structure,
+    // no text — no fake data.
+    p.rect_filled(m.r(NAV_X, 480.0, NAV_W, 28.0), 0.0, pal.light_gray);
+    for k in 0..3 {
+        p.rect_filled(
+            m.r(16.0 + k as f32 * 16.0, 490.0, 8.0, 8.0),
+            0.0,
+            pal.quaternary,
+        );
+    }
+    p.rect_filled(m.r(NAV_X, 513.0, NAV_W, 27.0), 0.0, pal.ghost_gray);
     nav
 }
 
-/// Bottom bar: bottom-left grey elbow (radius = block height, 72 px),
-/// the real clock right-aligned, and ONE alert pill (no chips). No
-/// segmented arm, no stardate — both carried no real data.
+/// Baseboard (site `.baseboard`): a straight structure-gray bar, square
+/// ends, the real clock right-aligned and ONE alert pill. No leg, no
+/// arc, no diagonal.
 pub fn draw_shell_bottom(
     p: &Painter,
     origin: Pos2,
@@ -741,17 +1042,7 @@ pub fn draw_shell_bottom(
     now: f32,
 ) {
     let m = Map { origin, s };
-    // Elbow (SDK `.bar-elbow`, radius = block height): bar x=124..1016,
-    // y=548..584, leg x=124..160 up to y=512. Outer convex arc r=72
-    // centred (196,512); inner concave arc r=36, same centre — one even
-    // 36 px width round the bend (LCARdS §1.5).
-    let mut pts: Vec<Pos2> = vec![m.p(1016.0, 548.0), m.p(196.0, 548.0)];
-    arc_pts(&mut pts, m.p(196.0, 512.0), 36.0 * s, std::f32::consts::PI / 2.0, std::f32::consts::PI);
-    pts.push(m.p(124.0, 512.0));
-    pts.push(m.p(124.0, 584.0));
-    arc_pts(&mut pts, m.p(196.0, 512.0), 72.0 * s, 3.0 * std::f32::consts::PI / 4.0, std::f32::consts::PI / 2.0);
-    pts.push(m.p(1016.0, 584.0));
-    path_fill(p, pts, pal.quaternary);
+    p.rect_filled(m.r(NAV_X, BASE_Y, 1008.0, BASE_H), 0.0, pal.quaternary);
     // Real clock, right-aligned.
     text_bold(
         &p,
@@ -995,11 +1286,11 @@ fn draw_output_chart(p: &Painter, m: &Map, sample: &Sample, pal: &Palette) {
     use chrono::{Local, Timelike};
     let x0 = 745.0;
     let x1 = 1016.0;
-    let y0 = 290.0;
-    let y1 = 348.0;
+    let y0 = 336.0;
+    let y1 = 392.0;
     text(
         &p,
-        m.p(x0, 269.0),
+        m.p(x0, 316.0),
         Align2::LEFT_TOP,
         "TODAY'S OUTPUT",
         m.fs(11.0),
@@ -1007,7 +1298,7 @@ fn draw_output_chart(p: &Painter, m: &Map, sample: &Sample, pal: &Palette) {
     );
     text_bold(
         &p,
-        m.p(x1, 269.0),
+        m.p(x1, 316.0),
         Align2::RIGHT_TOP,
         &format!("{:.1} kWh", sample.pv_today_kwh.unwrap_or(0.0)),
         m.fs(20.0),
@@ -1045,16 +1336,16 @@ fn draw_output_chart(p: &Painter, m: &Map, sample: &Sample, pal: &Palette) {
     p.circle_stroke(m.p(nx, ny), 4.0 * m.s, Stroke::new(1.0 * m.s, lcars::BLACK));
     // Axis labels.
     let grey = pal.text_dim;
-    text(p, m.p(x0, 350.0), Align2::LEFT_TOP, "06:00", m.fs(8.0), grey);
+    text(p, m.p(x0, 394.0), Align2::LEFT_TOP, "06:00", m.fs(8.0), grey);
     text(
         &p,
-        m.p((x0 + x1) / 2.0, 350.0),
+        m.p((x0 + x1) / 2.0, 394.0),
         Align2::CENTER_TOP,
         "12:00",
         m.fs(8.0),
         grey,
     );
-    text(p, m.p(x1, 350.0), Align2::RIGHT_TOP, "19:00", m.fs(8.0), grey);
+    text(p, m.p(x1, 394.0), Align2::RIGHT_TOP, "19:00", m.fs(8.0), grey);
     // Stats: PV now / load today / peak-sun-hours yield.
     let stats = [
         ("PV NOW", fmt_w_short(sample.pv_w)),
@@ -1075,10 +1366,10 @@ fn draw_output_chart(p: &Painter, m: &Map, sample: &Sample, pal: &Palette) {
             FontId::new(m.fs(9.0), FontFamily::Name(lcars::FONT_ANTONIO.into())),
             grey,
         );
-        p.galley(Pos2::new(m.p(sx, 361.0).x, m.p(0.0, 361.0).y), g.clone(), grey);
+        p.galley(Pos2::new(m.p(sx, 405.0).x, m.p(0.0, 405.0).y), g.clone(), grey);
         text_bold(
             &p,
-            m.p(sx + g.size().x / m.s + 4.0, 361.0),
+            m.p(sx + g.size().x / m.s + 4.0, 405.0),
             Align2::LEFT_TOP,
             value,
             m.fs(11.0),
@@ -1088,7 +1379,8 @@ fn draw_output_chart(p: &Painter, m: &Map, sample: &Sample, pal: &Palette) {
 }
 
 /// One subsystems row: capped badge with a letter, name + detail, state
-/// word right-aligned. 33 px rows.
+/// word right-aligned. 24 px rows (the bottom frame is 254 px tall, so
+/// the four rows fit under the output chart with room to spare).
 #[allow(clippy::too_many_arguments)]
 fn subsystem_row(
     p: &Painter,
@@ -1104,56 +1396,58 @@ fn subsystem_row(
     state_color: Color32,
     pal: &Palette,
 ) {
-    let br = m.r(x, y + 3.0, 26.0, 26.0);
+    let br = m.r(x, y + 2.0, 20.0, 20.0);
     path_fill(p, seg_left_path(br), badge_color);
     text_bold(
         &p,
         br.center(),
         Align2::CENTER_CENTER,
         badge,
-        m.fs(12.0),
+        m.fs(11.0),
         pal.text_on_light,
     );
     text_bold(
         &p,
-        m.p(x + 34.0, y),
+        m.p(x + 28.0, y),
         Align2::LEFT_TOP,
         name,
-        m.fs(13.0),
+        m.fs(12.0),
         Color32::WHITE,
     );
     text(
         &p,
-        m.p(x + 34.0, y + 15.0),
+        m.p(x + 28.0, y + 12.0),
         Align2::LEFT_TOP,
         detail,
-        m.fs(10.0),
+        m.fs(9.0),
         pal.text_dim,
     );
     text_bold(
         &p,
-        m.p(x + w, y + 8.0),
+        m.p(x + w, y + 6.0),
         Align2::RIGHT_CENTER,
         state,
-        m.fs(12.0),
+        m.fs(11.0),
         state_color,
     );
     p.rect_filled(
-        Rect::from_min_size(m.p(x, y + 33.0), Vec2::new(w * m.s, 1.0 * m.s)),
+        Rect::from_min_size(m.p(x, y + 24.0), Vec2::new(w * m.s, 1.0 * m.s)),
         0.0,
         Color32::from_rgb(0x22, 0x22, 0x22),
     );
 }
 
 /// Draw the power-flow main screen into the whole central panel.
-/// Picard Split Screen (LCARdS live demo): stat pills, then a status
-/// table beside a gauge bank; a segmented cut; then the power-flow
-/// schematic in place of the Enterprise — battery rack at centre, RX-12K
-/// inverter to its right, solar strings across the top, sub generator
-/// and home load at the right — with a code-block column on the left
-/// and today's-output chart + subsystems on the right. Returns a
-/// navigation target when a left-column button is clicked. The frame
-/// (top bar, nav, bottom bar) is the shared shell.
+/// The LCARS-26 SDK site layout (picard.html), in the 1024x600 design
+/// space: a top frame (information — stat pills, status table, gauge
+/// bank), an elbow bar row dividing top from bottom, and a bottom frame
+/// holding the main power distribution — solar strings across the top,
+/// battery rack at centre, RX-12K inverter to its right, sub generator
+/// and home load at the right — with today's-output chart + subsystems
+/// on the right. No salmon enclosure round the schematic: the bottom
+/// frame IS the container. Returns a navigation target when a
+/// left-column button is clicked. The frame (top frame, nav, separator,
+/// baseboard) is the shared shell.
 pub fn draw_warp_core(
     ui: &mut egui::Ui,
     sample: &Sample,
@@ -1172,12 +1466,12 @@ pub fn draw_warp_core(
     p.rect_filled(avail, 0.0, lcars::BLACK);
 
     // ---- Shared shell ----
-    draw_shell_top(&p, origin, s, site_name, pal);
-    draw_shell_section(&p, origin, s, "POWER FLOW", pal);
+    draw_shell_top_frame(&p, origin, s, sample, site_name, pal);
     let nav = draw_shell_nav(&p, ui, origin, s, View::WarpCore, pal);
+    draw_shell_separator(&p, origin, s, "POWER FLOW", pal);
     draw_shell_bottom(&p, origin, s, clock, mode, pal, now);
 
-    // Content area: x 196..1016, y 80..540 (design space).
+    // Bottom frame: x 196..1016, y 286..540 (design space).
     let batt_dir = if sample.batt_w > 50.0 {
         "CHARGING"
     } else if sample.batt_w < -50.0 {
@@ -1186,297 +1480,24 @@ pub fn draw_warp_core(
         "IDLE"
     };
     let gen_running = sample.generator_w > 50.0;
-    let strings_online = sample
-        .strings
-        .iter()
-        .filter(|(_, pw, _)| *pw > 50.0)
-        .count();
     let n_str = sample.strings.len();
 
-    // ---- Stat pills (Figma ref): PV / load / battery / sub generator ----
-    let pill_w = (1016.0 - 196.0 - 3.0 * lcars::GAP) / 4.0;
-    let pv_str = fmt_w(sample.pv_w);
-    let (pv_num, pv_unit) = split_w_str(&pv_str);
-    stat_pill(
-        &p,
-        &m,
-        196.0,
-        pill_w,
-        80.0,
-        pal.primary,
-        "PV PRODUCTION",
-        pv_num,
-        pv_unit,
-        &format!("{:.1} kWh today", sample.pv_today_kwh.unwrap_or(0.0)),
-        pal,
-    );
-    let load_str = fmt_w(sample.load_w);
-    let (load_num, load_unit) = split_w_str(&load_str);
-    stat_pill(
-        &p,
-        &m,
-        196.0 + (pill_w + lcars::GAP),
-        pill_w,
-        80.0,
-        pal.brick,
-        "HOME CONSUMPTION",
-        load_num,
-        load_unit,
-        &format!("{:.1} kWh today", sample.load_today_kwh.unwrap_or(0.0)),
-        pal,
-    );
-    stat_pill(
-        &p,
-        &m,
-        196.0 + 2.0 * (pill_w + lcars::GAP),
-        pill_w,
-        80.0,
-        pal.tertiary,
-        "BATTERY",
-        &format!("{:.0}", sample.soc),
-        "%",
-        &format!("{} · {}", batt_dir, fmt_w(sample.batt_w)),
-        pal,
-    );
-    let gen_str = fmt_w(sample.generator_w);
-    let (gen_num, gen_unit) = split_w_str(&gen_str);
-    stat_pill(
-        &p,
-        &m,
-        196.0 + 3.0 * (pill_w + lcars::GAP),
-        pill_w,
-        80.0,
-        pal.sky,
-        "SUB GENERATOR",
-        gen_num,
-        gen_unit,
-        if gen_running {
-            "RUNNING"
-        } else {
-            "STANDBY · AUTO-START ARMED"
-        },
-        pal,
-    );
-
-    // ---- Top panel: status table (left) + gauge bank (right) ----
-    let table_rows: [(&str, String, &str, Color32); 6] = [
-        (
-            "PV ARRAY",
-            fmt_w(sample.pv_w),
-            if sample.pv_w > 50.0 { "NOMINAL" } else { "IDLE" },
-            pal.text_on_dark,
-        ),
-        (
-            "BATTERY BANK",
-            format!("{:.0}% · {:.1} V", sample.soc, sample.batt_v),
-            batt_dir,
-            pal.text_on_dark,
-        ),
-        (
-            "RX-12K INVERTER",
-            "97.2% EFF".to_string(),
-            if sample.inv_online { "ONLINE" } else { "OFFLINE" },
-            if sample.inv_online {
-                pal.text_on_dark
-            } else {
-                lcars::orange_red()
-            },
-        ),
-        (
-            "HOME LOAD",
-            fmt_w(sample.load_w),
-            "NOMINAL",
-            pal.text_on_dark,
-        ),
-        (
-            "SUB GENERATOR",
-            fmt_w(sample.generator_w),
-            if gen_running { "RUNNING" } else { "STANDBY" },
-            if gen_running {
-                pal.text_on_dark
-            } else {
-                pal.text_dim
-            },
-        ),
-        (
-            "SOLAR STRINGS",
-            if n_str == 0 {
-                "—".to_string()
-            } else {
-                format!("{} / {}", strings_online, n_str)
-            },
-            if n_str == 0 {
-                "NO DATA"
-            } else if strings_online == n_str {
-                "ONLINE"
-            } else {
-                "PARTIAL"
-            },
-            pal.text_on_dark,
-        ),
+    // ---- Bottom frame: bar-runner (site `.bar-runner`, bars 6-10) ----
+    let runner: [(f32, f32, Color32); 5] = [
+        (196.0, 96.0, pal.quaternary),
+        (300.0, 216.0, pal.ghost_gray),
+        (524.0, 96.0, pal.med_dark_gray),
+        (628.0, 325.0, pal.quaternary),
+        (961.0, 55.0, pal.med_dark_gray),
     ];
-    for (i, (label, value, state, state_color)) in table_rows.iter().enumerate() {
-        status_row(
-            &p,
-            &m,
-            196.0,
-            544.0,
-            140.0 + i as f32 * 17.0,
-            &format!("{:02}", i + 1),
-            label,
-            value,
-            state,
-            *state_color,
-            pal,
-        );
+    for (x, w, c) in runner {
+        p.rect_filled(m.r(x, BOT_Y, w, 22.0), 0.0, c);
     }
-    text(
-        &p,
-        m.p(745.0, 140.0),
-        Align2::LEFT_TOP,
-        "OUTPUT",
-        m.fs(11.0),
-        pal.text_on_dark,
-    );
-    gauge_row(
-        &p,
-        &m,
-        745.0,
-        271.0,
-        152.0,
-        "SOLAR",
-        (sample.pv_w / 17100.0) as f32,
-        &fmt_w_short(sample.pv_w),
-        lcars::accent(),
-        pal,
-    );
-    gauge_row(
-        &p,
-        &m,
-        745.0,
-        271.0,
-        170.0,
-        "BATTERY",
-        (sample.soc / 100.0) as f32,
-        &format!("{:.0}%", sample.soc),
-        lcars::blue(),
-        pal,
-    );
-    gauge_row(
-        &p,
-        &m,
-        745.0,
-        271.0,
-        188.0,
-        "LOAD",
-        (sample.load_w / 11400.0) as f32,
-        &fmt_w_short(sample.load_w),
-        lcars::orange_red(),
-        pal,
-    );
-    gauge_row(
-        &p,
-        &m,
-        745.0,
-        271.0,
-        206.0,
-        "GEN",
-        (sample.generator_w / 11400.0) as f32,
-        &fmt_w_short(sample.generator_w),
-        lcars::med_dark_blue(),
-        pal,
-    );
-    // PV NOW — the live total, clear of the gauge bank above and the
-    // sweep below (the fake-code divider that used to sit under it is gone).
-    text(
-        &p,
-        m.p(880.0, 230.0),
-        Align2::RIGHT_TOP,
-        "PV NOW",
-        m.fs(10.0),
-        pal.text_dim,
-    );
+
+    // ---- Strings row: one capped pill per MPPT, fill level by power ----
     text_bold(
         &p,
-        m.p(1016.0, 226.0),
-        Align2::RIGHT_TOP,
-        &fmt_w(sample.pv_w),
-        m.fs(22.0),
-        pal.text_number,
-    );
-
-    // ---- Bottom panel ----
-    draw_output_chart(&p, &m, sample, pal);
-
-    // ---- Schematic: display sweep (thin open-right frame, bars 12 px,
-    // large outer curve r=48) round the power-flow drawing. The frame
-    // now starts at the content edge (x=196) — the code column that used
-    // to sit left of it carried no data.
-    let mut frame_pts: Vec<Pos2> = vec![m.p(740.0, 269.0), m.p(244.0, 269.0)];
-    arc_pts(
-        &mut frame_pts,
-        m.p(244.0, 317.0),
-        48.0 * s,
-        3.0 * std::f32::consts::PI / 2.0,
-        std::f32::consts::PI,
-    );
-    frame_pts.push(m.p(196.0, 492.0));
-    arc_pts(
-        &mut frame_pts,
-        m.p(244.0, 492.0),
-        48.0 * s,
-        std::f32::consts::PI,
-        std::f32::consts::PI / 2.0,
-    );
-    frame_pts.push(m.p(244.0, 540.0));
-    frame_pts.push(m.p(740.0, 540.0));
-    frame_pts.push(m.p(740.0, 528.0));
-    frame_pts.push(m.p(244.0, 528.0));
-    arc_pts(
-        &mut frame_pts,
-        m.p(244.0, 492.0),
-        36.0 * s,
-        std::f32::consts::PI / 2.0,
-        std::f32::consts::PI,
-    );
-    frame_pts.push(m.p(208.0, 317.0));
-    arc_pts(
-        &mut frame_pts,
-        m.p(244.0, 317.0),
-        36.0 * s,
-        std::f32::consts::PI,
-        3.0 * std::f32::consts::PI / 2.0,
-    );
-    frame_pts.push(m.p(244.0, 281.0));
-    frame_pts.push(m.p(740.0, 281.0));
-    path_fill(&p, frame_pts, pal.primary);
-    // Inner black panel, same inner boundary as the frame: the frame is
-    // one closed ring path, so its fill paints the interior solid — cover
-    // it so only the 12 px bars show.
-    let mut inner_pts: Vec<Pos2> = vec![m.p(244.0, 281.0), m.p(740.0, 281.0)];
-    inner_pts.push(m.p(740.0, 528.0));
-    inner_pts.push(m.p(244.0, 528.0));
-    arc_pts(
-        &mut inner_pts,
-        m.p(244.0, 492.0),
-        36.0 * s,
-        std::f32::consts::PI / 2.0,
-        std::f32::consts::PI,
-    );
-    inner_pts.push(m.p(208.0, 317.0));
-    arc_pts(
-        &mut inner_pts,
-        m.p(244.0, 317.0),
-        36.0 * s,
-        std::f32::consts::PI,
-        3.0 * std::f32::consts::PI / 2.0,
-    );
-    path_fill(&p, inner_pts, lcars::BLACK);
-    // Sweep labels: strings label left, title right — inside the frame
-    // below the top bar, never on it.
-    text_bold(
-        &p,
-        m.p(232.0, 285.0),
+        m.p(196.0, 316.0),
         Align2::LEFT_TOP,
         &format!("PV STRING INPUT — {} MPPT", n_str),
         m.fs(10.0),
@@ -1484,33 +1505,31 @@ pub fn draw_warp_core(
     );
     text_bold(
         &p,
-        m.p(740.0, 285.0),
+        m.p(740.0, 316.0),
         Align2::RIGHT_TOP,
         "LIVE POWER FLOW",
         m.fs(10.0),
         pal.text_number,
     );
-
-    // ---- Strings row: one capped pill per MPPT, fill level by power ----
     if n_str == 0 {
         text(
             &p,
-            m.p(210.0, 299.0),
+            m.p(196.0, 326.0),
             Align2::LEFT_TOP,
             "NO PV STRING INPUT DATA",
             m.fs(10.0),
             pal.text_on_dark,
         );
     } else {
-        let pitch = 530.0 / n_str as f32;
+        let pitch = 544.0 / n_str as f32;
         let cap_w = pitch - lcars::GAP;
         for (i, (_label, pw_w, _v)) in sample.strings.iter().enumerate() {
-            let x = 210.0 + pitch * i as f32;
-            let rect = m.r(x, 299.0, cap_w, 22.0);
+            let x = 196.0 + pitch * i as f32;
+            let rect = m.r(x, 326.0, cap_w, 22.0);
             path_fill(&p, seg_left_path(rect), Color32::from_rgb(0x2A, 0x3A, 0x4A));
             let frac = (*pw_w / 6000.0).clamp(0.0, 1.0) as f32;
             if frac > 0.005 {
-                let fill_rect = m.r(x, 299.0, cap_w * frac, 22.0);
+                let fill_rect = m.r(x, 326.0, cap_w * frac, 22.0);
                 path_fill(&p, seg_left_path(fill_rect), lcars::bright_blue());
             }
             let tc = if frac > 0.4 {
@@ -1532,9 +1551,9 @@ pub fn draw_warp_core(
     // plus the drop into the inverter pill.
     flow_pipe(
         &p,
-        m.p(210.0, 0.0).x,
+        m.p(196.0, 0.0).x,
         m.p(740.0, 0.0).x,
-        m.p(0.0, 327.0).y,
+        m.p(0.0, 354.0).y,
         -1.0,
         sample.pv_w,
         17100.0,
@@ -1544,8 +1563,8 @@ pub fn draw_warp_core(
     );
     flow_pipe_v(
         &p,
-        m.p(0.0, 327.0).y,
-        m.p(0.0, 333.0).y,
+        m.p(0.0, 354.0).y,
+        m.p(0.0, 360.0).y,
         m.p(457.0, 0.0).x,
         1.0,
         sample.pv_w,
@@ -1559,7 +1578,7 @@ pub fn draw_warp_core(
     let n_packs = sample.packs.len();
     text(
         &p,
-        m.p(210.0, 333.0),
+        m.p(196.0, 360.0),
         Align2::LEFT_TOP,
         "BATTERY SYSTEM",
         m.fs(11.0),
@@ -1572,7 +1591,7 @@ pub fn draw_warp_core(
     };
     text(
         &p,
-        m.p(390.0, 333.0),
+        m.p(390.0, 360.0),
         Align2::RIGHT_TOP,
         &rack_label,
         m.fs(10.0),
@@ -1598,15 +1617,15 @@ pub fn draw_warp_core(
     };
     if sample.packs.is_empty() {
         // No per-pack data: one bank-level panel filling the rack.
-        let rect = m.r(210.0, 348.0, 180.0, 169.0);
+        let rect = m.r(196.0, 372.0, 180.0, 160.0);
         draw_pack_pod(&p, rect, &pods[0], "BATTERY BANK", now, s, pal);
     } else {
         let labels: Vec<String> = (0..n_packs).map(|i| format!("PACK {:02}", i + 1)).collect();
-        let mut py = 348.0;
+        let mut py = 372.0;
         for (pod, label) in pods.iter().zip(labels.iter()) {
-            let rect = m.r(210.0, py, 180.0, 16.0);
+            let rect = m.r(196.0, py, 180.0, 15.0);
             draw_pack_pod(&p, rect, pod, label, now, s, pal);
-            py += 16.0 + 1.0;
+            py += 16.0;
         }
     }
 
@@ -1614,7 +1633,7 @@ pub fn draw_warp_core(
     let inv_x = 410.0;
     let inv_w = 95.0;
     let is_rx12k = sample.inv_name.contains("RX-12K");
-    let head = m.r(inv_x, 333.0, inv_w, 20.0);
+    let head = m.r(inv_x, 360.0, inv_w, 20.0);
     pill(&p, head, pal.blue);
     text_bold(
         &p,
@@ -1626,13 +1645,13 @@ pub fn draw_warp_core(
     );
     text(
         &p,
-        m.p(inv_x, 355.0),
+        m.p(inv_x, 382.0),
         Align2::LEFT_TOP,
         if is_rx12k { "SPLIT-PHASE HYBRID" } else { "HYBRID INVERTER" },
         m.fs(9.0),
         pal.text_on_dark,
     );
-    let mut iy = 366.0;
+    let mut iy = 393.0;
     if is_rx12k {
         // Manual §2.9 limits — only shown for the RX-12K they describe.
         for (label, value) in [
@@ -1642,7 +1661,7 @@ pub fn draw_warp_core(
             ("BATTERY", "228 A"),
         ] {
             table_row(&p, &m, inv_x, inv_w, iy, label, value, 10.0, pal);
-            iy += 11.0;
+            iy += 10.0;
         }
     }
     iy += 2.0;
@@ -1663,11 +1682,11 @@ pub fn draw_warp_core(
         ),
     ] {
         table_row(&p, &m, inv_x, inv_w, iy, label, &value, 10.0, pal);
-        iy += 11.0;
+        iy += 10.0;
     }
     let mode_short = sample.mode.split(" (").next().unwrap_or(sample.mode.as_str());
     table_row(&p, &m, inv_x, inv_w, iy, "MODE", mode_short, 9.0, pal);
-    iy += 11.0;
+    iy += 10.0;
     // LED indicators (manual §2.8), each driven by live data where the
     // app has it. GRID is gone (stand-alone system) — GEN takes its
     // place; COMMS/CLOUD live in the status row and daemon state.
@@ -1743,7 +1762,7 @@ pub fn draw_warp_core(
         &p,
         m.p(390.0, 0.0).x,
         m.p(410.0, 0.0).x,
-        m.p(0.0, 440.0).y,
+        m.p(0.0, 468.0).y,
         batt_dir_flow,
         sample.batt_w.abs(),
         10_000.0,
@@ -1753,7 +1772,7 @@ pub fn draw_warp_core(
     );
 
     // ---- Sub generator node (right of the inverter) ----
-    let gen_rect = m.r(525.0, 333.0, 95.0, 50.0);
+    let gen_rect = m.r(525.0, 360.0, 95.0, 50.0);
     p.rect_filled(gen_rect, 0.0, pal.dark);
     text(
         &p,
@@ -1788,7 +1807,7 @@ pub fn draw_warp_core(
         &p,
         m.p(505.0, 0.0).x,
         m.p(525.0, 0.0).x,
-        m.p(0.0, 358.0).y,
+        m.p(0.0, 385.0).y,
         -1.0,
         sample.generator_w,
         11400.0,
@@ -1805,7 +1824,7 @@ pub fn draw_warp_core(
     ];
     for (i, (name, frac, color, value)) in gauges.iter().enumerate() {
         let gx = 640.0 + i as f32 * 50.0;
-        let shell = m.r(gx, 389.0, 45.0, 70.0);
+        let shell = m.r(gx, 416.0, 45.0, 70.0);
         p.rect_filled(shell, 0.0, Color32::from_rgb(0x2A, 0x3A, 0x4A));
         let f = frac.clamp(0.0, 1.0);
         if f > 0.005 {
@@ -1835,7 +1854,7 @@ pub fn draw_warp_core(
     }
 
     // ---- Home load node ----
-    let load_rect = m.r(640.0, 473.0, 100.0, 50.0);
+    let load_rect = m.r(640.0, 492.0, 100.0, 48.0);
     p.rect_filled(load_rect, 0.0, pal.dark);
     text(
         &p,
@@ -1866,7 +1885,7 @@ pub fn draw_warp_core(
         &p,
         m.p(505.0, 0.0).x,
         m.p(640.0, 0.0).x,
-        m.p(0.0, 502.0).y,
+        m.p(0.0, 517.0).y,
         1.0,
         sample.load_w,
         11400.0,
@@ -1875,10 +1894,11 @@ pub fn draw_warp_core(
         lcars::orange_red(),
     );
 
-    // ---- Subsystems (right column, bottom) ----
+    // ---- Today's-output chart + subsystems (right column) ----
+    draw_output_chart(&p, &m, sample, pal);
     text(
         &p,
-        m.p(745.0, 380.0),
+        m.p(745.0, 426.0),
         Align2::LEFT_TOP,
         "SUBSYSTEMS",
         m.fs(13.0),
@@ -1886,7 +1906,7 @@ pub fn draw_warp_core(
     );
     text_bold(
         &p,
-        m.p(1016.0, 380.0),
+        m.p(1016.0, 426.0),
         Align2::RIGHT_TOP,
         if sample.fault { "FAULT" } else { "ALL NOMINAL" },
         m.fs(11.0),
@@ -1943,7 +1963,7 @@ pub fn draw_warp_core(
             &m,
             745.0,
             271.0,
-            398.0 + i as f32 * 35.0,
+            444.0 + i as f32 * 24.0,
             badge,
             *badge_color,
             name,

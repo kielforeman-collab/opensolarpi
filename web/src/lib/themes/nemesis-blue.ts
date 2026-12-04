@@ -23,7 +23,7 @@ export const nemesisBlueTheme: ThemePlugin = {
     '--border-strong': '#ff8833',
     '--text': '#6699ff',
     '--text-muted': '#88bbff',
-    '--text-faint': '#52526a',
+    '--text-faint': '#7d7d8f',
     '--solar': '#ff8833',
     '--solar-soft': 'rgba(255, 136, 51, 0.18)',
     '--battery': '#ffcc99',

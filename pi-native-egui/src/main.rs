@@ -847,11 +847,17 @@ impl eframe::App for App {
                 let (origin, s) = warp::shell_scale(avail);
                 let p = ui.painter().clone();
                 p.rect_filled(avail, 0.0, lcars::BLACK);
-                warp::draw_shell_top(&p, origin, s, &self.sample.site_name, &pal);
-                warp::draw_shell_section(&p, origin, s, &self.view.label().to_uppercase(), &pal);
+                warp::draw_shell_top_frame(&p, origin, s, &self.sample, &self.sample.site_name, &pal);
                 if let Some(v) = warp::draw_shell_nav(&p, ui, origin, s, self.view, &pal) {
                     self.on_navigate(v);
                 }
+                warp::draw_shell_separator(
+                    &p,
+                    origin,
+                    s,
+                    &self.view.label().to_uppercase(),
+                    &pal,
+                );
                 warp::draw_shell_bottom(
                     &p,
                     origin,
@@ -861,10 +867,10 @@ impl eframe::App for App {
                     &pal,
                     ui.input(|i| i.time) as f32,
                 );
-                // Content area: below the section bar, above the bottom bar.
+                // Content area: the bottom frame, below the separator.
                 let content_rect = egui::Rect::from_min_max(
-                    egui::Pos2::new(origin.x + 196.0 * s, origin.y + 80.0 * s),
-                    egui::Pos2::new(origin.x + 1016.0 * s, origin.y + 540.0 * s),
+                    egui::Pos2::new(origin.x + warp::CONTENT_X * s, origin.y + warp::BOT_Y * s),
+                    egui::Pos2::new(origin.x + warp::CONTENT_R * s, origin.y + warp::BOT_END * s),
                 );
                 let mut cui = ui.new_child(
                     egui::UiBuilder::new()
