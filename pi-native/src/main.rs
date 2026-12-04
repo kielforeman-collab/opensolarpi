@@ -350,6 +350,12 @@ fn main() -> Result<(), slint::PlatformError> {
     let base = Arc::new(base.trim_end_matches('/').to_string());
 
     let ui = AppWindow::new()?;
+    // Initial size only: do NOT bind width/height in the .slint — a
+    // bound width/height pins the Window's logical size, so a later
+    // maximize/resize leaves the layout at 1024x600. Set from Rust,
+    // the size is free to track the real window afterwards (and the
+    // .slint scale factor s follows it).
+    ui.window().set_size(slint::LogicalSize::new(1024.0, 600.0));
     // LCARS sounds: off by default; the footer toggle (LCARS only) is the
     // only way to turn them on. Sounds only play while the LCARS theme
     // is active — apply_theme keeps sound_lcars in sync.
