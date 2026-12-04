@@ -1230,6 +1230,106 @@ impl App {
             }
         }
         ui.add_space(8.0 * self.scale);
+        // Inverter detail: manual limits (RX-12K only), live readings,
+        // and the status-LED states (manual §2.8) as text. The overview
+        // shows the inverter as one node; this is the detail.
+        let s = self.sample.clone();
+        bar_label(ui, "INVERTER DETAIL", lcars::bright_blue(), self.scale);
+        if s.inv_name.contains("RX-12K") {
+            readings_row(ui, "AC OUTPUT", "11.4 kW", self.scale);
+            readings_row(ui, "PV MAX", "17.1 kWp", self.scale);
+            readings_row(ui, "MPPT", "4 × 16 A", self.scale);
+            readings_row(ui, "BATTERY", "228 A", self.scale);
+        }
+        readings_row(ui, "PV", &fmt_w(s.pv_w), self.scale);
+        readings_row(ui, "LOAD", &format!("{:.0}%", s.load_pct), self.scale);
+        readings_row(
+            ui,
+            "DC BUS",
+            &format!("{:.0} V", s.dc_bus_v.unwrap_or(0.0)),
+            self.scale,
+        );
+        readings_row(
+            ui,
+            "TEMP",
+            &s.inv_temp_c
+                .map(|t| format!("{t:.0} °C"))
+                .unwrap_or_else(|| "—".to_string()),
+            self.scale,
+        );
+        readings_row(
+            ui,
+            "MODE",
+            s.mode.split(" (").next().unwrap_or(s.mode.as_str()),
+            self.scale,
+        );
+        let led = |on: bool, fast: bool| {
+            if on {
+                if fast { "BLINK" } else { "ON" }
+            } else {
+                "OFF"
+            }
+        };
+        readings_row(ui, "LED — SYSTEM", led(s.live, false), self.scale);
+        readings_row(
+            ui,
+            "LED — BATTERY",
+            if s.batt_w > 50.0 {
+                "CHARGING"
+            } else if s.batt_w < -50.0 {
+                "ON"
+            } else if s.packs.is_empty() {
+                "OFF"
+            } else {
+                "STANDBY"
+            },
+            self.scale,
+        );
+        readings_row(
+            ui,
+            "LED — GEN",
+            led(s.generator_w > 50.0, false),
+            self.scale,
+        );
+        readings_row(
+            ui,
+            "LED — PV",
+            if s.fault {
+                "BLINK"
+            } else {
+                led(s.pv_w > 50.0, false)
+            },
+            self.scale,
+        );
+        readings_row(
+            ui,
+            "LED — BACKUP",
+            if s.load_pct > 100.0 {
+                "BLINK"
+            } else {
+                led(s.load_w > 50.0, false)
+            },
+            self.scale,
+        );
+        ui.add_space(8.0 * self.scale);
+        // Per-string MPPT detail (RX-12K has 4 MPPTs): power + voltage
+        // per string. The overview shows solar as one node.
+        bar_label(ui, "SOLAR STRINGS — MPPT DETAIL", lcars::accent(), self.scale);
+        if s.strings.is_empty() {
+            ui.label("No per-string data — live snapshot only.");
+        }
+        for (label, pw, v) in &s.strings {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(label)
+                        .font(FontId::new((12.0 * self.scale).max(9.0), FontFamily::Name(lcars::FONT_ANTONIO.into())))
+                        .color(lcars::text()),
+                );
+                let frac = (*pw / 3000.0).clamp(0.0, 1.0) as f32;
+                gauge_bar(ui, frac, &format!("{} · {:.0} V", fmt_w(*pw), v), lcars::accent(), self.scale);
+            });
+        }
+        ui.add_space(8.0 * self.scale);
         bar_label(ui, "BATTERY PACKS", lcars::blue(), self.scale);
         if let Some(packs) = snap
             .get("battery_bank")

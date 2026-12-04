@@ -36,8 +36,8 @@
 //! helpers so the sub-views in `main.rs` share exactly the same frame.
 
 use crate::lcars::{self, AlertMode, Palette};
-use crate::{Pack, Sample, View};
-use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Stroke, Vec2};
+use crate::{Sample, View};
+use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Vec2};
 
 /// A point in the 1024x600 design space, mapped into the live rect.
 #[derive(Clone, Copy)]
@@ -151,6 +151,11 @@ pub(crate) enum BtnShape {
     /// Rounding only on the right edge; 15 px orange-red side bar + 15 px
     /// black strip (SDK `.flatside`). Vertical stacks use this.
     Flatside,
+    /// Square rectangle, no rounding at all; 15 px orange-red side bar +
+    /// 15 px black strip (site `.sidebar-nav button` — the SDK rule has
+    /// no `border-radius`). Top nav uses this: the rounded Flatside end
+    /// overlapped the elbow curves and looked wrong.
+    Sidebar,
 }
 
 fn shape_path(shape: BtnShape, rect: Rect) -> Vec<Pos2> {
@@ -159,6 +164,7 @@ fn shape_path(shape: BtnShape, rect: Rect) -> Vec<Pos2> {
         BtnShape::Standard => rounded_rect_path(rect, 0.0, 0.0, 0.0, 0.0),
         BtnShape::Pill => pill_path(rect),
         BtnShape::Flatside => rounded_rect_path(rect, 0.0, r, r, 0.0),
+        BtnShape::Sidebar => rounded_rect_path(rect, 0.0, 0.0, 0.0, 0.0),
     }
 }
 
@@ -169,6 +175,7 @@ fn bar_strip_w(shape: BtnShape, height: f32) -> (f32, f32) {
     match shape {
         BtnShape::Standard => (12.0 * unit, 12.0 * unit),
         BtnShape::Flatside => (15.0 * unit, 15.0 * unit),
+        BtnShape::Sidebar => (15.0 * unit, 15.0 * unit),
         BtnShape::Pill => (0.0, 0.0),
     }
 }
@@ -344,35 +351,6 @@ fn fmt_w_short(w: f64) -> String {
     }
 }
 
-/// LED state, mirroring the RX-12K manual's indicator behaviour (§2.8)
-/// where the live data supports it: solid = the OK/active state, blinking
-/// = the manual's blink state, off = the manual's off state.
-#[derive(Clone, Copy, PartialEq)]
-enum Led {
-    Off,
-    Solid,
-    BlinkSlow, // ~4 s period, brief on-blip (manual standby blink)
-    BlinkFast, // ~1 s period (manual charging / fault blink)
-}
-
-fn led_on(state: Led, now: f32) -> bool {
-    match state {
-        Led::Off => false,
-        Led::Solid => true,
-        Led::BlinkSlow => now % 4.0 < 0.25,
-        Led::BlinkFast => now % 1.0 < 0.5,
-    }
-}
-
-fn led_dot(p: &Painter, center: Pos2, r: f32, color: Color32, state: Led, now: f32) {
-    if led_on(state, now) {
-        p.circle_filled(center, r, color);
-    } else {
-        p.circle_filled(center, r, Color32::from_rgb(0x33, 0x33, 0x33));
-        p.circle_stroke(center, r, Stroke::new(1.0, lcars::darken(color, 0.5)));
-    }
-}
-
 /// Animated power-flow conduit: a dim pipe with bright dashes travelling
 /// along it. `dir` +1 moves right, -1 moves left. Speed and brightness
 /// come from the live power; below ~2% of max the pipe is dim and still.
@@ -415,149 +393,6 @@ fn flow_pipe(
         x += spacing;
     }
 }
-
-/// One readings-table row: label left, value right-aligned, on black.
-/// (LCARdS readings-table pattern; spec §4 right data blocks.)
-#[allow(clippy::too_many_arguments)]
-fn table_row(
-    p: &Painter,
-    m: &Map,
-    x: f32,
-    w: f32,
-    y: f32,
-    label: &str,
-    value: &str,
-    size: f32,
-    pal: &Palette,
-) {
-    text(p, m.p(x, y), Align2::LEFT_TOP, label, m.fs(size), pal.text_on_dark);
-    text_bold(
-        &p,
-        m.p(x + w, y),
-        Align2::RIGHT_TOP,
-        value,
-        m.fs(size),
-        pal.text_number,
-    );
-}
-
-/// One RX-LFP48100 battery pack as a rack-module panel, in the style of
-/// the real unit's front panel (manual §3.3): Positive terminal (red)
-/// one end, Negative terminal (black) the other, four SOC segment LEDs,
-/// RUN and ALM dots, RX-LFP48100 label — plus the live pack SOC. The
-/// four SOC segments match the displayed SOC.
-///
-/// LCARS panel (`panel-dark` / `panel-flagged`): square corners, no
-/// outline stroke — a thin accent flag on the left edge marks the
-/// active (charging) or alarmed pod. Labels in Antonio, numbers
-/// right-aligned. The layout is relative to the rect width, so the same
-/// pod works in the split screen's narrow rack (per-pack voltage is
-/// shown only when the pod is wide enough for it — the bank voltage is
-/// in the status table and the Energy view).
-fn draw_pack_pod(p: &Painter, rect: Rect, pod: &Pack, label: &str, now: f32, s: f32, pal: &Palette) {
-    // Square-cornered dark panel, no stroke.
-    p.rect_filled(rect, 0.0, pal.dark);
-    // Accent flag on the left edge: green while charging, mars when the
-    // BMS reports alarms, none otherwise.
-    let flag = if pod.alarms {
-        Some(lcars::orange_red())
-    } else if pod.online && pod.current_a > 0.5 {
-        Some(lcars::GREEN)
-    } else {
-        None
-    };
-    if let Some(c) = flag {
-        p.rect_filled(
-            Rect::from_min_size(rect.min, Vec2::new(4.0 * s, rect.height())),
-            0.0,
-            c,
-        );
-    }
-    let cy = rect.center().y;
-    let text_c = if pod.online {
-        pal.text_on_dark
-    } else {
-        Color32::from_rgb(0x88, 0x88, 0x88)
-    };
-    // Positive terminal: red dot with a white +.
-    let plus = Pos2::new(rect.min.x + 12.0 * s, cy);
-    p.circle_filled(plus, 4.0 * s, lcars::orange_red());
-    text(p, plus, Align2::CENTER_CENTER, "+", 8.0 * s, Color32::WHITE);
-    // Negative terminal: dark dot with a grey ring and −.
-    let minus = Pos2::new(rect.max.x - 10.0 * s, cy);
-    p.circle_filled(minus, 4.0 * s, Color32::from_rgb(0x11, 0x11, 0x11));
-    p.circle_stroke(minus, 4.0 * s, Stroke::new(1.0 * s, pal.text_on_dark));
-    text(p, minus, Align2::CENTER_CENTER, "−", 8.0 * s, Color32::from_rgb(0xCC, 0xCC, 0xCC));
-    // Pack label, Antonio.
-    text(
-        &p,
-        Pos2::new(rect.min.x + 24.0 * s, cy),
-        Align2::LEFT_CENTER,
-        label,
-        9.0 * s,
-        text_c,
-    );
-    // RUN dot (manual §3.3.3.4): charging = on, discharging = flashing,
-    // standby = slow flash, offline = off.
-    let run_state = if !pod.online {
-        Led::Off
-    } else if pod.current_a > 0.5 {
-        Led::Solid
-    } else if pod.current_a < -0.5 {
-        Led::BlinkFast
-    } else {
-        Led::BlinkSlow
-    };
-    led_dot(p, Pos2::new(rect.min.x + 74.0 * s, cy), 3.5 * s, lcars::GREEN, run_state, now);
-    // ALM dot: on when the BMS reports alarms for this pack.
-    let alm_state = if pod.alarms { Led::Solid } else { Led::Off };
-    led_dot(p, Pos2::new(rect.min.x + 86.0 * s, cy), 3.5 * s, lcars::orange_red(), alm_state, now);
-    // Four SOC segments (manual §3.3.3.4): lit per charge quartile,
-    // right-aligned so they end before the SOC readout.
-    let wide = rect.width() > 260.0 * s;
-    let soc_x = rect.max.x - if wide { 62.0 * s } else { 26.0 * s };
-    let seg_w = 10.0 * s;
-    let seg_h = 7.0 * s;
-    let mut sx = soc_x - 4.0 * seg_w - 3.0 * 2.0 * s;
-    for i in 0..4 {
-        let lit = pod.online && pod.soc_pct >= (i as f64 + 1.0) * 25.0;
-        let r = Rect::from_min_size(Pos2::new(sx, cy - seg_h / 2.0), Vec2::new(seg_w, seg_h));
-        p.rect_filled(r, 2.0 * s, if lit { lcars::GREEN } else { Color32::from_rgb(0x33, 0x33, 0x33) });
-        sx += seg_w + 2.0 * s;
-    }
-    // Live voltage (wide pods only) + SOC, right-aligned before the
-    // negative terminal.
-    if pod.online {
-        if wide {
-            text_bold(
-                &p,
-                Pos2::new(rect.max.x - 58.0 * s, cy),
-                Align2::RIGHT_CENTER,
-                &format!("{:.1} V", pod.voltage_v),
-                9.0 * s,
-                pal.text_number,
-            );
-        }
-        text_bold(
-            &p,
-            Pos2::new(rect.max.x - 22.0 * s, cy),
-            Align2::RIGHT_CENTER,
-            &format!("{:.0}%", pod.soc_pct),
-            9.0 * s,
-            pal.text_number,
-        );
-    } else {
-        text(
-            &p,
-            Pos2::new(rect.max.x - 22.0 * s, cy),
-            Align2::RIGHT_CENTER,
-            "OFFLINE",
-            9.0 * s,
-            pal.text_on_dark,
-        );
-    }
-}
-
 
 /// Short inverter display name: the model when it is a known one, else
 /// the raw name truncated.
@@ -964,12 +799,12 @@ pub fn draw_shell_separator(p: &Painter, origin: Pos2, s: f32, label: &str, pal:
 
 /// Left nav, split across the two frames exactly as the site splits
 /// its left column (site `.top-display-left` nav + `.left-frame`
-/// buttons): three `flatside` buttons on the top frame's column — below
-/// the top elbow, so the mirrored elbow pair (top elbow above the nav,
-/// bottom elbow below it) is fully visible — and three on the bottom
-/// frame's column. The bottom column is the site's `.left-frame` — a
-/// structure-gray block whose top-left corner rounds 80 px. Below the
-/// last button, two filler slabs echo the site's panel-7/panel-8. All
+/// buttons): three square sidebar buttons on the top frame's column —
+/// below the top elbow, so the mirrored elbow pair (top elbow above the
+/// nav, bottom elbow below it) stays fully visible — and three flatside
+/// buttons on the bottom frame's column. The bottom column is the site's
+/// `.left-frame` — a structure-gray block whose top-left corner rounds
+/// 80 px. Below the last button, two filler slabs echo the site's panel-7/panel-8. All
 /// buttons take the SDK default fill (light gray) with the orange-red
 /// side bar; only the active view takes the accent fill, plus a
 /// toggle-tab line. Returns a navigation target on click.
@@ -1013,8 +848,11 @@ pub fn draw_shell_nav(
         // buttons are 50 px (site `.sidebar-nav button`, min-height
         // 2.25rem) starting at NAV_TOP_Y, below the top elbow — the
         // elbow curve sits above POWER FLOW, fully visible, and no
-        // button covers any part of either elbow. The bottom buttons
-        // stay at the SDK 58 px baseline.
+        // button covers any part of either elbow. Top buttons are
+        // square (`BtnShape::Sidebar`: the site rule has no
+        // border-radius) — the rounded Flatside end overlapped the
+        // elbow curves. The bottom buttons stay at the SDK 58 px
+        // baseline and keep their Flatside shape.
         let (y, h) = if i < 3 {
             (NAV_TOP_Y + i as f32 * (NAV_BTN_H + lcars::GAP), NAV_BTN_H)
         } else {
@@ -1025,13 +863,18 @@ pub fn draw_shell_nav(
         // Active view is the accent fill; every inactive button is the
         // SDK default light-gray fill. No white outlines.
         let fill = if active { pal.primary } else { pal.light_gray };
+        let shape = if i < 3 {
+            BtnShape::Sidebar
+        } else {
+            BtnShape::Flatside
+        };
         if shape_btn(
             p,
             ui,
             rect,
             fill,
             pal.brick,
-            BtnShape::Flatside,
+            shape,
             label,
             m.fs(16.0),
             pal.text_on_light,
@@ -1039,11 +882,17 @@ pub fn draw_shell_nav(
             nav = Some(*target);
         }
         if active {
-            // Toggle-tab line along the flat top only — it must stop
-            // where the right curve starts, not overhang it.
+            // Toggle-tab line along the flat top. On square buttons it
+            // spans the full width; on Flatside buttons it stops where
+            // the right curve starts, not overhanging it.
+            let line_w = if i < 3 {
+                rect.width()
+            } else {
+                rect.width() - rect.height() / 2.0
+            };
             let line = Rect::from_min_size(
                 Pos2::new(rect.min.x, rect.min.y),
-                Vec2::new(rect.width() - rect.height() / 2.0, 3.0 * s),
+                Vec2::new(line_w, 3.0 * s),
             );
             p.rect_filled(line, 0.0, pal.text_on_dark);
         }
@@ -1308,110 +1157,6 @@ fn flow_pipe_v(
     }
 }
 
-/// Leader line, vertical then horizontal (down from a bar label into a
-/// part below-right). One bend, small corner radius — LCARdS labelled
-/// schematic: bends read as curves, never square corners.
-/// Today's-output chart (right column, top): a smooth solar bell whose
-/// area is scaled to today's energy and whose peak is today's running
-/// peak — a model shape from the live totals, not sampled history
-/// (the sampled 24 h chart lives on the Energy view). The dot marks
-/// the current time of day on the curve.
-fn draw_output_chart(p: &Painter, m: &Map, sample: &Sample, pal: &Palette) {
-    use chrono::{Local, Timelike};
-    let x0 = 745.0;
-    let x1 = 1016.0;
-    let y0 = 336.0;
-    let y1 = 392.0;
-    text(
-        &p,
-        m.p(x0, 316.0),
-        Align2::LEFT_TOP,
-        "TODAY'S OUTPUT",
-        m.fs(11.0),
-        pal.text_on_dark,
-    );
-    text_bold(
-        &p,
-        m.p(x1, 316.0),
-        Align2::RIGHT_TOP,
-        &format!("{:.1} kWh", sample.pv_today_kwh.unwrap_or(0.0)),
-        m.fs(20.0),
-        pal.text_number,
-    );
-    // Bell: peak at 13:00, ~zero at 06:00/19:00.
-    let peak_kw = sample
-        .pv_w
-        .max(sample.pv_today_kwh.unwrap_or(0.0) / 5.0)
-        .max(100.0);
-    let bell = |t: f64| -> f64 {
-        let u = (t - 13.0) / 4.0;
-        (-u * u).exp()
-    };
-    let mut pts: Vec<Pos2> = Vec::new();
-    for i in 0..=24 {
-        let t = 6.0 + 13.0 * i as f64 / 24.0;
-        let frac = (bell(t) * peak_kw / 17100.0).clamp(0.0, 1.0) as f32;
-        let x = x0 + (x1 - x0) * (i as f32 / 24.0);
-        let y = y1 - frac * (y1 - y0);
-        pts.push(m.p(x, y));
-    }
-    let mut fill_pts = pts.clone();
-    fill_pts.push(m.p(x1, y1));
-    fill_pts.push(m.p(x0, y1));
-    path_fill(p, fill_pts, lcars::alpha(lcars::accent(), 0.22));
-    p.add(egui::Shape::line(pts, Stroke::new(2.0 * m.s, lcars::accent())));
-    // "Now" dot on the curve.
-    let now = Local::now();
-    let now_h = (now.hour() as f64 + now.minute() as f64 / 60.0).clamp(6.0, 19.0);
-    let nx = x0 + (x1 - x0) * ((now_h - 6.0) / 13.0) as f32;
-    let nfrac = (bell(now_h) * peak_kw / 17100.0).clamp(0.0, 1.0) as f32;
-    let ny = y1 - nfrac * (y1 - y0);
-    p.circle_filled(m.p(nx, ny), 4.0 * m.s, lcars::text_number());
-    p.circle_stroke(m.p(nx, ny), 4.0 * m.s, Stroke::new(1.0 * m.s, lcars::BLACK));
-    // Axis labels.
-    let grey = pal.text_dim;
-    text(p, m.p(x0, 394.0), Align2::LEFT_TOP, "06:00", m.fs(8.0), grey);
-    text(
-        &p,
-        m.p((x0 + x1) / 2.0, 394.0),
-        Align2::CENTER_TOP,
-        "12:00",
-        m.fs(8.0),
-        grey,
-    );
-    text(p, m.p(x1, 394.0), Align2::RIGHT_TOP, "19:00", m.fs(8.0), grey);
-    // Stats: PV now / load today / peak-sun-hours yield.
-    let stats = [
-        ("PV NOW", fmt_w_short(sample.pv_w)),
-        (
-            "LOAD TODAY",
-            format!("{:.1} kWh", sample.load_today_kwh.unwrap_or(0.0)),
-        ),
-        (
-            "YIELD",
-            format!("{:.1} h", sample.pv_today_kwh.unwrap_or(0.0) / 17.1),
-        ),
-    ];
-    let col_w = (x1 - x0) / 3.0;
-    for (i, (label, value)) in stats.iter().enumerate() {
-        let sx = x0 + i as f32 * col_w;
-        let g = p.layout_no_wrap(
-            label.to_string(),
-            FontId::new(m.fs(9.0), FontFamily::Name(lcars::FONT_ANTONIO.into())),
-            grey,
-        );
-        p.galley(Pos2::new(m.p(sx, 405.0).x, m.p(0.0, 405.0).y), g.clone(), grey);
-        text_bold(
-            &p,
-            m.p(sx + g.size().x / m.s + 4.0, 405.0),
-            Align2::LEFT_TOP,
-            value,
-            m.fs(11.0),
-            pal.text_number,
-        );
-    }
-}
-
 /// One subsystems row: capped badge with a letter, name + detail, state
 /// word right-aligned. 24 px rows (the bottom frame is 254 px tall, so
 /// the four rows fit under the output chart with room to spare).
@@ -1475,13 +1220,15 @@ fn subsystem_row(
 /// The LCARS-26 SDK site layout (picard.html), in the 1024x600 design
 /// space: a top frame (information — stat pills, status table, gauge
 /// bank), an elbow bar row dividing top from bottom, and a bottom frame
-/// holding the main power distribution — solar strings across the top,
-/// battery rack at centre, RX-12K inverter to its right, sub generator
-/// and home load at the right — with today's-output chart + subsystems
-/// on the right. No salmon enclosure round the schematic: the bottom
-/// frame IS the container. Returns a navigation target when a
-/// left-column button is clicked. The frame (top frame, nav, separator,
-/// baseboard) is the shared shell.
+/// holding the main power distribution as a tight four-node overview —
+/// solar array (single node) at the right, battery bank (single node)
+/// at centre, RX-12K inverter to its right, sub generator and home load
+/// — with the subsystems summary on the right. Per-string, per-pack and
+/// inverter detail live one tap away on Devices; the output chart and
+/// today's stats live on Energy. No salmon enclosure round the
+/// schematic: the bottom frame IS the container. Returns a navigation
+/// target when a left-column button is clicked. The frame (top frame,
+/// nav, separator, baseboard) is the shared shell.
 pub fn draw_warp_core(
     ui: &mut egui::Ui,
     sample: &Sample,
@@ -1528,66 +1275,45 @@ pub fn draw_warp_core(
         p.rect_filled(m.r(x, BOT_Y, w, 22.0), 0.0, c);
     }
 
-    // ---- Strings row: one capped pill per MPPT, fill level by power ----
-    text_bold(
+    // ---- Solar node (single): total PV only. Per-string MPPT detail
+    // lives one tap away on Devices, not on the overview. Far right,
+    // where the strings row was.
+    let solar_rect = m.r(745.0, 316.0, 271.0, 80.0);
+    p.rect_filled(solar_rect, 0.0, pal.dark);
+    text(
         &p,
-        m.p(196.0, 316.0),
+        Pos2::new(solar_rect.min.x + 8.0 * s, solar_rect.min.y + 5.0 * s),
         Align2::LEFT_TOP,
-        &format!("PV STRING INPUT — {} MPPT", n_str),
-        m.fs(10.0),
+        "SOLAR ARRAY",
+        m.fs(11.0),
         pal.text_on_dark,
     );
     text_bold(
         &p,
-        m.p(740.0, 316.0),
-        Align2::RIGHT_TOP,
-        "LIVE POWER FLOW",
-        m.fs(10.0),
+        Pos2::new(solar_rect.min.x + 8.0 * s, solar_rect.min.y + 18.0 * s),
+        Align2::LEFT_TOP,
+        &fmt_w(sample.pv_w),
+        m.fs(22.0),
         pal.text_number,
     );
-    if n_str == 0 {
-        text(
-            &p,
-            m.p(196.0, 326.0),
-            Align2::LEFT_TOP,
-            "NO PV STRING INPUT DATA",
-            m.fs(10.0),
-            pal.text_on_dark,
-        );
-    } else {
-        let pitch = 544.0 / n_str as f32;
-        let cap_w = pitch - lcars::GAP;
-        for (i, (_label, pw_w, _v)) in sample.strings.iter().enumerate() {
-            let x = 196.0 + pitch * i as f32;
-            let rect = m.r(x, 326.0, cap_w, 22.0);
-            path_fill(&p, seg_left_path(rect), Color32::from_rgb(0x2A, 0x3A, 0x4A));
-            let frac = (*pw_w / 6000.0).clamp(0.0, 1.0) as f32;
-            if frac > 0.005 {
-                let fill_rect = m.r(x, 326.0, cap_w * frac, 22.0);
-                path_fill(&p, seg_left_path(fill_rect), lcars::bright_blue());
-            }
-            let tc = if frac > 0.4 {
-                pal.text_on_light
-            } else {
-                pal.text_on_dark
-            };
-            text_bold(
-                &p,
-                Pos2::new(rect.max.x - 4.0 * s, rect.max.y - 3.0 * s),
-                Align2::RIGHT_BOTTOM,
-                &format!("MPPT {} · {}", i + 1, fmt_w_short(*pw_w)),
-                m.fs(9.0),
-                tc,
-            );
-        }
-    }
-    // Flow bus under the strings, marching left toward the inverter,
-    // plus the drop into the inverter pill.
+    text(
+        &p,
+        Pos2::new(solar_rect.min.x + 8.0 * s, solar_rect.max.y - 3.0 * s),
+        Align2::LEFT_BOTTOM,
+        &if n_str > 0 {
+            format!("{} MPPT strings", n_str)
+        } else {
+            "NO STRING DATA".to_string()
+        },
+        m.fs(9.0),
+        pal.text_dim,
+    );
+    // Flow: solar -> inverter (bus left, drop into the inverter head).
     flow_pipe(
         &p,
-        m.p(196.0, 0.0).x,
-        m.p(740.0, 0.0).x,
-        m.p(0.0, 354.0).y,
+        m.p(457.0, 0.0).x,
+        m.p(745.0, 0.0).x,
+        m.p(0.0, 340.0).y,
         -1.0,
         sample.pv_w,
         17100.0,
@@ -1597,7 +1323,7 @@ pub fn draw_warp_core(
     );
     flow_pipe_v(
         &p,
-        m.p(0.0, 354.0).y,
+        m.p(0.0, 340.0).y,
         m.p(0.0, 360.0).y,
         m.p(457.0, 0.0).x,
         1.0,
@@ -1608,65 +1334,66 @@ pub fn draw_warp_core(
         lcars::bright_blue(),
     );
 
-    // ---- Battery rack (centre) ----
-    let n_packs = sample.packs.len();
+    // ---- Battery bank node (single): the 10-pack rack lives on
+    // Devices; the overview shows the bank as one node.
+    let bank_online = sample.batt_v > 1.0;
+    let bank_rect = m.r(196.0, 360.0, 180.0, 110.0);
+    p.rect_filled(bank_rect, 0.0, pal.dark);
     text(
         &p,
-        m.p(196.0, 360.0),
+        Pos2::new(bank_rect.min.x + 8.0 * s, bank_rect.min.y + 5.0 * s),
         Align2::LEFT_TOP,
-        "BATTERY SYSTEM",
+        "BATTERY BANK",
         m.fs(11.0),
-        pal.primary,
+        pal.text_on_dark,
     );
-    let rack_label = if n_packs > 0 {
-        format!("RX-LFP48100 × {}", n_packs)
-    } else {
-        "BATTERY BANK".to_string()
-    };
+    text_bold(
+        &p,
+        Pos2::new(bank_rect.min.x + 8.0 * s, bank_rect.min.y + 18.0 * s),
+        Align2::LEFT_TOP,
+        &format!("{:.0}%", sample.soc),
+        m.fs(22.0),
+        pal.text_number,
+    );
     text(
         &p,
-        m.p(390.0, 360.0),
-        Align2::RIGHT_TOP,
-        &rack_label,
+        Pos2::new(bank_rect.min.x + 8.0 * s, bank_rect.min.y + 48.0 * s),
+        Align2::LEFT_TOP,
+        &if !sample.packs.is_empty() {
+            format!(
+                "RX-LFP48100 × {} · {:.1} V",
+                sample.packs.len(),
+                sample.batt_v
+            )
+        } else if bank_online {
+            format!("{:.1} V", sample.batt_v)
+        } else {
+            "NO BATTERY DATA".to_string()
+        },
         m.fs(10.0),
         pal.text_on_dark,
     );
-    let pods: Vec<Pack> = if sample.packs.is_empty() {
-        vec![Pack {
-            voltage_v: sample.batt_v,
-            soc_pct: sample.soc,
-            current_a: if sample.batt_w > 50.0 {
-                1.0
-            } else if sample.batt_w < -50.0 {
-                -1.0
-            } else {
-                0.0
-            },
-            soh_pct: 100.0,
-            online: sample.batt_v > 1.0,
-            alarms: sample.fault,
-        }]
-    } else {
-        sample.packs.clone()
-    };
-    if sample.packs.is_empty() {
-        // No per-pack data: one bank-level panel filling the rack.
-        let rect = m.r(196.0, 372.0, 180.0, 160.0);
-        draw_pack_pod(&p, rect, &pods[0], "BATTERY BANK", now, s, pal);
-    } else {
-        let labels: Vec<String> = (0..n_packs).map(|i| format!("PACK {:02}", i + 1)).collect();
-        let mut py = 372.0;
-        for (pod, label) in pods.iter().zip(labels.iter()) {
-            let rect = m.r(196.0, py, 180.0, 15.0);
-            draw_pack_pod(&p, rect, pod, label, now, s, pal);
-            py += 16.0;
-        }
-    }
+    text(
+        &p,
+        Pos2::new(bank_rect.min.x + 8.0 * s, bank_rect.max.y - 3.0 * s),
+        Align2::LEFT_BOTTOM,
+        &if !bank_online {
+            "OFFLINE".to_string()
+        } else {
+            format!(
+                "{:.1} kWh available · {}",
+                sample.batt_remaining_kwh.unwrap_or(0.0),
+                batt_dir
+            )
+        },
+        m.fs(9.0),
+        pal.text_dim,
+    );
 
-    // ---- Inverter column, right of the rack (readings table) ----
+    // ---- Inverter node (minimal): model + live throughput only. The
+    // readings table, manual limits and LEDs live on Devices.
     let inv_x = 410.0;
     let inv_w = 95.0;
-    let is_rx12k = sample.inv_name.contains("RX-12K");
     let head = m.r(inv_x, 360.0, inv_w, 20.0);
     pill(&p, head, pal.blue);
     text_bold(
@@ -1681,122 +1408,63 @@ pub fn draw_warp_core(
         &p,
         m.p(inv_x, 382.0),
         Align2::LEFT_TOP,
-        if is_rx12k { "SPLIT-PHASE HYBRID" } else { "HYBRID INVERTER" },
+        if sample.inv_name.contains("RX-12K") {
+            "SPLIT-PHASE HYBRID"
+        } else {
+            "HYBRID INVERTER"
+        },
         m.fs(9.0),
         pal.text_on_dark,
     );
-    let mut iy = 393.0;
-    if is_rx12k {
-        // Manual §2.9 limits — only shown for the RX-12K they describe.
-        for (label, value) in [
-            ("AC OUTPUT", "11.4 kW"),
-            ("PV MAX", "17.1 kWp"),
-            ("MPPT", "4 × 16 A"),
-            ("BATTERY", "228 A"),
-        ] {
-            table_row(&p, &m, inv_x, inv_w, iy, label, value, 10.0, pal);
-            iy += 10.0;
-        }
-    }
-    iy += 2.0;
-    // Live inverter readings.
+    let mut iy = 398.0;
     for (label, value) in [
         ("PV", fmt_w(sample.pv_w)),
         ("LOAD", format!("{:.0}%", sample.load_pct)),
-        (
-            "DC BUS",
-            format!("{:.0} V", sample.dc_bus_v.unwrap_or(0.0)),
-        ),
-        (
-            "TEMP",
-            sample
-                .inv_temp_c
-                .map(|t| format!("{t:.0} °C"))
-                .unwrap_or_else(|| "—".to_string()),
-        ),
     ] {
-        table_row(&p, &m, inv_x, inv_w, iy, label, &value, 10.0, pal);
-        iy += 10.0;
-    }
-    let mode_short = sample.mode.split(" (").next().unwrap_or(sample.mode.as_str());
-    table_row(&p, &m, inv_x, inv_w, iy, "MODE", mode_short, 9.0, pal);
-    iy += 10.0;
-    // LED indicators (manual §2.8), each driven by live data where the
-    // app has it. GRID is gone (stand-alone system) — GEN takes its
-    // place; COMMS/CLOUD live in the status row and daemon state.
-    let leds: [(&str, Led); 5] = [
-        ("SYSTEM", if sample.live { Led::Solid } else { Led::Off }),
-        (
-            "BATTERY",
-            if sample.batt_w > 50.0 {
-                Led::BlinkFast
-            } else if sample.batt_w < -50.0 {
-                Led::Solid
-            } else if sample.packs.is_empty() {
-                Led::Off
-            } else {
-                Led::BlinkSlow
-            },
-        ),
-        (
-            "GEN",
-            if gen_running {
-                Led::Solid
-            } else {
-                Led::Off
-            },
-        ),
-        (
-            "PV",
-            if sample.fault {
-                Led::BlinkFast
-            } else if sample.pv_w > 50.0 {
-                Led::Solid
-            } else {
-                Led::Off
-            },
-        ),
-        (
-            "BACKUP",
-            if sample.load_pct > 100.0 {
-                Led::BlinkFast
-            } else if sample.load_w > 50.0 {
-                Led::Solid
-            } else {
-                Led::Off
-            },
-        ),
-    ];
-    for (label, state) in leds {
-        led_dot(
-            &p,
-            m.p(inv_x + 6.0, iy + 5.0),
-            4.0 * s,
-            lcars::GREEN,
-            state,
-            now,
-        );
         text(
             &p,
-            m.p(inv_x + 16.0, iy),
+            m.p(inv_x, iy),
             Align2::LEFT_TOP,
             label,
-            m.fs(9.0),
+            m.fs(10.0),
             pal.text_on_dark,
         );
-        iy += 10.0;
+        text_bold(
+            &p,
+            m.p(inv_x + inv_w, iy),
+            Align2::RIGHT_TOP,
+            &value,
+            m.fs(10.0),
+            pal.text_number,
+        );
+        iy += 12.0;
     }
+    let mode_short = sample.mode.split(" (").next().unwrap_or(sample.mode.as_str());
+    text(
+        &p,
+        m.p(inv_x, iy),
+        Align2::LEFT_TOP,
+        "MODE",
+        m.fs(10.0),
+        pal.text_on_dark,
+    );
+    text_bold(
+        &p,
+        m.p(inv_x + inv_w, iy),
+        Align2::RIGHT_TOP,
+        mode_short,
+        m.fs(10.0),
+        pal.text_number,
+    );
 
-    // Flow conduit: inverter -> battery rack (charging flows left into
-    // the rack; discharging flows right, back out toward the loads).
-    // Flow colours are data, pinned to the normal palette (they do not
-    // shift in an alert).
+    // Flow: inverter <-> battery bank (charging flows left into the
+    // bank; discharging flows right, back out toward the loads).
     let batt_dir_flow = if sample.batt_w > 50.0 { -1.0 } else { 1.0 };
     flow_pipe(
         &p,
-        m.p(390.0, 0.0).x,
+        m.p(376.0, 0.0).x,
         m.p(410.0, 0.0).x,
-        m.p(0.0, 468.0).y,
+        m.p(0.0, 415.0).y,
         batt_dir_flow,
         sample.batt_w.abs(),
         10_000.0,
@@ -1850,43 +1518,6 @@ pub fn draw_warp_core(
         lcars::med_dark_blue(),
     );
 
-    // ---- Vertical gauge pair (demo's picard-gauge-column): bank SOC
-    // and PV level, filling the void between generator and load ----
-    let gauges = [
-        ("SOC", (sample.soc / 100.0) as f32, lcars::blue(), format!("{:.0}%", sample.soc)),
-        ("PV", (sample.pv_w / 17100.0) as f32, lcars::accent(), fmt_w_short(sample.pv_w)),
-    ];
-    for (i, (name, frac, color, value)) in gauges.iter().enumerate() {
-        let gx = 640.0 + i as f32 * 50.0;
-        let shell = m.r(gx, 416.0, 45.0, 70.0);
-        p.rect_filled(shell, 0.0, Color32::from_rgb(0x2A, 0x3A, 0x4A));
-        let f = frac.clamp(0.0, 1.0);
-        if f > 0.005 {
-            let fill_h = shell.height() * f;
-            let fill = Rect::from_min_size(
-                Pos2::new(shell.min.x, shell.max.y - fill_h),
-                Vec2::new(shell.width(), fill_h),
-            );
-            p.rect_filled(fill, 0.0, *color);
-        }
-        text_bold(
-            &p,
-            Pos2::new(shell.center().x, shell.min.y - 2.0 * s),
-            Align2::CENTER_BOTTOM,
-            value,
-            m.fs(10.0),
-            pal.text_number,
-        );
-        text(
-            &p,
-            Pos2::new(shell.center().x, shell.max.y + 2.0 * s),
-            Align2::CENTER_TOP,
-            name,
-            m.fs(9.0),
-            pal.text_on_dark,
-        );
-    }
-
     // ---- Home load node ----
     let load_rect = m.r(640.0, 492.0, 100.0, 48.0);
     p.rect_filled(load_rect, 0.0, pal.dark);
@@ -1914,10 +1545,23 @@ pub fn draw_warp_core(
         m.fs(9.0),
         pal.text_dim,
     );
-    // Flow: inverter -> home load.
+    // Flow: inverter -> home load (drop from the inverter node, then
+    // the bus right into the load node).
+    flow_pipe_v(
+        &p,
+        m.p(0.0, 435.0).y,
+        m.p(0.0, 517.0).y,
+        m.p(457.0, 0.0).x,
+        1.0,
+        sample.load_w,
+        11400.0,
+        now,
+        s,
+        lcars::orange_red(),
+    );
     flow_pipe(
         &p,
-        m.p(505.0, 0.0).x,
+        m.p(457.0, 0.0).x,
         m.p(640.0, 0.0).x,
         m.p(0.0, 517.0).y,
         1.0,
@@ -1928,8 +1572,7 @@ pub fn draw_warp_core(
         lcars::orange_red(),
     );
 
-    // ---- Today's-output chart + subsystems (right column) ----
-    draw_output_chart(&p, &m, sample, pal);
+    // ---- Subsystems summary (right column) ----
     text(
         &p,
         m.p(745.0, 426.0),
