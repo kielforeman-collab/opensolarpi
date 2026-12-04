@@ -1,0 +1,25 @@
+[package]
+name = "opensolarpi-egui"
+version = "0.1.0"
+edition = "2021"
+description = "Native Pi app for OpenSolarPi in Rust + egui — full-featured companion to the Slint native app (warp-core LCARS power flow, Energy, Devices, Controls, Alerts, Settings incl. TOTP)"
+license = "Apache-2.0"
+
+# Standalone crate: NOT a member of the repo Cargo workspace (see [workspace]
+# below). Like pi-native it must never reimplement Modbus, drivers, or
+# storage — all data comes from the edge daemon's HTTP API, and every write
+# goes through the daemon's admin-authenticated endpoints.
+[workspace]
+
+[dependencies]
+eframe = "0.36"
+egui = "0.36"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
