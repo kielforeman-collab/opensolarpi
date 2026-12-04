@@ -72,6 +72,24 @@ pub fn save_theme(id: &str) {
     }
 }
 
+/// Sounds master switch, persisted on this device (default off).
+pub fn load_sounds_enabled() -> Option<bool> {
+    let path = config_dir()?.join("sounds");
+    let raw = std::fs::read_to_string(path).ok()?;
+    match raw.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+pub fn save_sounds_enabled(on: bool) {
+    if let Some(dir) = config_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("sounds"), if on { "1" } else { "0" });
+    }
+}
+
 #[derive(Clone)]
 pub struct Api {
     pub base: String,
