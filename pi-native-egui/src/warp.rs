@@ -461,8 +461,30 @@ pub(crate) const NAV_TOP_Y: f32 = 52.0;
 pub(crate) const NAV_BTN_H: f32 = 50.0;
 pub(crate) const SEP_Y: f32 = 217.0;
 pub(crate) const SEP_H: f32 = 58.0;
+/// Bottom frame (site `.bottom-wrapper`): the left column in the
+/// theme's structure gray. The bottom-left column is ONE continuous
+/// shape, y 286..540, mirroring the top column: top elbow (top-left
+/// corner rounded 42 px) above the nav, three nav buttons, then the
+/// bottom elbow (bottom-left corner rounded 42 px) turning the corner
+/// into the baseboard. 42 + 5 + 3x50 + 2x5 + 5 + 42 = 254, so the
+/// buttons are 50 px like the top nav — 58 px buttons leave no room
+/// for two elbows in the 254 px column, same as the top fix. The old
+/// R80 top corner dipped its arc across the CONTROLS button (the arc
+/// runs from (8,366) to (88,286) straight through the button's
+/// top-left), and there was no bottom elbow at all below SETTINGS —
+/// just the filler slabs and a straight cut. Both elbows are fully
+/// visible now; no button covers any part of either arc. The site's
+/// own `.left-frame` rounds only its top-left corner
+/// (`border-radius: 80px 0 0 0`, bottom-left square); its `#topBtn`
+/// is a hidden fixed-position button, not a precedent for covering an
+/// arc — nothing on the site overlaps an elbow. The filler slabs
+/// (panel-7/panel-8) are gone: there is no room for them once the
+/// bottom elbow is in, and they show no information.
 pub(crate) const BOT_Y: f32 = 286.0;
 pub(crate) const BOT_END: f32 = 540.0;
+/// Bottom elbow radius, both ends of the bottom-left column. The
+/// first bottom button starts at BOT_Y + BOT_ELBOW_R + GAP (333).
+pub(crate) const BOT_ELBOW_R: f32 = 42.0;
 pub(crate) const BASE_Y: f32 = 548.0;
 pub(crate) const BASE_H: f32 = 36.0;
 
@@ -802,12 +824,12 @@ pub fn draw_shell_separator(p: &Painter, origin: Pos2, s: f32, label: &str, pal:
 /// buttons): three square sidebar buttons on the top frame's column —
 /// below the top elbow, so the mirrored elbow pair (top elbow above the
 /// nav, bottom elbow below it) stays fully visible — and three flatside
-/// buttons on the bottom frame's column. The bottom column is the site's
-/// `.left-frame` — a structure-gray block whose top-left corner rounds
-/// 80 px. Below the last button, two filler slabs echo the site's panel-7/panel-8. All
-/// buttons take the SDK default fill (light gray) with the orange-red
-/// side bar; only the active view takes the accent fill, plus a
-/// toggle-tab line. Returns a navigation target on click.
+/// buttons on the bottom frame's column, between its own mirrored
+/// elbow pair (top elbow above CONTROLS, bottom elbow below SETTINGS,
+/// turning into the baseboard). All buttons take the SDK default fill
+/// (light gray) with the orange-red side bar; only the active view
+/// takes the accent fill, plus a toggle-tab line. Returns a navigation
+/// target on click.
 pub fn draw_shell_nav(
     p: &Painter,
     ui: &mut egui::Ui,
@@ -826,19 +848,32 @@ pub fn draw_shell_nav(
         (View::Alerts, "ALERTS"),
         (View::Settings, "SETTINGS"),
     ];
-    // Bottom frame's left column (site `.left-frame`): structure gray,
-    // top-left corner rounded 80 px — the mirror of the bar-elbow.
+    // Bottom frame's left column: ONE continuous shape, mirroring the
+    // top column. Top-left corner rounds BOT_ELBOW_R (the top elbow,
+    // fully visible above CONTROLS) and the bottom-left corner rounds
+    // BOT_ELBOW_R (the bottom elbow, turning the corner into the
+    // baseboard). The old shape rounded only the top-left corner at
+    // 80 px, and its arc cut straight across the CONTROLS button;
+    // there was no bottom elbow at all. The arc cuts are the elbow
+    // curves — nothing covers any part of either one.
     let mut frame_pts = vec![
-        m.p(88.0, BOT_Y),
-        m.p(188.0, BOT_Y),
-        m.p(188.0, BOT_END),
-        m.p(8.0, BOT_END),
-        m.p(8.0, 366.0),
+        m.p(NAV_X + BOT_ELBOW_R, BOT_Y),
+        m.p(NAV_X + NAV_W, BOT_Y),
+        m.p(NAV_X + NAV_W, BOT_END),
+        m.p(NAV_X + BOT_ELBOW_R, BOT_END),
     ];
     arc_pts(
         &mut frame_pts,
-        m.p(88.0, 366.0),
-        80.0 * s,
+        m.p(NAV_X + BOT_ELBOW_R, BOT_END - BOT_ELBOW_R),
+        BOT_ELBOW_R * s,
+        std::f32::consts::PI / 2.0,
+        std::f32::consts::PI,
+    );
+    frame_pts.push(m.p(NAV_X, BOT_Y + BOT_ELBOW_R));
+    arc_pts(
+        &mut frame_pts,
+        m.p(NAV_X + BOT_ELBOW_R, BOT_Y + BOT_ELBOW_R),
+        BOT_ELBOW_R * s,
         std::f32::consts::PI,
         3.0 * std::f32::consts::PI / 2.0,
     );
@@ -851,12 +886,17 @@ pub fn draw_shell_nav(
         // button covers any part of either elbow. Top buttons are
         // square (`BtnShape::Sidebar`: the site rule has no
         // border-radius) — the rounded Flatside end overlapped the
-        // elbow curves. The bottom buttons stay at the SDK 58 px
-        // baseline and keep their Flatside shape.
+        // elbow curves. The bottom buttons are 50 px too, starting at
+        // BOT_Y + BOT_ELBOW_R + GAP, between the bottom column's two
+        // elbows — 58 px buttons leave no room for two elbows in the
+        // 254 px column. They keep their Flatside shape.
         let (y, h) = if i < 3 {
             (NAV_TOP_Y + i as f32 * (NAV_BTN_H + lcars::GAP), NAV_BTN_H)
         } else {
-            (291.0 + (i - 3) as f32 * (58.0 + lcars::GAP), 58.0)
+            (
+                BOT_Y + BOT_ELBOW_R + lcars::GAP + (i - 3) as f32 * (NAV_BTN_H + lcars::GAP),
+                NAV_BTN_H,
+            )
         };
         let rect = m.r(NAV_X, y, NAV_W, h);
         let active = *target == current;
@@ -897,18 +937,8 @@ pub fn draw_shell_nav(
             p.rect_filled(line, 0.0, pal.text_on_dark);
         }
     }
-    // Filler slabs below the last button (site panel-7/panel-8): the
-    // first carries three small squares, the second is plain. Structure,
-    // no text — no fake data.
-    p.rect_filled(m.r(NAV_X, 480.0, NAV_W, 28.0), 0.0, pal.light_gray);
-    for k in 0..3 {
-        p.rect_filled(
-            m.r(16.0 + k as f32 * 16.0, 490.0, 8.0, 8.0),
-            0.0,
-            pal.quaternary,
-        );
-    }
-    p.rect_filled(m.r(NAV_X, 513.0, NAV_W, 27.0), 0.0, pal.ghost_gray);
+    // No filler slabs below the last button: the bottom elbow
+    // occupies that space now, and the slabs showed no information.
     nav
 }
 
