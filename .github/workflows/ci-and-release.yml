@@ -95,12 +95,24 @@ jobs:
           sha256sum dist/*.deb dist/*.tar.gz > dist/SHA256SUMS.txt
 
       - name: Build 64-bit Raspberry Pi SD Image via pi-gen
+        id: pigen
         uses: usimd/pi-gen-action@v1
         with:
-          config: os-image/config
-          stage-list: stage0 stage1 stage2 stage-opensolar
-          custom-stages: os-image/stage-opensolar
-          arm64: true
+          # Inputs mapped from os-image/config — the action has no `config`,
+          # `custom-stages` or `arm64` inputs, and `image-name` is required.
+          # (run #27 failed with "Input required and not supplied: image-name")
+          image-name: opensolarpi
+          release: bookworm
+          compression: xz
+          stage-list: stage0 stage1 stage2 os-image/stage-opensolar
+          locale: en_US.UTF-8
+          hostname: opensolar
+          keyboard-keymap: us
+          keyboard-layout: English (US)
+          timezone: UTC
+          username: opensolar
+          password: opensolar
+          wpa-country: US
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -109,4 +121,4 @@ jobs:
             dist/*.deb
             dist/*.tar.gz
             dist/SHA256SUMS.txt
-            deploy/*.img.xz
+            ${{ steps.pigen.outputs.image-path }}
