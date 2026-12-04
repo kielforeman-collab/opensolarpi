@@ -23,6 +23,7 @@
 //     and the moving dots follow the sign of the live power values.
 
 component FlowBox inherits Rectangle {
+    in property <float> s: 1;
     in property <string> label;
     in property <string> value;
     in property <string> meta;
@@ -31,47 +32,48 @@ component FlowBox inherits Rectangle {
     in property <color> muted;
 
     background: transparent;
-    border-width: 2px;
+    border-width: 2px * s;
     border-color: accent;
-    border-radius: 10px;
+    border-radius: 10px * s;
 
     VerticalLayout {
-        padding: 10px;
-        spacing: 2px;
+        padding: 10px * s;
+        spacing: 2px * s;
         Text {
             text: label;
-            font-size: 13px;
+            font-size: 13px * s;
             font-weight: 700;
-            letter-spacing: 2px;
+            letter-spacing: 2px * s;
             color: muted;
         }
         Text {
             text: value;
-            font-size: 40px;
+            font-size: 40px * s;
             font-weight: 700;
             color: fg;
         }
         Text {
             text: meta;
-            font-size: 13px;
+            font-size: 13px * s;
             color: muted;
         }
     }
 }
 
 component Pill inherits Rectangle {
+    in property <float> s: 1;
     in property <string> text;
     in property <color> accent;
 
-    height: 22px;
+    height: 22px * s;
     background: transparent;
-    border-width: 1.5px;
+    border-width: 1.5px * s;
     border-color: accent;
-    border-radius: 11px;
+    border-radius: 11px * s;
 
     Text {
         text: text;
-        font-size: 11px;
+        font-size: 11px * s;
         font-weight: 700;
         color: accent;
         horizontal-alignment: center;
@@ -80,6 +82,7 @@ component Pill inherits Rectangle {
 }
 
 component ThemeButton inherits Rectangle {
+    in property <float> s: 1;
     in property <string> label;
     in property <bool> active;
     in property <color> fg;
@@ -87,16 +90,16 @@ component ThemeButton inherits Rectangle {
     in property <color> accent;
     callback clicked();
 
-    width: 110px;
-    height: 48px;
+    width: 110px * s;
+    height: 48px * s;
     background: active ? accent : transparent;
-    border-width: 2px;
+    border-width: 2px * s;
     border-color: accent;
-    border-radius: 8px;
+    border-radius: 8px * s;
 
     Text {
         text: label;
-        font-size: 15px;
+        font-size: 15px * s;
         font-weight: 700;
         color: active ? #000000 : fg;
         horizontal-alignment: center;
@@ -109,9 +112,12 @@ component ThemeButton inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "OpenSolarPi";
-    width: 1024px;
-    height: 600px;
     background: c-bg;
+
+    // Scale factor: the whole 1024x600 design scales uniformly to
+    // fill the window. s = 1 at the design size; it grows when the
+    // window is maximized or resized, so the content grows with it.
+    property <float> s: root.width / 1024px < root.height / 600px ? root.width / 1024px : root.height / 600px;
 
     // --- theme (set from Rust; defaults = Victron-inspired dark) ---
     in-out property <color> c-bg: #10151c;
@@ -174,24 +180,33 @@ export component AppWindow inherits Window {
         triggered() => { root.pulse = !root.pulse; }
     }
 
+    // Centering canvas: the 1024x600 design, scaled by s, centred
+    // in the window (letterboxed when the aspect differs).
+    Rectangle {
+        x: (root.width - 1024px * root.s) / 2;
+        y: (root.height - 600px * root.s) / 2;
+        width: 1024px * root.s;
+        height: 600px * root.s;
+        background: transparent;
+
     // --- header ---
     Text {
-        x: 16px; y: 12px;
+        x: 16px * root.s; y: 12px * root.s;
         text: "OpenSolarPi";
-        font-size: 24px;
+        font-size: 24px * root.s;
         font-weight: 700;
         color: c-text;
     }
     Text {
-        x: 16px; y: 40px;
+        x: 16px * root.s; y: 40px * root.s;
         text: status-text;
-        font-size: 13px;
+        font-size: 13px * root.s;
         color: c-muted;
     }
     Text {
-        x: 900px; y: 12px; width: 108px;
+        x: 900px * root.s; y: 12px * root.s; width: 108px * root.s;
         text: clock-text;
-        font-size: 24px;
+        font-size: 24px * root.s;
         font-weight: 700;
         color: c-text;
         horizontal-alignment: right;
@@ -200,11 +215,11 @@ export component AppWindow inherits Window {
     // --- conduits (static geometry; colour follows the live data) ---
     // Solar trunk: left column -> core, with an LCARS elbow.
     Path {
-        x: 0px; y: 0px; width: 1024px; height: 600px;
+        x: 0px * root.s; y: 0px * root.s; width: 100%; height: 100%;
         viewbox-width: 1024; viewbox-height: 600;
         fill: transparent;
         stroke: pv-active ? c-solar : c-border;
-        stroke-width: 3px;
+        stroke-width: 3px * root.s;
         MoveTo { x: 266; y: 210; }
         LineTo { x: 282; y: 210; }
         LineTo { x: 282; y: 290; }
@@ -212,31 +227,31 @@ export component AppWindow inherits Window {
     }
     // Core -> grid.
     Path {
-        x: 0px; y: 0px; width: 1024px; height: 600px;
+        x: 0px * root.s; y: 0px * root.s; width: 100%; height: 100%;
         viewbox-width: 1024; viewbox-height: 600;
         fill: transparent;
         stroke: grid-importing || grid-exporting ? c-grid : c-border;
-        stroke-width: 3px;
+        stroke-width: 3px * root.s;
         MoveTo { x: 596; y: 126; }
         LineTo { x: 758; y: 126; }
     }
     // Core -> home load.
     Path {
-        x: 0px; y: 0px; width: 1024px; height: 600px;
+        x: 0px * root.s; y: 0px * root.s; width: 100%; height: 100%;
         viewbox-width: 1024; viewbox-height: 600;
         fill: transparent;
         stroke: load-active ? c-load : c-border;
-        stroke-width: 3px;
+        stroke-width: 3px * root.s;
         MoveTo { x: 596; y: 252; }
         LineTo { x: 758; y: 252; }
     }
     // Core <-> battery.
     Path {
-        x: 0px; y: 0px; width: 1024px; height: 600px;
+        x: 0px * root.s; y: 0px * root.s; width: 100%; height: 100%;
         viewbox-width: 1024; viewbox-height: 600;
         fill: transparent;
         stroke: batt-charging || batt-discharging ? c-battery : c-border;
-        stroke-width: 3px;
+        stroke-width: 3px * root.s;
         MoveTo { x: 596; y: 420; }
         LineTo { x: 758; y: 420; }
     }
@@ -244,162 +259,163 @@ export component AppWindow inherits Window {
     // moving flow dots (pulse along each run; direction is shown by
     // which runs are lit — the dots themselves mark live flow)
     Rectangle {
-        x: 272px; y: 202px; width: 14px; height: 14px;
+        x: 272px * root.s; y: 202px * root.s; width: 14px * root.s; height: 14px * root.s;
         background: c-solar;
-        border-radius: 7px;
+        border-radius: 7px * root.s;
         opacity: pv-active ? (pulse ? 1 : 0.25) : 0;
         animate opacity { duration: 700ms; }
     }
     Rectangle {
-        x: 700px; y: 118px; width: 14px; height: 14px;
+        x: 700px * root.s; y: 118px * root.s; width: 14px * root.s; height: 14px * root.s;
         background: c-grid;
-        border-radius: 7px;
+        border-radius: 7px * root.s;
         opacity: grid-importing || grid-exporting ? (pulse ? 1 : 0.25) : 0;
         animate opacity { duration: 700ms; }
     }
     Rectangle {
-        x: 700px; y: 244px; width: 14px; height: 14px;
+        x: 700px * root.s; y: 244px * root.s; width: 14px * root.s; height: 14px * root.s;
         background: c-load;
-        border-radius: 7px;
+        border-radius: 7px * root.s;
         opacity: load-active ? (pulse ? 1 : 0.25) : 0;
         animate opacity { duration: 700ms; }
     }
     Rectangle {
-        x: 700px; y: 412px; width: 14px; height: 14px;
+        x: 700px * root.s; y: 412px * root.s; width: 14px * root.s; height: 14px * root.s;
         background: c-battery;
-        border-radius: 7px;
+        border-radius: 7px * root.s;
         opacity: batt-charging || batt-discharging ? (pulse ? 1 : 0.25) : 0;
         animate opacity { duration: 700ms; }
     }
 
     // --- LEFT: solar array, one row per MPPT string ---
     Rectangle {
-        x: 16px; y: 72px; width: 250px; height: 320px;
+        x: 16px * root.s; y: 72px * root.s; width: 250px * root.s; height: 320px * root.s;
         background: transparent;
-        border-width: 2px;
+        border-width: 2px * root.s;
         border-color: c-solar;
-        border-radius: 10px;
+        border-radius: 10px * root.s;
 
         Text {
-            x: 10px; y: 10px;
+            x: 10px * root.s; y: 10px * root.s;
             text: "SOLAR ARRAY";
-            font-size: 13px;
+            font-size: 13px * root.s;
             font-weight: 700;
-            letter-spacing: 2px;
+            letter-spacing: 2px * root.s;
             color: c-muted;
         }
         Text {
-            x: 10px; y: 34px;
+            x: 10px * root.s; y: 34px * root.s;
             text: pv-text;
-            font-size: 40px;
+            font-size: 40px * root.s;
             font-weight: 700;
             color: c-text;
         }
         Text {
-            x: 10px; y: 82px;
+            x: 10px * root.s; y: 82px * root.s;
             text: pv-meta;
-            font-size: 13px;
+            font-size: 13px * root.s;
             color: c-muted;
         }
-        Text { x: 10px; y: 116px; text: str1-text; font-size: 13px; color: c-text; }
-        Rectangle { x: 10px; y: 136px; width: 210px * str1-frac; height: 5px; background: c-solar; border-radius: 2px; }
-        Text { x: 10px; y: 150px; text: str2-text; font-size: 13px; color: c-text; }
-        Rectangle { x: 10px; y: 170px; width: 210px * str2-frac; height: 5px; background: c-solar; border-radius: 2px; }
-        Text { x: 10px; y: 184px; text: str3-text; font-size: 13px; color: c-text; }
-        Rectangle { x: 10px; y: 204px; width: 210px * str3-frac; height: 5px; background: c-solar; border-radius: 2px; }
-        Text { x: 10px; y: 218px; text: str4-text; font-size: 13px; color: c-text; }
-        Rectangle { x: 10px; y: 238px; width: 210px * str4-frac; height: 5px; background: c-solar; border-radius: 2px; }
+        Text { x: 10px * root.s; y: 116px * root.s; text: str1-text; font-size: 13px * root.s; color: c-text; }
+        Rectangle { x: 10px * root.s; y: 136px * root.s; width: 210px * root.s * str1-frac; height: 5px * root.s; background: c-solar; border-radius: 2px * root.s; }
+        Text { x: 10px * root.s; y: 150px * root.s; text: str2-text; font-size: 13px * root.s; color: c-text; }
+        Rectangle { x: 10px * root.s; y: 170px * root.s; width: 210px * root.s * str2-frac; height: 5px * root.s; background: c-solar; border-radius: 2px * root.s; }
+        Text { x: 10px * root.s; y: 184px * root.s; text: str3-text; font-size: 13px * root.s; color: c-text; }
+        Rectangle { x: 10px * root.s; y: 204px * root.s; width: 210px * root.s * str3-frac; height: 5px * root.s; background: c-solar; border-radius: 2px * root.s; }
+        Text { x: 10px * root.s; y: 218px * root.s; text: str4-text; font-size: 13px * root.s; color: c-text; }
+        Rectangle { x: 10px * root.s; y: 238px * root.s; width: 210px * root.s * str4-frac; height: 5px * root.s; background: c-solar; border-radius: 2px * root.s; }
         Text {
-            x: 10px; y: 268px;
+            x: 10px * root.s; y: 268px * root.s;
             text: "MPPT STRINGS · LIVE SNAPSHOT";
-            font-size: 11px;
+            font-size: 11px * root.s;
             color: c-muted;
         }
     }
     Pill {
-        x: 186px; y: 82px; width: 72px;
+        s: root.s;
+        x: 186px * root.s; y: 82px * root.s; width: 72px * root.s;
         text: solar-pill-text; accent: c-solar;
     }
 
     // --- CENTRE: the core (primary inverter as distribution bus) ---
     Rectangle {
-        x: 296px; y: 72px; width: 300px; height: 430px;
+        x: 296px * root.s; y: 72px * root.s; width: 300px * root.s; height: 430px * root.s;
         background: c-surface;
-        border-width: 2px;
+        border-width: 2px * root.s;
         border-color: c-border;
-        border-radius: 10px;
+        border-radius: 10px * root.s;
 
         Text {
-            x: 0px; y: 10px; width: 300px;
+            x: 0px * root.s; y: 10px * root.s; width: 300px * root.s;
             text: "CORE · INVERTER";
-            font-size: 13px;
+            font-size: 13px * root.s;
             font-weight: 700;
-            letter-spacing: 2px;
+            letter-spacing: 2px * root.s;
             color: c-muted;
             horizontal-alignment: center;
         }
         Text {
-            x: 0px; y: 26px; width: 300px;
+            x: 0px * root.s; y: 26px * root.s; width: 300px * root.s;
             text: inv-name-text;
-            font-size: 32px;
+            font-size: 32px * root.s;
             font-weight: 700;
             color: c-text;
             horizontal-alignment: center;
         }
         // status lights: solar / battery / grid
         Rectangle {
-            x: 113px; y: 72px; width: 14px; height: 14px;
-            background: c-solar; border-radius: 7px;
+            x: 113px * root.s; y: 72px * root.s; width: 14px * root.s; height: 14px * root.s;
+            background: c-solar; border-radius: 7px * root.s;
             opacity: pv-active ? 1 : 0.18;
         }
         Rectangle {
-            x: 143px; y: 72px; width: 14px; height: 14px;
-            background: c-battery; border-radius: 7px;
+            x: 143px * root.s; y: 72px * root.s; width: 14px * root.s; height: 14px * root.s;
+            background: c-battery; border-radius: 7px * root.s;
             opacity: batt-charging || batt-discharging ? 1 : 0.18;
         }
         Rectangle {
-            x: 173px; y: 72px; width: 14px; height: 14px;
-            background: c-grid; border-radius: 7px;
+            x: 173px * root.s; y: 72px * root.s; width: 14px * root.s; height: 14px * root.s;
+            background: c-grid; border-radius: 7px * root.s;
             opacity: grid-importing || grid-exporting ? 1 : 0.18;
         }
         // core column: fill height follows live load %
         Rectangle {
-            x: 95px; y: 100px; width: 110px; height: 240px;
+            x: 95px * root.s; y: 100px * root.s; width: 110px * root.s; height: 240px * root.s;
             background: transparent;
-            border-width: 2px;
+            border-width: 2px * root.s;
             border-color: c-border;
-            border-radius: 6px;
+            border-radius: 6px * root.s;
         }
         Rectangle {
-            x: 97px;
-            y: 338px - 236px * root.core-frac;
-            width: 106px;
-            height: 236px * root.core-frac;
+            x: 97px * root.s;
+            y: 338px * root.s - 236px * root.s * root.core-frac;
+            width: 106px * root.s;
+            height: 236px * root.s * root.core-frac;
             background: c-solar;
-            border-radius: 4px;
+            border-radius: 4px * root.s;
         }
         // segment dividers across the column
-        Rectangle { x: 95px; y: 158px; width: 110px; height: 2px; background: c-bg; }
-        Rectangle { x: 95px; y: 218px; width: 110px; height: 2px; background: c-bg; }
-        Rectangle { x: 95px; y: 278px; width: 110px; height: 2px; background: c-bg; }
+        Rectangle { x: 95px * root.s; y: 158px * root.s; width: 110px * root.s; height: 2px * root.s; background: c-bg; }
+        Rectangle { x: 95px * root.s; y: 218px * root.s; width: 110px * root.s; height: 2px * root.s; background: c-bg; }
+        Rectangle { x: 95px * root.s; y: 278px * root.s; width: 110px * root.s; height: 2px * root.s; background: c-bg; }
         Text {
-            x: 0px; y: 352px; width: 300px;
+            x: 0px * root.s; y: 352px * root.s; width: 300px * root.s;
             text: mode-text;
-            font-size: 13px;
+            font-size: 13px * root.s;
             color: c-muted;
             horizontal-alignment: center;
         }
         Text {
-            x: 0px; y: 374px; width: 300px;
+            x: 0px * root.s; y: 374px * root.s; width: 300px * root.s;
             text: dcbus-text;
-            font-size: 13px;
+            font-size: 13px * root.s;
             color: c-muted;
             horizontal-alignment: center;
         }
         Text {
-            x: 0px; y: 396px; width: 300px;
+            x: 0px * root.s; y: 396px * root.s; width: 300px * root.s;
             text: invtemp-text;
-            font-size: 13px;
+            font-size: 13px * root.s;
             color: c-muted;
             horizontal-alignment: center;
         }
@@ -407,118 +423,129 @@ export component AppWindow inherits Window {
 
     // --- RIGHT, top: grid ---
     FlowBox {
-        x: 758px; y: 72px; width: 250px; height: 110px;
+        s: root.s;
+        x: 758px * root.s; y: 72px * root.s; width: 250px * root.s; height: 110px * root.s;
         label: "GRID"; value: grid-text; meta: grid-meta;
         accent: c-grid; fg: c-text; muted: c-muted;
     }
     Pill {
-        x: 924px; y: 82px; width: 76px;
+        s: root.s;
+        x: 924px * root.s; y: 82px * root.s; width: 76px * root.s;
         text: grid-pill-text; accent: c-grid;
     }
 
     // --- RIGHT, middle: home load ---
     FlowBox {
-        x: 758px; y: 198px; width: 250px; height: 110px;
+        s: root.s;
+        x: 758px * root.s; y: 198px * root.s; width: 250px * root.s; height: 110px * root.s;
         label: "HOME LOAD"; value: load-text; meta: load-meta;
         accent: c-load; fg: c-text; muted: c-muted;
     }
     Pill {
-        x: 924px; y: 208px; width: 76px;
+        s: root.s;
+        x: 924px * root.s; y: 208px * root.s; width: 76px * root.s;
         text: "NORMAL"; accent: c-load;
     }
 
     // --- RIGHT, bottom: battery bank ---
     Rectangle {
-        x: 758px; y: 324px; width: 250px; height: 178px;
+        x: 758px * root.s; y: 324px * root.s; width: 250px * root.s; height: 178px * root.s;
         background: transparent;
-        border-width: 2px;
+        border-width: 2px * root.s;
         border-color: c-battery;
-        border-radius: 10px;
+        border-radius: 10px * root.s;
 
         Text {
-            x: 10px; y: 10px;
+            x: 10px * root.s; y: 10px * root.s;
             text: "BATTERY BANK";
-            font-size: 13px;
+            font-size: 13px * root.s;
             font-weight: 700;
-            letter-spacing: 2px;
+            letter-spacing: 2px * root.s;
             color: c-muted;
         }
         Text {
-            x: 10px; y: 34px;
+            x: 10px * root.s; y: 34px * root.s;
             text: batt-text;
-            font-size: 40px;
+            font-size: 40px * root.s;
             font-weight: 700;
             color: c-text;
         }
         Rectangle {
-            x: 10px; y: 84px; width: 230px; height: 10px;
+            x: 10px * root.s; y: 84px * root.s; width: 230px * root.s; height: 10px * root.s;
             background: c-surface;
-            border-radius: 5px;
+            border-radius: 5px * root.s;
             Rectangle {
-                x: 0px; y: 0px;
-                width: 230px * root.soc-frac;
-                height: 10px;
+                x: 0px * root.s; y: 0px * root.s;
+                width: 230px * root.s * root.soc-frac;
+                height: 10px * root.s;
                 background: c-battery;
-                border-radius: 5px;
+                border-radius: 5px * root.s;
             }
         }
         Text {
-            x: 10px; y: 102px;
+            x: 10px * root.s; y: 102px * root.s;
             text: batt-remain-text;
-            font-size: 13px;
+            font-size: 13px * root.s;
             color: c-muted;
         }
         Text {
-            x: 10px; y: 124px;
+            x: 10px * root.s; y: 124px * root.s;
             text: batt-meta;
-            font-size: 13px;
+            font-size: 13px * root.s;
             color: c-muted;
         }
     }
     Pill {
-        x: 916px; y: 334px; width: 84px;
+        s: root.s;
+        x: 916px * root.s; y: 334px * root.s; width: 84px * root.s;
         text: batt-pill-text; accent: c-battery;
     }
 
     // --- footer: themes + quit ---
     Text {
-        x: 24px; y: 548px;
+        x: 24px * root.s; y: 548px * root.s;
         text: "Theme";
-        font-size: 14px;
+        font-size: 14px * root.s;
         color: c-muted;
         vertical-alignment: center;
     }
     HorizontalLayout {
-        x: 90px; y: 536px;
-        spacing: 8px;
+        x: 90px * root.s; y: 536px * root.s;
+        spacing: 8px * root.s;
         ThemeButton {
+            s: root.s;
             label: "Victron"; active: theme-id == "victron";
             fg: c-text; muted: c-muted; accent: c-solar;
             clicked => { root.select-theme("victron"); }
         }
         ThemeButton {
+            s: root.s;
             label: "LCARS"; active: theme-id == "lcars";
             fg: c-text; muted: c-muted; accent: c-solar;
             clicked => { root.select-theme("lcars"); }
         }
         ThemeButton {
+            s: root.s;
             label: "Dark"; active: theme-id == "dark";
             fg: c-text; muted: c-muted; accent: c-solar;
             clicked => { root.select-theme("dark"); }
         }
         ThemeButton {
+            s: root.s;
             label: "Light"; active: theme-id == "light";
             fg: c-text; muted: c-muted; accent: c-solar;
             clicked => { root.select-theme("light"); }
         }
         ThemeButton {
+            s: root.s;
             label: "Daylight"; active: theme-id == "daylight";
             fg: c-text; muted: c-muted; accent: c-solar;
             clicked => { root.select-theme("daylight"); }
         }
     }
     ThemeButton {
-        x: 770px; y: 536px;
+        s: root.s;
+        x: 770px * root.s; y: 536px * root.s;
         label: sound-on ? "Sound: On" : "Sound: Off"; active: sound-on;
         fg: c-text; muted: c-muted; accent: c-solar;
         // LCARS only: sounds are an LCARS-theme feature.
@@ -526,9 +553,11 @@ export component AppWindow inherits Window {
         clicked => { root.toggle-sound(); }
     }
     ThemeButton {
-        x: 890px; y: 536px;
+        s: root.s;
+        x: 890px * root.s; y: 536px * root.s;
         label: "Quit"; active: false;
         fg: c-text; muted: c-muted; accent: c-grid;
         clicked => { root.quit(); }
+    }
     }
 }
