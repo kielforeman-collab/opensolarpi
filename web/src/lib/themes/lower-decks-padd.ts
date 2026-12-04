@@ -25,7 +25,7 @@ export const lowerDecksPaddTheme: ThemePlugin = {
     '--border-strong': '#88eeff',
     '--text': '#7799dd',
     '--text-muted': '#66ccff',
-    '--text-faint': '#455580',
+    '--text-faint': '#7480a0',
     '--solar': '#88eeff',
     '--solar-soft': 'rgba(136, 238, 255, 0.18)',
     '--battery': '#7799dd',
