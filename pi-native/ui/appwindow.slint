@@ -138,10 +138,10 @@ export component AppWindow inherits Window {
     in-out property <string> pv-meta: "PV array";
     in-out property <string> load-meta: "Split-phase";
     in-out property <string> batt-meta: "10 × RX-LFP48100";
-    in-out property <string> grid-meta: "Utility";
+    in-out property <string> grid-meta: "Standby";
     in-out property <string> batt-remain-text: "";
     in-out property <string> solar-pill-text: "IDLE";
-    in-out property <string> grid-pill-text: "NORMAL";
+    in-out property <string> grid-pill-text: "STANDBY";
     in-out property <string> batt-pill-text: "STANDBY";
     in-out property <string> str1-text: "STR-01 · —";
     in-out property <string> str2-text: "STR-02 · —";
@@ -333,7 +333,7 @@ export component AppWindow inherits Window {
     }
     Pill {
         s: root.s;
-        x: 186px * root.s; y: 82px * root.s; width: 72px * root.s;
+        x: 162px * root.s; y: 82px * root.s; width: 96px * root.s;
         text: solar-pill-text; accent: c-solar;
     }
 
@@ -362,7 +362,7 @@ export component AppWindow inherits Window {
             color: c-text;
             horizontal-alignment: center;
         }
-        // status lights: solar / battery / grid
+        // status lights: solar / battery / generator
         Rectangle {
             x: 113px * root.s; y: 72px * root.s; width: 14px * root.s; height: 14px * root.s;
             background: c-solar; border-radius: 7px * root.s;
@@ -421,11 +421,11 @@ export component AppWindow inherits Window {
         }
     }
 
-    // --- RIGHT, top: grid ---
+    // --- RIGHT, top: generator ---
     FlowBox {
         s: root.s;
         x: 758px * root.s; y: 72px * root.s; width: 250px * root.s; height: 110px * root.s;
-        label: "GRID"; value: grid-text; meta: grid-meta;
+        label: "GENERATOR"; value: grid-text; meta: grid-meta;
         accent: c-grid; fg: c-text; muted: c-muted;
     }
     Pill {

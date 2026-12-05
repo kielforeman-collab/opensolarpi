@@ -415,12 +415,10 @@ fn main() -> Result<(), slint::PlatformError> {
         let clock = format!("{:02}:{:02}", now.hour(), now.minute());
         if let Some(s) = fetch_sample(&poll_base) {
             let batt_meta = format!("{} · {:.1} V", fmt_watts(s.batt_w), s.batt_v);
-            let grid_meta = if s.grid_w < -20.0 {
-                "Exporting".to_string()
-            } else if s.grid_w > 20.0 {
-                "Importing".to_string()
+            let grid_meta = if s.grid_w > 20.0 {
+                "Running".to_string()
             } else {
-                "Idle".to_string()
+                "Standby".to_string()
             };
             let pv_meta = match s.pv_today_kwh {
                 Some(kwh) => format!("{:.1} kWh today", kwh),
@@ -491,11 +489,9 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             let solar_pill = if pv_active { "GENERATING" } else { "IDLE" };
             let grid_pill = if grid_importing {
-                "IMPORT"
-            } else if grid_exporting {
-                "EXPORT"
+                "RUNNING"
             } else {
-                "NORMAL"
+                "STANDBY"
             };
             let batt_pill = if batt_charging {
                 "CHARGING"

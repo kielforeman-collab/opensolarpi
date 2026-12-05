@@ -7,10 +7,10 @@
 //! 1024x600 design space, scaled to the window: four stat pills, then
 //! a status table beside a gauge bank; then the power-flow schematic
 //! in the display sweep — solar array left, RX-12K inverter centre,
-//! battery bank lower right, sub generator lower left as an input,
+//! battery bank lower right, generator lower left as an input,
 //! subsystems on the left. Power flows left to right: solar and the
 //! generator feed the inverter, the inverter feeds the battery and
-//! the home load. Stand-alone system: the sub generator replaces
+//! the home load. Stand-alone system: the generator replaces
 //! every grid element — no grid anywhere.
 //!
 //! Labels use the manufacturers' own terms (RUiXU RX series User Manual
@@ -617,7 +617,7 @@ pub fn draw_shell_top_frame(
         pill_w,
         NAV_TOP_Y,
         pal.light_gray,
-        "SUB GENERATOR",
+        "GENERATOR",
         gen_num,
         gen_unit,
         if gen_running {
@@ -659,7 +659,7 @@ pub fn draw_shell_top_frame(
             pal.text_on_dark,
         ),
         (
-            "SUB GENERATOR",
+            "GENERATOR",
             fmt_w(sample.generator_w),
             if gen_running { "RUNNING" } else { "STANDBY" },
             if gen_running {
@@ -1247,7 +1247,7 @@ fn subsystem_row(
 /// bank), an elbow bar row dividing top from bottom, and a bottom frame
 /// holding the main power distribution as a tight four-node overview —
 /// solar array (single node) at the right, battery bank (single node)
-/// at centre, RX-12K inverter to its right, sub generator and home load
+/// at centre, RX-12K inverter to its right, generator and home load
 /// — with the subsystems summary on the right. Per-string, per-pack and
 /// inverter detail live one tap away on Devices; the output chart and
 /// today's stats live on Energy. No salmon enclosure round the
@@ -1490,7 +1490,7 @@ pub fn draw_warp_core(
         lcars::blue(),
     );
 
-    // ---- Sub generator node (lower left, an input: it feeds straight
+    // ---- Generator node (lower left, an input: it feeds straight
     // up into the inverter's bottom edge) ----
     let gen_rect = m.r(430.0, 480.0, 140.0, 60.0);
     p.rect_filled(gen_rect, 0.0, pal.dark);
@@ -1498,7 +1498,7 @@ pub fn draw_warp_core(
         &p,
         Pos2::new(gen_rect.min.x + 6.0 * s, gen_rect.min.y + 4.0 * s),
         Align2::LEFT_TOP,
-        "SUB GENERATOR",
+        "GENERATOR",
         m.fs(10.0),
         pal.text_on_dark,
     );
@@ -1634,7 +1634,7 @@ pub fn draw_warp_core(
         (
             "C",
             pal.sky,
-            "SUB GENERATOR",
+            "GENERATOR",
             "Auto-start armed".to_string(),
             if gen_running { "RUNNING" } else { "STANDBY" },
             if gen_running {
