@@ -1,7 +1,7 @@
-# OpenSolarPi 64-bit Raspberry Pi OS Lite (Debian Bookworm arm64) pi-gen configuration
+# OpenSolarPi 64-bit Raspberry Pi OS Lite (Debian Trixie arm64) pi-gen configuration
 # Compatible with Raspberry Pi Zero 2 W, Pi 3B+, Pi 4B, Pi 5, and CM4/CM5.
 IMG_NAME='opensolarpi'
-RELEASE='bookworm'
+RELEASE='trixie'
 DEPLOY_COMPRESSION='xz'
 LOCALE_DEFAULT='en_US.UTF-8'
 TARGET_HOSTNAME='opensolar'

@@ -101,8 +101,16 @@ jobs:
           # Inputs mapped from os-image/config — the action has no `config`,
           # `custom-stages` or `arm64` inputs, and `image-name` is required.
           # (run #27 failed with "Input required and not supplied: image-name")
+          # Bookworm is unbuildable on pi-gen's arm64 branch since Debian's
+          # 2025 archive-key rotation: bookworm's debian-archive-keyring is
+          # frozen at 2023.3, which lacks the keys now signing bookworm
+          # InRelease files, so stage0's apt-get update fails with NO_PUBKEY
+          # (run #57, tag v0.1.0 at a048620). Trixie's keyring (2025.1) has
+          # the current keys, and the arm64 branch is trixie-intended (its
+          # prerun warns when RELEASE != trixie). The .deb and daemon are
+          # distro-agnostic, so only the SD image's base OS changes.
           image-name: opensolarpi
-          release: bookworm
+          release: trixie
           compression: xz
           stage-list: stage0 stage1 stage2 os-image/stage-opensolar
           locale: en_US.UTF-8
