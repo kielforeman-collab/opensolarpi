@@ -354,7 +354,6 @@ struct App {
     // LCARS theme state
     alert_mode: AlertMode,
     sounds_enabled: bool,
-    view_started: Instant,
     prev_view: View,
 }
 
@@ -499,7 +498,6 @@ impl App {
             dev_msg: String::new(),
             alert_mode: AlertMode::Green,
             sounds_enabled,
-            view_started: Instant::now(),
             prev_view: View::WarpCore,
         };
         setup_fonts(&cc.egui_ctx);
@@ -788,9 +786,8 @@ impl eframe::App for App {
             self.alert_mode = mode;
         }
         let pal = Palette::shifted(mode);
-        // View-switch fade + chime.
+        // View-switch chime (no fade — the new view appears instantly).
         if self.view != self.prev_view {
-            self.view_started = Instant::now();
             self.prev_view = self.view;
             sound::play(lcars::SoundEvent::ViewSwitch);
         }
@@ -834,7 +831,6 @@ impl eframe::App for App {
                     ) {
                         self.on_navigate(v);
                     }
-                    self.fade_overlay(ui);
                 });
             return;
         }
@@ -889,7 +885,6 @@ impl eframe::App for App {
                     View::Alerts => self.alerts_view(ui),
                     View::Settings => self.settings_view(ui),
                 });
-                self.fade_overlay(ui);
             });
     }
 }
@@ -906,20 +901,6 @@ impl App {
         }
         if v == View::Controls && self.read_only.is_none() {
             self.load_control_state();
-        }
-    }
-
-    /// Fade-from-black entrance on a view switch (800 ms).
-    fn fade_overlay(&self, ui: &mut egui::Ui) {
-        if lcars::reduced_motion() {
-            return;
-        }
-        let elapsed = self.view_started.elapsed().as_secs_f32();
-        if elapsed < 0.8 {
-            let a = ((1.0 - lcars::fade_alpha(elapsed)) * 255.0) as u8;
-            let avail = ui.available_rect_before_wrap();
-            ui.painter()
-                .rect_filled(avail, 0.0, Color32::from_black_alpha(a));
         }
     }
 
@@ -1560,7 +1541,11 @@ impl App {
             ui.label("Loading…");
         }
         ui.add_space(10.0 * self.scale);
-        bar_label(ui, "TEST AN ALERT CHANNEL", lcars::bright_blue(), self.scale);
+        // Extra sections, collapsed by default so the events list gets
+        // the full vertical space. Functionality is unchanged.
+        egui::CollapsingHeader::new("TEST AN ALERT CHANNEL")
+            .default_open(false)
+            .show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label("Kind:");
             egui::ComboBox::from_id_salt("test_kind")
@@ -1586,8 +1571,11 @@ impl App {
                 ui.label(&self.test_msg);
             }
         });
+            });
         ui.add_space(10.0 * self.scale);
-        bar_label(ui, "LOCAL ALERT (NO INTERNET NEEDED)", lcars::bright_blue(), self.scale);
+        egui::CollapsingHeader::new("LOCAL ALERT (NO INTERNET NEEDED)")
+            .default_open(false)
+            .show(ui, |ui| {
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("dispatch_ch")
                 .selected_text(&self.dispatch_channel)
@@ -1620,36 +1608,60 @@ impl App {
                 ui.label(&self.dispatch_result);
             }
         });
+            });
     }
 }
 
 impl App {
     fn settings_view(&mut self, ui: &mut egui::Ui) {
         bar_label(ui, "SETTINGS", lcars::bright_blue(), self.scale);
-        self.need_auth_note(ui);
-        if lcars_button(ui, "Reload from daemon", lcars::bright_blue(), 170.0 * self.scale, 26.0 * self.scale) {
-            self.refresh_settings();
-        }
+        // Reload + sign-in note share one row so the toggles below get
+        // the vertical room.
+        ui.horizontal(|ui| {
+            if lcars_button(ui, "Reload from daemon", lcars::bright_blue(), 170.0 * self.scale, 26.0 * self.scale) {
+                self.refresh_settings();
+            }
+            self.need_auth_note(ui);
+        });
         if !self.settings_msg.is_empty() {
             ui.label(RichText::new(&self.settings_msg).color(lcars::text()));
         }
         ui.horizontal(|ui| {
-            // Section list.
-            ui.vertical(|ui| {
-                for (i, title) in settings::SECTION_TITLES.iter().enumerate() {
-                    let active = self.settings_section == i;
-                    let color = if active { lcars::accent() } else { lcars::desaturate(lcars::bright_blue(), 0.7) };
-                    if lcars_button(ui, title, color, 200.0 * self.scale, 30.0 * self.scale) {
-                        self.settings_section = i;
+            // Section list, two columns of seven: all 14 toggles fit in
+            // the content area (~254 px at s=1) with no scrolling.
+            ui.horizontal(|ui| {
+                for col in 0..2 {
+                    ui.vertical(|ui| {
+                        for (i, title) in settings::SECTION_TITLES
+                            .iter()
+                            .enumerate()
+                            .skip(col * 7)
+                            .take(7)
+                        {
+                            let active = self.settings_section == i;
+                            let color = if active { lcars::accent() } else { lcars::desaturate(lcars::bright_blue(), 0.7) };
+                            if lcars_button(ui, title, color, 170.0 * self.scale, 26.0 * self.scale) {
+                                self.settings_section = i;
+                            }
+                            ui.add_space(4.0 * self.scale);
+                        }
+                    });
+                    if col == 0 {
+                        ui.add_space(8.0 * self.scale);
                     }
-                    ui.add_space(5.0 * self.scale);
                 }
             });
             ui.separator();
             ui.vertical(|ui| {
                 let section = self.settings_section;
                 bar_label(ui, settings::SECTION_TITLES[section].to_uppercase().as_str(), lcars::accent(), self.scale);
-                ui.label(settings::section_note(section));
+                // Detail note, collapsed by default so the toggles and
+                // fields get the room.
+                egui::CollapsingHeader::new("About this section")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.label(settings::section_note(section));
+                    });
                 ui.add_space(6.0 * self.scale);
                 match section {
                     1 => self.settings_devices(ui),

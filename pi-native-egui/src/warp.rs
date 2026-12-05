@@ -1352,7 +1352,9 @@ pub fn draw_warp_core(
     // ---- Battery bank node (single): the 10-pack rack lives on
     // Devices; the overview shows the bank as one node. Lower right.
     let bank_online = sample.batt_v > 1.0;
-    let bank_rect = m.r(780.0, 400.0, 236.0, 110.0);
+    // Battery bank — bottom-justified with the generator and home load:
+    // all three blocks share the same bottom edge (y 540 in design space).
+    let bank_rect = m.r(780.0, 430.0, 236.0, 110.0);
     p.rect_filled(bank_rect, 0.0, pal.dark);
     text(
         &p,
@@ -1475,13 +1477,14 @@ pub fn draw_warp_core(
 
     // Flow: inverter <-> battery bank, left to right. Charging flows
     // right, into the bank (+1); discharging flows left, back out
-    // toward the inverter and loads (-1).
+    // toward the inverter and loads (-1). The bank is bottom-justified
+    // at y 430..540, so the pipe enters its left edge mid-bank at y 460.
     let batt_dir_flow = if sample.batt_w > 50.0 { 1.0 } else { -1.0 };
     flow_pipe(
         &p,
         m.p(620.0, 0.0).x,
         m.p(780.0, 0.0).x,
-        m.p(0.0, 415.0).y,
+        m.p(0.0, 460.0).y,
         batt_dir_flow,
         sample.batt_w.abs(),
         10_000.0,
