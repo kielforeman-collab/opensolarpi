@@ -10,6 +10,13 @@
 // arrangement, drawn with this app's own theme table (copied from the
 // web theme plugins).
 //
+// Two views share one left menu bar (same wireframe frame style as the
+// rest of the GUI); only the content area swaps:
+//   POWER FLOW — the warp-core layout below.
+//   ENERGY — 24h history graphs: PV production, home consumption,
+//     battery SOC (live daemon history where available, demo data
+//     otherwise).
+//
 // Flow map (live daemon data only, never invented):
 //   SOLAR ARRAY (left) — one row per MPPT string of the primary inverter
 //     (RX-12K: 4 strings) — feeds right into the central core.
@@ -110,6 +117,89 @@ component ThemeButton inherits Rectangle {
     }
 }
 
+// Left-menu nav button: same frame style as ThemeButton (2px wireframe
+// border, 8px radius, accent fill when active), sized for the menu bar.
+component NavButton inherits Rectangle {
+    in property <float> s: 1;
+    in property <string> label;
+    in property <bool> active;
+    in property <color> fg;
+    in property <color> muted;
+    in property <color> accent;
+    callback clicked();
+
+    width: 100px * s;
+    height: 44px * s;
+    background: active ? accent : transparent;
+    border-width: 2px * s;
+    border-color: accent;
+    border-radius: 8px * s;
+
+    Text {
+        text: label;
+        font-size: 14px * s;
+        font-weight: 700;
+        color: active ? #000000 : fg;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// One 24h history chart: wireframe frame, label + note on top, line
+// (Rust-built path commands in a 0..100 viewBox), gridlines, time
+// labels along the bottom. Same wireframe style as the rest of the GUI.
+component ChartFrame inherits Rectangle {
+    in property <float> s: 1;
+    in property <string> label;
+    in property <string> note;
+    in property <string> series-path;
+    in property <color> accent;
+    in property <color> fg;
+    in property <color> muted;
+    in property <color> grid;
+
+    background: transparent;
+    border-width: 2px * s;
+    border-color: accent;
+    border-radius: 10px * s;
+
+    Text {
+        x: 10px * root.s; y: 8px * root.s;
+        text: label;
+        font-size: 13px * root.s;
+        font-weight: 700;
+        letter-spacing: 2px * root.s;
+        color: muted;
+    }
+    Text {
+        x: 0px * root.s; y: 8px * root.s; width: parent.width - 10px * root.s;
+        text: note;
+        font-size: 12px * root.s;
+        color: fg;
+        horizontal-alignment: right;
+    }
+    // gridlines at 1/3 and 2/3 of the plot height
+    Rectangle { x: 10px * root.s; y: 52px * root.s; width: parent.width - 20px * root.s; height: 1px * root.s; background: grid; opacity: 0.6; }
+    Rectangle { x: 10px * root.s; y: 74px * root.s; width: parent.width - 20px * root.s; height: 1px * root.s; background: grid; opacity: 0.6; }
+    Path {
+        x: 10px * root.s; y: 30px * root.s; width: parent.width - 20px * root.s; height: 66px * root.s;
+        // ViewBox matches the plot area exactly (848x66): the Path
+        // preserves aspect ratio, so a square viewBox would letterbox
+        // the line into a 66px strip in the middle.
+        viewbox-width: 848; viewbox-height: 66;
+        fill: transparent;
+        stroke: accent;
+        stroke-width: 2px * root.s;
+        commands: series-path;
+    }
+    Text { x: 10px * root.s; y: 96px * root.s; text: "−24h"; font-size: 10px * root.s; color: muted; }
+    Text { x: 0px * root.s; y: 96px * root.s; width: parent.width; text: "−12h"; font-size: 10px * root.s; color: muted; horizontal-alignment: center; }
+    Text { x: 0px * root.s; y: 96px * root.s; width: parent.width - 10px * root.s; text: "now"; font-size: 10px * root.s; color: muted; horizontal-alignment: right; }
+}
+
 export component AppWindow inherits Window {
     title: "OpenSolarPi";
     background: c-bg;
@@ -129,6 +219,9 @@ export component AppWindow inherits Window {
     in-out property <color> c-battery: #27ae60;
     in-out property <color> c-load: #ff8c42;
     in-out property <color> c-grid: #3498db;
+
+    // --- view: "power" (warp-core flow) or "energy" (24h graphs) ---
+    in-out property <string> view: "power";
 
     // --- live data (set from Rust polling thread) ---
     in-out property <string> pv-text: "—";
@@ -172,8 +265,18 @@ export component AppWindow inherits Window {
     in-out property <bool> grid-exporting: false;
     in-out property <bool> load-active: false;
     in-out property <bool> pulse: false;
+    // Energy graphs (set from Rust; "DEMO DATA" until live history lands).
+    in-out property <string> chart-source-text: "DEMO DATA";
+    in-out property <string> chart-totals-text: "PV today — · Load today — · Battery —";
+    in-out property <string> pv-path: "";
+    in-out property <string> load-path: "";
+    in-out property <string> soc-path: "";
+    in-out property <string> pv-note: "";
+    in-out property <string> load-note: "";
+    in-out property <string> soc-note: "";
 
     callback select-theme(string);
+    callback select-view(string);
     callback toggle-sound();
     callback quit();
 
@@ -215,6 +318,12 @@ export component AppWindow inherits Window {
         horizontal-alignment: right;
     }
 
+    // --- POWER FLOW view ---
+    Rectangle {
+        x: 0px * root.s; y: 0px * root.s; width: 100%; height: 100%;
+        background: transparent;
+        visible: root.view == "power";
+
     // --- conduits (static geometry; colour follows the live data) ---
     // Solar trunk: left column -> core, with an LCARS elbow.
     Path {
@@ -223,10 +332,10 @@ export component AppWindow inherits Window {
         fill: transparent;
         stroke: pv-active ? c-solar : c-border;
         stroke-width: 3px * root.s;
-        MoveTo { x: 266; y: 210; }
-        LineTo { x: 282; y: 210; }
-        LineTo { x: 282; y: 290; }
-        LineTo { x: 296; y: 290; }
+        MoveTo { x: 370; y: 210; }
+        LineTo { x: 382; y: 210; }
+        LineTo { x: 382; y: 290; }
+        LineTo { x: 394; y: 290; }
     }
     // Core -> grid.
     Path {
@@ -235,7 +344,7 @@ export component AppWindow inherits Window {
         fill: transparent;
         stroke: grid-importing || grid-exporting ? c-grid : c-border;
         stroke-width: 3px * root.s;
-        MoveTo { x: 596; y: 126; }
+        MoveTo { x: 694; y: 126; }
         LineTo { x: 758; y: 126; }
     }
     // Core -> home load.
@@ -245,7 +354,7 @@ export component AppWindow inherits Window {
         fill: transparent;
         stroke: load-active ? c-load : c-border;
         stroke-width: 3px * root.s;
-        MoveTo { x: 596; y: 252; }
+        MoveTo { x: 694; y: 252; }
         LineTo { x: 758; y: 252; }
     }
     // Core <-> battery.
@@ -255,35 +364,35 @@ export component AppWindow inherits Window {
         fill: transparent;
         stroke: batt-charging || batt-discharging ? c-battery : c-border;
         stroke-width: 3px * root.s;
-        MoveTo { x: 596; y: 420; }
+        MoveTo { x: 694; y: 420; }
         LineTo { x: 758; y: 420; }
     }
 
     // moving flow dots (pulse along each run; direction is shown by
     // which runs are lit — the dots themselves mark live flow)
     Rectangle {
-        x: 272px * root.s; y: 202px * root.s; width: 14px * root.s; height: 14px * root.s;
+        x: 376px * root.s; y: 202px * root.s; width: 14px * root.s; height: 14px * root.s;
         background: c-solar;
         border-radius: 7px * root.s;
         opacity: pv-active ? (pulse ? 1 : 0.25) : 0;
         animate opacity { duration: 700ms; }
     }
     Rectangle {
-        x: 700px * root.s; y: 118px * root.s; width: 14px * root.s; height: 14px * root.s;
+        x: 720px * root.s; y: 118px * root.s; width: 14px * root.s; height: 14px * root.s;
         background: c-grid;
         border-radius: 7px * root.s;
         opacity: grid-importing || grid-exporting ? (pulse ? 1 : 0.25) : 0;
         animate opacity { duration: 700ms; }
     }
     Rectangle {
-        x: 700px * root.s; y: 244px * root.s; width: 14px * root.s; height: 14px * root.s;
+        x: 720px * root.s; y: 244px * root.s; width: 14px * root.s; height: 14px * root.s;
         background: c-load;
         border-radius: 7px * root.s;
         opacity: load-active ? (pulse ? 1 : 0.25) : 0;
         animate opacity { duration: 700ms; }
     }
     Rectangle {
-        x: 700px * root.s; y: 412px * root.s; width: 14px * root.s; height: 14px * root.s;
+        x: 720px * root.s; y: 412px * root.s; width: 14px * root.s; height: 14px * root.s;
         background: c-battery;
         border-radius: 7px * root.s;
         opacity: batt-charging || batt-discharging ? (pulse ? 1 : 0.25) : 0;
@@ -291,8 +400,9 @@ export component AppWindow inherits Window {
     }
 
     // --- LEFT: solar array, one row per MPPT string ---
+    // Shifted right to clear the left menu bar (was x 16).
     Rectangle {
-        x: 16px * root.s; y: 72px * root.s; width: 250px * root.s; height: 320px * root.s;
+        x: 140px * root.s; y: 72px * root.s; width: 230px * root.s; height: 320px * root.s;
         background: transparent;
         border-width: 2px * root.s;
         border-color: c-solar;
@@ -320,13 +430,13 @@ export component AppWindow inherits Window {
             color: c-muted;
         }
         Text { x: 10px * root.s; y: 116px * root.s; text: str1-text; font-size: 13px * root.s; color: c-text; }
-        Rectangle { x: 10px * root.s; y: 136px * root.s; width: 210px * root.s * str1-frac; height: 5px * root.s; background: c-solar; border-radius: 2px * root.s; }
+        Rectangle { x: 10px * root.s; y: 136px * root.s; width: 190px * root.s * str1-frac; height: 5px * root.s; background: c-solar; border-radius: 2px * root.s; }
         Text { x: 10px * root.s; y: 150px * root.s; text: str2-text; font-size: 13px * root.s; color: c-text; }
-        Rectangle { x: 10px * root.s; y: 170px * root.s; width: 210px * root.s * str2-frac; height: 5px * root.s; background: c-solar; border-radius: 2px * root.s; }
+        Rectangle { x: 10px * root.s; y: 170px * root.s; width: 190px * root.s * str2-frac; height: 5px * root.s; background: c-solar; border-radius: 2px * root.s; }
         Text { x: 10px * root.s; y: 184px * root.s; text: str3-text; font-size: 13px * root.s; color: c-text; }
-        Rectangle { x: 10px * root.s; y: 204px * root.s; width: 210px * root.s * str3-frac; height: 5px * root.s; background: c-solar; border-radius: 2px * root.s; }
+        Rectangle { x: 10px * root.s; y: 204px * root.s; width: 190px * root.s * str3-frac; height: 5px * root.s; background: c-solar; border-radius: 2px * root.s; }
         Text { x: 10px * root.s; y: 218px * root.s; text: str4-text; font-size: 13px * root.s; color: c-text; }
-        Rectangle { x: 10px * root.s; y: 238px * root.s; width: 210px * root.s * str4-frac; height: 5px * root.s; background: c-solar; border-radius: 2px * root.s; }
+        Rectangle { x: 10px * root.s; y: 238px * root.s; width: 190px * root.s * str4-frac; height: 5px * root.s; background: c-solar; border-radius: 2px * root.s; }
         Text {
             x: 10px * root.s; y: 268px * root.s;
             text: "MPPT STRINGS · LIVE SNAPSHOT";
@@ -336,13 +446,14 @@ export component AppWindow inherits Window {
     }
     Pill {
         s: root.s;
-        x: 162px * root.s; y: 82px * root.s; width: 96px * root.s;
+        x: 264px * root.s; y: 82px * root.s; width: 96px * root.s;
         text: solar-pill-text; accent: c-solar;
     }
 
     // --- CENTRE: the core (primary inverter as distribution bus) ---
+    // Shifted right with the solar array (was x 296).
     Rectangle {
-        x: 296px * root.s; y: 72px * root.s; width: 300px * root.s; height: 430px * root.s;
+        x: 394px * root.s; y: 72px * root.s; width: 300px * root.s; height: 430px * root.s;
         background: c-surface;
         border-width: 2px * root.s;
         border-color: c-border;
@@ -474,35 +585,35 @@ export component AppWindow inherits Window {
         }
     }
 
-    // --- RIGHT, top: generator ---
+    // --- RIGHT, top: generator (narrowed 250 -> 200) ---
     FlowBox {
         s: root.s;
-        x: 758px * root.s; y: 72px * root.s; width: 250px * root.s; height: 110px * root.s;
+        x: 758px * root.s; y: 72px * root.s; width: 200px * root.s; height: 110px * root.s;
         label: "GENERATOR"; value: grid-text; meta: grid-meta;
         accent: c-grid; fg: c-text; muted: c-muted;
     }
     Pill {
         s: root.s;
-        x: 924px * root.s; y: 82px * root.s; width: 76px * root.s;
+        x: 874px * root.s; y: 82px * root.s; width: 76px * root.s;
         text: grid-pill-text; accent: c-grid;
     }
 
-    // --- RIGHT, middle: home load ---
+    // --- RIGHT, middle: home load (narrowed 250 -> 200) ---
     FlowBox {
         s: root.s;
-        x: 758px * root.s; y: 198px * root.s; width: 250px * root.s; height: 110px * root.s;
+        x: 758px * root.s; y: 198px * root.s; width: 200px * root.s; height: 110px * root.s;
         label: "HOME LOAD"; value: load-text; meta: load-meta;
         accent: c-load; fg: c-text; muted: c-muted;
     }
     Pill {
         s: root.s;
-        x: 924px * root.s; y: 208px * root.s; width: 76px * root.s;
+        x: 874px * root.s; y: 208px * root.s; width: 76px * root.s;
         text: "NORMAL"; accent: c-load;
     }
 
-    // --- RIGHT, bottom: battery bank ---
+    // --- RIGHT, bottom: battery bank (narrowed 250 -> 200) ---
     Rectangle {
-        x: 758px * root.s; y: 324px * root.s; width: 250px * root.s; height: 178px * root.s;
+        x: 758px * root.s; y: 324px * root.s; width: 200px * root.s; height: 178px * root.s;
         background: transparent;
         border-width: 2px * root.s;
         border-color: c-battery;
@@ -524,12 +635,12 @@ export component AppWindow inherits Window {
             color: c-text;
         }
         Rectangle {
-            x: 10px * root.s; y: 84px * root.s; width: 230px * root.s; height: 10px * root.s;
+            x: 10px * root.s; y: 84px * root.s; width: 180px * root.s; height: 10px * root.s;
             background: c-surface;
             border-radius: 5px * root.s;
             Rectangle {
                 x: 0px * root.s; y: 0px * root.s;
-                width: 230px * root.s * root.soc-frac;
+                width: 180px * root.s * root.soc-frac;
                 height: 10px * root.s;
                 background: c-battery;
                 border-radius: 5px * root.s;
@@ -538,7 +649,7 @@ export component AppWindow inherits Window {
         Text {
             x: 10px * root.s; y: 102px * root.s;
             text: batt-remain-text;
-            font-size: 13px * root.s;
+            font-size: 12px * root.s;
             color: c-muted;
         }
         Text {
@@ -550,8 +661,89 @@ export component AppWindow inherits Window {
     }
     Pill {
         s: root.s;
-        x: 916px * root.s; y: 334px * root.s; width: 84px * root.s;
+        // Value row, not the label row: "BATTERY BANK" (12 chars) runs
+        // under the pill's old spot in this narrowed box.
+        x: 866px * root.s; y: 364px * root.s; width: 84px * root.s;
         text: batt-pill-text; accent: c-battery;
+    }
+    }
+
+    // --- ENERGY view: 24h history graphs ---
+    Rectangle {
+        x: 0px * root.s; y: 0px * root.s; width: 100%; height: 100%;
+        background: transparent;
+        visible: root.view == "energy";
+
+        Text {
+            x: 140px * root.s; y: 76px * root.s;
+            text: "ENERGY HISTORY · LAST 24 HOURS";
+            font-size: 13px * root.s;
+            font-weight: 700;
+            letter-spacing: 2px * root.s;
+            color: c-muted;
+        }
+        Pill {
+            s: root.s;
+            x: 872px * root.s; y: 72px * root.s; width: 136px * root.s;
+            text: chart-source-text; accent: c-solar;
+        }
+        Text {
+            x: 140px * root.s; y: 100px * root.s;
+            text: chart-totals-text;
+            font-size: 13px * root.s;
+            color: c-text;
+        }
+        ChartFrame {
+            s: root.s;
+            x: 140px * root.s; y: 124px * root.s; width: 868px * root.s; height: 112px * root.s;
+            label: "PV PRODUCTION"; note: pv-note; series-path: pv-path;
+            accent: c-solar; fg: c-text; muted: c-muted; grid: c-border;
+        }
+        ChartFrame {
+            s: root.s;
+            x: 140px * root.s; y: 248px * root.s; width: 868px * root.s; height: 112px * root.s;
+            label: "HOME CONSUMPTION"; note: load-note; series-path: load-path;
+            accent: c-load; fg: c-text; muted: c-muted; grid: c-border;
+        }
+        ChartFrame {
+            s: root.s;
+            x: 140px * root.s; y: 372px * root.s; width: 868px * root.s; height: 112px * root.s;
+            label: "BATTERY SOC"; note: soc-note; series-path: soc-path;
+            accent: c-battery; fg: c-text; muted: c-muted; grid: c-border;
+        }
+    }
+
+    // --- LEFT: menu bar (same wireframe frame style as the rest) ---
+    // One nav for both views; only the content area swaps.
+    Rectangle {
+        x: 8px * root.s; y: 72px * root.s; width: 116px * root.s; height: 430px * root.s;
+        background: transparent;
+        border-width: 2px * root.s;
+        border-color: c-border;
+        border-radius: 10px * root.s;
+
+        Text {
+            x: 10px * root.s; y: 10px * root.s;
+            text: "MENU";
+            font-size: 13px * root.s;
+            font-weight: 700;
+            letter-spacing: 2px * root.s;
+            color: c-muted;
+        }
+        NavButton {
+            s: root.s;
+            x: 8px * root.s; y: 36px * root.s;
+            label: "POWER FLOW"; active: view == "power";
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.select-view("power"); }
+        }
+        NavButton {
+            s: root.s;
+            x: 8px * root.s; y: 88px * root.s;
+            label: "ENERGY"; active: view == "energy";
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.select-view("energy"); }
+        }
     }
 
     // --- footer: themes + quit ---
