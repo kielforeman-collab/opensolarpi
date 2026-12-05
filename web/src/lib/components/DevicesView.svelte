@@ -609,4 +609,14 @@
       grid-template-columns: 1fr;
     }
   }
+  @media (max-width: 480px) {
+    /* Three stat columns crowd the values at 360px. Two columns give
+       each value room (the "0 · 0 warn" value is the full text). */
+    .specs {
+      grid-template-columns: 1fr 1fr;
+    }
+    .specs .v {
+      overflow-wrap: anywhere;
+    }
+  }
 </style>
