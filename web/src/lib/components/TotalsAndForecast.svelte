@@ -532,4 +532,33 @@
     width: 11px;
     border-radius: 3px 3px 0 0;
   }
+
+  /* Phone widths: 30 paired day-columns at 34px min-width show only
+     ~6 days before the strip's horizontal scroll. Narrow the columns
+     and show a date label only every 5th day so ~12 days are visible;
+     the strip stays swipeable for the rest. */
+  @media (max-width: 720px) {
+    .totals-bars {
+      gap: 5px;
+    }
+    .day-col {
+      min-width: 22px;
+    }
+    .day-pair {
+      gap: 2px;
+      height: 120px;
+    }
+    .day-bar {
+      width: 7px;
+    }
+    .totals-bars .day-col > .mono {
+      display: none;
+    }
+    .totals-bars .day-col:nth-child(5n) > .mono {
+      display: block;
+      /* "11-10" is wider than the 22px column; keep it on one line
+         (centred, spilling into the gaps — neighbours are hidden). */
+      white-space: nowrap;
+    }
+  }
 </style>

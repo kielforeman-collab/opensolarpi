@@ -1004,6 +1004,15 @@ pre.codebox {
   gap: 14px;
 }
 
+/* Grid items default to min-width:auto, so a panel's min-content
+   (the device-list rows: icon + name + status can't shrink below
+   ~288px) forces the single-column track wider than a 320px phone.
+   min-width:0 lets the track fit; the rows inside already
+   wrap/ellipsize by design. */
+.grid-2b > * {
+  min-width: 0;
+}
+
 .card-h {
   padding: 15px 18px 0;
 }
@@ -1592,6 +1601,57 @@ pre.codebox {
     width: 38px;
     height: 38px;
     flex: 0 0 38px;
+  }
+  /* Alert rows: the dot + text + time + Acknowledge button cannot share
+     one 360px line — the text squeezed to ~150px and the button pushed
+     the page 6px past the viewport. Header row on top, message below. */
+  .event {
+    flex-wrap: wrap;
+  }
+  .event p {
+    flex: 1 1 100%;
+    order: 3;
+  }
+  .event .when {
+    order: 2;
+  }
+  .event .btn {
+    order: 4;
+    margin-left: auto;
+  }
+}
+
+/* Phone widths: keep wide tables usable — tighter cells so more columns
+   fit before the (intentional, swipeable) .table-wrap scroll kicks in. */
+@media (max-width: 720px) {
+  .table-wrap table {
+    font-size: 12px;
+  }
+  .table-wrap th,
+  .table-wrap td {
+    padding: 6px 8px;
+  }
+  /* Two-part KPI labels (e.g. "Self-Sufficiency (30d)" + "Load … kWh")
+     wrap instead of colliding in a 150px card. */
+  .kpi-label {
+    flex-wrap: wrap;
+    gap: 2px 10px;
+  }
+}
+
+/* Narrowest phones (320–380px): the six-button bottom nav only fits if
+   the buttons may shrink below their min-content width. */
+@media (max-width: 380px) {
+  .bottomnav {
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+  }
+  .bottomnav .row {
+    gap: 2px;
+  }
+  .bottomnav button {
+    min-width: 0;
+    padding: 7px 2px;
+    font-size: 10.5px;
   }
 }
 
