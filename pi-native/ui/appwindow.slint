@@ -256,7 +256,7 @@ export component AppWindow inherits Window {
     in-out property <string> status-text: "Waiting for telemetry…";
     in-out property <string> clock-text: "--:--";
     in-out property <string> theme-id: "victron";
-    // LCARS sounds: off by default; footer toggle (LCARS only) flips it.
+    // LCARS sounds: off by default; Settings toggle (LCARS only) flips it.
     in-out property <bool> sound-on: false;
     in-out property <bool> pv-active: false;
     in-out property <bool> batt-charging: false;
@@ -713,6 +713,78 @@ export component AppWindow inherits Window {
         }
     }
 
+    // --- SETTINGS view: theme selection lives here, not in the
+    // footer — the main views keep their full height for content.
+    Rectangle {
+        x: 0px * root.s; y: 0px * root.s; width: 100%; height: 100%;
+        background: transparent;
+        visible: root.view == "settings";
+
+        Text {
+            x: 140px * root.s; y: 76px * root.s;
+            text: "SETTINGS";
+            font-size: 13px * root.s;
+            font-weight: 700;
+            letter-spacing: 2px * root.s;
+            color: c-muted;
+        }
+        Text {
+            x: 140px * root.s; y: 108px * root.s;
+            text: "Theme";
+            font-size: 14px * root.s;
+            color: c-text;
+        }
+        HorizontalLayout {
+            x: 140px * root.s; y: 132px * root.s;
+            spacing: 8px * root.s;
+            ThemeButton {
+                s: root.s;
+                label: "Victron"; active: theme-id == "victron";
+                fg: c-text; muted: c-muted; accent: c-solar;
+                clicked => { root.select-theme("victron"); }
+            }
+            ThemeButton {
+                s: root.s;
+                label: "LCARS"; active: theme-id == "lcars";
+                fg: c-text; muted: c-muted; accent: c-solar;
+                clicked => { root.select-theme("lcars"); }
+            }
+            ThemeButton {
+                s: root.s;
+                label: "Dark"; active: theme-id == "dark";
+                fg: c-text; muted: c-muted; accent: c-solar;
+                clicked => { root.select-theme("dark"); }
+            }
+            ThemeButton {
+                s: root.s;
+                label: "Light"; active: theme-id == "light";
+                fg: c-text; muted: c-muted; accent: c-solar;
+                clicked => { root.select-theme("light"); }
+            }
+            ThemeButton {
+                s: root.s;
+                label: "Daylight"; active: theme-id == "daylight";
+                fg: c-text; muted: c-muted; accent: c-solar;
+                clicked => { root.select-theme("daylight"); }
+            }
+        }
+        ThemeButton {
+            s: root.s;
+            x: 140px * root.s; y: 200px * root.s;
+            label: sound-on ? "Sound: On" : "Sound: Off"; active: sound-on;
+            fg: c-text; muted: c-muted; accent: c-solar;
+            // LCARS only: sounds are an LCARS-theme feature.
+            visible: theme-id == "lcars";
+            clicked => { root.toggle-sound(); }
+        }
+        Text {
+            x: 140px * root.s; y: 268px * root.s;
+            text: "Theme applies immediately.";
+            font-size: 13px * root.s;
+            color: c-muted;
+        }
+    }
+
     // --- LEFT: menu bar (same wireframe frame style as the rest) ---
     // One nav for both views; only the content area swaps.
     Rectangle {
@@ -744,59 +816,16 @@ export component AppWindow inherits Window {
             fg: c-text; muted: c-muted; accent: c-solar;
             clicked => { root.select-view("energy"); }
         }
+        NavButton {
+            s: root.s;
+            x: 8px * root.s; y: 140px * root.s;
+            label: "SETTINGS"; active: view == "settings";
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.select-view("settings"); }
+        }
     }
 
-    // --- footer: themes + quit ---
-    Text {
-        x: 24px * root.s; y: 548px * root.s;
-        text: "Theme";
-        font-size: 14px * root.s;
-        color: c-muted;
-        vertical-alignment: center;
-    }
-    HorizontalLayout {
-        x: 90px * root.s; y: 536px * root.s;
-        spacing: 8px * root.s;
-        ThemeButton {
-            s: root.s;
-            label: "Victron"; active: theme-id == "victron";
-            fg: c-text; muted: c-muted; accent: c-solar;
-            clicked => { root.select-theme("victron"); }
-        }
-        ThemeButton {
-            s: root.s;
-            label: "LCARS"; active: theme-id == "lcars";
-            fg: c-text; muted: c-muted; accent: c-solar;
-            clicked => { root.select-theme("lcars"); }
-        }
-        ThemeButton {
-            s: root.s;
-            label: "Dark"; active: theme-id == "dark";
-            fg: c-text; muted: c-muted; accent: c-solar;
-            clicked => { root.select-theme("dark"); }
-        }
-        ThemeButton {
-            s: root.s;
-            label: "Light"; active: theme-id == "light";
-            fg: c-text; muted: c-muted; accent: c-solar;
-            clicked => { root.select-theme("light"); }
-        }
-        ThemeButton {
-            s: root.s;
-            label: "Daylight"; active: theme-id == "daylight";
-            fg: c-text; muted: c-muted; accent: c-solar;
-            clicked => { root.select-theme("daylight"); }
-        }
-    }
-    ThemeButton {
-        s: root.s;
-        x: 770px * root.s; y: 536px * root.s;
-        label: sound-on ? "Sound: On" : "Sound: Off"; active: sound-on;
-        fg: c-text; muted: c-muted; accent: c-solar;
-        // LCARS only: sounds are an LCARS-theme feature.
-        visible: theme-id == "lcars";
-        clicked => { root.toggle-sound(); }
-    }
+    // --- footer: quit only (theme switching moved to Settings) ---
     ThemeButton {
         s: root.s;
         x: 890px * root.s; y: 536px * root.s;
