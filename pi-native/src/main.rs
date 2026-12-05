@@ -130,6 +130,12 @@ fn fmt_watts(w: f64) -> String {
     }
 }
 
+/// Bare kW number (no unit) for the tight core-box stat cells, e.g.
+/// "4.20" — the cell adds the unit once at the end.
+fn fmt_kw(w: f64) -> String {
+    format!("{:.2}", w.abs() / 1000.0)
+}
+
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -151,6 +157,12 @@ struct Sample {
     strings: Vec<(String, f64, f64)>, // (label, power_w, voltage_v)
     inv_name: String,
     mode: String,
+    /// Live PV total from the inverter snapshot (W).
+    inv_pv_w: f64,
+    /// Live battery current from the inverter snapshot (A).
+    inv_batt_a: Option<f64>,
+    /// Live MPPT count from the inverter snapshot.
+    inv_mppt_count: usize,
     dc_bus_v: Option<f64>,
     inv_temp_c: Option<f64>,
     load_pct: f64,
@@ -217,6 +229,7 @@ fn fetch_sample(base: &str) -> Option<Sample> {
             })
             .unwrap_or_default();
         let bank = snap.get("battery_bank");
+        let mppt_count = strings.len();
         return Some(Sample {
             pv_w: f("pv_power_w"),
             load_w: f("load_power_w"),
@@ -231,16 +244,32 @@ fn fetch_sample(base: &str) -> Option<Sample> {
                 .get("load_energy_today_kwh")
                 .and_then(|v| v.as_f64()),
             strings,
+            // The daemon reports the full profile model string, e.g.
+            // "RX-12K (11.4kW Split-Phase Hybrid / SAJ H2)" — far too
+            // wide for the 300px core box at 32px, so it spilled past
+            // the box ends. Keep only the short model name before any
+            // parenthetical detail ("RX-12K").
             inv_name: inv
                 .and_then(|i| i.get("model"))
                 .and_then(|v| v.as_str())
-                .unwrap_or("RX-12K")
-                .to_string(),
+                .map(|m| m.split(" (").next().unwrap_or(m).trim().to_string())
+                .unwrap_or_else(|| "RX-12K".to_string()),
             mode: inv
                 .and_then(|i| i.get("device_mode"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("—")
                 .to_string(),
+            // Live inverter numbers for the core-box stats. Ratings
+            // (11.4 kW AC out, 17.1 kW PV max, 228 A battery, 4 MPPT)
+            // are RX-12K spec values, applied in the stat strings.
+            inv_pv_w: inv
+                .and_then(|i| i.get("pv_total_power_w"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0),
+            inv_batt_a: inv
+                .and_then(|i| i.get("battery_current_a"))
+                .and_then(|v| v.as_f64()),
+            inv_mppt_count: mppt_count,
             dc_bus_v: inv
                 .and_then(|i| i.get("dc_bus_voltage_v"))
                 .and_then(|v| v.as_f64()),
@@ -319,6 +348,9 @@ fn fetch_sample(base: &str) -> Option<Sample> {
         strings: Vec::new(),
         inv_name: "RX-12K".to_string(),
         mode: "—".to_string(),
+        inv_pv_w: 0.0,
+        inv_batt_a: None,
+        inv_mppt_count: 0,
         dc_bus_v: None,
         inv_temp_c: None,
         load_pct: 0.0,
@@ -500,13 +532,33 @@ fn main() -> Result<(), slint::PlatformError> {
             } else {
                 "STANDBY"
             };
-            let dcbus_text = match s.dc_bus_v {
-                Some(v) => format!("DC BUS {:.0} V", v),
-                None => "DC BUS —".to_string(),
+            // Core-box inverter stats: live value / RX-12K rating.
+            // AC out is the live load power (max 11.4 kW), PV is the
+            // live PV total (max 17.1 kW), battery is the live battery
+            // current (max 228 A), MPPT is the live tracker count (4).
+            let stat_out = format!("AC OUT {} / 11.4 kW", fmt_kw(s.load_w));
+            let stat_pv = format!("PV {} / 17.1 kW", fmt_kw(s.inv_pv_w));
+            let stat_batt = match s.inv_batt_a {
+                Some(a) => format!("BATT {:.1} / 228 A", a.abs()),
+                None => "BATT — / 228 A".to_string(),
             };
-            let invtemp_text = match s.inv_temp_c {
-                Some(t) => format!("INV {:.1}°C", t),
-                None => String::new(),
+            let stat_mppt = if s.live && s.inv_mppt_count > 0 {
+                format!("MPPT {} / 4", s.inv_mppt_count)
+            } else {
+                "MPPT — / 4".to_string()
+            };
+            let stat_extra = {
+                let mut parts: Vec<String> = Vec::new();
+                if !s.mode.is_empty() && s.mode != "—" {
+                    parts.push(s.mode.clone());
+                }
+                if let Some(v) = s.dc_bus_v {
+                    parts.push(format!("DC {:.0} V", v));
+                }
+                if let Some(t) = s.inv_temp_c {
+                    parts.push(format!("{:.0}°C", t));
+                }
+                parts.join(" · ")
             };
             let core_frac = (s.load_pct.clamp(0.0, 100.0) / 100.0) as f32;
             let batt_remain = match (s.batt_remaining_kwh, s.batt_full_kwh) {
@@ -549,9 +601,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_str3_frac(str_fracs[2]);
                 ui.set_str4_frac(str_fracs[3]);
                 ui.set_inv_name_text(s.inv_name.clone().into());
-                ui.set_mode_text(s.mode.clone().into());
-                ui.set_dcbus_text(dcbus_text.into());
-                ui.set_invtemp_text(invtemp_text.into());
+                ui.set_stat_out_text(stat_out.into());
+                ui.set_stat_pv_text(stat_pv.into());
+                ui.set_stat_batt_text(stat_batt.into());
+                ui.set_stat_mppt_text(stat_mppt.into());
+                ui.set_stat_extra_text(stat_extra.into());
                 ui.set_core_frac(core_frac);
                 ui.set_status_text(status.into());
                 ui.set_clock_text(clock.into());

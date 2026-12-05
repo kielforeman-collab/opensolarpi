@@ -152,9 +152,12 @@ export component AppWindow inherits Window {
     in-out property <float> str3-frac: 0;
     in-out property <float> str4-frac: 0;
     in-out property <string> inv-name-text: "RX-12K";
-    in-out property <string> mode-text: "—";
-    in-out property <string> dcbus-text: "DC BUS —";
-    in-out property <string> invtemp-text: "";
+    // Core-box inverter stats (live value / RX-12K rating).
+    in-out property <string> stat-out-text: "AC OUT — / 11.4 kW";
+    in-out property <string> stat-pv-text: "PV — / 17.1 kW";
+    in-out property <string> stat-batt-text: "BATT — / 228 A";
+    in-out property <string> stat-mppt-text: "MPPT — / 4";
+    in-out property <string> stat-extra-text: "";
     in-out property <float> core-frac: 0;
     in-out property <float> soc-frac: 0;
     in-out property <string> status-text: "Waiting for telemetry…";
@@ -361,6 +364,9 @@ export component AppWindow inherits Window {
             font-weight: 700;
             color: c-text;
             horizontal-alignment: center;
+            // Belt and braces: never let a long model string spill
+            // past the core box ends again.
+            overflow: elide;
         }
         // status lights: solar / battery / generator
         Rectangle {
@@ -398,24 +404,71 @@ export component AppWindow inherits Window {
         Rectangle { x: 95px * root.s; y: 158px * root.s; width: 110px * root.s; height: 2px * root.s; background: c-bg; }
         Rectangle { x: 95px * root.s; y: 218px * root.s; width: 110px * root.s; height: 2px * root.s; background: c-bg; }
         Rectangle { x: 95px * root.s; y: 278px * root.s; width: 110px * root.s; height: 2px * root.s; background: c-bg; }
-        Text {
-            x: 0px * root.s; y: 352px * root.s; width: 300px * root.s;
-            text: mode-text;
-            font-size: 13px * root.s;
-            color: c-muted;
-            horizontal-alignment: center;
+        // Inverter icon: the RX-12K as a white wall-mount hybrid
+        // unit — rounded body, dark display window, status LEDs,
+        // vent slots — drawn as vector shapes, LCARS style.
+        Rectangle {
+            x: 216px * root.s; y: 100px * root.s; width: 68px * root.s; height: 96px * root.s;
+            background: #e8e8e8;
+            border-radius: 4px * root.s;
+            // display window
+            Rectangle {
+                x: 8px * root.s; y: 8px * root.s; width: 52px * root.s; height: 24px * root.s;
+                background: #10151c;
+                border-radius: 2px * root.s;
+            }
+            Text {
+                x: 8px * root.s; y: 12px * root.s; width: 52px * root.s;
+                text: "RX-12K";
+                font-size: 10px * root.s;
+                font-weight: 700;
+                color: #27ae60;
+                horizontal-alignment: center;
+            }
+            // status LEDs
+            Rectangle { x: 10px * root.s; y: 40px * root.s; width: 6px * root.s; height: 6px * root.s; background: #27ae60; border-radius: 3px * root.s; }
+            Rectangle { x: 20px * root.s; y: 40px * root.s; width: 6px * root.s; height: 6px * root.s; background: #ffbf00; border-radius: 3px * root.s; }
+            Rectangle { x: 30px * root.s; y: 40px * root.s; width: 6px * root.s; height: 6px * root.s; background: #3498db; border-radius: 3px * root.s; }
+            // vent slots
+            Rectangle { x: 8px * root.s; y: 56px * root.s; width: 52px * root.s; height: 3px * root.s; background: #b9b9b9; border-radius: 1px * root.s; }
+            Rectangle { x: 8px * root.s; y: 64px * root.s; width: 52px * root.s; height: 3px * root.s; background: #b9b9b9; border-radius: 1px * root.s; }
+            Rectangle { x: 8px * root.s; y: 72px * root.s; width: 52px * root.s; height: 3px * root.s; background: #b9b9b9; border-radius: 1px * root.s; }
+            // mounting feet
+            Rectangle { x: 10px * root.s; y: 92px * root.s; width: 12px * root.s; height: 4px * root.s; background: #9a9a9a; }
+            Rectangle { x: 46px * root.s; y: 92px * root.s; width: 12px * root.s; height: 4px * root.s; background: #9a9a9a; }
         }
         Text {
-            x: 0px * root.s; y: 374px * root.s; width: 300px * root.s;
-            text: dcbus-text;
-            font-size: 13px * root.s;
-            color: c-muted;
-            horizontal-alignment: center;
+            x: 10px * root.s; y: 350px * root.s; width: 140px * root.s;
+            text: stat-out-text;
+            font-size: 12px * root.s;
+            color: c-text;
+            horizontal-alignment: left;
         }
         Text {
-            x: 0px * root.s; y: 396px * root.s; width: 300px * root.s;
-            text: invtemp-text;
-            font-size: 13px * root.s;
+            x: 150px * root.s; y: 350px * root.s; width: 140px * root.s;
+            text: stat-pv-text;
+            font-size: 12px * root.s;
+            color: c-text;
+            horizontal-alignment: right;
+        }
+        Text {
+            x: 10px * root.s; y: 372px * root.s; width: 140px * root.s;
+            text: stat-batt-text;
+            font-size: 12px * root.s;
+            color: c-text;
+            horizontal-alignment: left;
+        }
+        Text {
+            x: 150px * root.s; y: 372px * root.s; width: 140px * root.s;
+            text: stat-mppt-text;
+            font-size: 12px * root.s;
+            color: c-text;
+            horizontal-alignment: right;
+        }
+        Text {
+            x: 0px * root.s; y: 394px * root.s; width: 300px * root.s;
+            text: stat-extra-text;
+            font-size: 12px * root.s;
             color: c-muted;
             horizontal-alignment: center;
         }
