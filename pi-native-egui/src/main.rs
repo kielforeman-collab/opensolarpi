@@ -712,31 +712,6 @@ fn lcars_text_edit(ui: &mut egui::Ui, text: &mut String, width: f32, s: f32) -> 
     resp
 }
 
-fn stat_card(ui: &mut egui::Ui, label: &str, value: &str, sub: &str, color: Color32, s: f32) {
-    // `panel-dark`: square corners, no stroke, label small caps on top,
-    // big Antonio number, sub-text in tan — never mid-grey on black.
-    egui::Frame::new()
-        .fill(lcars::dark())
-        .inner_margin(egui::Margin::same((10.0 * s) as i8))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(label)
-                    .font(FontId::new((11.0 * s).max(8.0), FontFamily::Name(lcars::FONT_ANTONIO.into())))
-                    .color(lcars::blue()),
-            );
-            ui.label(
-                RichText::new(value)
-                    .font(FontId::new((26.0 * s).max(12.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())))
-                    .color(color),
-            );
-            ui.label(
-                RichText::new(sub)
-                    .font(FontId::new((11.0 * s).max(8.0), FontFamily::Name(lcars::FONT_ANTONIO.into())))
-                    .color(lcars::text()),
-            );
-        });
-}
-
 impl eframe::App for App {
     fn on_exit(&mut self) {
         // If this app started its own daemon, stop it. A daemon it merely
@@ -1028,14 +1003,10 @@ impl App {
 
     fn energy_view(&mut self, ui: &mut egui::Ui) {
         bar_label(ui, "ENERGY", lcars::accent(), self.scale);
+        // No duplicate of the shell's top four pills (PV / load / battery /
+        // generator) here — the top line is the single source. This view
+        // shows only its own content: SOC, strings, history, forecast.
         let s = self.sample.clone();
-        ui.horizontal(|ui| {
-            stat_card(ui, "SOLAR", &fmt_w(s.pv_w), &format!("{:.1} kWh today", s.pv_today_kwh.unwrap_or(0.0)), lcars::accent(), self.scale);
-            stat_card(ui, "LOAD", &fmt_w(s.load_w), &format!("{:.1} kWh today", s.load_today_kwh.unwrap_or(0.0)), lcars::pale(), self.scale);
-            stat_card(ui, "BATTERY", &format!("{:.0}%", s.soc), &format!("{} · {:.1} V", fmt_w(s.batt_w), s.batt_v), lcars::blue(), self.scale);
-            stat_card(ui, "GENERATOR", &fmt_w(s.generator_w), if s.generator_w > 50.0 { "Running" } else { "Standby" }, lcars::med_dark_blue(), self.scale);
-        });
-        ui.add_space(10.0 * self.scale);
         // SOC bar.
         bar_label(ui, "BATTERY STATE OF CHARGE", lcars::blue(), self.scale);
         gauge_bar(
@@ -1134,7 +1105,7 @@ impl App {
             return;
         }
         let (resp, painter) = ui.allocate_painter(
-            egui::Vec2::new(ui.available_width(), 180.0 * self.scale),
+            egui::Vec2::new(ui.available_width(), 220.0 * self.scale),
             egui::Sense::hover(),
         );
         let rect = resp.rect;
@@ -1210,12 +1181,16 @@ impl App {
                 ui.add_space(6.0 * self.scale);
             }
         }
-        ui.add_space(8.0 * self.scale);
-        // Inverter detail: manual limits (RX-12K only), live readings,
-        // and the status-LED states (manual §2.8) as text. The overview
-        // shows the inverter as one node; this is the detail.
+        ui.add_space(4.0 * self.scale);
+        // Extra detail, collapsed by default so the device list gets the
+        // full vertical space. Functionality is unchanged.
         let s = self.sample.clone();
-        bar_label(ui, "INVERTER DETAIL", lcars::bright_blue(), self.scale);
+        egui::CollapsingHeader::new("INVERTER DETAIL")
+            .default_open(false)
+            .show(ui, |ui| {
+        // Manual limits (RX-12K only), live readings, and the status-LED
+        // states (manual §2.8) as text. The overview shows the inverter
+        // as one node; this is the detail.
         if s.inv_name.contains("RX-12K") {
             readings_row(ui, "AC OUTPUT", "11.4 kW", self.scale);
             readings_row(ui, "PV MAX", "17.1 kWp", self.scale);
@@ -1292,10 +1267,13 @@ impl App {
             },
             self.scale,
         );
-        ui.add_space(8.0 * self.scale);
+        });
+        ui.add_space(4.0 * self.scale);
+        egui::CollapsingHeader::new("SOLAR STRINGS — MPPT DETAIL")
+            .default_open(false)
+            .show(ui, |ui| {
         // Per-string MPPT detail (RX-12K has 4 MPPTs): power + voltage
         // per string. The overview shows solar as one node.
-        bar_label(ui, "SOLAR STRINGS — MPPT DETAIL", lcars::accent(), self.scale);
         if s.strings.is_empty() {
             ui.label("No per-string data — live snapshot only.");
         }
@@ -1310,8 +1288,11 @@ impl App {
                 gauge_bar(ui, frac, &format!("{} · {:.0} V", fmt_w(*pw), v), lcars::accent(), self.scale);
             });
         }
-        ui.add_space(8.0 * self.scale);
-        bar_label(ui, "BATTERY PACKS", lcars::blue(), self.scale);
+        });
+        ui.add_space(4.0 * self.scale);
+        egui::CollapsingHeader::new("BATTERY PACKS")
+            .default_open(false)
+            .show(ui, |ui| {
         if let Some(packs) = snap
             .get("battery_bank")
             .and_then(|b| b.get("packs"))
@@ -1335,7 +1316,8 @@ impl App {
         } else {
             ui.label("No per-pack data.");
         }
-        ui.add_space(8.0 * self.scale);
+            });
+        ui.add_space(4.0 * self.scale);
         if let Ok(sys) = self.api.sys_status() {
             readings_row(
                 ui,
