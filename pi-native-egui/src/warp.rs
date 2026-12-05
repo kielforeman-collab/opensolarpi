@@ -1493,9 +1493,10 @@ pub fn draw_warp_core(
         lcars::blue(),
     );
 
-    // ---- Generator node (lower left, an input: it feeds straight
-    // up into the inverter's bottom edge) ----
-    let gen_rect = m.r(430.0, 480.0, 140.0, 60.0);
+    // ---- Generator node (lower left, under the solar array: it is
+    // an input alongside solar, feeding up into the inverter's bottom
+    // edge) ----
+    let gen_rect = m.r(196.0, 464.0, 204.0, 76.0);
     p.rect_filled(gen_rect, 0.0, pal.dark);
     text(
         &p,
@@ -1525,14 +1526,40 @@ pub fn draw_warp_core(
         m.fs(9.0),
         pal.text_dim,
     );
-    // Flow: generator -> inverter, straight up into the inverter's
-    // bottom edge. Dashes march up (-1) while it runs; dim and still
-    // while on standby.
+    // Flow: generator -> inverter, up out of the generator's top
+    // edge, then right along y 410 and up into the inverter's bottom
+    // edge. Dashes march in the flow direction while it runs; dim
+    // and still while on standby.
+    let gen_cx = 196.0 + 204.0 / 2.0; // centre of the generator node
     flow_pipe_v(
         &p,
         m.p(0.0, 410.0).y,
-        m.p(0.0, 480.0).y,
-        m.p(520.0, 0.0).x,
+        m.p(0.0, 464.0).y,
+        m.p(gen_cx, 0.0).x,
+        -1.0,
+        sample.generator_w,
+        11400.0,
+        now,
+        s,
+        lcars::med_dark_blue(),
+    );
+    flow_pipe(
+        &p,
+        m.p(gen_cx, 0.0).x,
+        m.p(550.0, 0.0).x,
+        m.p(0.0, 410.0).y,
+        1.0,
+        sample.generator_w,
+        11400.0,
+        now,
+        s,
+        lcars::med_dark_blue(),
+    );
+    flow_pipe_v(
+        &p,
+        m.p(0.0, 394.0).y,
+        m.p(0.0, 410.0).y,
+        m.p(550.0, 0.0).x,
         -1.0,
         sample.generator_w,
         11400.0,
@@ -1597,10 +1624,11 @@ pub fn draw_warp_core(
         lcars::orange_red(),
     );
 
-    // ---- Subsystems summary (left column, below the solar node) ----
+    // ---- Subsystems summary (right column, above the battery
+    // bank) ----
     text(
         &p,
-        m.p(196.0, 398.0),
+        m.p(780.0, 316.0),
         Align2::LEFT_TOP,
         "SUBSYSTEMS",
         m.fs(13.0),
@@ -1608,7 +1636,7 @@ pub fn draw_warp_core(
     );
     text_bold(
         &p,
-        m.p(420.0, 398.0),
+        m.p(1016.0, 316.0),
         Align2::RIGHT_TOP,
         if sample.fault { "FAULT" } else { "ALL NOMINAL" },
         m.fs(11.0),
@@ -1663,9 +1691,9 @@ pub fn draw_warp_core(
         subsystem_row(
             &p,
             &m,
-            196.0,
-            224.0,
-            416.0 + i as f32 * 24.0,
+            780.0,
+            236.0,
+            334.0 + i as f32 * 24.0,
             badge,
             *badge_color,
             name,

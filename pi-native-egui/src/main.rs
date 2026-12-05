@@ -280,7 +280,6 @@ enum Msg {
 struct App {
     api: Api,
     daemon: DaemonHandle,
-    daemon_state: DaemonState,
     /// Base text styles captured at startup (unscaled); the sub-views
     /// scale them by `scale` each frame, so scaling never compounds.
     base_text: Vec<(egui::TextStyle, egui::FontId)>,
@@ -302,6 +301,9 @@ struct App {
     history_at: Option<Instant>,
     totals: Option<Value>,
     forecast: Option<Value>,
+    /// 24 h history / forecast / today rows sit behind a toggle so
+    /// the basic Energy view (SOC + strings) fits 1024x600.
+    show_history: bool,
     // Alerts
     alerts: Option<Value>,
     alerts_msg: String,
@@ -326,6 +328,10 @@ struct App {
     offgrid_status: Option<Value>,
     // Settings
     settings_section: usize,
+    /// Only the first three fields of a section show by default; the
+    /// rest sit behind a "Show all fields" toggle so the section fits
+    /// 1024x600 (section 0 has 15 fields).
+    show_all_fields: bool,
     config: Option<Value>,
     offgrid_cfg: Option<Value>,
     plugins_cfg: Option<Value>,
@@ -436,7 +442,6 @@ impl App {
         let mut app = App {
             api,
             daemon,
-            daemon_state: DaemonState::Starting,
             base_text: Vec::new(), // captured lazily on the first frame
             scale: 1.0,
             view: View::WarpCore,
@@ -452,6 +457,7 @@ impl App {
             history_at: None,
             totals: None,
             forecast: None,
+            show_history: false,
             alerts: None,
             alerts_msg: String::new(),
             acked: Default::default(),
@@ -473,6 +479,7 @@ impl App {
             ws_dry_run: true,
             offgrid_status: None,
             settings_section: 0,
+            show_all_fields: false,
             config: None,
             offgrid_cfg: None,
             plugins_cfg: None,
@@ -639,7 +646,7 @@ fn lcars_button_enabled(ui: &mut egui::Ui, label: &str, color: Color32, w: f32, 
 /// the bar, bottom-right (LCARdS `bar-label-*`).
 fn bar_label(ui: &mut egui::Ui, text: &str, color: Color32, s: f32) {
     let w = ui.available_width();
-    let h = 24.0 * s;
+    let h = 20.0 * s;
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(w, h), egui::Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(rect, 0.0, color);
@@ -647,10 +654,10 @@ fn bar_label(ui: &mut egui::Ui, text: &str, color: Color32, s: f32) {
         egui::Pos2::new(rect.max.x - 8.0 * s, rect.max.y - 3.0 * s),
         egui::Align2::RIGHT_BOTTOM,
         text,
-        FontId::new((13.0 * s).max(9.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())),
+        FontId::new((12.0 * s).max(9.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())),
         lcars::TEXT_ON_LIGHT,
     );
-    ui.add_space(6.0 * s);
+    ui.add_space(4.0 * s);
 }
 
 /// A readings-table row: label left, value right-aligned, on black.
@@ -675,7 +682,7 @@ fn readings_row(ui: &mut egui::Ui, label: &str, value: &str, s: f32) {
 /// outline. Label + value ride on the right, in Antonio.
 fn gauge_bar(ui: &mut egui::Ui, frac: f32, text: &str, color: Color32, s: f32) {
     let w = ui.available_width();
-    let h = 22.0 * s;
+    let h = 20.0 * s;
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(w, h), egui::Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(rect, 0.0, lcars::dark());
@@ -728,7 +735,13 @@ impl eframe::App for App {
                     self.snapshot = Some(snap);
                 }
                 Msg::Auth(ok) => self.authed = ok,
-                Msg::Daemon(s) => self.daemon_state = s,
+                // Daemon state is tracked by the daemon thread; the
+                // app no longer shows it (the status line is just
+                // "Live" + the live numbers now). The binding keeps
+                // the message payload from warning as unread.
+                Msg::Daemon(s) => {
+                    let _ = s;
+                }
             }
         }
         // Scale factor, shared with the power-flow view's drawing:
@@ -879,7 +892,8 @@ impl App {
         }
     }
 
-    /// Live status + daemon state + sign in/out, above the content.
+    /// Live status + sign in/out, above the content. Just "Live" and
+    /// the live numbers — no daemon bookkeeping on screen.
     fn status_row(&mut self, ui: &mut egui::Ui, s: f32) {
         ui.horizontal(|ui| {
             let status = if self.sample.live { "● Live" } else { "○ Waiting" };
@@ -888,11 +902,6 @@ impl App {
             } else {
                 lcars::orange_red()
             }));
-            ui.label(
-                RichText::new(self.daemon_state.describe())
-                    .small()
-                    .color(lcars::text()),
-            );
             ui.label(
                 RichText::new(format!(
                     "PV {} · Load {} · Batt {:.0}%",
@@ -905,17 +914,17 @@ impl App {
                 .color(lcars::text()),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if lcars_button(ui, "Quit", lcars::orange_red(), 64.0 * s, 26.0 * s) {
+                if lcars_button(ui, "Quit", lcars::orange_red(), 64.0 * s, 20.0 * s) {
                     std::process::exit(0);
                 }
                 if self.authed {
-                    if lcars_button(ui, "Sign out", lcars::bright_blue(), 90.0 * s, 26.0 * s) {
+                    if lcars_button(ui, "Sign out", lcars::bright_blue(), 90.0 * s, 20.0 * s) {
                         let _ = self.api.logout();
                         api::clear_token();
                         self.api.token = None;
                         self.authed = false;
                     }
-                } else if lcars_button(ui, "Sign in", lcars::bright_blue(), 90.0 * s, 26.0 * s) {
+                } else if lcars_button(ui, "Sign in", lcars::bright_blue(), 90.0 * s, 20.0 * s) {
                     self.show_login = !self.show_login;
                 }
             });
@@ -1021,7 +1030,7 @@ impl App {
             lcars::blue(),
             self.scale,
         );
-        ui.add_space(10.0 * self.scale);
+        ui.add_space(4.0 * self.scale);
         // Per-string solar (RX-12K has 4 MPPTs).
         bar_label(ui, "SOLAR STRINGS", lcars::accent(), self.scale);
         if s.strings.is_empty() {
@@ -1038,10 +1047,25 @@ impl App {
                 gauge_bar(ui, frac, &format!("{} · {:.0} V", fmt_w(*pw), v), lcars::accent(), self.scale);
             });
         }
-        ui.add_space(10.0 * self.scale);
+        ui.add_space(4.0 * self.scale);
+        // 24 h history, forecast and today rows sit behind a toggle:
+        // the basic view (SOC + strings) must fit 1024x600 with no
+        // scrolling, and the chart does not fit alongside it.
+        let hist_label = if self.show_history {
+            "HISTORY ▾"
+        } else {
+            "HISTORY ▸"
+        };
+        if lcars_button(ui, hist_label, lcars::bright_blue(), 110.0 * self.scale, 20.0 * self.scale) {
+            self.show_history = !self.show_history;
+        }
+        if !self.show_history {
+            return;
+        }
+        ui.add_space(4.0 * self.scale);
         // 24 h history chart.
         ui.horizontal(|ui| {
-            if lcars_button(ui, "Refresh", lcars::bright_blue(), 90.0 * self.scale, 26.0 * self.scale) {
+            if lcars_button(ui, "Refresh", lcars::bright_blue(), 90.0 * self.scale, 20.0 * self.scale) {
                 self.history = None;
             }
             bar_label(ui, "LAST 24 H", lcars::bright_blue(), self.scale);
@@ -1105,7 +1129,7 @@ impl App {
             return;
         }
         let (resp, painter) = ui.allocate_painter(
-            egui::Vec2::new(ui.available_width(), 220.0 * self.scale),
+            egui::Vec2::new(ui.available_width(), 140.0 * self.scale),
             egui::Sense::hover(),
         );
         let rect = resp.rect;
@@ -1600,7 +1624,7 @@ impl App {
         // Reload + sign-in note share one row so the toggles below get
         // the vertical room.
         ui.horizontal(|ui| {
-            if lcars_button(ui, "Reload from daemon", lcars::bright_blue(), 170.0 * self.scale, 26.0 * self.scale) {
+            if lcars_button(ui, "Reload from daemon", lcars::bright_blue(), 170.0 * self.scale, 20.0 * self.scale) {
                 self.refresh_settings();
             }
             self.need_auth_note(ui);
@@ -1609,7 +1633,7 @@ impl App {
             ui.label(RichText::new(&self.settings_msg).color(lcars::text()));
         }
         ui.horizontal(|ui| {
-            // Section list, two columns of seven: all 14 toggles fit in
+            // Section list, two columns of seven: 20 px buttons fit
             // the content area (~254 px at s=1) with no scrolling.
             ui.horizontal(|ui| {
                 for col in 0..2 {
@@ -1622,10 +1646,11 @@ impl App {
                         {
                             let active = self.settings_section == i;
                             let color = if active { lcars::accent() } else { lcars::desaturate(lcars::bright_blue(), 0.7) };
-                            if lcars_button(ui, title, color, 170.0 * self.scale, 26.0 * self.scale) {
+                            if lcars_button(ui, title, color, 170.0 * self.scale, 20.0 * self.scale) {
                                 self.settings_section = i;
+                                self.show_all_fields = false;
                             }
-                            ui.add_space(4.0 * self.scale);
+                            ui.add_space(2.0 * self.scale);
                         }
                     });
                     if col == 0 {
@@ -1637,14 +1662,6 @@ impl App {
             ui.vertical(|ui| {
                 let section = self.settings_section;
                 bar_label(ui, settings::SECTION_TITLES[section].to_uppercase().as_str(), lcars::accent(), self.scale);
-                // Detail note, collapsed by default so the toggles and
-                // fields get the room.
-                egui::CollapsingHeader::new("About this section")
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        ui.label(settings::section_note(section));
-                    });
-                ui.add_space(6.0 * self.scale);
                 match section {
                     1 => self.settings_devices(ui),
                     11 => self.settings_profiles(ui),
@@ -1658,7 +1675,16 @@ impl App {
 
     fn settings_generic(&mut self, ui: &mut egui::Ui, section: usize) {
         let fields = settings::section_fields(section);
-        for def in fields {
+        // Basic fields only by default (first three); the rest sit
+        // behind a toggle so the section fits 1024x600 with no
+        // scrolling — section 0 has 15 fields.
+        let total = fields.len();
+        let shown = if total <= 3 || self.show_all_fields {
+            total
+        } else {
+            3
+        };
+        for def in fields.iter().take(shown) {
             let key = format!("{section}:{}", def.path);
             let mut text = self.field_value(section, def.path, def.kind);
             ui.horizontal(|ui| {
@@ -1682,8 +1708,19 @@ impl App {
                 }
             });
         }
-        ui.add_space(8.0 * self.scale);
-        if lcars_button(ui, &format!("Save {}", settings::SECTION_TITLES[section]), lcars::accent(), 220.0 * self.scale, 30.0 * self.scale) {
+        if total > 3 {
+            ui.add_space(6.0 * self.scale);
+            let label = if self.show_all_fields {
+                "Show fewer fields ▴".to_string()
+            } else {
+                format!("Show all {} fields ▾", total)
+            };
+            if lcars_button(ui, &label, lcars::bright_blue(), 220.0 * self.scale, 20.0 * self.scale) {
+                self.show_all_fields = !self.show_all_fields;
+            }
+        }
+        ui.add_space(6.0 * self.scale);
+        if lcars_button(ui, &format!("Save {}", settings::SECTION_TITLES[section]), lcars::accent(), 220.0 * self.scale, 22.0 * self.scale) {
             self.save_settings_section(section);
         }
     }
