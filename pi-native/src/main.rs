@@ -536,11 +536,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             }
             "--fullscreen" => fullscreen = true,
-            // QA shortcut: open straight on the graphs.
+            // QA shortcut: open straight on the graphs or settings.
             "--view" => {
                 if let Some(v) = args.next() {
-                    if v == "energy" {
-                        initial_view = "energy".to_string();
+                    if v == "energy" || v == "settings" {
+                        initial_view = v.to_string();
                     }
                 }
             }
@@ -559,7 +559,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // the size is free to track the real window afterwards (and the
     // .slint scale factor s follows it).
     ui.window().set_size(slint::LogicalSize::new(1024.0, 600.0));
-    // LCARS sounds: off by default; the footer toggle (LCARS only) is the
+    // LCARS sounds: off by default; the Settings toggle (LCARS only) is the
     // only way to turn them on. Sounds only play while the LCARS theme
     // is active — apply_theme keeps sound_lcars in sync.
     let sound_enabled = Arc::new(AtomicBool::new(false));
