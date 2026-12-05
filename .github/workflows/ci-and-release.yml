@@ -1,4 +1,4 @@
-name: CI & Release (Linux, ARM64 .deb, Signed OTA & Pi SD Image)
+name: CI & Release (Linux, Fedora 45 RPM, Signed OTA & Pi SD Image)
 
 on:
   push:
@@ -37,19 +37,8 @@ jobs:
       - name: Build Release Binaries (amd64)
         run: cargo build --release --locked --bin opensolarpi --bin oscli --bin opensolar-sim --bin opensolar-relay
 
-      - name: Package amd64 .deb
-        run: |
-          chmod +x deploy/build-deb.sh
-          ./deploy/build-deb.sh "${GITHUB_REF_NAME#v}" amd64 target/release
-
-      - name: Upload amd64 .deb Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: opensolarpi-amd64-deb
-          path: dist/*.deb
-
-  arm64-deb-and-pi-image:
-    name: Raspberry Pi ARM64 Native Build, .deb & pi-gen SD Image
+  arm64-pi-image:
+    name: Raspberry Pi ARM64 Native Build, OTA Tarball & pi-gen SD Image
     runs-on: groundbox-arm
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [rust-and-web-ci]
@@ -73,15 +62,13 @@ jobs:
           cargo build --release --locked \
             --bin opensolarpi --bin oscli --bin opensolar-sim
 
-      - name: Build arm64 .deb & OTA Tarball
+      - name: Build OTA Tarball
         # TODO(ota-signing): the tarball below is NOT signed yet, despite the
         # workflow name. Before the first real OTA release, add a signing
         # step here (e.g. minisign/Ed25519 with the release signing key from
         # GitHub Secrets) and verify the daemon rejects an unsigned tarball.
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          chmod +x deploy/build-deb.sh
-          ./deploy/build-deb.sh "${VERSION}" arm64 target/release
           mkdir -p os-image/stage-opensolar/01-install-appliance/files/dist
           cp target/release/opensolarpi \
              target/release/oscli \
@@ -94,7 +81,7 @@ jobs:
           cp deploy/99-opensolarpi.rules os-image/stage-opensolar/01-install-appliance/files/99-opensolarpi.rules
           cp deploy/mosquitto.conf os-image/stage-opensolar/01-install-appliance/files/mosquitto.conf
           tar -czf "dist/opensolarpi-${VERSION}-arm64.tar.gz" -C os-image/stage-opensolar/01-install-appliance/files/dist .
-          sha256sum dist/*.deb dist/*.tar.gz > dist/SHA256SUMS.txt
+          sha256sum dist/*.tar.gz > dist/SHA256SUMS.txt
 
       - name: Build 64-bit Raspberry Pi SD Image via pi-gen
         id: pigen
@@ -109,7 +96,7 @@ jobs:
           # InRelease files, so stage0's apt-get update fails with NO_PUBKEY
           # (run #57, tag v0.1.0 at a048620). Trixie's keyring (2025.1) has
           # the current keys, and the arm64 branch is trixie-intended (its
-          # prerun warns when RELEASE != trixie). The .deb and daemon are
+          # prerun warns when RELEASE != trixie). The daemon is
           # distro-agnostic, so only the SD image's base OS changes.
           image-name: opensolarpi
           release: trixie
@@ -128,33 +115,36 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/*.deb
             dist/*.tar.gz
             dist/SHA256SUMS.txt
             ${{ steps.pigen.outputs.image-path }}
 
   linux-rpm:
-    name: Linux x64 .rpm for Fedora (TODO — no rpm packaging in repo yet)
-    # TODO(rpm): no .rpm packaging exists in this repo today — there is no
-    # nfpm config, cargo-rpm setup, or .spec file, and deploy/build-deb.sh
-    # is Debian-only. To enable this job: add deploy/nfpm.yaml mirroring
-    # the build-deb.sh layout (/opt/opensolar/versions/<ver>,
-    # /usr/local/bin, deploy/opensolarpi.service, deploy/99-opensolarpi.rules),
-    # install nfpm on the runner, run it against target/release, then flip
-    # this job's `if: false` to the tag/dispatch condition below and verify
-    # the .rpm installs on a Fedora machine (Kiel's desktop/laptop).
-    # Deliberately disabled rather than a fake step.
-    if: false
+    name: Linux x64 .rpm for Fedora 45
+    # Genuine Fedora 45 package: the whole job runs inside a Fedora 45
+    # container (registry.fedoraproject.org/fedora-toolbox:45 — the plain
+    # fedora:45 image has no git, which actions/checkout needs, so the
+    # toolbox image, same Fedora 45 base plus dev tools incl. git, is used).
+    # The toolchain comes from Fedora's own repos (dnf rust 1.100 /
+    # nodejs 22), and rpmbuild assembles the package, so the binaries,
+    # dependencies, scriptlets and .fc45 dist tag are all Fedora 45 native.
+    # Do NOT move this job to an Ubuntu runner: an RPM assembled there would
+    # not be a Fedora 45 package. Groundbox Linux runners run Docker builds,
+    # which is what container jobs need.
+    # Tag builds + manual dispatch + PRs (PRs prove the packaging; the
+    # publish step below is tag-only).
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
+    container:
+      image: registry.fedoraproject.org/fedora-toolbox:45
     runs-on: groundbox-4vcpu
     needs: [rust-and-web-ci]
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
+      - name: Install Fedora 45 toolchain
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            gcc rust cargo nodejs npm rpm-build systemd-rpm-macros pkg-config
 
       - name: Build Svelte 5 PWA
         working-directory: web
@@ -165,11 +155,38 @@ jobs:
       - name: Build Release Binaries (amd64)
         run: cargo build --release --locked --bin opensolarpi --bin oscli --bin opensolar-sim --bin opensolar-relay
 
-      - name: Package amd64 .rpm with nfpm
+      - name: Package amd64 .rpm
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          # TODO(rpm): install nfpm and point it at deploy/nfpm.yaml here.
-          echo "rpm packaging not implemented yet (see job comment)"
+          chmod +x deploy/build-rpm.sh
+          ./deploy/build-rpm.sh "${VERSION}" x86_64 target/release
+          sha256sum dist/*.rpm > dist/SHA256SUMS-fedora.txt
+
+      - name: Upload Fedora .rpm Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opensolarpi-fedora-rpm
+          path: |
+            dist/*.rpm
+            dist/SHA256SUMS-fedora.txt
+
+  publish-rpm:
+    name: Publish Fedora .rpm to GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: groundbox-4vcpu
+    needs: [linux-rpm]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: opensolarpi-fedora-rpm
+          path: dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.rpm
+            dist/SHA256SUMS-fedora.txt
 
   windows-portable:
     name: Windows x64 Build & Portable Zip
