@@ -3,7 +3,8 @@
 //! Thin display client ONLY: it polls the edge daemon's HTTP API
 //! (the public, unauthenticated `/api/v1/metrics` live snapshot, with
 //! `/api/v1/history` + `/api/v1/totals` as fallback — all read-only
-//! endpoints) and renders a Warp Core power-flow screen. It never
+//! endpoints) and renders a Warp Core power-flow screen plus an Energy
+//! view with 24h history graphs (PV, consumption, battery SOC). It never
 //! reimplements Modbus, drivers, or storage, and it never issues a write:
 //! there is no auth token in this process and no write call anywhere.
 //! Writes stay in the web UI behind admin auth + `read_only_mode: true`.
@@ -15,6 +16,7 @@ mod sound;
 use chrono::{Local, Timelike};
 use slint::Color;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -130,11 +132,174 @@ fn fmt_watts(w: f64) -> String {
     }
 }
 
+/// Bare kW number (no unit) for the tight core-box stat cells, e.g.
+/// "4.20" — the cell adds the unit once at the end.
+fn fmt_kw(w: f64) -> String {
+    format!("{:.2}", w.abs() / 1000.0)
+}
+
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// One 24h energy series: (pv_kw, load_kw, soc_pct) per point, oldest first.
+type HistorySeries = Vec<(f64, f64, f64)>;
+
+/// Demo 24h series (deterministic, anchored to the current hour) for
+/// when the daemon has no history yet. PV is a midday bell curve,
+/// load has morning/evening peaks, SOC rises with the sun and falls
+/// after dark. Clearly labelled "DEMO DATA" on screen.
+fn demo_series() -> HistorySeries {
+    let now_h = Local::now().hour() as i32;
+    // Anchor points for SOC (hour, %) — linear interpolation.
+    let soc_anchors = [(0.0, 55.0), (6.0, 50.0), (16.0, 92.0), (23.0, 55.0)];
+    let soc_at = |h: f64| -> f64 {
+        for w in soc_anchors.windows(2) {
+            let (h0, v0) = w[0];
+            let (h1, v1) = w[1];
+            if h >= h0 && h <= h1 {
+                let t = (h - h0) / (h1 - h0);
+                return v0 + (v1 - v0) * t;
+            }
+        }
+        55.0
+    };
+    (0..24)
+        .map(|i| {
+            let h = ((now_h + i - 23).rem_euclid(24)) as f64;
+            let sun = ((h - 6.0) / 12.0 * std::f64::consts::PI).sin().max(0.0);
+            let pv = 11.0 * sun * sun;
+            let morn = (-((h - 8.0).powi(2)) / 4.0).exp() * 2.2;
+            let eve = (-((h - 19.0).powi(2)) / 6.0).exp() * 3.4;
+            let load = 0.8 + morn + eve;
+            (pv, load, soc_at(h))
+        })
+        .collect()
+}
+
+/// Live 24h series from /api/v1/history (hourly points). None when the
+/// daemon has no usable history — the caller falls back to demo data.
+fn fetch_history_series(base: &str) -> Option<HistorySeries> {
+    let now = now_unix();
+    let url = format!(
+        "{base}/api/v1/history?from={}&to={}&step=60",
+        now.saturating_sub(86400),
+        now
+    );
+    let body: serde_json::Value = ureq::get(&url)
+        .timeout(Duration::from_secs(5))
+        .call()
+        .ok()?
+        .into_json()
+        .ok()?;
+    let points = body.get("points")?.as_array()?;
+    if points.len() < 4 {
+        return None;
+    }
+    Some(
+        points
+            .iter()
+            .take(48)
+            .map(|p| {
+                let f = |k: &str| p.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                (f("pv_w") / 1000.0, f("load_w") / 1000.0, f("soc_pct"))
+            })
+            .collect(),
+    )
+}
+
+/// Plot area of a ChartFrame, in viewBox units (must match the
+/// .slint viewbox-width/height — the Path preserves aspect ratio, so
+/// a square viewBox would letterbox the line into a 66px strip).
+const PLOT_W: f64 = 848.0;
+const PLOT_H: f64 = 66.0;
+
+/// SVG-style polyline commands for the chart viewBox from values
+/// normalised by `max` (y is flipped: 0 is the top of the chart).
+fn path_from(values: &[f64], max: f64) -> String {
+    let n = values.len();
+    if n == 0 {
+        return String::new();
+    }
+    let max = max.max(0.1);
+    let mut s = String::new();
+    for (i, v) in values.iter().enumerate() {
+        let x = if n > 1 {
+            i as f64 / (n - 1) as f64 * PLOT_W
+        } else {
+            PLOT_W / 2.0
+        };
+        let y = PLOT_H - (v / max * PLOT_H).clamp(0.0, PLOT_H);
+        if i == 0 {
+            s.push_str(&format!("M {:.1} {:.1}", x, y));
+        } else {
+            s.push_str(&format!(" L {:.1} {:.1}", x, y));
+        }
+    }
+    s
+}
+
+/// Everything the Energy view needs for one refresh.
+struct ChartUpdate {
+    pv_path: String,
+    load_path: String,
+    soc_path: String,
+    pv_note: String,
+    load_note: String,
+    soc_note: String,
+    source: String,
+    totals: String,
+}
+
+fn chart_update(series: &HistorySeries, live: bool, totals: String, soc_fallback: f64) -> ChartUpdate {
+    let pv: Vec<f64> = series.iter().map(|p| p.0).collect();
+    let load: Vec<f64> = series.iter().map(|p| p.1).collect();
+    let soc: Vec<f64> = series.iter().map(|p| p.2).collect();
+    let pv_max = pv.iter().fold(0.0f64, |a, &b| a.max(b));
+    let load_max = load.iter().fold(0.0f64, |a, &b| a.max(b));
+    let pv_now = pv.last().copied().unwrap_or(0.0);
+    let load_now = load.last().copied().unwrap_or(0.0);
+    let soc_now = soc.last().copied().unwrap_or(soc_fallback);
+    ChartUpdate {
+        pv_path: path_from(&pv, pv_max),
+        load_path: path_from(&load, load_max),
+        soc_path: path_from(&soc, 100.0),
+        pv_note: format!("peak {:.1} kW · now {:.2} kW", pv_max, pv_now),
+        load_note: format!("peak {:.1} kW · now {:.2} kW", load_max, load_now),
+        soc_note: format!("now {:.0}%", soc_now),
+        source: if live { "LIVE DATA" } else { "DEMO DATA" }.to_string(),
+        totals,
+    }
+}
+
+fn apply_chart_update(ui: &AppWindow, c: &ChartUpdate) {
+    ui.set_pv_path(c.pv_path.clone().into());
+    ui.set_load_path(c.load_path.clone().into());
+    ui.set_soc_path(c.soc_path.clone().into());
+    ui.set_pv_note(c.pv_note.clone().into());
+    ui.set_load_note(c.load_note.clone().into());
+    ui.set_soc_note(c.soc_note.clone().into());
+    ui.set_chart_source_text(c.source.clone().into());
+    ui.set_chart_totals_text(c.totals.clone().into());
+}
+
+/// Totals line for the Energy view, from the live sample.
+fn totals_text(s: &Sample) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(kwh) = s.pv_today_kwh {
+        parts.push(format!("PV today {:.1} kWh", kwh));
+    }
+    if let Some(kwh) = s.load_today_kwh {
+        parts.push(format!("Load today {:.1} kWh", kwh));
+    }
+    parts.push(format!("Battery {:.0}%", s.soc));
+    if s.batt_packs > 0 {
+        parts.push(format!("{} × RX-LFP48100", s.batt_packs));
+    }
+    parts.join(" · ")
 }
 
 struct Sample {
@@ -151,6 +316,12 @@ struct Sample {
     strings: Vec<(String, f64, f64)>, // (label, power_w, voltage_v)
     inv_name: String,
     mode: String,
+    /// Live PV total from the inverter snapshot (W).
+    inv_pv_w: f64,
+    /// Live battery current from the inverter snapshot (A).
+    inv_batt_a: Option<f64>,
+    /// Live MPPT count from the inverter snapshot.
+    inv_mppt_count: usize,
     dc_bus_v: Option<f64>,
     inv_temp_c: Option<f64>,
     load_pct: f64,
@@ -217,6 +388,7 @@ fn fetch_sample(base: &str) -> Option<Sample> {
             })
             .unwrap_or_default();
         let bank = snap.get("battery_bank");
+        let mppt_count = strings.len();
         return Some(Sample {
             pv_w: f("pv_power_w"),
             load_w: f("load_power_w"),
@@ -231,16 +403,32 @@ fn fetch_sample(base: &str) -> Option<Sample> {
                 .get("load_energy_today_kwh")
                 .and_then(|v| v.as_f64()),
             strings,
+            // The daemon reports the full profile model string, e.g.
+            // "RX-12K (11.4kW Split-Phase Hybrid / SAJ H2)" — far too
+            // wide for the 300px core box at 32px, so it spilled past
+            // the box ends. Keep only the short model name before any
+            // parenthetical detail ("RX-12K").
             inv_name: inv
                 .and_then(|i| i.get("model"))
                 .and_then(|v| v.as_str())
-                .unwrap_or("RX-12K")
-                .to_string(),
+                .map(|m| m.split(" (").next().unwrap_or(m).trim().to_string())
+                .unwrap_or_else(|| "RX-12K".to_string()),
             mode: inv
                 .and_then(|i| i.get("device_mode"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("—")
                 .to_string(),
+            // Live inverter numbers for the core-box stats. Ratings
+            // (11.4 kW AC out, 17.1 kW PV max, 228 A battery, 4 MPPT)
+            // are RX-12K spec values, applied in the stat strings.
+            inv_pv_w: inv
+                .and_then(|i| i.get("pv_total_power_w"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0),
+            inv_batt_a: inv
+                .and_then(|i| i.get("battery_current_a"))
+                .and_then(|v| v.as_f64()),
+            inv_mppt_count: mppt_count,
             dc_bus_v: inv
                 .and_then(|i| i.get("dc_bus_voltage_v"))
                 .and_then(|v| v.as_f64()),
@@ -319,6 +507,9 @@ fn fetch_sample(base: &str) -> Option<Sample> {
         strings: Vec::new(),
         inv_name: "RX-12K".to_string(),
         mode: "—".to_string(),
+        inv_pv_w: 0.0,
+        inv_batt_a: None,
+        inv_mppt_count: 0,
         dc_bus_v: None,
         inv_temp_c: None,
         load_pct: 0.0,
@@ -335,6 +526,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let mut base = std::env::var("OPENSOLAR_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:8080".to_string());
     let mut fullscreen = false;
+    let mut initial_view = "power".to_string();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -344,13 +536,24 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             }
             "--fullscreen" => fullscreen = true,
+            // QA shortcut: open straight on the graphs.
+            "--view" => {
+                if let Some(v) = args.next() {
+                    if v == "energy" {
+                        initial_view = "energy".to_string();
+                    }
+                }
+            }
             _ => {}
         }
     }
     let base = Arc::new(base.trim_end_matches('/').to_string());
+    // Current view, shared between the UI callbacks and the polling
+    // thread (which only fetches history while on the Energy view).
+    let view_state = Arc::new(Mutex::new(initial_view.clone()));
 
     let ui = AppWindow::new()?;
-    // Initial size only: do NOT bind width/height in the .slint — a
+    ui.set_view(initial_view.clone().into());
     // bound width/height pins the Window's logical size, so a later
     // maximize/resize leaves the layout at 1024x600. Set from Rust,
     // the size is free to track the real window afterwards (and the
@@ -382,6 +585,27 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     });
+    ui.on_select_view({
+        let ui_weak = ui.as_weak();
+        let view_state = Arc::clone(&view_state);
+        move |id| {
+            *view_state.lock().unwrap() = id.to_string();
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_view(id.into());
+            }
+        }
+    });
+    // Energy graphs start on demo data so the first paint is never
+    // empty; live history replaces them once fetched.
+    apply_chart_update(
+        &ui,
+        &chart_update(
+            &demo_series(),
+            false,
+            "PV today — · Load today — · Battery —".to_string(),
+            0.0,
+        ),
+    );
     ui.on_toggle_sound({
         let ui_weak = ui.as_weak();
         let sound_enabled = Arc::clone(&sound_enabled);
@@ -405,16 +629,21 @@ fn main() -> Result<(), slint::PlatformError> {
     // Polling thread: daemon snapshot every 3 s, push into the UI thread.
     let ui_weak = ui.as_weak();
     let poll_base = Arc::clone(&base);
+    let poll_view_state = Arc::clone(&view_state);
     let poll_sound_enabled = Arc::clone(&sound_enabled);
     let poll_sound_lcars = Arc::clone(&sound_lcars);
     std::thread::spawn(move || {
         // Edge-triggered alert state: one chirp per transition.
         let mut prev_alert = (false, false, false); // (batt low, grid out, fault)
+        // Last good live history: a failed fetch reuses it instead of
+        // flashing back to demo data.
+        let mut last_live_series: Option<HistorySeries> = None;
         loop {
         let now = Local::now();
         let clock = format!("{:02}:{:02}", now.hour(), now.minute());
         if let Some(s) = fetch_sample(&poll_base) {
-            let batt_meta = format!("{} · {:.1} V", fmt_watts(s.batt_w), s.batt_v);
+            // (batt_meta is built with the remain line below, so the
+            // pack count fits the narrowed battery box.)
             let grid_meta = if s.grid_w > 20.0 {
                 "Running".to_string()
             } else {
@@ -500,33 +729,75 @@ fn main() -> Result<(), slint::PlatformError> {
             } else {
                 "STANDBY"
             };
-            let dcbus_text = match s.dc_bus_v {
-                Some(v) => format!("DC BUS {:.0} V", v),
-                None => "DC BUS —".to_string(),
+            // Core-box inverter stats: live value / RX-12K rating.
+            // AC out is the live load power (max 11.4 kW), PV is the
+            // live PV total (max 17.1 kW), battery is the live battery
+            // current (max 228 A), MPPT is the live tracker count (4).
+            let stat_out = format!("AC OUT {} / 11.4 kW", fmt_kw(s.load_w));
+            let stat_pv = format!("PV {} / 17.1 kW", fmt_kw(s.inv_pv_w));
+            let stat_batt = match s.inv_batt_a {
+                Some(a) => format!("BATT {:.1} / 228 A", a.abs()),
+                None => "BATT — / 228 A".to_string(),
             };
-            let invtemp_text = match s.inv_temp_c {
-                Some(t) => format!("INV {:.1}°C", t),
-                None => String::new(),
+            let stat_mppt = if s.live && s.inv_mppt_count > 0 {
+                format!("MPPT {} / 4", s.inv_mppt_count)
+            } else {
+                "MPPT — / 4".to_string()
+            };
+            let stat_extra = {
+                let mut parts: Vec<String> = Vec::new();
+                if !s.mode.is_empty() && s.mode != "—" {
+                    parts.push(s.mode.clone());
+                }
+                if let Some(v) = s.dc_bus_v {
+                    parts.push(format!("DC {:.0} V", v));
+                }
+                if let Some(t) = s.inv_temp_c {
+                    parts.push(format!("{:.0}°C", t));
+                }
+                parts.join(" · ")
             };
             let core_frac = (s.load_pct.clamp(0.0, 100.0) / 100.0) as f32;
+            // Narrowed battery box: remain line is just the kWh pair;
+            // the pack count moves to the meta line so both fit.
             let batt_remain = match (s.batt_remaining_kwh, s.batt_full_kwh) {
-                (Some(rem), Some(full)) => format!(
-                    "{:.1} / {:.1} kWh{}",
-                    rem,
-                    full,
-                    if s.batt_packs > 0 {
-                        format!(" · {} packs", s.batt_packs)
-                    } else {
-                        String::new()
-                    }
-                ),
+                (Some(rem), Some(full)) => format!("{:.1} / {:.1} kWh", rem, full),
                 _ => String::new(),
+            };
+            let batt_meta = format!(
+                "{} · {:.1} V{}",
+                fmt_watts(s.batt_w),
+                s.batt_v,
+                if s.batt_packs > 0 {
+                    format!(" · {} packs", s.batt_packs)
+                } else {
+                    String::new()
+                }
+            );
+            // Energy graphs: only fetched while on the Energy view.
+            let chart = if *poll_view_state.lock().unwrap() == "energy" {
+                let (series, live) = match fetch_history_series(&poll_base) {
+                    Some(series) => {
+                        last_live_series = Some(series.clone());
+                        (series, true)
+                    }
+                    None => match &last_live_series {
+                        Some(series) => (series.clone(), true),
+                        None => (demo_series(), false),
+                    },
+                };
+                Some(chart_update(&series, live, totals_text(&s), s.soc))
+            } else {
+                None
             };
             let weak = ui_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = weak.upgrade() else {
                     return;
                 };
+                if let Some(c) = &chart {
+                    apply_chart_update(&ui, c);
+                }
                 ui.set_pv_text(pv_text.into());
                 ui.set_load_text(load_text.into());
                 ui.set_batt_text(batt_text.into());
@@ -549,9 +820,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_str3_frac(str_fracs[2]);
                 ui.set_str4_frac(str_fracs[3]);
                 ui.set_inv_name_text(s.inv_name.clone().into());
-                ui.set_mode_text(s.mode.clone().into());
-                ui.set_dcbus_text(dcbus_text.into());
-                ui.set_invtemp_text(invtemp_text.into());
+                ui.set_stat_out_text(stat_out.into());
+                ui.set_stat_pv_text(stat_pv.into());
+                ui.set_stat_batt_text(stat_batt.into());
+                ui.set_stat_mppt_text(stat_mppt.into());
+                ui.set_stat_extra_text(stat_extra.into());
                 ui.set_core_frac(core_frac);
                 ui.set_status_text(status.into());
                 ui.set_clock_text(clock.into());
