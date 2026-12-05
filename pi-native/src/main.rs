@@ -523,7 +523,6 @@ use crate::api::Api;
 use crate::settings as st;
 use serde_json::Value;
 use slint::{ModelRc, SharedString, VecModel};
-use std::sync::Mutex;
 
 // ---------------------------------------------------------------------------
 // Shared state

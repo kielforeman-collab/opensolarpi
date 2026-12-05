@@ -200,6 +200,8 @@ component ChartFrame inherits Rectangle {
     Text { x: 10px * root.s; y: 96px * root.s; text: "−24h"; font-size: 10px * root.s; color: muted; }
     Text { x: 0px * root.s; y: 96px * root.s; width: parent.width; text: "−12h"; font-size: 10px * root.s; color: muted; horizontal-alignment: center; }
     Text { x: 0px * root.s; y: 96px * root.s; width: parent.width - 10px * root.s; text: "now"; font-size: 10px * root.s; color: muted; horizontal-alignment: right; }
+}
+
 component ActionButton inherits Rectangle {
     in property <float> s: 1;
     in property <string> label;
@@ -352,7 +354,6 @@ struct EnBar {
     pv: float,
     load: float,
     hour: string,
-}
 }
 
 export component AppWindow inherits Window {
@@ -944,20 +945,17 @@ export component AppWindow inherits Window {
         ScrollView {
             x: 140px * root.s; y: 72px * root.s; width: 868px * root.s; height: 512px * root.s;
             VerticalLayout {
+                width: 868px * root.s;
                 spacing: 10px * root.s;
-                Text {
-                    text: "ENERGY HISTORY · LAST 24 HOURS";
-                    font-size: 13px * root.s;
-                    font-weight: 700;
-                    letter-spacing: 2px * root.s;
-                    color: c-muted;
-                }
                 HorizontalLayout {
+                    width: 868px * root.s;
                     spacing: 10px * root.s;
                     Text {
-                        text: chart-totals-text;
+                        text: "ENERGY HISTORY · LAST 24 HOURS";
                         font-size: 13px * root.s;
-                        color: c-text;
+                        font-weight: 700;
+                        letter-spacing: 2px * root.s;
+                        color: c-muted;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                     }
@@ -966,6 +964,14 @@ export component AppWindow inherits Window {
                         width: 136px * root.s;
                         text: chart-source-text; accent: c-solar;
                     }
+                }
+                Text {
+                    width: 868px * root.s;
+                    text: chart-totals-text;
+                    font-size: 13px * root.s;
+                    color: c-text;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
                 }
                 ChartFrame {
                     s: root.s;
@@ -985,14 +991,16 @@ export component AppWindow inherits Window {
                     label: "BATTERY SOC"; note: soc-note; series-path: soc-path;
                     accent: c-battery; fg: c-text; muted: c-muted; grid: c-border;
                 }
-                Text { text: en-note; font-size: 12px * root.s; color: c-muted; wrap: word-wrap; visible: en-note != ""; }
+                Text { width: 868px * root.s; text: en-note; font-size: 12px * root.s; color: c-muted; wrap: word-wrap; visible: en-note != ""; }
                 HorizontalLayout {
+                    width: 868px * root.s;
                     spacing: 10px * root.s;
                     KpiBox { s: root.s; label: "SOLAR TODAY"; value: en-today-pv; meta: "PV energy"; accent: c-solar; fg: c-text; muted: c-muted; }
                     KpiBox { s: root.s; label: "USED TODAY"; value: en-today-load; meta: "Home load"; accent: c-load; fg: c-text; muted: c-muted; }
                     KpiBox { s: root.s; label: "THIS WEEK"; value: en-week-pv; meta: "Solar kWh"; accent: c-solar; fg: c-text; muted: c-muted; }
                 }
                 HorizontalLayout {
+                    width: 868px * root.s;
                     spacing: 10px * root.s;
                     KpiBox { s: root.s; label: "THIS MONTH"; value: en-month-pv; meta: "Solar kWh"; accent: c-solar; fg: c-text; muted: c-muted; }
                     KpiBox { s: root.s; label: "YEAR TO DATE"; value: en-ytd-pv; meta: "Solar kWh"; accent: c-solar; fg: c-text; muted: c-muted; }
@@ -1000,6 +1008,7 @@ export component AppWindow inherits Window {
                 }
                 Text { text: "Last 24 hours — hourly average power (gold = solar, orange = load)"; font-size: 13px * root.s; font-weight: 700; color: c-text; }
                 Rectangle {
+                    width: 868px * root.s;
                     height: 190px * root.s;
                     background: transparent;
                     border-width: 2px * root.s; border-color: c-border; border-radius: 10px * root.s;
@@ -1009,15 +1018,16 @@ export component AppWindow inherits Window {
                             alignment: end; spacing: 2px * root.s;
                             HorizontalLayout {
                                 spacing: 2px * root.s; alignment: center;
-                                Rectangle { width: 13px * root.s; height: 132px * root.s * bar.pv; background: c-solar; border-radius: 2px * root.s; }
-                                Rectangle { width: 13px * root.s; height: 132px * root.s * bar.load; background: c-load; border-radius: 2px * root.s; }
+                                Rectangle { width: 11px * root.s; height: 132px * root.s * bar.pv; background: c-solar; border-radius: 2px * root.s; }
+                                Rectangle { width: 11px * root.s; height: 132px * root.s * bar.load; background: c-load; border-radius: 2px * root.s; }
                             }
                             Text { text: bar.hour; font-size: 10px * root.s; color: c-muted; horizontal-alignment: center; }
                         }
                     }
                 }
-                Text { text: en-forecast-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; }
+                Text { width: 868px * root.s; text: en-forecast-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; }
                 HorizontalLayout {
+                    width: 868px * root.s;
                     spacing: 10px * root.s;
                     ActionButton { s: root.s; label: "Refresh History"; fg: c-text; accent: c-solar; btn-w: 170px; clicked => { root.en-refresh(); } }
                     ActionButton { s: root.s; label: "Refresh Forecast"; fg: c-text; accent: c-solar; btn-w: 170px; clicked => { root.en-refresh-forecast(); } }
@@ -1094,6 +1104,7 @@ export component AppWindow inherits Window {
         ScrollView {
             x: 0px * root.s; y: 0px * root.s; width: parent.width; height: parent.height;
             VerticalLayout {
+                width: 868px * root.s;
                 spacing: 10px * root.s;
                 Text { text: "Devices"; font-size: 24px * root.s; font-weight: 700; color: c-text; }
                 Text { text: "Inverters, battery packs, generator and this Pi — live from the daemon snapshot, config and system status. Add / edit devices in Settings → Devices."; font-size: 12px * root.s; color: c-muted; wrap: word-wrap; }
@@ -1136,6 +1147,7 @@ export component AppWindow inherits Window {
         ScrollView {
             x: 0px * root.s; y: 0px * root.s; width: parent.width; height: parent.height;
             VerticalLayout {
+                width: 868px * root.s;
                 spacing: 10px * root.s;
                 Text { text: "Controls"; font-size: 24px * root.s; font-weight: 700; color: c-text; }
                 Text { text: ctl-readonly ? "READ-ONLY MODE IS ON — hardware writes are blocked by the daemon. Turn it off in Settings → Write Safety (two-step acknowledgement) to enable controls. Nothing here bypasses that gate." : "Hardware writes enabled (read-only mode off). AGS and load commands still ask twice."; font-size: 12px * root.s; color: ctl-readonly ? c-load : c-muted; wrap: word-wrap; }
@@ -1212,6 +1224,7 @@ export component AppWindow inherits Window {
         ScrollView {
             x: 0px * root.s; y: 0px * root.s; width: parent.width; height: parent.height;
             VerticalLayout {
+                width: 868px * root.s;
                 spacing: 10px * root.s;
                 Text { text: "Alerts"; font-size: 24px * root.s; font-weight: 700; color: c-text; }
                 Text { text: "Recent alert events from the daemon (latest 50, newest first). Sending or testing needs an Edge Admin sign-in (Settings → Security)."; font-size: 12px * root.s; color: c-muted; wrap: word-wrap; }
@@ -1264,6 +1277,7 @@ export component AppWindow inherits Window {
             ScrollView {
                 width: parent.width - 200px * root.s; height: parent.height;
                 VerticalLayout {
+                    width: 668px * root.s;
                     spacing: 10px * root.s; padding: 12px * root.s;
                     Text { text: set-title; font-size: 20px * root.s; font-weight: 700; color: c-text; }
                     Text { text: set-note; font-size: 12px * root.s; color: c-muted; wrap: word-wrap; }
