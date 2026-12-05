@@ -88,9 +88,15 @@ jobs:
           mkdir -p os-image/stage-opensolar/01-install-appliance/files/dist
           cp target/aarch64-unknown-linux-gnu/release/opensolarpi \
              target/aarch64-unknown-linux-gnu/release/oscli \
+             target/aarch64-unknown-linux-gnu/release/opensolar-sim \
              os-image/stage-opensolar/01-install-appliance/files/dist/
           cp -a web/build os-image/stage-opensolar/01-install-appliance/files/dist/web-build
           cp -a edge/profiles os-image/stage-opensolar/01-install-appliance/files/dist/profiles
+          # Version + shared deploy files the pi-gen stage needs (00-run.sh
+          # reads VERSION and fails loudly if any of these are absent).
+          echo "${VERSION}" > os-image/stage-opensolar/01-install-appliance/files/dist/VERSION
+          cp deploy/99-opensolarpi.rules os-image/stage-opensolar/01-install-appliance/files/99-opensolarpi.rules
+          cp deploy/mosquitto.conf os-image/stage-opensolar/01-install-appliance/files/mosquitto.conf
           tar -czf "dist/opensolarpi-${VERSION}-arm64.tar.gz" -C os-image/stage-opensolar/01-install-appliance/files/dist .
           sha256sum dist/*.deb dist/*.tar.gz > dist/SHA256SUMS.txt
 

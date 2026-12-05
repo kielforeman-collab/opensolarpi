@@ -2,7 +2,8 @@
 # OpenSolarPi Zero-SSH Wi-Fi Onboarding SoftAP Fallback
 # Waits 30s for Ethernet or configured Wi-Fi. If offline, launches an open
 # hotspot `OpenSolarPi-XXXX` via NetworkManager so users can open http://10.42.0.1:8080
-# (or pair over BLE) to configure home Wi-Fi without touching SSH or SD cards.
+# to configure home Wi-Fi without touching SSH or SD cards.
+# (BLE provisioning is NOT implemented — SoftAP is the only onboarding path.)
 
 for i in $(seq 1 30); do
     if ip route get 1.1.1.1 >/dev/null 2>&1 || hostname -I | grep -qE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+'; then
