@@ -568,11 +568,6 @@ pub fn glow_alpha(ctx: &egui::Context, id: egui::Id, hovered: bool) -> f32 {
     ctx.animate_bool(id, hovered)
 }
 
-/// Fade entrance: 800 ms, 0 → 1. `t` is seconds since the view appeared.
-pub fn fade_alpha(t: f32) -> f32 {
-    (t / 0.8).clamp(0.0, 1.0)
-}
-
 // ---------------------------------------------------------------------------
 // Sound events (LCARdS §1.9) — the hookup point for the synthesised sounds.
 // Sounds stay OFF by default behind a master switch (Settings →
