@@ -216,7 +216,7 @@ fn fetch_history_series(base: &str) -> Option<HistorySeries> {
 /// .slint viewbox-width/height — the Path preserves aspect ratio, so
 /// a square viewBox would letterbox the line into a 66px strip).
 const PLOT_W: f64 = 848.0;
-const PLOT_H: f64 = 66.0;
+const PLOT_H: f64 = 94.0; // must match ChartFrame's viewbox-height in appwindow.slint
 
 /// SVG-style polyline commands for the chart viewBox from values
 /// normalised by `max` (y is flipped: 0 is the top of the chart).
@@ -255,15 +255,33 @@ struct ChartUpdate {
     totals: String,
 }
 
-fn chart_update(series: &HistorySeries, live: bool, totals: String, soc_fallback: f64) -> ChartUpdate {
+/// Live "now" values come from the live sample, not the last history
+/// bucket: hourly history can lag the live reading by up to an hour
+/// (and seeded history ends wherever the seed ends), which showed
+/// "now 58%" next to a live 75% header. In demo mode the series
+/// itself is the source, so the demo stays internally consistent.
+fn chart_update(
+    series: &HistorySeries,
+    live: bool,
+    totals: String,
+    live_pv_kw: f64,
+    live_load_kw: f64,
+    live_soc: f64,
+) -> ChartUpdate {
     let pv: Vec<f64> = series.iter().map(|p| p.0).collect();
     let load: Vec<f64> = series.iter().map(|p| p.1).collect();
     let soc: Vec<f64> = series.iter().map(|p| p.2).collect();
     let pv_max = pv.iter().fold(0.0f64, |a, &b| a.max(b));
     let load_max = load.iter().fold(0.0f64, |a, &b| a.max(b));
-    let pv_now = pv.last().copied().unwrap_or(0.0);
-    let load_now = load.last().copied().unwrap_or(0.0);
-    let soc_now = soc.last().copied().unwrap_or(soc_fallback);
+    let (pv_now, load_now, soc_now) = if live {
+        (live_pv_kw, live_load_kw, live_soc)
+    } else {
+        (
+            pv.last().copied().unwrap_or(0.0),
+            load.last().copied().unwrap_or(0.0),
+            soc.last().copied().unwrap_or(live_soc),
+        )
+    };
     ChartUpdate {
         pv_path: path_from(&pv, pv_max),
         load_path: path_from(&load, load_max),
@@ -307,7 +325,11 @@ struct Sample {
     pv_w: f64,
     load_w: f64,
     batt_w: f64,
-    grid_w: f64,
+    /// Generator (gen-port) power in W. The right-hand box is the
+    /// backup generator, NOT the grid — it must read
+    /// `generator_power_w`, never the grid-port `grid_power_w`
+    /// (the old wiring showed grid import as "generator running").
+    gen_w: f64,
     soc: f64,
     batt_v: f64,
     pv_today_kwh: Option<f64>,
@@ -394,7 +416,7 @@ fn fetch_sample(base: &str) -> Option<Sample> {
             pv_w: f("pv_power_w"),
             load_w: f("load_power_w"),
             batt_w: f("battery_power_w"),
-            grid_w: f("grid_power_w"),
+            gen_w: f("generator_power_w"),
             soc: f("battery_soc_pct"),
             batt_v: f("battery_voltage_v"),
             pv_today_kwh: t.get("pv_energy_today_kwh").and_then(|v| v.as_f64()),
@@ -496,7 +518,9 @@ fn fetch_sample(base: &str) -> Option<Sample> {
         pv_w: f("pv_w"),
         load_w: f("load_w"),
         batt_w: f("battery_w"),
-        grid_w: f("grid_w"),
+        // History points carry no generator power — standby, never
+        // invent a running generator from the grid-port value.
+        gen_w: 0.0,
         soc: f("soc_pct"),
         batt_v: f("battery_v"),
         pv_today_kwh: pv_today,
@@ -2170,13 +2194,17 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     // Energy graphs start on demo data so the first paint is never
-    // empty; live history replaces them once fetched.
+    // empty; live history replaces them once fetched. The live args
+    // are 0 here and unused: with live=false the "now" notes come
+    // from the series' last point.
     apply_chart_update(
         &ui,
         &chart_update(
             &demo_series(),
             false,
             "PV today — · Load today — · Battery —".to_string(),
+            0.0,
+            0.0,
             0.0,
         ),
     );
@@ -3401,7 +3429,10 @@ fn main() -> Result<(), slint::PlatformError> {
         if let Some(s) = fetch_sample(&poll_base) {
             // (batt_meta is built with the remain line below, so the
             // pack count fits the narrowed battery box.)
-            let grid_meta = if s.grid_w > 20.0 {
+            // The right-hand box is the backup generator: Running
+            // means the gen-port is producing, not the grid port.
+            let gen_running = s.gen_w > 50.0;
+            let gen_meta = if gen_running {
                 "Running".to_string()
             } else {
                 "Standby".to_string()
@@ -3422,13 +3453,11 @@ fn main() -> Result<(), slint::PlatformError> {
             let pv_text = fmt_watts(s.pv_w);
             let load_text = fmt_watts(s.load_w);
             let batt_text = format!("{:.0}%", s.soc);
-            let grid_text = fmt_watts(s.grid_w.abs());
+            let gen_text = fmt_watts(s.gen_w);
             let soc_frac = (s.soc.clamp(0.0, 100.0) / 100.0) as f32;
             let pv_active = s.pv_w > 20.0;
             let batt_charging = s.batt_w > 20.0;
             let batt_discharging = s.batt_w < -20.0;
-            let grid_importing = s.grid_w > 20.0;
-            let grid_exporting = s.grid_w < -20.0;
             let load_active = s.load_w > 20.0;
             // Soft alert chirp on status transitions — battery low
             // (SOC < 20%), grid outage, or a new inverter fault. One
@@ -3474,7 +3503,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             }
             let solar_pill = if pv_active { "GENERATING" } else { "IDLE" };
-            let grid_pill = if grid_importing {
+            let gen_pill = if gen_running {
                 "RUNNING"
             } else {
                 "STANDBY"
@@ -3543,7 +3572,14 @@ fn main() -> Result<(), slint::PlatformError> {
                         None => (demo_series(), false),
                     },
                 };
-                Some(chart_update(&series, live, totals_text(&s), s.soc))
+                Some(chart_update(
+                    &series,
+                    live,
+                    totals_text(&s),
+                    s.pv_w / 1000.0,
+                    s.load_w / 1000.0,
+                    s.soc,
+                ))
             } else {
                 None
             };
@@ -3558,15 +3594,15 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_pv_text(pv_text.into());
                 ui.set_load_text(load_text.into());
                 ui.set_batt_text(batt_text.into());
-                ui.set_grid_text(grid_text.into());
+                ui.set_gen_text(gen_text.into());
                 ui.set_soc_frac(soc_frac);
                 ui.set_pv_meta(pv_meta.into());
                 ui.set_load_meta(load_meta.into());
                 ui.set_batt_meta(batt_meta.into());
-                ui.set_grid_meta(grid_meta.into());
+                ui.set_gen_meta(gen_meta.into());
                 ui.set_batt_remain_text(batt_remain.into());
                 ui.set_solar_pill_text(solar_pill.into());
-                ui.set_grid_pill_text(grid_pill.into());
+                ui.set_gen_pill_text(gen_pill.into());
                 ui.set_batt_pill_text(batt_pill.into());
                 ui.set_str1_text(str_texts[0].clone().into());
                 ui.set_str2_text(str_texts[1].clone().into());
@@ -3588,8 +3624,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_pv_active(pv_active);
                 ui.set_batt_charging(batt_charging);
                 ui.set_batt_discharging(batt_discharging);
-                ui.set_grid_importing(grid_importing);
-                ui.set_grid_exporting(grid_exporting);
+                ui.set_gen_running(gen_running);
                 ui.set_load_active(load_active);
             });
         } else {

@@ -47,15 +47,6 @@ impl DaemonState {
             DaemonState::Starting => "STARTING",
         }
     }
-
-    pub fn describe(self) -> &'static str {
-        match self {
-            DaemonState::Existing => "Daemon: existing (already running)",
-            DaemonState::Local => "Daemon: local (started by app)",
-            DaemonState::Unreachable => "Daemon: unreachable",
-            DaemonState::Starting => "Daemon: starting…",
-        }
-    }
 }
 
 /// Handle to processes the app may have started. Shared with the manager
