@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Builds a native Debian/Ubuntu/Raspberry Pi OS .deb package for OpenSolarPi.
 # Usage: ./deploy/build-deb.sh [VERSION] [ARCH] [BIN_DIR]
-# Example: ./deploy/build-deb.sh 0.4.0 arm64 target/aarch64-unknown-linux-gnu/release
+# Example: ./deploy/build-deb.sh 0.1.0 arm64 target/aarch64-unknown-linux-gnu/release
 #
 # The .deb installs the versioned layout /opt/opensolar/versions/<ver>/ with
 # a `current` symlink, the systemd unit (deploy/opensolarpi.service, which

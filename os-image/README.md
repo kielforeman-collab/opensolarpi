@@ -35,7 +35,7 @@ Produces a flash-and-go `.img.xz` SD card image compatible with **Raspberry Pi Z
 1. Cross-compile `aarch64-unknown-linux-gnu` binaries (`opensolarpi`, `oscli`, `opensolar-sim`) and build `web/build`.
 2. Stage artifacts into `os-image/stage-opensolar/01-install-appliance/files/dist/`:
    `opensolarpi`, `oscli`, `opensolar-sim`, `web-build/` (the web bundle),
-   `profiles/`, and a `VERSION` file holding the release version (e.g. `0.4.0`).
+   `profiles/`, and a `VERSION` file holding the release version (e.g. `0.1.0`).
    Also stage `deploy/99-opensolarpi.rules` as `files/99-opensolarpi.rules`
    and `deploy/mosquitto.conf` as `files/mosquitto.conf`.
    The stage script (`00-run.sh`) **fails loudly** if any of these are

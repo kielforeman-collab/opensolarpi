@@ -1,6 +1,6 @@
 {
   "name": "opensolarpi-mobile",
-  "version": "0.4.0",
+  "version": "0.1.0",
   "private": true,
   "license": "Apache-2.0",
   "description": "OpenSolarPi Native iOS & Android Capacitor Wrapper (APNs/FCM Push, mDNS LAN Discovery, BLE Wi-Fi Provisioning, Biometrics, Home-Screen Widgets)",
