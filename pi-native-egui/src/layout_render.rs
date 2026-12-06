@@ -67,6 +67,9 @@ pub enum LayoutNav {
     View(crate::View),
     SettingsSubpage(String),
     SettingsMenu,
+    /// Switch the device theme now and persist it (Settings →
+    /// Appearance theme list / theme button).
+    SetTheme(String),
 }
 
 /// Everything the renderer needs from the app each frame.
@@ -226,6 +229,42 @@ fn text_bold(p: &Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: C
 
 fn text_mono(p: &Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32) {
     p.text(pos, align, s, mono(size), color);
+}
+
+/// True rendered width of `s` in bold Antonio at `size` px, measured
+/// from the loaded font (egui layout) — not the CHAR_W estimate, which
+/// overstates digits and lowercase and shifts centred groups left.
+fn measure_bold(p: &Painter, s: &str, size: f32) -> f32 {
+    p.layout(
+        s.to_string(),
+        antonio_bold(size),
+        Color32::WHITE,
+        f32::INFINITY,
+    )
+    .size()
+    .x
+}
+
+/// Width of a readout value + unit line at `value_size`, measured
+/// from the loaded bold Antonio font (the unit renders at a fraction
+/// of the value size, with a 4 px gap).
+fn measure_line(p: &Painter, value: &str, unit: &str, value_size: f32, unit_frac: f32, s: f32) -> f32 {
+    let vw = measure_bold(p, value, value_size);
+    if unit.is_empty() {
+        vw
+    } else {
+        vw + 4.0 * s + measure_bold(p, unit, value_size * unit_frac)
+    }
+}
+
+/// Shrink `size` so a line measured at `total_w` fits `max_w` (width
+/// scales linearly with font size); never below `min`.
+fn fit_to_width(size: f32, total_w: f32, max_w: f32, min: f32) -> f32 {
+    if total_w <= max_w || total_w <= 0.0 {
+        size
+    } else {
+        (size * max_w / total_w).max(min)
+    }
 }
 
 /// Truncate with an ellipsis to fit `max_w` px at `size` px.
@@ -460,7 +499,7 @@ fn format_js_number(value: f64) -> String {
 pub fn draw_layout(ui: &mut egui::Ui, doc: &LayoutDoc, data: &RenderData) -> DrawOutcome {
     let avail = ui.available_rect_before_wrap();
     let geom = GridGeom::for_doc(doc);
-    let pal = layout::theme_palette(&doc.config);
+    let pal = device_theme_palette(&doc.config);
     let s = (avail.width() / geom.design_w)
         .min(avail.height() / geom.design_h)
         .clamp(0.4, 4.0);
@@ -542,6 +581,25 @@ fn draw_widget(
     }
     // Opacity escape hatch (0.05–1).
     let _ = w.opacity;
+    // Theme button (Settings → Appearance): the one layout button
+    // that works — tapping cycles to the next theme, and its label
+    // always names the live theme instead of the baked "PICARD".
+    // Every other layout button stays inert (no config-path binding).
+    if w.id.as_str() == "ap-theme-button" {
+        let cur = crate::lcars::theme();
+        let all = crate::lcars::Theme::all();
+        let next = all[(all.iter().position(|t| *t == cur).unwrap_or(0) + 1) % all.len()];
+        let id = ui.id().with(w.id.as_str());
+        let resp = ui.interact(rect, id, egui::Sense::click());
+        if resp.clicked() {
+            crate::sound::play(lcars::SoundEvent::CardTap);
+            outcome.nav = LayoutNav::SetTheme(next.id().to_string());
+        }
+        let mut cycled = w.clone();
+        cycled.label = format!("THEME: {} — TAP TO CHANGE", cur.label().to_uppercase());
+        draw_button(p, ctx, &cycled, rect);
+        return;
+    }
     match w.widget_type {
         WidgetType::Elbow => draw_elbow(p, ctx, w, rect),
         WidgetType::Bar => draw_bar(p, ctx, w, rect),
@@ -597,54 +655,76 @@ fn draw_placeholder(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
 // Structure: elbow, bar, text-bar, bar-panel, cap
 // ---------------------------------------------------------------------------
 
-/// True two-arc elbow path (Studio `buildElbowPaths`): outer arc +
-/// inner arc, bar along the top/bottom, pillar along the left/right.
-/// Built in top-left local coords, then mirrored for the other
-/// corners. `bar_h` / `pillar_w` are design px; `outer`/`inner` are
-/// curve radii (unset = half the pillar / half the outer).
-fn elbow_points(
+/// Points along a circular arc (inclusive of both ends), in screen
+/// coords (y down). `n` scales with arc length so tight curves stay
+/// smooth without flooding the path.
+fn arc_points(cx: f32, cy: f32, r: f32, a0: f32, a1: f32) -> Vec<Pos2> {
+    if r <= 0.0 {
+        return Vec::new();
+    }
+    let span = (a1 - a0).abs();
+    let n = ((r * span / 3.0).ceil() as usize).clamp(4, 64);
+    (0..=n)
+        .map(|i| {
+            let a = a0 + (a1 - a0) * (i as f32 / n as f32);
+            Pos2::new(cx + r * a.cos(), cy + r * a.sin())
+        })
+        .collect()
+}
+
+/// True two-arc elbow as fan-safe pieces (Studio `buildElbowPaths`):
+/// egui's `PathShape` fill is a triangle fan from vertex 0, which is
+/// only correct for convex shapes — the single-polygon elbow is
+/// concave at the inner corner, so the fan filled across the notch
+/// and the inner curve rendered as a straight diagonal from the bar's
+/// bottom edge to the pillar's bottom edge. The elbow is therefore
+/// drawn as three pieces, each safe for a fan fill: the bar (a
+/// rectangle with the rounded outer corner), the pillar below the
+/// bar, and the fillet lens (fanned from its corner vertex, so the
+/// inner arc renders curved). Their union is exactly the elbow
+/// shape. Built in top-left local coords, then mirrored for the
+/// other corners. `bar_h` / `pillar_w` are design px; `outer` /
+/// `inner` are curve radii (unset = half the pillar / half the outer).
+fn elbow_pieces(
     rect: Rect,
     corner: layout::ElbowCorner,
     bar_h: f32,
     pillar_w: f32,
     outer: f32,
     inner: f32,
-) -> Vec<Pos2> {
+) -> Vec<Vec<Pos2>> {
     use std::f32::consts::PI;
-    let mut pts: Vec<Pos2> = Vec::new();
     let x = rect.min.x;
     let y = rect.min.y;
     let w = rect.width();
     let h = rect.height();
-    // Top-left construction (clockwise from the bar's top-right).
-    pts.push(Pos2::new(x + w, y));
-    pts.push(Pos2::new(x + outer, y));
-    let arc = |pts: &mut Vec<Pos2>, cx: f32, cy: f32, r: f32, a0: f32, a1: f32| {
-        if r <= 0.0 {
-            return;
-        }
-        let span = (a1 - a0).abs();
-        let n = ((r * span / 3.0).ceil() as usize).clamp(4, 64);
-        for i in 0..=n {
-            let a = a0 + (a1 - a0) * (i as f32 / n as f32);
-            pts.push(Pos2::new(cx + r * a.cos(), cy + r * a.sin()));
-        }
-    };
+    // Bar: full-width strip with the rounded outer corner.
+    let mut bar = vec![Pos2::new(x + w, y), Pos2::new(x + outer, y)];
     // Outer arc: centre (x+outer, y+outer), -90° → -180°.
-    arc(&mut pts, x + outer, y + outer, outer, -PI / 2.0, -PI);
-    pts.push(Pos2::new(x, y + h));
-    pts.push(Pos2::new(x + pillar_w, y + h));
-    pts.push(Pos2::new(x + pillar_w, y + bar_h + inner));
-    // Inner arc: centre (x+pillar+inner, y+bar+inner), 180° → 270°.
-    arc(
-        &mut pts,
-        x + pillar_w + inner,
-        y + bar_h + inner,
-        inner,
-        PI,
-        3.0 * PI / 2.0,
-    );
-    pts.push(Pos2::new(x + w, y + bar_h));
+    bar.extend(arc_points(x + outer, y + outer, outer, -PI / 2.0, -PI));
+    bar.push(Pos2::new(x, y + bar_h));
+    bar.push(Pos2::new(x + w, y + bar_h));
+    // Pillar: plain rect below the bar.
+    let pillar = vec![
+        Pos2::new(x, y + bar_h),
+        Pos2::new(x + pillar_w, y + bar_h),
+        Pos2::new(x + pillar_w, y + h),
+        Pos2::new(x, y + h),
+    ];
+    // Fillet lens: the corner square minus the inner quarter-disk,
+    // fanned from the corner vertex so the arc renders curved.
+    let mut lens = vec![Pos2::new(x + pillar_w, y + bar_h)];
+    if inner > 0.0 {
+        // Inner arc: centre (x+pillar+inner, y+bar+inner), 270° → 180°.
+        lens.extend(arc_points(
+            x + pillar_w + inner,
+            y + bar_h + inner,
+            inner,
+            3.0 * PI / 2.0,
+            PI,
+        ));
+        lens.push(Pos2::new(x + pillar_w, y + bar_h + inner));
+    }
     // Mirror into the requested corner.
     let (mx, my) = match corner {
         layout::ElbowCorner::TopLeft => (false, false),
@@ -655,14 +735,17 @@ fn elbow_points(
         // shipped layout; the plain corner is the honest fallback.
         _ => (false, false),
     };
-    pts.into_iter()
-        .map(|pt| {
-            Pos2::new(
-                if mx { rect.max.x - (pt.x - rect.min.x) } else { pt.x },
-                if my { rect.max.y - (pt.y - rect.min.y) } else { pt.y },
-            )
-        })
-        .collect()
+    let mirror = |pts: Vec<Pos2>| {
+        pts.into_iter()
+            .map(|pt| {
+                Pos2::new(
+                    if mx { rect.max.x - (pt.x - rect.min.x) } else { pt.x },
+                    if my { rect.max.y - (pt.y - rect.min.y) } else { pt.y },
+                )
+            })
+            .collect()
+    };
+    vec![mirror(bar), mirror(pillar), mirror(lens)]
 }
 
 fn draw_elbow(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
@@ -683,11 +766,9 @@ fn draw_elbow(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         .unwrap_or(outer / 2.0);
     let corner = w.corner.unwrap_or(layout::ElbowCorner::TopLeft);
     let primary = ctx.token(w.color);
-    path_fill(
-        p,
-        elbow_points(rect, corner, bar_h, pillar_w, outer, inner),
-        primary,
-    );
+    for piece in elbow_pieces(rect, corner, bar_h, pillar_w, outer, inner) {
+        path_fill(p, piece, primary);
+    }
     if w.elbow_style == Some(layout::ElbowStyle::Segmented) {
         // No shipped layout uses segmented elbows; the simple path
         // above is drawn and the gap is not faked.
@@ -785,7 +866,24 @@ fn draw_bar(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     // Label size: shrink to fit the black gap rather than clipping.
     // (Fit to avail - 8: the text is drawn 8 px into the label zone,
     // so fitting to the full avail leaves the tail one char short.)
-    let label = &w.label;
+    // A bound bar appends its live reading as plain text after the
+    // label (Settings footer: "… 51.2 kWh · CPU 52.0 °C") — the
+    // standalone CPU TEMP readout widget is gone, so the temp lives
+    // in the bottom row next to the inverter info instead.
+    let label_owned;
+    let label = match &w.binding {
+        Some(b) => {
+            let live = ctx.live(Some(b));
+            let reading = if live.unavailable {
+                "—".to_string()
+            } else {
+                live.text.clone().unwrap_or_else(|| "—".to_string())
+            };
+            label_owned = format!("{} · CPU {}", w.label, reading);
+            &label_owned
+        }
+        None => &w.label,
+    };
     let mut label_size = t.label * s;
     let avail_w = rect.width() - cap_w - 48.0 * s;
     label_size = fit_size(label, label_size, (avail_w - 8.0 * s).max(40.0 * s), 10.0 * s);
@@ -1313,8 +1411,10 @@ fn draw_toggle(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
 
 /// Readout (and hero-readout when `hero`): panel + header, centred
 /// value in the secondary colour (threshold-recoloured), unit beside
-/// it at 55% (50% for hero), sublabel below. Hero values shrink to
-/// fit rather than clipping (Studio HeroReadoutWidget).
+/// it at 55% (50% for hero), sublabel below. The value + unit line is
+/// measured from the loaded font and shrunk to fit rather than
+/// clipping (Studio HeroReadoutWidget); the measure keeps it truly
+/// centred — a char-width estimate shifts it left.
 fn draw_readout(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect, hero: bool) {
     let s = ctx.s;
     let t = typo(w);
@@ -1340,16 +1440,6 @@ fn draw_readout(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect, hero: bool) {
     };
     let value_color = status_color(&ctx.pal, secondary, live.status);
     let mut value_size = t.value * s;
-    if hero {
-        let approx = (value_text.chars().count() as f32 + unit.chars().count() as f32 * CHAR_W) * value_size * CHAR_W;
-        if approx > body.width() - 24.0 * s {
-            value_size = (value_size * (body.width() - 24.0 * s) / approx).max(16.0 * s);
-        }
-    }
-    // Value + sublabel are centred as a group (Studio: justify-center).
-    // The old code centred the value alone and hung the sublabel
-    // `value_size * 0.75` below it, so in a 2-row panel the sublabel
-    // spilled past the panel's bottom edge ("CHARGED TODAY" clipped).
     let sub_h = if w.sublabel.is_some() {
         t.sublabel * s + 2.0 * s
     } else {
@@ -1358,19 +1448,31 @@ fn draw_readout(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect, hero: bool) {
     if value_size + sub_h > body.height() {
         value_size = (body.height() - sub_h).max(10.0 * s);
     }
+    // Width fit, measured from the real font: the old code estimated
+    // the value width at 0.62 em/char, which overstates digits and
+    // lowercase ("28.4 kWh" ≈ 179 px estimated vs ~144 real), so the
+    // group started left of the panel edge and read as shifted left.
+    // Measure, shrink to fit, re-measure once (linear in font size).
+    // Applies to every readout, not just hero — a 36 px "28.4 kWh"
+    // in a 2-column panel overflows the same way a hero value does.
+    let unit_frac = if hero { 0.5 } else { 0.55 };
+    let max_w = body.width() - 16.0 * s;
+    let mut total_w = measure_line(p, &value_text, &unit, value_size, unit_frac, s);
+    if total_w > max_w {
+        value_size = fit_to_width(value_size, total_w, max_w, 10.0 * s);
+        total_w = measure_line(p, &value_text, &unit, value_size, unit_frac, s);
+    }
+    // Value + sublabel are centred as a group (Studio: justify-center).
+    // The old code centred the value alone and hung the sublabel
+    // `value_size * 0.75` below it, so in a 2-row panel the sublabel
+    // spilled past the panel's bottom edge ("CHARGED TODAY" clipped).
     let group_h = value_size + sub_h;
     let group_top = body.center().y - group_h / 2.0;
     let cy = group_top + value_size / 2.0;
     // Value + unit on one centred line: measure the value width, then
     // place value and unit side by side.
-    let value_w = value_text.chars().count() as f32 * value_size * CHAR_W;
-    let unit_size = value_size * if hero { 0.5 } else { 0.55 };
-    let unit_w = if unit.is_empty() {
-        0.0
-    } else {
-        unit.chars().count() as f32 * unit_size * CHAR_W + 4.0 * s
-    };
-    let total_w = value_w + unit_w;
+    let value_w = measure_bold(p, &value_text, value_size);
+    let unit_size = value_size * unit_frac;
     let x0 = body.center().x - total_w / 2.0;
     text_bold(
         p,
@@ -1558,6 +1660,47 @@ fn draw_gauge(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
 /// Bound rows follow their binding (`—` when stale); thresholds
 /// recolour the row. The settings section list (label
 /// "SETTINGS SECTIONS") is clickable — rows open their subpage.
+/// Centre of status-list row `i` when `n` rows tile a body of
+/// height `body_h` — rows are centred in their slot, never biased,
+/// so the last row's text cannot poke past the panel's bottom edge.
+fn status_row_center(body_min_y: f32, body_h: f32, n: usize, i: usize) -> f32 {
+    body_min_y + (i as f32 + 0.5) * body_h / n.max(1) as f32
+}
+
+/// Theme id for a DISPLAY THEMES row label — only the six themes the
+/// app ships (`lcars::Theme::all()`). Anything else has no theme to
+/// switch to and stays inert.
+fn theme_id_for_label(label: &str) -> Option<&'static str> {
+    Some(match label {
+        "Picard" => "picard",
+        "Classic" => "classic",
+        "Nemesis Blue" => "nemesis-blue",
+        "Lower Decks" => "lower-decks",
+        "Lower Decks PADD" => "lower-decks-padd",
+        "Voyager" => "voyager",
+        _ => return None,
+    })
+}
+
+/// The layout palette follows the device theme (Settings →
+/// Appearance), not the theme baked into the layout file — the
+/// picker would otherwise change nothing on screen. A layout with
+/// its own custom theme keeps its own palette.
+fn device_theme_palette(config: &layout::CanvasConfig) -> layout::ThemePalette {
+    if config.theme_id == layout::ThemeId::Custom && config.custom_theme.is_some() {
+        return layout::theme_palette(config);
+    }
+    let id = match crate::lcars::theme() {
+        crate::lcars::Theme::Picard => layout::ThemeId::Picard,
+        crate::lcars::Theme::Classic => layout::ThemeId::Classic,
+        crate::lcars::Theme::NemesisBlue => layout::ThemeId::NemesisBlue,
+        crate::lcars::Theme::LowerDecks => layout::ThemeId::LowerDecks,
+        crate::lcars::Theme::LowerDecksPadd => layout::ThemeId::LowerDecksPadd,
+        crate::lcars::Theme::Voyager => layout::ThemeId::Voyager,
+    };
+    layout::theme_palette_for_id(id)
+}
+
 fn draw_status_list(
     ui: &mut egui::Ui,
     p: &Painter,
@@ -1575,16 +1718,18 @@ fn draw_status_list(
         return;
     }
     let is_sections = w.label == "SETTINGS SECTIONS";
-    // Rows share the full body height (Studio: flex:1 rows) — the old
-    // `- 12` padding squeezed 4 rows into ~14 px pitch so the glyphs
-    // touched. Fonts cap at the row height so short panels stay legible.
+    let is_themes = w.label == "DISPLAY THEMES";
+    // Rows tile the body exactly, centred in their row (Studio:
+    // flex-1 rows, justify-center) — the old `+ 6` top bias pushed
+    // the last row's text past the panel's bottom edge in short
+    // boxes (e.g. DEVICE DETAIL: 3 rows in 2 grid rows).
     let row_h = body.height() / items.len() as f32;
     let label_size = t.label * s * (row_h * 0.85 / (t.label * s)).min(1.0);
     let value_size = t.value * s * (row_h * 0.85 / (t.value * s)).min(1.0);
     for (i, item) in items.iter().enumerate() {
-        let y = body.min.y + 6.0 * s + i as f32 * row_h + row_h / 2.0;
+        let y = status_row_center(body.min.y, body.height(), items.len(), i);
         let live = ctx.live(item.binding.as_ref());
-        let value = if live.unavailable {
+        let mut value = if live.unavailable {
             "—".to_string()
         } else {
             live.text.clone().unwrap_or_else(|| item.value.clone())
@@ -1599,6 +1744,36 @@ fn draw_status_list(
             item.status
         };
         let row_color = item_status_color(&ctx.pal, ctx.token(item.color), eff_status);
+        // Theme picker (Settings → Appearance): tapping a theme
+        // switches the device theme now and persists it (see
+        // `LayoutNav::SetTheme`). Only the six themes the app ships
+        // are tappable; anything else in the list stays inert.
+        // The CURRENT marker follows the live theme, not the baked
+        // JSON value, so it moves when the theme changes.
+        let mut value_color = row_color;
+        if is_themes {
+            if let Some(tid) = theme_id_for_label(&item.label) {
+                let row_rect = Rect::from_min_max(
+                    Pos2::new(body.min.x + 4.0 * s, y - row_h / 2.0),
+                    Pos2::new(body.max.x - 4.0 * s, y + row_h / 2.0),
+                );
+                let id = ui.id().with((w.id.as_str(), item.id.as_str()));
+                let resp = ui.interact(row_rect, id, egui::Sense::click());
+                if resp.clicked() {
+                    crate::sound::play(lcars::SoundEvent::CardTap);
+                    outcome.nav = LayoutNav::SetTheme(tid.to_string());
+                }
+                if resp.hovered() {
+                    p.rect_filled(row_rect, 4.0 * s, alpha(ctx.pal.primary, 0.12));
+                }
+                if item.label == crate::lcars::theme().label() {
+                    value = "CURRENT".to_string();
+                    value_color = ctx.token(ColorToken::Accent);
+                } else if value == "CURRENT" {
+                    value = "›".to_string();
+                }
+            }
+        }
         if is_sections {
             let row_rect = Rect::from_min_max(
                 Pos2::new(body.min.x + 4.0 * s, y - row_h / 2.0),
@@ -1627,7 +1802,9 @@ fn draw_status_list(
         // Row layout (Studio `status-list`): the value never truncates
         // (shrink-0) and the label takes what remains (flex-1 +
         // truncate). The value is capped only when it alone would
-        // leave no room for any label at all.
+        // leave no room for any label at all. The value sits right
+        // after its label — pinning it to the panel's far right edge
+        // left a big empty gap in the middle of wide panels.
         let value_natural_w = value.chars().count() as f32 * value_size * CHAR_W;
         let max_value_w =
             (body.width() - 32.0 * s - 12.0 * s - 40.0 * s - 8.0 * s).max(40.0 * s);
@@ -1638,21 +1815,23 @@ fn draw_status_list(
         };
         let value_w = value_text.chars().count() as f32 * value_size * CHAR_W;
         let label_max = (body.width() - 32.0 * s - 12.0 * s - value_w - 8.0 * s).max(20.0 * s);
+        let label_text = truncate(&item.label, label_max, label_size);
+        let label_w = label_text.chars().count() as f32 * label_size * CHAR_W;
         text(
             p,
             Pos2::new(body.min.x + 32.0 * s, y),
             Align2::LEFT_CENTER,
-            &truncate(&item.label, label_max, label_size),
+            &label_text,
             label_size,
             ROW_LABEL,
         );
         text_mono(
             p,
-            Pos2::new(body.max.x - 12.0 * s, y),
-            Align2::RIGHT_CENTER,
+            Pos2::new(body.min.x + 32.0 * s + label_w + 8.0 * s, y),
+            Align2::LEFT_CENTER,
             &value_text,
             value_size,
-            row_color,
+            value_color,
         );
     }
 }
@@ -1981,6 +2160,16 @@ fn flow_edge_duration(watts: f64) -> Option<f32> {
 /// Dash pattern for a flow line of `width` px (powerFlow.ts): below
 /// 6 px it stays 6/6; at 6 px and above the dash tracks the width
 /// and the gap is twice the dash, so the animation stays visible.
+/// Animation phase for a flow edge (px along the path). The offset
+/// must DECREASE as time advances: `draw_dashed_polyline` marches
+/// its phase forward along the path, so an increasing offset makes
+/// the dashes travel backwards — away from the node the power flows
+/// to (the solar edges visibly ran away from the inverter). A
+/// decreasing offset moves the pattern forward, from `from` to `to`.
+fn flow_anim_offset(time: f32, duration: f32, period: f32) -> f32 {
+    (-(time / duration) * period).rem_euclid(period)
+}
+
 fn flow_dash_pattern(width: f32) -> (f32, f32, f32) {
     let w = width.round().max(0.0);
     if w < 6.0 {
@@ -2067,12 +2256,42 @@ fn inverter_spec_lines(model: Option<&str>, sublabel: Option<&str>) -> Vec<Strin
 
 /// Extra node height beyond the base box: inverter pictogram + spec
 /// lines, solar string bars (powerFlow.ts).
+/// Per-pack SoC from the live snapshot (`battery_bank.packs[*].soc_pct`;
+/// count = pack count, else none — no packs in the snapshot means no
+/// strip, never invented values). Stale/unavailable → Nones, so the
+/// sub-gauges show `—` instead of freezing.
+fn pack_soc(ctx: &Ctx) -> Vec<Option<f64>> {
+    let count = ctx
+        .data
+        .snapshot
+        .and_then(|s| layout::resolve_path(s, "battery_bank.packs"))
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    (0..count)
+        .map(|i| {
+            if !ctx.data.fresh {
+                return None;
+            }
+            ctx.data
+                .snapshot
+                .and_then(|s| layout::resolve_path(s, &format!("battery_bank.packs[{i}].soc_pct")))
+                .and_then(|v| v.as_f64())
+        })
+        .collect()
+}
+
+/// Height of the per-pack SoC strip inside a battery node (label +
+/// bar + % + gaps, at s = 1); the draw code uses `PACK_STRIP_H * s`.
+const PACK_STRIP_H: f32 = 51.0;
+
 fn node_extra_height(
     kind: PowerFlowNodeKind,
     model: Option<&str>,
     sublabel: Option<&str>,
     sublabel_size: f32,
     string_bars: usize,
+    pack_gauges: usize,
 ) -> f32 {
     let mut extra = 0.0;
     if kind == PowerFlowNodeKind::Inverter {
@@ -2084,6 +2303,9 @@ fn node_extra_height(
     if kind == PowerFlowNodeKind::Solar && string_bars > 0 {
         extra += string_bars as f32 * 13.0 + 6.0;
     }
+    if kind == PowerFlowNodeKind::Battery && pack_gauges > 0 {
+        extra += PACK_STRIP_H;
+    }
     extra
 }
 
@@ -2094,9 +2316,10 @@ fn node_box_height(
     value_size: f32,
     sublabel_size: f32,
     string_bars: usize,
+    pack_gauges: usize,
 ) -> f32 {
     let base = (24.0 + value_size * 1.15 + sublabel_size * 2.8 + 16.0).round();
-    base + node_extra_height(kind, model, sublabel, sublabel_size, string_bars)
+    base + node_extra_height(kind, model, sublabel, sublabel_size, string_bars, pack_gauges)
 }
 
 struct PlacedNode {
@@ -2147,6 +2370,7 @@ fn draw_power_flow(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     let nodes = w.nodes.as_deref().unwrap_or(&[]);
     let edges = w.edges.as_deref().unwrap_or(&[]);
     let strings = solar_strings(ctx, w);
+    let packs = pack_soc(ctx);
     // Box height counts every visible string row (Studio:
     // `solarStringBars` = visible, non-hidden strings). Stale rows
     // render `—` inside the box; counting only live values would
@@ -2198,6 +2422,13 @@ fn draw_power_flow(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         } else {
             0
         };
+        // Per-pack sub-gauges live inside the battery node only; the
+        // strip is drawn when the snapshot carries a packs array.
+        let pack_gauges = if node.kind == PowerFlowNodeKind::Battery {
+            packs.len()
+        } else {
+            0
+        };
         let box_h = node_box_height(
             node.kind,
             node.model.as_deref(),
@@ -2205,6 +2436,7 @@ fn draw_power_flow(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
             value_size,
             sublabel_size,
             string_bars,
+            pack_gauges,
         );
         let cx = (node.x as f32 * rect.width())
             .clamp(box_w / 2.0 + 2.0 * s, rect.width() - box_w / 2.0 - 2.0 * s)
@@ -2235,7 +2467,7 @@ fn draw_power_flow(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         draw_power_edge(p, ctx, w, edge, a, b);
     }
     for pn in &placed {
-        draw_power_node(p, ctx, w, pn, &strings, value_size, sublabel_size, label_size);
+        draw_power_node(p, ctx, w, pn, &strings, &packs, value_size, sublabel_size, label_size);
     }
     // Edge labels on top.
     for edge in edges {
@@ -2403,7 +2635,7 @@ fn draw_power_edge(
     if animated {
         let duration = flow_edge_duration(watts).unwrap();
         let (dash, gap, period) = flow_dash_pattern(width);
-        let offset = (ctx.data.time / duration * period).rem_euclid(period);
+        let offset = flow_anim_offset(ctx.data.time, duration, period);
         if alternate {
             draw_dashed_polyline(p, &pts, width, alpha(alt, opacity), dash, gap, offset);
         } else {
@@ -2432,6 +2664,7 @@ fn draw_power_node(
     w: &Widget,
     pn: &PlacedNode,
     strings: &[Option<f64>],
+    packs: &[Option<f64>],
     value_size: f32,
     sublabel_size: f32,
     label_size: f32,
@@ -2580,6 +2813,59 @@ fn draw_power_node(
             row_y += 13.0 * s;
         }
     }
+    // Per-pack SoC sub-gauges inside the battery bank: one little
+    // vertical gauge per pack — pack number above, fill bar, % below.
+    // Same 10 px annotation size as the solar string bars; stale
+    // packs render an empty bar with `—`. No packs → no strip.
+    if node.kind == PowerFlowNodeKind::Battery && !packs.is_empty() {
+        let n = packs.len() as f32;
+        let strip_x = rect.min.x + 8.0 * s;
+        let strip_w = rect.width() - 16.0 * s;
+        let cell_w = strip_w / n;
+        let gy = after + 4.0 * s;
+        for (i, v) in packs.iter().enumerate() {
+            let cx = strip_x + cell_w * (i as f32 + 0.5);
+            text_mono(
+                p,
+                Pos2::new(cx, gy),
+                Align2::CENTER_TOP,
+                &format!("{:02}", i + 1),
+                9.0 * s,
+                alpha(ctx.pal.text_on_dark, dim),
+            );
+            let bar_w = (10.0 * s).min(cell_w - 4.0 * s);
+            let bar = Rect::from_min_size(
+                Pos2::new(cx - bar_w / 2.0, gy + 13.0 * s),
+                Vec2::new(bar_w, 16.0 * s),
+            );
+            p.rect_filled(bar, 2.0 * s, alpha(Color32::WHITE, 0.08 * dim));
+            if let Some(v) = v {
+                let fill_h = bar.height() * (*v as f32 / 100.0).clamp(0.0, 1.0);
+                p.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(bar.min.x, bar.max.y - fill_h),
+                        Vec2::new(bar.width(), fill_h),
+                    ),
+                    2.0 * s,
+                    alpha(kind_c, dim),
+                );
+            }
+            text_bold(
+                p,
+                Pos2::new(cx, gy + 31.0 * s),
+                Align2::CENTER_TOP,
+                // Bare number, no "%": at ~21 px per cell the sign
+                // leaves no gap and the row reads as one long string.
+                // The node already shows "% SoC" as its secondary.
+                &match v {
+                    Some(v) => format!("{v:.0}"),
+                    None => "—".to_string(),
+                },
+                10.0 * s,
+                alpha(kind_c, dim),
+            );
+        }
+    }
     // State line pinned to the bottom.
     text(
         p,
@@ -2650,7 +2936,7 @@ fn draw_power_node_widget(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     } else {
         Vec::new()
     };
-    draw_power_node(p, ctx, w, &pn, &strings, t.value * s, t.sublabel * s, t.label * s);
+    draw_power_node(p, ctx, w, &pn, &strings, &[], t.value * s, t.sublabel * s, t.label * s);
 }
 
 // ---------------------------------------------------------------------------
@@ -3101,7 +3387,7 @@ fn draw_flow_line(p: &Painter, ctx: &Ctx, doc: &LayoutDoc, w: &Widget) {
     p.add(egui::Shape::line(pts.clone(), egui::Stroke::new(width, color)));
     let duration = w.flow_line_duration.unwrap_or(1.0) as f32 / w.flow_line_speed.unwrap_or(1.0) as f32;
     let (dash, gap, period) = flow_dash_pattern(width);
-    let offset = (ctx.data.time / duration.max(0.2) * period).rem_euclid(period);
+    let offset = flow_anim_offset(ctx.data.time, duration.max(0.2), period);
     if w.flow_line_alternate_colors.unwrap_or(true) {
         draw_dashed_polyline(p, &pts, width, alt, dash, gap, offset);
     } else {
@@ -3113,5 +3399,118 @@ fn draw_flow_line(p: &Painter, ctx: &Ctx, doc: &LayoutDoc, w: &Widget) {
         let base = end - dir * size;
         let perp = Vec2::new(-dir.y, dir.x) * (size * 0.5);
         path_fill(p, vec![end, base + perp, base - perp], color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Point-in-polygon (ray casting) for the elbow-piece tests.
+    fn contains(poly: &[Pos2], pt: Pos2) -> bool {
+        let mut inside = false;
+        let mut j = poly.len() - 1;
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[j]);
+            if (a.y > pt.y) != (b.y > pt.y) {
+                let x = a.x + (pt.y - a.y) * (b.x - a.x) / (b.y - a.y);
+                if pt.x < x {
+                    inside = !inside;
+                }
+            }
+            j = i;
+        }
+        inside
+    }
+
+    fn in_any(pieces: &[Vec<Pos2>], pt: Pos2) -> bool {
+        pieces.iter().any(|p| contains(p, pt))
+    }
+
+    #[test]
+    fn elbow_pieces_cover_the_elbow_but_not_the_notch() {
+        // Shipped elbow geometry: bar 28, pillar 88, outer 44, inner 22.
+        let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(166.0, 94.0));
+        let pieces = elbow_pieces(rect, layout::ElbowCorner::TopLeft, 28.0, 88.0, 44.0, 22.0);
+        assert_eq!(pieces.len(), 3);
+        // Bar and pillar interiors are covered.
+        assert!(in_any(&pieces, Pos2::new(120.0, 14.0)));
+        assert!(in_any(&pieces, Pos2::new(44.0, 60.0)));
+        // The inner corner is curved, not a diagonal: the notch point
+        // the old fan fill covered (120, 45) must be in no piece...
+        assert!(!in_any(&pieces, Pos2::new(120.0, 45.0)));
+        // ...while a point just outside the inner arc, in the corner
+        // square, is part of the fillet lens.
+        assert!(in_any(&pieces, Pos2::new(90.0, 30.0)));
+        // The rounded outer corner cuts the top-left square: the bar
+        // is on the arc-centre side, so (10, 5) is cut away while
+        // (30, 10) is inside the bar.
+        assert!(!in_any(&pieces, Pos2::new(10.0, 5.0)));
+        assert!(in_any(&pieces, Pos2::new(30.0, 10.0)));
+        // Mirrored corner: same claims, mirrored in x.
+        let mirrored = elbow_pieces(rect, layout::ElbowCorner::TopRight, 28.0, 88.0, 44.0, 22.0);
+        assert!(!in_any(&mirrored, Pos2::new(46.0, 45.0)));
+        assert!(in_any(&mirrored, Pos2::new(76.0, 30.0)));
+        assert!(in_any(&mirrored, Pos2::new(46.0, 14.0)));
+    }
+
+    #[test]
+    fn status_rows_stay_inside_a_short_box() {
+        // The Devices detail panel: 3 rows in a 2-row-high box.
+        let body_h = 64.0;
+        let n = 3;
+        for i in 0..n {
+            let c = status_row_center(0.0, body_h, n, i);
+            // A 16 px line centred on the row centre stays inside.
+            assert!(c - 8.0 >= 0.0);
+            assert!(c + 8.0 <= body_h);
+        }
+        assert!((status_row_center(0.0, 64.0, 3, 2) - 53.3333).abs() < 0.01);
+    }
+
+    #[test]
+    fn flow_offset_decreases_with_time() {
+        // Duration 1 s, period 12 px: t=0 → 0, t=0.25 → 9, t=0.5 → 6.
+        assert!((flow_anim_offset(0.0, 1.0, 12.0) - 0.0).abs() < 1e-6);
+        assert!((flow_anim_offset(0.25, 1.0, 12.0) - 9.0).abs() < 1e-6);
+        assert!((flow_anim_offset(0.5, 1.0, 12.0) - 6.0).abs() < 1e-6);
+        assert!((flow_anim_offset(1.0, 1.0, 12.0) - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn theme_labels_map_to_ids() {
+        for (label, id) in [
+            ("Picard", "picard"),
+            ("Classic", "classic"),
+            ("Nemesis Blue", "nemesis-blue"),
+            ("Lower Decks", "lower-decks"),
+            ("Lower Decks PADD", "lower-decks-padd"),
+            ("Voyager", "voyager"),
+        ] {
+            assert_eq!(theme_id_for_label(label), Some(id));
+        }
+        assert_eq!(theme_id_for_label("Red Alert"), None);
+        assert_eq!(theme_id_for_label(""), None);
+    }
+
+    #[test]
+    fn fit_to_width_shrinks_only_when_needed() {
+        // "28.4 kWh" at 36 px measured ~179 px, panel allows ~150.
+        assert!((fit_to_width(36.0, 178.6, 149.6, 10.0) - 30.16).abs() < 0.05);
+        assert_eq!(fit_to_width(36.0, 100.0, 149.6, 10.0), 36.0);
+        assert_eq!(fit_to_width(36.0, 0.0, 149.6, 10.0), 36.0);
+        assert_eq!(fit_to_width(12.0, 500.0, 100.0, 10.0), 10.0);
+    }
+
+    #[test]
+    fn battery_node_grows_for_pack_gauges() {
+        let plain = node_box_height(PowerFlowNodeKind::Battery, None, None, 30.0, 14.0, 0, 0);
+        let with_packs =
+            node_box_height(PowerFlowNodeKind::Battery, None, None, 30.0, 14.0, 0, 10);
+        assert!((with_packs - plain - PACK_STRIP_H).abs() < 1e-6);
+        // Other kinds ignore the pack count.
+        let solar = node_box_height(PowerFlowNodeKind::Solar, None, None, 30.0, 14.0, 0, 10);
+        let solar_plain = node_box_height(PowerFlowNodeKind::Solar, None, None, 30.0, 14.0, 0, 0);
+        assert!((solar - solar_plain).abs() < 1e-6);
     }
 }

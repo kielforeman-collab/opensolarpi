@@ -91,7 +91,7 @@
     {
       "animated": true,
       "col": 3,
-      "colSpan": 7,
+      "colSpan": 10,
       "color": "primary",
       "edges": [
         {
@@ -237,82 +237,8 @@
       "type": "power-flow"
     },
     {
-      "binding": {
-        "decimals": 0,
-        "format": "percent",
-        "path": "battery_bank.soc_pct",
-        "source": "opensolarpi",
-        "unit": "%"
-      },
-      "col": 10,
-      "colSpan": 3,
-      "color": "ice",
-      "fontSize": 64,
-      "id": "pf-soc",
-      "label": "BATTERY BANK",
-      "labelSize": 16,
-      "row": 2,
-      "rowSpan": 3,
-      "secondaryColor": "primary",
-      "sublabel": "CHARGING",
-      "sublabelSize": 14,
-      "type": "hero-readout",
-      "unit": "%",
-      "value": 75
-    },
-    {
-      "animated": true,
-      "binding": {
-        "decimals": 2,
-        "format": "number",
-        "path": "totals.pv_power_w",
-        "scale": 0.001,
-        "source": "opensolarpi",
-        "unit": "kW"
-      },
-      "col": 10,
-      "colSpan": 3,
-      "color": "primary",
-      "id": "pf-pv",
-      "label": "SOLAR PRODUCTION",
-      "labelSize": 16,
-      "row": 5,
-      "rowSpan": 2,
-      "secondaryColor": "secondary",
-      "sublabel": "28.4 kWh TODAY",
-      "sublabelSize": 14,
-      "type": "readout",
-      "unit": "kW",
-      "value": 10.4
-    },
-    {
-      "animated": true,
-      "binding": {
-        "decimals": 2,
-        "format": "number",
-        "path": "totals.load_power_w",
-        "scale": 0.001,
-        "source": "opensolarpi",
-        "unit": "kW"
-      },
-      "col": 10,
-      "colSpan": 3,
-      "color": "secondary",
-      "id": "pf-load",
-      "label": "HOME LOAD",
-      "labelSize": 16,
-      "row": 7,
-      "rowSpan": 2,
-      "secondaryColor": "info",
-      "sublabel": "9.7 kWh TODAY",
-      "sublabelSize": 14,
-      "type": "readout",
-      "unit": "kW",
-      "value": 3.2
-    },
-    {
       "col": 3,
-      "colSpan": 4,
+      "colSpan": 7,
       "color": "primary",
       "fontSize": 16,
       "id": "pf-subsystems",
@@ -356,7 +282,7 @@
     {
       "active": false,
       "capStyle": "pill",
-      "col": 7,
+      "col": 10,
       "colSpan": 3,
       "color": "primary",
       "id": "pf-gen-start",
@@ -371,7 +297,7 @@
     {
       "active": false,
       "capStyle": "pill",
-      "col": 7,
+      "col": 10,
       "colSpan": 3,
       "color": "alert",
       "id": "pf-gen-stop",
@@ -382,72 +308,6 @@
       "sound": "beep2",
       "sublabelSize": 14,
       "type": "button"
-    },
-    {
-      "animated": true,
-      "bars": [
-        {
-          "color": "ice",
-          "label": "01",
-          "value": 75
-        },
-        {
-          "color": "ice",
-          "label": "02",
-          "value": 75
-        },
-        {
-          "color": "ice",
-          "label": "03",
-          "value": 75
-        },
-        {
-          "color": "ice",
-          "label": "04",
-          "value": 75
-        },
-        {
-          "color": "ice",
-          "label": "05",
-          "value": 75
-        },
-        {
-          "color": "ice",
-          "label": "06",
-          "value": 75
-        },
-        {
-          "color": "ice",
-          "label": "07",
-          "value": 75
-        },
-        {
-          "color": "ice",
-          "label": "08",
-          "value": 75
-        },
-        {
-          "color": "ice",
-          "label": "09",
-          "value": 75
-        },
-        {
-          "color": "ice",
-          "label": "10",
-          "value": 75
-        }
-      ],
-      "col": 10,
-      "colSpan": 3,
-      "color": "ice",
-      "fontSize": 16,
-      "id": "pf-pack-soc",
-      "label": "PACK SOC · 01–10",
-      "labelSize": 16,
-      "row": 9,
-      "rowSpan": 2,
-      "sublabelSize": 14,
-      "type": "bar-graph"
     },
     {
       "code": "02-93",

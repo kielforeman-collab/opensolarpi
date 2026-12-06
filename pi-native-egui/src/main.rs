@@ -893,6 +893,17 @@ impl eframe::App for App {
                 layout_render::LayoutNav::SettingsMenu => {
                     self.settings_subpage = None;
                 }
+                layout_render::LayoutNav::SetTheme(id) => {
+                    // Same three calls as the hand-coded Settings theme
+                    // picker: switch now, persist on this device, and
+                    // restyle the hand-coded views. Layout screens pick
+                    // the new palette up next frame (device_theme_palette).
+                    let t = lcars::Theme::from_id(&id);
+                    self.theme = t;
+                    lcars::set_theme(t);
+                    api::save_theme(t.id());
+                    self.apply_theme(ui.ctx());
+                }
                 layout_render::LayoutNav::None => {}
             }
             return;
@@ -2150,6 +2161,7 @@ fn main() -> eframe::Result<()> {
     }
     let mut base = std::env::var("OPENSOLAR_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".to_string());
     let mut initial_view = View::WarpCore;
+    let mut initial_subpage: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -2171,6 +2183,20 @@ fn main() -> eframe::Result<()> {
                     };
                 }
             }
+            // Screenshot/QA shortcut: open straight on a settings
+            // subpage (full stem, or the short section name — e.g.
+            // `--subpage devices` opens opensolarpi-settings-devices).
+            "--subpage" => {
+                if let Some(v) = args.next() {
+                    let stem = if v.starts_with("opensolarpi-settings-") {
+                        v
+                    } else {
+                        format!("opensolarpi-settings-{v}")
+                    };
+                    initial_view = View::Settings;
+                    initial_subpage = Some(stem);
+                }
+            }
             _ => {}
         }
     }
@@ -2188,6 +2214,9 @@ fn main() -> eframe::Result<()> {
             let mut app = App::new(cc, base);
             app.view = initial_view;
             app.prev_view = initial_view;
+            if let Some(stem) = initial_subpage {
+                app.settings_subpage = Some(stem);
+            }
             Ok(Box::new(app))
         }),
     )

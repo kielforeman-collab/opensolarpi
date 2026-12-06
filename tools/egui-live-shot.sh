@@ -13,6 +13,7 @@ VIEW="${1:-power}"
 URL="${2:-http://127.0.0.1:18099}"
 case "$VIEW" in
   power) ARGS="--url $URL" ;;
+  subpage:*) ARGS="--url $URL --subpage ${VIEW#subpage:}" ; VIEW="subpage-${VIEW#subpage:}" ;;
   *) ARGS="--url $URL --view $VIEW" ;;
 esac
 OUT=~/workspace/opensolarpi-layout-loader/tools/egui-shots

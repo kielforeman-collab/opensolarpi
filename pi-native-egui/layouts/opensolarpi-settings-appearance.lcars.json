@@ -238,29 +238,14 @@
       "type": "bar",
       "col": 3,
       "row": 12,
-      "colSpan": 6,
+      "colSpan": 10,
       "rowSpan": 1,
       "label": "RUiXU RX-12K · 10 × RX-LFP48100 · 51.2 kWh",
       "code": "03-12",
       "color": "primary",
       "secondaryColor": "secondary",
       "capStyle": "right",
-      "align": "left"
-    },
-    {
-      "id": "ap-cpu-temp",
-      "type": "readout",
-      "col": 9,
-      "row": 12,
-      "colSpan": 4,
-      "rowSpan": 1,
-      "label": "CPU TEMP",
-      "color": "primary",
-      "secondaryColor": "primary",
-      "fontSize": 20,
-      "labelSize": 12,
-      "unit": "°C",
-      "value": 52,
+      "align": "left",
       "binding": {
         "source": "opensolarpi",
         "path": "system.cpu_temp_c",
@@ -323,76 +308,34 @@
         },
         {
           "id": "t2",
-          "label": "Dark",
-          "value": "›",
-          "status": "nominal",
-          "color": "ice"
-        },
-        {
-          "id": "t3",
-          "label": "Daylight",
-          "value": "›",
-          "status": "nominal",
-          "color": "ice"
-        },
-        {
-          "id": "t4",
-          "label": "LCARS",
-          "value": "›",
-          "status": "nominal",
-          "color": "ice"
-        },
-        {
-          "id": "t5",
-          "label": "Light",
-          "value": "›",
-          "status": "nominal",
-          "color": "ice"
-        },
-        {
-          "id": "t6",
           "label": "Lower Decks",
           "value": "›",
           "status": "nominal",
           "color": "ice"
         },
         {
-          "id": "t7",
+          "id": "t3",
           "label": "Lower Decks PADD",
           "value": "›",
           "status": "nominal",
           "color": "ice"
         },
         {
-          "id": "t8",
-          "label": "Mockup",
-          "value": "›",
-          "status": "nominal",
-          "color": "ice"
-        },
-        {
-          "id": "t9",
-          "label": "Mockup Dark",
-          "value": "›",
-          "status": "nominal",
-          "color": "ice"
-        },
-        {
-          "id": "t10",
+          "id": "t4",
           "label": "Nemesis Blue",
           "value": "›",
           "status": "nominal",
           "color": "ice"
         },
         {
-          "id": "t11",
+          "id": "t5",
           "label": "Picard",
           "value": "CURRENT",
           "status": "nominal",
           "color": "accent"
         },
         {
-          "id": "t12",
+          "id": "t6",
           "label": "Voyager",
           "value": "›",
           "status": "nominal",
@@ -421,7 +364,7 @@
       "row": 10,
       "colSpan": 6,
       "rowSpan": 1,
-      "label": "DESIGN ONLY — THEME IS DEVICE-LOCAL, NO LIVE BINDING",
+      "label": "TAP A THEME TO APPLY IT · SAVED ON THIS DEVICE",
       "color": "muted",
       "secondaryColor": "muted",
       "align": "left",
