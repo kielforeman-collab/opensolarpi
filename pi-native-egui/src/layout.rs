@@ -1322,6 +1322,18 @@ pub fn theme_palette(config: &CanvasConfig) -> ThemePalette {
         }
     }
     match config.theme_id {
+        ThemeId::Custom => palette_from_hexes(
+            ("#6d748c", "#9ea5ba", "#ff977b", "#37a6d1", "#d2d5df", "#52596e", "#41c4f7", "#e7442a"),
+            "#000000", "#9ea5ba", "#000000",
+        ),
+        other => theme_palette_for_id(other),
+    }
+}
+
+/// Palette for one built-in theme id — the device theme
+/// (Settings → Appearance) as well as a layout file's baked theme.
+pub fn theme_palette_for_id(id: ThemeId) -> ThemePalette {
+    match id {
         ThemeId::Classic => palette_from_hexes(
             ("#eb943a", "#baa4e5", "#ea9c72", "#8899ff", "#edb378", "#c47d69", "#fcc19f", "#cf4f4f"),
             "#000000", "#baa4e5", "#000000",
@@ -1512,6 +1524,14 @@ mod tests {
         SCREENS[0].1
     }
 
+    /// A layout with widget-level readouts and bindings (Energy).
+    /// Power Flow no longer has any — its readouts live inside the
+    /// diagram nodes after the redesign, so tests that mutate a
+    /// readout/binding must use this one, not power_flow_json().
+    fn readout_json() -> &'static str {
+        SCREENS[1].1
+    }
+
     #[test]
     fn all_embedded_layouts_parse() {
         for (stem, json) in SCREENS.iter().chain(SETTING_SUBPAGES.iter()) {
@@ -1528,7 +1548,8 @@ mod tests {
 
     #[test]
     fn unknown_widget_type_rejected() {
-        let bad = power_flow_json().replacen("\"type\": \"readout\"", "\"type\": \"warp-drive\"", 1);
+        // Energy is minified (Studio export): no space after the colon.
+        let bad = readout_json().replacen("\"type\":\"readout\"", "\"type\":\"warp-drive\"", 1);
         assert!(parse_layout(&bad).is_err());
     }
 
@@ -1568,7 +1589,7 @@ mod tests {
 
     #[test]
     fn bad_binding_decimals_rejected() {
-        let mut doc: LayoutDoc = serde_json::from_str(power_flow_json()).unwrap();
+        let mut doc: LayoutDoc = serde_json::from_str(readout_json()).unwrap();
         let w = doc
             .widgets
             .iter_mut()

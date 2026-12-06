@@ -1,7 +1,7 @@
 {
   "version": 2,
   "config": {
-    "title": "OpenSolarPi // SETTINGS \u2014 Load Shedding",
+    "title": "OpenSolarPi // SETTINGS — Load Shedding",
     "columns": 12,
     "rows": 12,
     "rowHeight": 44,
@@ -32,7 +32,7 @@
       "row": 1,
       "colSpan": 10,
       "rowSpan": 1,
-      "label": "LOAD SHEDDING // 10.40 kW PV \u00b7 3.2 kW HOME \u00b7 75% BATTERY \u00b7 GEN STANDBY",
+      "label": "LOAD SHEDDING // 10.40 kW PV · 3.2 kW HOME · 75% BATTERY · GEN STANDBY",
       "code": "47281",
       "color": "accent",
       "secondaryColor": "secondary",
@@ -101,98 +101,98 @@
         {
           "id": "s1",
           "label": "Site & Polling",
-          "value": "\u203a",
+          "value": "›",
           "status": "nominal",
           "color": "ice"
         },
         {
           "id": "s2",
           "label": "Devices",
-          "value": "\u203a",
+          "value": "›",
           "status": "nominal",
           "color": "ice"
         },
         {
           "id": "s3",
           "label": "Write Safety",
-          "value": "\u203a",
+          "value": "›",
           "status": "nominal",
           "color": "ice"
         },
         {
           "id": "s4",
           "label": "Generator (AGS)",
-          "value": "\u203a",
+          "value": "›",
           "status": "nominal",
           "color": "ice"
         },
         {
           "id": "s5",
           "label": "Battery & CAN-BMS",
-          "value": "\u203a",
+          "value": "›",
           "status": "nominal",
           "color": "ice"
         },
         {
           "id": "s6",
           "label": "Load Shedding",
-          "value": "OPEN \u203a",
+          "value": "OPEN ›",
           "status": "nominal",
           "color": "accent"
         },
         {
           "id": "s7",
           "label": "Alerts",
-          "value": "\u203a",
+          "value": "›",
           "status": "nominal",
           "color": "ice"
         },
         {
           "id": "s8",
           "label": "Homestead & Hardware",
-          "value": "\u203a",
+          "value": "›",
           "status": "nominal",
           "color": "ice"
         },
         {
           "id": "s9",
           "label": "MQTT",
-          "value": "\u203a",
+          "value": "›",
           "status": "nominal",
           "color": "ice"
         },
         {
           "id": "s10",
           "label": "Plugins",
-          "value": "\u203a",
+          "value": "›",
           "status": "nominal",
           "color": "ice"
         },
         {
           "id": "s11",
           "label": "OTA & Appliance",
-          "value": "\u203a",
+          "value": "›",
           "status": "nominal",
           "color": "ice"
         },
         {
           "id": "s12",
           "label": "Profiles",
-          "value": "\u203a",
+          "value": "›",
           "status": "nominal",
           "color": "ice"
         },
         {
           "id": "s13",
           "label": "Appearance",
-          "value": "\u203a",
+          "value": "›",
           "status": "nominal",
           "color": "ice"
         },
         {
           "id": "s14",
           "label": "Security & 2FA",
-          "value": "\u203a",
+          "value": "›",
           "status": "nominal",
           "color": "ice"
         }
@@ -238,33 +238,19 @@
       "type": "bar",
       "col": 3,
       "row": 12,
-      "colSpan": 6,
+      "colSpan": 10,
       "rowSpan": 1,
-      "label": "RUiXU RX-12K \u00b7 10 \u00d7 RX-LFP48100 \u00b7 51.2 kWh",
+      "label": "RUiXU RX-12K · 10 × RX-LFP48100 · 51.2 kWh",
       "code": "03-12",
       "color": "primary",
       "secondaryColor": "secondary",
       "capStyle": "right",
-      "align": "left"
-    },
-    {
-      "id": "ls-cpu-temp",
-      "type": "readout",
-      "col": 9,
-      "row": 12,
-      "colSpan": 4,
-      "rowSpan": 1,
-      "label": "CPU TEMP",
-      "color": "primary",
-      "fontSize": 20,
-      "labelSize": 12,
-      "unit": "\u00b0C",
-      "value": 52,
+      "align": "left",
       "binding": {
         "source": "opensolarpi",
         "path": "system.cpu_temp_c",
         "format": "number",
-        "unit": "\u00b0C",
+        "unit": "°C",
         "decimals": 1
       }
     },
@@ -410,29 +396,29 @@
       "statusItems": [
         {
           "id": "l1",
-          "label": "Tier 1 \u00b7 Shelly",
-          "value": "SHED < 40% \u00b7 RESTORE > 55%",
+          "label": "Tier 1 · Shelly",
+          "value": "SHED < 40% · RESTORE > 55%",
           "status": "nominal",
           "color": "ice"
         },
         {
           "id": "l2",
-          "label": "Tier 2 \u00b7 Tasmota",
-          "value": "SHED < 30% \u00b7 RESTORE > 45%",
+          "label": "Tier 2 · Tasmota",
+          "value": "SHED < 30% · RESTORE > 45%",
           "status": "nominal",
           "color": "ice"
         },
         {
           "id": "l3",
-          "label": "Tier 3 \u00b7 GPIO",
-          "value": "SHED < 20% \u00b7 RESTORE > 35%",
+          "label": "Tier 3 · GPIO",
+          "value": "SHED < 20% · RESTORE > 35%",
           "status": "nominal",
           "color": "ice"
         },
         {
           "id": "l4",
-          "label": "Dump load \u00b7 Shelly",
-          "value": "ENABLE > 95% \u00b7 MIN 500 W SURPLUS",
+          "label": "Dump load · Shelly",
+          "value": "ENABLE > 95% · MIN 500 W SURPLUS",
           "status": "nominal",
           "color": "ice"
         }
@@ -448,7 +434,7 @@
       "row": 10,
       "colSpan": 6,
       "rowSpan": 1,
-      "label": "DESIGN ONLY \u2014 VALUES ARE PLACEHOLDERS, NOT LIVE",
+      "label": "DESIGN ONLY — VALUES ARE PLACEHOLDERS, NOT LIVE",
       "color": "muted",
       "secondaryColor": "secondary",
       "capStyle": "right",

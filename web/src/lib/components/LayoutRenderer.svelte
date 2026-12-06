@@ -326,18 +326,23 @@
   {@const capW = Math.min(40, r.w * 0.25)}
   {@const capColor = w.secondaryColor ? token(w.secondaryColor) : pal.accent}
   {@const alignLeft = w.align === 'left'}
+  <!-- A bound bar appends its live reading as plain text after the
+       label (Settings footer: "… 51.2 kWh · CPU 52.0 °C") — mirrors
+       the egui renderer; the standalone CPU TEMP readout is gone. -->
+  {@const lv = w.binding ? live(w.binding) : null}
+  {@const barLabel = (w.label ?? '') + (w.binding ? ` · CPU ${displayFor(w.binding, lv, '—')}` : '')}
   {@const availW = Math.max(40, r.w - capW - 48)}
-  {@const labelSize = Math.max(10, Math.min(labelSize0, availW / Math.max(1, (w.label ?? '').length * 0.62)))}
-  {@const labelW = Math.min((w.label ?? '').length * labelSize * 0.62 + 16, availW)}
+  {@const labelSize = Math.max(10, Math.min(labelSize0, availW / Math.max(1, barLabel.length * 0.62)))}
+  {@const labelW = Math.min(barLabel.length * labelSize * 0.62 + 16, availW)}
   {@const capRadius = w.capStyle === 'square' ? '0' : `0 ${r.h / 2}px ${r.h / 2}px 0`}
   {@const barColor = token(w.color ?? 'primary')}
   <div class="bar-widget" style="height:100%;">
     {#if alignLeft}
-      <div class="bar-label-zone" style="width:{labelW}px; color:{barColor}; font-size:{labelSize}px;">{w.label ?? ''}</div>
+      <div class="bar-label-zone" style="width:{labelW}px; color:{barColor}; font-size:{labelSize}px;">{barLabel}</div>
       <div class="bar-fill" style="background:{barColor};"></div>
     {:else}
       <div class="bar-fill" style="background:{barColor};"></div>
-      <div class="bar-label-zone" style="width:{labelW}px; color:{barColor}; font-size:{labelSize}px;">{w.label ?? ''}</div>
+      <div class="bar-label-zone" style="width:{labelW}px; color:{barColor}; font-size:{labelSize}px;">{barLabel}</div>
     {/if}
     <div class="bar-cap" style="width:{capW}px; background:{capColor}; border-radius:{capRadius};"></div>
   </div>
