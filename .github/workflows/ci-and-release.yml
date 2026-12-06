@@ -129,6 +129,9 @@ jobs:
         # GitHub Secrets) and verify the daemon rejects an unsigned tarball.
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
+          # dist/ does not exist in a fresh checkout — create it before
+          # the tarball and SHA256SUMS.txt are written into it.
+          mkdir -p dist
           mkdir -p os-image/stage-opensolar/01-install-appliance/files/dist
           cp target/release/opensolarpi \
              target/release/oscli \

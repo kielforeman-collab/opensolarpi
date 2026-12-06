@@ -4,17 +4,21 @@
 #   curl -fsSL https://raw.githubusercontent.com/kielforeman-collab/opensolarpi/main/install/install-pi.sh | sudo bash
 #
 # Or, from a local checkout:
-#   sudo ./install/install-pi.sh [--version 0.4.0] [--deb path/to/opensolarpi_0.4.0_arm64.deb]
+#   sudo ./install/install-pi.sh [--version 0.1.0] [--deb path/to/opensolarpi_0.1.0_arm64.deb]
 #                               [--from-source] [--with-mqtt] [--no-start]
 #
 # What it does:
 #   1. Checks this is a 64-bit Debian-based Pi OS (arm64).
 #   2. Installs runtime deps (avahi-daemon for opensolar.local mDNS, curl,
 #      ca-certificates, jq, udev). Optionally mosquitto (--with-mqtt).
-#   3. Installs the .deb from the latest GitHub release (SHA-256 verified),
-#      a local --deb file, or --from-source builds one with build-deb.sh.
-#   4. The .deb's postinst creates the `opensolar` system user, installs the
-#      systemd unit + udev rules, and enables/starts the service.
+#   3. Installs the ARM64 OTA tarball from the latest GitHub release
+#      (SHA-256 verified), a local --deb file, or --from-source builds a
+#      .deb with deploy/build-deb.sh. The .deb is no longer published, so
+#      the release path is the tarball; releases that predate tarball
+#      publishing (v0.1.0) need --from-source.
+#   4. The install (tarball or .deb) creates the `opensolar` system user,
+#      installs the systemd unit + udev rules, and enables/starts the
+#      service.
 #   5. Waits for the health endpoint and prints the URL + first-run steps.
 #
 # No default passwords: the web UI's first-run admin setup uses a one-time
@@ -80,34 +84,42 @@ if [ "${WITH_MQTT}" -eq 1 ]; then
     systemctl start mosquitto.service >/dev/null 2>&1 || true
 fi
 
-# --- Obtain the .deb ---------------------------------------------------------
+# --- Obtain the install artifact ---------------------------------------------
+# Release installs use the ARM64 OTA tarball (opensolarpi-<ver>-arm64.tar.gz)
+# published by the release workflow. The .deb is no longer published, so the
+# release path is the tarball; a local --deb file or --from-source (which
+# builds a .deb with deploy/build-deb.sh) still installs via dpkg.
 WORKDIR="$(mktemp -d /tmp/opensolarpi-install.XXXXXX)"
 trap 'rm -rf "${WORKDIR}"' EXIT
+INSTALL_KIND="tarball"
 
 if [ -n "${DEB_PATH}" ]; then
     [ -f "${DEB_PATH}" ] || die "--deb file not found: ${DEB_PATH}"
     DEB_FILE="${DEB_PATH}"
+    INSTALL_KIND="deb"
 elif [ "${FROM_SOURCE}" -eq 0 ]; then
-    log "Fetching the latest release .deb from GitHub…"
+    log "Fetching the latest release OTA tarball from GitHub…"
     if [ -z "${VERSION}" ]; then
         VERSION="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
             | grep -m1 '"tag_name"' | sed -E 's/.*"v?([^"]+)".*/\1/')"
         [ -n "${VERSION}" ] || die "could not determine the latest release (no network? no releases yet?). Try --from-source."
     fi
-    DEB_FILE="${WORKDIR}/opensolarpi_${VERSION}_arm64.deb"
-    DEB_URL="https://github.com/${REPO}/releases/download/v${VERSION}/opensolarpi_${VERSION}_arm64.deb"
-    if ! curl -fsSL -o "${DEB_FILE}" "${DEB_URL}"; then
-        die "no .deb for v${VERSION} at ${DEB_URL} — try --from-source to build one on this Pi."
+    TARBALL_FILE="${WORKDIR}/opensolarpi-${VERSION}-arm64.tar.gz"
+    TARBALL_URL="https://github.com/${REPO}/releases/download/v${VERSION}/opensolarpi-${VERSION}-arm64.tar.gz"
+    if ! curl -fsSL -o "${TARBALL_FILE}" "${TARBALL_URL}"; then
+        die "no OTA tarball for v${VERSION} at ${TARBALL_URL} — the release may predate tarball publishing; try --from-source to build on this Pi."
     fi
-    # Verify SHA-256 when the release publishes SHA256SUMS.txt (best effort).
-    if curl -fsSL -o "${WORKDIR}/SHA256SUMS.txt" \
-        "https://github.com/${REPO}/releases/download/v${VERSION}/SHA256SUMS.txt" 2>/dev/null; then
-        (cd "${WORKDIR}" && sha256sum -c --quiet --ignore-missing SHA256SUMS.txt) \
-            || die "SHA-256 verification failed for ${DEB_FILE} — refusing to install."
-        log "SHA-256 verified."
-    else
-        log "WARNING: no SHA256SUMS.txt published for v${VERSION}; continuing without checksum verification."
+    # The release workflow always publishes SHA256SUMS.txt next to the
+    # tarball; refuse to install if it is missing or does not cover it.
+    if ! curl -fsSL -o "${WORKDIR}/SHA256SUMS.txt" \
+        "https://github.com/${REPO}/releases/download/v${VERSION}/SHA256SUMS.txt"; then
+        die "no SHA256SUMS.txt published for v${VERSION} — refusing to install an unverified tarball."
     fi
+    EXPECTED_HASH="$(grep -F "opensolarpi-${VERSION}-arm64.tar.gz" "${WORKDIR}/SHA256SUMS.txt" | awk '{print $1}' | head -n1)"
+    [ -n "${EXPECTED_HASH}" ] || die "SHA256SUMS.txt does not list opensolarpi-${VERSION}-arm64.tar.gz — refusing to install."
+    echo "${EXPECTED_HASH}  ${TARBALL_FILE}" | sha256sum -c --quiet - \
+        || die "SHA-256 verification failed for ${TARBALL_FILE} — refusing to install."
+    log "SHA-256 verified."
 fi
 
 if [ "${FROM_SOURCE}" -eq 1 ]; then
@@ -129,12 +141,119 @@ if [ "${FROM_SOURCE}" -eq 1 ]; then
     ./deploy/build-deb.sh "${VERSION:-0.1.0}" arm64 target/release
     DEB_FILE="$(ls "${SRC}"/dist/opensolarpi_*_arm64.deb | head -n1)"
     [ -f "${DEB_FILE}" ] || die "source build did not produce a .deb."
+    INSTALL_KIND="deb"
 fi
 
 # --- Install -----------------------------------------------------------------
-log "Installing ${DEB_FILE}…"
-dpkg -i "${DEB_FILE}" || apt-get install -f -y -qq   # pull in any missing Depends
-dpkg -i "${DEB_FILE}"   # second pass: succeeds once deps are present
+if [ "${INSTALL_KIND}" = "deb" ]; then
+    log "Installing ${DEB_FILE}…"
+    dpkg -i "${DEB_FILE}" || apt-get install -f -y -qq   # pull in any missing Depends
+    dpkg -i "${DEB_FILE}"   # second pass: succeeds once deps are present
+else
+    # Install from the OTA tarball, mirroring the layout the .deb's postinst
+    # and the pi-gen stage (os-image/.../01-install-appliance/00-run.sh)
+    # both produce:
+    #   /opt/opensolar/versions/<ver>/{opensolarpi,oscli,web/build,profiles}
+    #   /opt/opensolar/versions/current -> <ver>
+    #   /usr/local/bin/{opensolarpi,oscli}, systemd unit, udev rules,
+    #   Avahi service, volatile-journald config.
+    log "Installing ${TARBALL_FILE}…"
+    OTA_DIR="${WORKDIR}/ota"
+    mkdir -p "${OTA_DIR}"
+    tar -xzf "${TARBALL_FILE}" -C "${OTA_DIR}"
+    # Fail loudly on a missing/empty tarball instead of installing half a system.
+    for f in "${OTA_DIR}/opensolarpi" "${OTA_DIR}/oscli" "${OTA_DIR}/web-build/index.html" "${OTA_DIR}/profiles"; do
+        [ -e "${f}" ] || die "tarball is missing ${f#${OTA_DIR}/} — refusing to install."
+    done
+    [ -f "${OTA_DIR}/VERSION" ] || die "tarball has no VERSION file — refusing to install."
+    [ "$(cat "${OTA_DIR}/VERSION")" = "${VERSION}" ] || die "tarball VERSION ($(cat "${OTA_DIR}/VERSION")) does not match v${VERSION} — refusing to install."
+
+    # Service user the unit runs as (idempotent; system user, no login).
+    if ! getent passwd opensolar >/dev/null 2>&1; then
+        useradd --system --home-dir /var/lib/opensolarpi --no-create-home \
+            --shell /usr/sbin/nologin --user-group opensolar
+    fi
+    usermod -aG dialout opensolar || true
+    mkdir -p "/opt/opensolar/versions/${VERSION}/web" \
+        "/opt/opensolar/versions/${VERSION}/profiles" \
+        /opt/opensolar/data /var/lib/opensolarpi /etc/opensolar \
+        /etc/systemd/system /etc/udev/rules.d /etc/avahi/services \
+        /etc/systemd/journald.conf.d
+    cp "${OTA_DIR}/opensolarpi" "${OTA_DIR}/oscli" "/opt/opensolar/versions/${VERSION}/"
+    if [ -f "${OTA_DIR}/opensolar-sim" ]; then
+        cp "${OTA_DIR}/opensolar-sim" "/opt/opensolar/versions/${VERSION}/"
+        ln -sfn "/opt/opensolar/versions/${VERSION}/opensolar-sim" /usr/local/bin/opensolar-sim
+    fi
+    cp -a "${OTA_DIR}/web-build" "/opt/opensolar/versions/${VERSION}/web/build"
+    cp -a "${OTA_DIR}/profiles/." "/opt/opensolar/versions/${VERSION}/profiles/"
+    ln -sfn "/opt/opensolar/versions/${VERSION}" /opt/opensolar/versions/current
+    ln -sfn /opt/opensolar/versions/current/opensolarpi /usr/local/bin/opensolarpi
+    ln -sfn /opt/opensolar/versions/current/oscli /usr/local/bin/oscli
+    chown -R opensolar:opensolar /opt/opensolar /var/lib/opensolarpi
+
+    # systemd unit — mirrors deploy/opensolarpi.service; keep in sync.
+    cat <<'EOF' > /etc/systemd/system/opensolarpi.service
+[Unit]
+Description=OpenSolarPi Real-Time Solar Monitoring Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=opensolar
+Group=dialout
+WorkingDirectory=/opt/opensolar/versions/current
+Environment=OPENSOLAR_BIND=0.0.0.0:8080
+Environment=OPENSOLAR_DB=/var/lib/opensolarpi/opensolarpi.db
+Environment=OPENSOLAR_WEB_DIR=/opt/opensolar/versions/current/web/build
+Environment=OPENSOLAR_PROFILES_DIR=/opt/opensolar/versions/current/profiles
+ExecStart=/opt/opensolar/versions/current/opensolarpi
+Restart=always
+RestartSec=3
+MemoryMax=256M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    # USB-RS485 udev rules — mirrors deploy/99-opensolarpi.rules.
+    cat <<'EOF' > /etc/udev/rules.d/99-opensolarpi.rules
+# Grant non-root dialout access to FTDI, CH340, and CP2102 USB-RS485 adapters on Raspberry Pi
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", MODE="0660", GROUP="dialout"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", MODE="0660", GROUP="dialout"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", MODE="0660", GROUP="dialout"
+EOF
+    # Avahi service — mirrors os-image/stage-opensolar/01-install-appliance/files/opensolar-avahi.service.
+    cat <<'EOF' > /etc/avahi/services/opensolar.service
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<service-group>
+  <name replace-wildcards="yes">OpenSolarPi on %h</name>
+  <service>
+    <type>_opensolar._tcp</type>
+    <port>8080</port>
+    <txt-record>path=/api/v1/health</txt-record>
+    <txt-record>product=opensolarpi</txt-record>
+  </service>
+  <service>
+    <type>_http._tcp</type>
+    <port>8080</port>
+  </service>
+</service-group>
+EOF
+    # Volatile journald — mirrors os-image/stage-opensolar/01-install-appliance/files/journald-volatile.conf.
+    cat <<'EOF' > /etc/systemd/journald.conf.d/opensolar-volatile.conf
+# OpenSolarPi SD-card protection: keep all systemd logs in RAM (max 32 MB)
+[Journal]
+Storage=volatile
+RuntimeMaxUse=32M
+Compress=yes
+SyncIntervalSec=300
+EOF
+    udevadm control --reload-rules || true
+    udevadm trigger --subsystem-match=tty --action=add || true
+fi
 
 if [ "${NO_START}" -eq 0 ]; then
     systemctl daemon-reload
