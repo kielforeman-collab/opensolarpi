@@ -1,0 +1,492 @@
+{
+  "version": 2,
+  "config": {
+    "title": "OpenSolarPi // SETTINGS — Battery & CAN-BMS",
+    "columns": 12,
+    "rows": 12,
+    "rowHeight": 44,
+    "gap": 6,
+    "themeId": "picard",
+    "targetWidth": 1024,
+    "targetHeight": 600
+  },
+  "widgets": [
+    {
+      "id": "bt-top-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 1,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "OPENSOLARPI",
+      "code": "01-47",
+      "color": "primary",
+      "corner": "top-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "bt-title-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 1,
+      "colSpan": 10,
+      "rowSpan": 1,
+      "label": "BATTERY & CAN-BMS // 10.40 kW PV · 3.2 kW HOME · 75% BATTERY · GEN STANDBY",
+      "code": "47281",
+      "color": "accent",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "right"
+    },
+    {
+      "id": "bt-nav",
+      "type": "button-group",
+      "col": 1,
+      "row": 3,
+      "colSpan": 2,
+      "rowSpan": 6,
+      "label": "NAVIGATION",
+      "color": "primary",
+      "items": [
+        {
+          "id": "bt-n1",
+          "label": "POWER FLOW",
+          "code": "01-11",
+          "color": "primary"
+        },
+        {
+          "id": "bt-n2",
+          "label": "ENERGY",
+          "code": "02-47",
+          "color": "secondary"
+        },
+        {
+          "id": "bt-n3",
+          "label": "DEVICES",
+          "code": "03-84",
+          "color": "info"
+        },
+        {
+          "id": "bt-n4",
+          "label": "CONTROLS",
+          "code": "04-19",
+          "color": "accent"
+        },
+        {
+          "id": "bt-n5",
+          "label": "ALERTS",
+          "code": "05-32",
+          "color": "highlight"
+        },
+        {
+          "id": "bt-n6",
+          "label": "SETTINGS",
+          "code": "06-09",
+          "color": "muted",
+          "active": true
+        }
+      ]
+    },
+    {
+      "id": "bt-sections",
+      "type": "status-list",
+      "col": 3,
+      "row": 2,
+      "colSpan": 3,
+      "rowSpan": 10,
+      "label": "SETTINGS SECTIONS",
+      "color": "secondary",
+      "statusItems": [
+        {
+          "id": "s1",
+          "label": "Site & Polling",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s2",
+          "label": "Devices",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s3",
+          "label": "Write Safety",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s4",
+          "label": "Generator (AGS)",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s5",
+          "label": "Battery & CAN-BMS",
+          "value": "OPEN ›",
+          "status": "nominal",
+          "color": "accent"
+        },
+        {
+          "id": "s6",
+          "label": "Load Shedding",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s7",
+          "label": "Alerts",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s8",
+          "label": "Homestead & Hardware",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s9",
+          "label": "MQTT",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s10",
+          "label": "Plugins",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s11",
+          "label": "OTA & Appliance",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s12",
+          "label": "Profiles",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s13",
+          "label": "Appearance",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s14",
+          "label": "Security & 2FA",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ],
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "bt-save",
+      "type": "button",
+      "col": 1,
+      "row": 10,
+      "colSpan": 2,
+      "rowSpan": 1,
+      "label": "SAVE",
+      "code": "06-10",
+      "color": "primary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "bt-bottom-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 11,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "RX-12K",
+      "code": "02-93",
+      "color": "primary",
+      "corner": "bottom-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "bt-footer-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 12,
+      "colSpan": 10,
+      "rowSpan": 1,
+      "label": "RUiXU RX-12K · 10 × RX-LFP48100 · 51.2 kWh",
+      "code": "03-12",
+      "color": "primary",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "left",
+      "binding": {
+        "source": "opensolarpi",
+        "path": "system.cpu_temp_c",
+        "format": "number",
+        "unit": "°C",
+        "decimals": 1
+      }
+    },
+    {
+      "id": "bt-pane-header",
+      "type": "text-bar",
+      "col": 6,
+      "row": 2,
+      "colSpan": 7,
+      "rowSpan": 1,
+      "label": "BATTERY BANK & CAN-BMS",
+      "color": "accent",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "bt-bank-soc",
+      "type": "readout",
+      "col": 6,
+      "row": 3,
+      "colSpan": 3,
+      "rowSpan": 2,
+      "label": "BANK SOC",
+      "color": "accent",
+      "secondaryColor": "primary",
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "unit": "%",
+      "value": 75,
+      "binding": {
+        "source": "opensolarpi",
+        "path": "battery_bank.soc_pct",
+        "format": "percent",
+        "unit": "%",
+        "decimals": 0
+      }
+    },
+    {
+      "id": "bt-bank-remaining",
+      "type": "readout",
+      "col": 9,
+      "row": 3,
+      "colSpan": 4,
+      "rowSpan": 2,
+      "label": "BANK REMAINING",
+      "color": "info",
+      "secondaryColor": "primary",
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "unit": "kWh",
+      "value": 38.4,
+      "binding": {
+        "source": "opensolarpi",
+        "path": "battery_bank.remaining_kwh",
+        "format": "number",
+        "unit": "kWh",
+        "decimals": 1
+      }
+    },
+    {
+      "id": "bt-can-enabled",
+      "type": "toggle",
+      "col": 6,
+      "row": 5,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "CAN-BMS ENABLED",
+      "color": "highlight",
+      "secondaryColor": "ice",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "active": true,
+      "onLabel": "ARMED",
+      "offLabel": "OFF"
+    },
+    {
+      "id": "bt-shunt-enabled",
+      "type": "toggle",
+      "col": 9,
+      "row": 5,
+      "colSpan": 4,
+      "rowSpan": 1,
+      "label": "SHUNT ENABLED",
+      "color": "info",
+      "secondaryColor": "ice",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "active": false,
+      "onLabel": "ON",
+      "offLabel": "OFF"
+    },
+    {
+      "id": "bt-bank-capacity",
+      "type": "slider",
+      "col": 6,
+      "row": 6,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "BANK CAPACITY",
+      "color": "info",
+      "secondaryColor": "primary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "value": 51.2,
+      "min": 0,
+      "max": 100,
+      "unit": "kWh"
+    },
+    {
+      "id": "bt-reserve-soc",
+      "type": "slider",
+      "col": 9,
+      "row": 6,
+      "colSpan": 4,
+      "rowSpan": 1,
+      "label": "RESERVE SOC",
+      "color": "info",
+      "secondaryColor": "primary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "value": 20,
+      "min": 0,
+      "max": 100,
+      "unit": "%"
+    },
+    {
+      "id": "bt-charge-voltage",
+      "type": "slider",
+      "col": 6,
+      "row": 7,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "TARGET CHARGE V",
+      "color": "secondary",
+      "secondaryColor": "primary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "value": 56.0,
+      "min": 48,
+      "max": 60,
+      "unit": "V"
+    },
+    {
+      "id": "bt-charge-current",
+      "type": "slider",
+      "col": 9,
+      "row": 7,
+      "colSpan": 4,
+      "rowSpan": 1,
+      "label": "MAX CHARGE A",
+      "color": "secondary",
+      "secondaryColor": "primary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "value": 100,
+      "min": 0,
+      "max": 228,
+      "unit": "A"
+    },
+    {
+      "id": "bt-can-guard",
+      "type": "status-list",
+      "col": 6,
+      "row": 8,
+      "colSpan": 7,
+      "rowSpan": 2,
+      "label": "CAN-BMS GUARD",
+      "color": "secondary",
+      "statusItems": [
+        {
+          "id": "b1",
+          "label": "Bank max temp",
+          "value": "24.5 °C",
+          "status": "nominal",
+          "color": "ice",
+          "binding": {
+            "source": "opensolarpi",
+            "path": "battery_bank.max_temp_c",
+            "format": "number",
+            "unit": "°C",
+            "decimals": 1
+          }
+        },
+        {
+          "id": "b2",
+          "label": "Bank health (SOH)",
+          "value": "100%",
+          "status": "nominal",
+          "color": "ice",
+          "binding": {
+            "source": "opensolarpi",
+            "path": "battery_bank.soh_pct",
+            "format": "percent",
+            "unit": "%",
+            "decimals": 0
+          }
+        },
+        {
+          "id": "b3",
+          "label": "CAN protocol",
+          "value": "PYLONTECH CAN",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "b4",
+          "label": "DC shunt",
+          "value": "VICTRON VE.DIRECT",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ],
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "bt-design-note",
+      "type": "bar",
+      "col": 6,
+      "row": 10,
+      "colSpan": 7,
+      "rowSpan": 1,
+      "label": "DESIGN ONLY — VALUES ARE PLACEHOLDERS, NOT LIVE",
+      "color": "muted",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "left"
+    }
+  ]
+}

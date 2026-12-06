@@ -16,6 +16,8 @@
 
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::OnceLock;
 
 const SAMPLE_RATE: u32 = 22_050;
 
@@ -66,24 +68,36 @@ fn render_wav(notes: &[Note]) -> Vec<u8> {
     wav
 }
 
-fn play(notes: &[Note]) {
-    let wav = render_wav(notes);
-    std::thread::spawn(move || {
-        let mut child = match Command::new("aplay")
-            .arg("-q")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(_) => return, // no ALSA/aplay here — stay silent, keep working
-        };
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(&wav);
-        }
-        let _ = child.wait();
-    });
+fn sound_queue() -> &'static SyncSender<&'static [Note]> {
+    static TX: OnceLock<SyncSender<&'static [Note]>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<&'static [Note]>(4);
+        std::thread::spawn(move || {
+            for notes in rx {
+                let wav = render_wav(notes);
+                let mut child = match Command::new("aplay")
+                    .arg("-q")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    Ok(c) => c,
+                    Err(_) => continue, // no ALSA/aplay here — stay silent, keep working
+                };
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(&wav);
+                }
+                let _ = child.wait();
+            }
+        });
+        tx
+    })
+}
+
+fn play(notes: &'static [Note]) {
+    // Non-blocking bounded enqueue: drops excess rapid sounds rather than spawning unbounded threads.
+    let _ = sound_queue().try_send(notes);
 }
 
 /// Two-note rising chirp — view/theme changes.

@@ -1,3 +1,5 @@
+import { TextEdit, ScrollView } from "std-widgets.slint";
+
 // OpenSolarPi native Pi kiosk — LCARS Warp Core / Main Engineering power flow.
 //
 // ORIGINAL layout, inspired only by the general arrangement Kiel asked
@@ -10,19 +12,29 @@
 // arrangement, drawn with this app's own theme table (copied from the
 // web theme plugins).
 //
+// Two views share one left menu bar (same wireframe frame style as the
+// rest of the GUI); only the content area swaps:
+//   POWER FLOW — the warp-core layout below.
+//   ENERGY — 24h history graphs: PV production, home consumption,
+//     battery SOC (live daemon history where available, demo data
+//     otherwise).
+//
 // Flow map (live daemon data only, never invented):
 //   SOLAR ARRAY (left) — one row per MPPT string of the primary inverter
 //     (RX-12K: 4 strings) — feeds right into the central core.
+//   GENERATOR (left, under the solar array) — backup generator input,
+//     feeds right into the core. Gen-port power only, never grid-port.
 //   CORE (centre) — the primary inverter (RX-12K) as the distribution
 //     bus / "warp core": fill column driven by live load %, status
-//     lights for solar/battery/grid, DC bus voltage, inverter temp,
+//     lights for solar/battery/generator, DC bus voltage, inverter temp,
 //     device mode.
-//   GRID / HOME / BATTERY (right) — fed out of the core. Battery is the
+//   HOME / BATTERY (right) — fed out of the core. Battery is the
 //     RX-LFP48100 bank (pack count + capacity from the snapshot) with
 //     SOC and a CHARGING / DISCHARGING / STANDBY pill. Conduit colours
 //     and the moving dots follow the sign of the live power values.
 
 component FlowBox inherits Rectangle {
+    in property <float> s: 1;
     in property <string> label;
     in property <string> value;
     in property <string> meta;
@@ -31,47 +43,48 @@ component FlowBox inherits Rectangle {
     in property <color> muted;
 
     background: transparent;
-    border-width: 2px;
+    border-width: 2px * s;
     border-color: accent;
-    border-radius: 10px;
+    border-radius: 10px * s;
 
     VerticalLayout {
-        padding: 10px;
-        spacing: 2px;
+        padding: 10px * s;
+        spacing: 2px * s;
         Text {
             text: label;
-            font-size: 13px;
+            font-size: 13px * s;
             font-weight: 700;
-            letter-spacing: 2px;
+            letter-spacing: 2px * s;
             color: muted;
         }
         Text {
             text: value;
-            font-size: 40px;
+            font-size: 40px * s;
             font-weight: 700;
             color: fg;
         }
         Text {
             text: meta;
-            font-size: 13px;
+            font-size: 13px * s;
             color: muted;
         }
     }
 }
 
 component Pill inherits Rectangle {
+    in property <float> s: 1;
     in property <string> text;
     in property <color> accent;
 
-    height: 22px;
+    height: 22px * s;
     background: transparent;
-    border-width: 1.5px;
+    border-width: 1.5px * s;
     border-color: accent;
-    border-radius: 11px;
+    border-radius: 11px * s;
 
     Text {
         text: text;
-        font-size: 11px;
+        font-size: 11px * s;
         font-weight: 700;
         color: accent;
         horizontal-alignment: center;
@@ -80,6 +93,7 @@ component Pill inherits Rectangle {
 }
 
 component ThemeButton inherits Rectangle {
+    in property <float> s: 1;
     in property <string> label;
     in property <bool> active;
     in property <color> fg;
@@ -87,16 +101,16 @@ component ThemeButton inherits Rectangle {
     in property <color> accent;
     callback clicked();
 
-    width: 110px;
-    height: 48px;
+    width: 110px * s;
+    height: 48px * s;
     background: active ? accent : transparent;
-    border-width: 2px;
+    border-width: 2px * s;
     border-color: accent;
-    border-radius: 8px;
+    border-radius: 8px * s;
 
     Text {
         text: label;
-        font-size: 15px;
+        font-size: 15px * s;
         font-weight: 700;
         color: active ? #000000 : fg;
         horizontal-alignment: center;
@@ -107,11 +121,252 @@ component ThemeButton inherits Rectangle {
     }
 }
 
+// Left-menu nav button: same frame style as ThemeButton (2px wireframe
+// border, 8px radius, accent fill when active), sized for the menu bar.
+component NavButton inherits Rectangle {
+    in property <float> s: 1;
+    in property <string> label;
+    in property <bool> active;
+    in property <color> fg;
+    in property <color> muted;
+    in property <color> accent;
+    callback clicked();
+
+    width: 100px * s;
+    height: 44px * s;
+    background: active ? accent : transparent;
+    border-width: 2px * s;
+    border-color: accent;
+    border-radius: 8px * s;
+
+    Text {
+        text: label;
+        font-size: 14px * s;
+        font-weight: 700;
+        color: active ? #000000 : fg;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// One 24h history chart: wireframe frame, label + note on top, line
+// (Rust-built path commands in a 0..100 viewBox), gridlines, time
+// labels along the bottom. Same wireframe style as the rest of the GUI.
+component ChartFrame inherits Rectangle {
+    in property <float> s: 1;
+    in property <string> label;
+    in property <string> note;
+    in property <string> series-path;
+    in property <color> accent;
+    in property <color> fg;
+    in property <color> muted;
+    in property <color> grid;
+
+    background: transparent;
+    border-width: 2px * s;
+    border-color: accent;
+    border-radius: 10px * s;
+
+    Text {
+        x: 10px * root.s; y: 8px * root.s;
+        text: label;
+        font-size: 13px * root.s;
+        font-weight: 700;
+        letter-spacing: 2px * root.s;
+        color: muted;
+    }
+    Text {
+        x: 0px * root.s; y: 8px * root.s; width: parent.width - 10px * root.s;
+        text: note;
+        font-size: 12px * root.s;
+        color: fg;
+        horizontal-alignment: right;
+    }
+    // gridlines at 1/3 and 2/3 of the plot height (plot is y 30..124)
+    Rectangle { x: 10px * root.s; y: 61px * root.s; width: parent.width - 20px * root.s; height: 1px * root.s; background: grid; opacity: 0.6; }
+    Rectangle { x: 10px * root.s; y: 93px * root.s; width: parent.width - 20px * root.s; height: 1px * root.s; background: grid; opacity: 0.6; }
+    Path {
+        x: 10px * root.s; y: 30px * root.s; width: parent.width - 20px * root.s; height: 94px * root.s;
+        // ViewBox matches the plot area exactly (848x94): the Path
+        // preserves aspect ratio, so a square viewBox would letterbox
+        // the line into a 66px strip in the middle. Must match PLOT_H
+        // in pi-native/src/main.rs.
+        viewbox-width: 848; viewbox-height: 94;
+        fill: transparent;
+        stroke: accent;
+        stroke-width: 2px * root.s;
+        commands: series-path;
+    }
+    Text { x: 10px * root.s; y: 124px * root.s; text: "−24h"; font-size: 10px * root.s; color: muted; }
+    Text { x: 0px * root.s; y: 124px * root.s; width: parent.width; text: "−12h"; font-size: 10px * root.s; color: muted; horizontal-alignment: center; }
+    Text { x: 0px * root.s; y: 124px * root.s; width: parent.width - 10px * root.s; text: "now"; font-size: 10px * root.s; color: muted; horizontal-alignment: right; }
+}
+
+component ActionButton inherits Rectangle {
+    in property <float> s: 1;
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    in property <length> btn-w: 140px;
+    in property <color> fg;
+    in property <color> accent;
+    callback clicked();
+
+    width: btn-w * s;
+    height: 40px * s;
+    background: active ? accent : transparent;
+    border-width: 2px * s;
+    border-color: accent;
+    border-radius: 8px * s;
+    opacity: enabled ? 1 : 0.45;
+
+    Text {
+        text: label;
+        font-size: 14px * s;
+        font-weight: 700;
+        color: active ? #000000 : fg;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component CheckRow inherits Rectangle {
+    in property <float> s: 1;
+    in-out property <bool> checked;
+    in property <string> label;
+    in property <color> fg;
+    in property <color> accent;
+    callback toggled(bool);
+
+    height: 40px * s;
+
+    HorizontalLayout {
+        spacing: 8px * s;
+        alignment: start;
+        Rectangle {
+            width: 24px * s; height: 24px * s;
+            border-width: 2px * s;
+            border-color: accent;
+            border-radius: 4px * s;
+            background: checked ? accent : transparent;
+            Text {
+                text: "✓";
+                color: #000000;
+                font-size: 16px * s;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                visible: checked;
+            }
+        }
+        Text {
+            text: label;
+            font-size: 14px * s;
+            color: fg;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    TouchArea {
+        clicked => { root.checked = !root.checked; root.toggled(root.checked); }
+    }
+}
+
+component FieldInput inherits Rectangle {
+    in property <float> s: 1;
+    in-out property <string> text;
+    in property <color> fg;
+    in property <color> muted;
+    in property <color> border;
+    in property <bool> is-password: false;
+    callback edited(string);
+
+    height: 40px * s;
+    background: transparent;
+    border-width: 1px * s;
+    border-color: border;
+    border-radius: 6px * s;
+
+    TextInput {
+        x: 8px * s; y: 0px;
+        width: parent.width - 16px * s; height: parent.height;
+        text: root.text;
+        color: fg;
+        font-size: 14px * s;
+        vertical-alignment: center;
+        input-type: root.is-password ? InputType.password : InputType.text;
+        edited => { root.edited(self.text); }
+    }
+}
+
+component KpiBox inherits Rectangle {
+    in property <float> s: 1;
+    in property <string> label;
+    in property <string> value;
+    in property <string> meta;
+    in property <color> accent;
+    in property <color> fg;
+    in property <color> muted;
+
+    width: 150px * s;
+    height: 92px * s;
+    background: transparent;
+    border-width: 2px * s;
+    border-color: accent;
+    border-radius: 10px * s;
+
+    VerticalLayout {
+        padding: 8px * s;
+        spacing: 2px * s;
+        Text {
+            text: label;
+            font-size: 11px * s;
+            font-weight: 700;
+            color: muted;
+        }
+        Text {
+            text: value;
+            font-size: 22px * s;
+            font-weight: 700;
+            color: fg;
+        }
+        Text {
+            text: meta;
+            font-size: 11px * s;
+            color: muted;
+        }
+    }
+}
+
+struct SettingField {
+    label: string,
+    key: string,
+    value: string,
+    kind: string,
+    hint: string,
+}
+
+struct EnBar {
+    pv: float,
+    load: float,
+    hour: string,
+}
+
 export component AppWindow inherits Window {
     title: "OpenSolarPi";
-    width: 1024px;
-    height: 600px;
     background: c-bg;
+
+    // Scale factor: the whole 1024x600 design scales uniformly to
+    // fill the window. s = 1 at the design size; it grows when the
+    // window is maximized or resized, so the content grows with it.
+    property <float> s: root.width / 1024px < root.height / 600px ? root.width / 1024px : root.height / 600px;
 
     // --- theme (set from Rust; defaults = Victron-inspired dark) ---
     in-out property <color> c-bg: #10151c;
@@ -124,18 +379,22 @@ export component AppWindow inherits Window {
     in-out property <color> c-load: #ff8c42;
     in-out property <color> c-grid: #3498db;
 
+    // --- view (int nav model): 0 power flow, 1 energy, 2 devices,
+    // 3 controls, 4 alerts, 5 settings ---
+    in-out property <int> view: 0;
+
     // --- live data (set from Rust polling thread) ---
     in-out property <string> pv-text: "—";
     in-out property <string> load-text: "—";
     in-out property <string> batt-text: "—";
-    in-out property <string> grid-text: "—";
+    in-out property <string> gen-text: "—";
     in-out property <string> pv-meta: "PV array";
     in-out property <string> load-meta: "Split-phase";
     in-out property <string> batt-meta: "10 × RX-LFP48100";
-    in-out property <string> grid-meta: "Utility";
+    in-out property <string> gen-meta: "Standby";
     in-out property <string> batt-remain-text: "";
     in-out property <string> solar-pill-text: "IDLE";
-    in-out property <string> grid-pill-text: "NORMAL";
+    in-out property <string> gen-pill-text: "STANDBY";
     in-out property <string> batt-pill-text: "STANDBY";
     in-out property <string> str1-text: "STR-01 · —";
     in-out property <string> str2-text: "STR-02 · —";
@@ -146,27 +405,154 @@ export component AppWindow inherits Window {
     in-out property <float> str3-frac: 0;
     in-out property <float> str4-frac: 0;
     in-out property <string> inv-name-text: "RX-12K";
-    in-out property <string> mode-text: "—";
-    in-out property <string> dcbus-text: "DC BUS —";
-    in-out property <string> invtemp-text: "";
+    // Core-box inverter stats (live value / RX-12K rating).
+    in-out property <string> stat-out-text: "AC OUT — / 11.4 kW";
+    in-out property <string> stat-pv-text: "PV — / 17.1 kW";
+    in-out property <string> stat-batt-text: "BATT — / 228 A";
+    in-out property <string> stat-mppt-text: "MPPT — / 4";
+    in-out property <string> stat-extra-text: "";
     in-out property <float> core-frac: 0;
     in-out property <float> soc-frac: 0;
     in-out property <string> status-text: "Waiting for telemetry…";
     in-out property <string> clock-text: "--:--";
     in-out property <string> theme-id: "victron";
-    // LCARS sounds: off by default; footer toggle (LCARS only) flips it.
+    // LCARS sounds: off by default; Settings toggle (LCARS only) flips it.
     in-out property <bool> sound-on: false;
     in-out property <bool> pv-active: false;
     in-out property <bool> batt-charging: false;
     in-out property <bool> batt-discharging: false;
-    in-out property <bool> grid-importing: false;
-    in-out property <bool> grid-exporting: false;
+    // Generator running (gen-port power). The old grid-importing /
+    // grid-exporting flags fed the GENERATOR box from the grid-port
+    // power, so grid import showed as "generator running".
+    in-out property <bool> gen-running: false;
     in-out property <bool> load-active: false;
     in-out property <bool> pulse: false;
+    // Energy graphs (set from Rust; "DEMO DATA" until live history lands).
+    in-out property <string> chart-source-text: "DEMO DATA";
+    in-out property <string> chart-totals-text: "PV today — · Load today — · Battery —";
+    in-out property <string> pv-path: "";
+    in-out property <string> load-path: "";
+    in-out property <string> soc-path: "";
+    in-out property <string> pv-note: "";
+    in-out property <string> load-note: "";
+    in-out property <string> soc-note: "";
 
     callback select-theme(string);
     callback toggle-sound();
     callback quit();
+    // --- navigation / parity views ---
+    in-out property <string> msg-text: "";
+    in-out property <string> side-pi-text: "Pi —";
+    in-out property <string> auth-state-text: "Not signed in";
+    in-out property <bool> auth-logged-in: false;
+
+    // Energy
+    in-out property <string> en-today-pv: "—";
+    in-out property <string> en-today-load: "—";
+    in-out property <string> en-week-pv: "—";
+    in-out property <string> en-month-pv: "—";
+    in-out property <string> en-ytd-pv: "—";
+    in-out property <string> en-gen-today: "—";
+    in-out property <string> en-forecast-text: "";
+    in-out property <string> en-note: "";
+    in-out property <[EnBar]> en-bars;
+
+    // Devices
+    in-out property <string> dev-inverters-text: "";
+    in-out property <string> dev-battery-text: "";
+    in-out property <string> dev-pi-text: "";
+    in-out property <string> dev-gen-text: "";
+    in-out property <string> dev-remote-text: "";
+    in-out property <string> rem-ts-key: "";
+    in-out property <string> rem-cf-token: "";
+
+    // Controls
+    in-out property <string> ctl-ags-text: "";
+    in-out property <string> ctl-tiers-text: "";
+    in-out property <string> ctl-auto-text: "";
+    in-out property <string> ctl-ev-text: "";
+    in-out property <string> ctl-settings-text: "";
+    in-out property <string> ctl-backup-text: "";
+    in-out property <bool> ctl-readonly: true;
+    in-out property <bool> ctl-ags-armed: false;
+    in-out property <string> ctl-w-device: "";
+    in-out property <string> ctl-w-key: "";
+    in-out property <string> ctl-w-value: "";
+    in-out property <bool> ctl-w-dryrun: true;
+    in-out property <string> ctl-backup-pass: "";
+    in-out property <[string]> ctl-rows;
+    in-out property <[string]> ctl-auto-rows;
+
+    // Alerts
+    in-out property <[string]> al-rows;
+    in-out property <string> al-msg-text: "";
+    in-out property <string> al-status-text: "";
+
+    // Settings
+    in-out property <int> set-section: 0;
+    in-out property <string> set-title: "Site & Polling";
+    in-out property <string> set-note: "";
+    in-out property <string> set-rows-title: "";
+    in-out property <[string]> set-rows;
+    in-out property <[SettingField]> set-fields;
+    in-out property <bool> set-dirty: false;
+    in-out property <bool> set-safety-unsafe: false;
+    in-out property <bool> set-safety-ack: false;
+    in-out property <bool> set-can-save: false;
+    in-out property <bool> set-can-add: false;
+    in-out property <bool> set-rows-testable: false;
+    in-out property <string> set-sys-text: "";
+    in-out property <string> set-ota-key: "";
+    in-out property <string> set-yaml-text: "";
+    in-out property <int> auth-totp-state: -1;
+    in-out property <string> auth-pass: "";
+    in-out property <string> auth-totp-code: "";
+    in-out property <string> auth-totp-secret: "";
+    in-out property <string> auth-totp-uri: "";
+    in-out property <string> auth-totp-enable-code: "";
+    in-out property <string> auth-totp-disable-pass: "";
+
+    callback nav(int);
+    callback en-refresh();
+    callback en-refresh-forecast();
+    callback dev-refresh();
+    callback dev-rotate-claim();
+    callback dev-tailscale();
+    callback dev-cloudflare();
+    callback ctl-ags(string);
+    callback ctl-row-action(int, string);
+    callback ctl-auto-toggle(int);
+    callback ctl-auto-evaluate();
+    callback ctl-ev(string);
+    callback ctl-write-dryrun();
+    callback ctl-write-apply();
+    callback ctl-backup-run();
+    callback ctl-refresh();
+    callback al-refresh();
+    callback al-test();
+    callback al-dispatch(string);
+    callback al-silence();
+    callback set-section-sel(int);
+    callback set-field-edited(int, string);
+    callback set-save();
+    callback set-discard();
+    callback set-row-edit(int);
+    callback set-row-delete(int);
+    callback set-row-test(int);
+    callback set-add-item();
+    callback set-ota-rotate();
+    callback set-ota-rollback();
+    callback set-sys-refresh();
+    callback set-yaml-edited(string);
+    callback set-profile-validate();
+    callback set-profile-save();
+    callback set-profile-refresh();
+    callback auth-login();
+    callback auth-logout();
+    callback auth-totp-setup();
+    callback auth-totp-enable();
+    callback auth-totp-disable();
+
 
     Timer {
         interval: 700ms;
@@ -174,361 +560,843 @@ export component AppWindow inherits Window {
         triggered() => { root.pulse = !root.pulse; }
     }
 
+    // Centering canvas: the 1024x600 design, scaled by s, centred
+    // in the window (letterboxed when the aspect differs).
+    Rectangle {
+        x: (root.width - 1024px * root.s) / 2;
+        y: (root.height - 600px * root.s) / 2;
+        width: 1024px * root.s;
+        height: 600px * root.s;
+        background: transparent;
+
     // --- header ---
     Text {
-        x: 16px; y: 12px;
+        x: 16px * root.s; y: 12px * root.s;
         text: "OpenSolarPi";
-        font-size: 24px;
+        font-size: 24px * root.s;
         font-weight: 700;
         color: c-text;
     }
     Text {
-        x: 16px; y: 40px;
+        x: 16px * root.s; y: 40px * root.s;
         text: status-text;
-        font-size: 13px;
+        font-size: 13px * root.s;
         color: c-muted;
     }
     Text {
-        x: 900px; y: 12px; width: 108px;
+        x: 900px * root.s; y: 12px * root.s; width: 108px * root.s;
         text: clock-text;
-        font-size: 24px;
+        font-size: 24px * root.s;
         font-weight: 700;
         color: c-text;
         horizontal-alignment: right;
     }
 
+    // --- POWER FLOW view ---
+    Rectangle {
+        x: 0px * root.s; y: 0px * root.s; width: 100%; height: 100%;
+        background: transparent;
+        visible: root.view == 0;
+
     // --- conduits (static geometry; colour follows the live data) ---
     // Solar trunk: left column -> core, with an LCARS elbow.
     Path {
-        x: 0px; y: 0px; width: 1024px; height: 600px;
+        x: 0px * root.s; y: 0px * root.s; width: 100%; height: 100%;
         viewbox-width: 1024; viewbox-height: 600;
         fill: transparent;
         stroke: pv-active ? c-solar : c-border;
-        stroke-width: 3px;
-        MoveTo { x: 266; y: 210; }
-        LineTo { x: 282; y: 210; }
-        LineTo { x: 282; y: 290; }
-        LineTo { x: 296; y: 290; }
+        stroke-width: 3px * root.s;
+        MoveTo { x: 370; y: 210; }
+        LineTo { x: 382; y: 210; }
+        LineTo { x: 382; y: 290; }
+        LineTo { x: 394; y: 290; }
     }
-    // Core -> grid.
+    // Generator input: left column (under the solar array) -> core.
+    // The generator is an input alongside solar, not a right-hand
+    // load: it feeds into the core's left edge at y 435.
     Path {
-        x: 0px; y: 0px; width: 1024px; height: 600px;
+        x: 0px * root.s; y: 0px * root.s; width: 100%; height: 100%;
         viewbox-width: 1024; viewbox-height: 600;
         fill: transparent;
-        stroke: grid-importing || grid-exporting ? c-grid : c-border;
-        stroke-width: 3px;
-        MoveTo { x: 596; y: 126; }
-        LineTo { x: 758; y: 126; }
+        stroke: gen-running ? c-grid : c-border;
+        stroke-width: 3px * root.s;
+        MoveTo { x: 370; y: 435; }
+        LineTo { x: 394; y: 435; }
     }
     // Core -> home load.
     Path {
-        x: 0px; y: 0px; width: 1024px; height: 600px;
+        x: 0px * root.s; y: 0px * root.s; width: 100%; height: 100%;
         viewbox-width: 1024; viewbox-height: 600;
         fill: transparent;
         stroke: load-active ? c-load : c-border;
-        stroke-width: 3px;
-        MoveTo { x: 596; y: 252; }
-        LineTo { x: 758; y: 252; }
+        stroke-width: 3px * root.s;
+        MoveTo { x: 694; y: 152; }
+        LineTo { x: 758; y: 152; }
     }
     // Core <-> battery.
     Path {
-        x: 0px; y: 0px; width: 1024px; height: 600px;
+        x: 0px * root.s; y: 0px * root.s; width: 100%; height: 100%;
         viewbox-width: 1024; viewbox-height: 600;
         fill: transparent;
         stroke: batt-charging || batt-discharging ? c-battery : c-border;
-        stroke-width: 3px;
-        MoveTo { x: 596; y: 420; }
-        LineTo { x: 758; y: 420; }
+        stroke-width: 3px * root.s;
+        MoveTo { x: 694; y: 375; }
+        LineTo { x: 758; y: 375; }
     }
 
     // moving flow dots (pulse along each run; direction is shown by
     // which runs are lit — the dots themselves mark live flow)
     Rectangle {
-        x: 272px; y: 202px; width: 14px; height: 14px;
+        x: 376px * root.s; y: 202px * root.s; width: 14px * root.s; height: 14px * root.s;
         background: c-solar;
-        border-radius: 7px;
+        border-radius: 7px * root.s;
         opacity: pv-active ? (pulse ? 1 : 0.25) : 0;
         animate opacity { duration: 700ms; }
     }
     Rectangle {
-        x: 700px; y: 118px; width: 14px; height: 14px;
+        x: 376px * root.s; y: 428px * root.s; width: 14px * root.s; height: 14px * root.s;
         background: c-grid;
-        border-radius: 7px;
-        opacity: grid-importing || grid-exporting ? (pulse ? 1 : 0.25) : 0;
+        border-radius: 7px * root.s;
+        opacity: gen-running ? (pulse ? 1 : 0.25) : 0;
         animate opacity { duration: 700ms; }
     }
     Rectangle {
-        x: 700px; y: 244px; width: 14px; height: 14px;
+        x: 720px * root.s; y: 145px * root.s; width: 14px * root.s; height: 14px * root.s;
         background: c-load;
-        border-radius: 7px;
+        border-radius: 7px * root.s;
         opacity: load-active ? (pulse ? 1 : 0.25) : 0;
         animate opacity { duration: 700ms; }
     }
     Rectangle {
-        x: 700px; y: 412px; width: 14px; height: 14px;
+        x: 720px * root.s; y: 368px * root.s; width: 14px * root.s; height: 14px * root.s;
         background: c-battery;
-        border-radius: 7px;
+        border-radius: 7px * root.s;
         opacity: batt-charging || batt-discharging ? (pulse ? 1 : 0.25) : 0;
         animate opacity { duration: 700ms; }
     }
 
     // --- LEFT: solar array, one row per MPPT string ---
+    // Shifted right to clear the left menu bar (was x 16).
+    // 284 px tall: the generator sits below it in the same column.
     Rectangle {
-        x: 16px; y: 72px; width: 250px; height: 320px;
+        x: 140px * root.s; y: 72px * root.s; width: 230px * root.s; height: 284px * root.s;
         background: transparent;
-        border-width: 2px;
+        border-width: 2px * root.s;
         border-color: c-solar;
-        border-radius: 10px;
+        border-radius: 10px * root.s;
 
         Text {
-            x: 10px; y: 10px;
+            x: 10px * root.s; y: 10px * root.s;
             text: "SOLAR ARRAY";
-            font-size: 13px;
+            font-size: 13px * root.s;
             font-weight: 700;
-            letter-spacing: 2px;
+            letter-spacing: 2px * root.s;
             color: c-muted;
         }
         Text {
-            x: 10px; y: 34px;
+            x: 10px * root.s; y: 34px * root.s;
             text: pv-text;
-            font-size: 40px;
+            font-size: 40px * root.s;
             font-weight: 700;
             color: c-text;
         }
         Text {
-            x: 10px; y: 82px;
+            x: 10px * root.s; y: 82px * root.s;
             text: pv-meta;
-            font-size: 13px;
+            font-size: 13px * root.s;
             color: c-muted;
         }
-        Text { x: 10px; y: 116px; text: str1-text; font-size: 13px; color: c-text; }
-        Rectangle { x: 10px; y: 136px; width: 210px * str1-frac; height: 5px; background: c-solar; border-radius: 2px; }
-        Text { x: 10px; y: 150px; text: str2-text; font-size: 13px; color: c-text; }
-        Rectangle { x: 10px; y: 170px; width: 210px * str2-frac; height: 5px; background: c-solar; border-radius: 2px; }
-        Text { x: 10px; y: 184px; text: str3-text; font-size: 13px; color: c-text; }
-        Rectangle { x: 10px; y: 204px; width: 210px * str3-frac; height: 5px; background: c-solar; border-radius: 2px; }
-        Text { x: 10px; y: 218px; text: str4-text; font-size: 13px; color: c-text; }
-        Rectangle { x: 10px; y: 238px; width: 210px * str4-frac; height: 5px; background: c-solar; border-radius: 2px; }
+        Text { x: 10px * root.s; y: 116px * root.s; text: str1-text; font-size: 13px * root.s; color: c-text; }
+        Rectangle { x: 10px * root.s; y: 136px * root.s; width: 190px * root.s * str1-frac; height: 5px * root.s; background: c-solar; border-radius: 2px * root.s; }
+        Text { x: 10px * root.s; y: 150px * root.s; text: str2-text; font-size: 13px * root.s; color: c-text; }
+        Rectangle { x: 10px * root.s; y: 170px * root.s; width: 190px * root.s * str2-frac; height: 5px * root.s; background: c-solar; border-radius: 2px * root.s; }
+        Text { x: 10px * root.s; y: 184px * root.s; text: str3-text; font-size: 13px * root.s; color: c-text; }
+        Rectangle { x: 10px * root.s; y: 204px * root.s; width: 190px * root.s * str3-frac; height: 5px * root.s; background: c-solar; border-radius: 2px * root.s; }
+        Text { x: 10px * root.s; y: 218px * root.s; text: str4-text; font-size: 13px * root.s; color: c-text; }
+        Rectangle { x: 10px * root.s; y: 238px * root.s; width: 190px * root.s * str4-frac; height: 5px * root.s; background: c-solar; border-radius: 2px * root.s; }
         Text {
-            x: 10px; y: 268px;
+            x: 10px * root.s; y: 268px * root.s;
             text: "MPPT STRINGS · LIVE SNAPSHOT";
-            font-size: 11px;
+            font-size: 11px * root.s;
             color: c-muted;
         }
     }
     Pill {
-        x: 186px; y: 82px; width: 72px;
+        s: root.s;
+        x: 264px * root.s; y: 82px * root.s; width: 96px * root.s;
         text: solar-pill-text; accent: c-solar;
     }
 
     // --- CENTRE: the core (primary inverter as distribution bus) ---
+    // Shifted right with the solar array (was x 296).
     Rectangle {
-        x: 296px; y: 72px; width: 300px; height: 430px;
+        x: 394px * root.s; y: 72px * root.s; width: 300px * root.s; height: 430px * root.s;
         background: c-surface;
-        border-width: 2px;
+        border-width: 2px * root.s;
         border-color: c-border;
-        border-radius: 10px;
+        border-radius: 10px * root.s;
 
         Text {
-            x: 0px; y: 10px; width: 300px;
+            x: 0px * root.s; y: 10px * root.s; width: 300px * root.s;
             text: "CORE · INVERTER";
-            font-size: 13px;
+            font-size: 13px * root.s;
             font-weight: 700;
-            letter-spacing: 2px;
+            letter-spacing: 2px * root.s;
             color: c-muted;
             horizontal-alignment: center;
         }
         Text {
-            x: 0px; y: 26px; width: 300px;
+            x: 0px * root.s; y: 26px * root.s; width: 300px * root.s;
             text: inv-name-text;
-            font-size: 32px;
+            font-size: 32px * root.s;
             font-weight: 700;
             color: c-text;
             horizontal-alignment: center;
+            // Belt and braces: never let a long model string spill
+            // past the core box ends again.
+            overflow: elide;
         }
-        // status lights: solar / battery / grid
+        // status lights: solar / battery / generator
         Rectangle {
-            x: 113px; y: 72px; width: 14px; height: 14px;
-            background: c-solar; border-radius: 7px;
+            x: 113px * root.s; y: 72px * root.s; width: 14px * root.s; height: 14px * root.s;
+            background: c-solar; border-radius: 7px * root.s;
             opacity: pv-active ? 1 : 0.18;
         }
         Rectangle {
-            x: 143px; y: 72px; width: 14px; height: 14px;
-            background: c-battery; border-radius: 7px;
+            x: 143px * root.s; y: 72px * root.s; width: 14px * root.s; height: 14px * root.s;
+            background: c-battery; border-radius: 7px * root.s;
             opacity: batt-charging || batt-discharging ? 1 : 0.18;
         }
         Rectangle {
-            x: 173px; y: 72px; width: 14px; height: 14px;
-            background: c-grid; border-radius: 7px;
-            opacity: grid-importing || grid-exporting ? 1 : 0.18;
+            x: 173px * root.s; y: 72px * root.s; width: 14px * root.s; height: 14px * root.s;
+            background: c-grid; border-radius: 7px * root.s;
+            opacity: gen-running ? 1 : 0.18;
         }
-        // core column: fill height follows live load %
+        // core column: fill height follows live load %. No segment
+        // dividers: they read as empty rack shelves above the fill.
         Rectangle {
-            x: 95px; y: 100px; width: 110px; height: 240px;
+            x: 95px * root.s; y: 100px * root.s; width: 110px * root.s; height: 240px * root.s;
             background: transparent;
-            border-width: 2px;
+            border-width: 2px * root.s;
             border-color: c-border;
-            border-radius: 6px;
+            border-radius: 6px * root.s;
         }
         Rectangle {
-            x: 97px;
-            y: 338px - 236px * root.core-frac;
-            width: 106px;
-            height: 236px * root.core-frac;
+            x: 97px * root.s;
+            y: 338px * root.s - 236px * root.s * root.core-frac;
+            width: 106px * root.s;
+            height: 236px * root.s * root.core-frac;
             background: c-solar;
-            border-radius: 4px;
+            border-radius: 4px * root.s;
         }
-        // segment dividers across the column
-        Rectangle { x: 95px; y: 158px; width: 110px; height: 2px; background: c-bg; }
-        Rectangle { x: 95px; y: 218px; width: 110px; height: 2px; background: c-bg; }
-        Rectangle { x: 95px; y: 278px; width: 110px; height: 2px; background: c-bg; }
-        Text {
-            x: 0px; y: 352px; width: 300px;
-            text: mode-text;
-            font-size: 13px;
-            color: c-muted;
-            horizontal-alignment: center;
+        // Inverter icon: the RX-12K as a white wall-mount hybrid
+        // unit — rounded body, dark display window, status LEDs,
+        // vent slots — drawn as vector shapes, LCARS style.
+        Rectangle {
+            x: 216px * root.s; y: 100px * root.s; width: 68px * root.s; height: 96px * root.s;
+            background: #e8e8e8;
+            border-radius: 4px * root.s;
+            // display window
+            Rectangle {
+                x: 8px * root.s; y: 8px * root.s; width: 52px * root.s; height: 24px * root.s;
+                background: #10151c;
+                border-radius: 2px * root.s;
+            }
+            Text {
+                x: 8px * root.s; y: 12px * root.s; width: 52px * root.s;
+                text: "RX-12K";
+                font-size: 10px * root.s;
+                font-weight: 700;
+                color: #27ae60;
+                horizontal-alignment: center;
+            }
+            // status LEDs
+            Rectangle { x: 10px * root.s; y: 40px * root.s; width: 6px * root.s; height: 6px * root.s; background: #27ae60; border-radius: 3px * root.s; }
+            Rectangle { x: 20px * root.s; y: 40px * root.s; width: 6px * root.s; height: 6px * root.s; background: #ffbf00; border-radius: 3px * root.s; }
+            Rectangle { x: 30px * root.s; y: 40px * root.s; width: 6px * root.s; height: 6px * root.s; background: #3498db; border-radius: 3px * root.s; }
+            // vent slots
+            Rectangle { x: 8px * root.s; y: 56px * root.s; width: 52px * root.s; height: 3px * root.s; background: #b9b9b9; border-radius: 1px * root.s; }
+            Rectangle { x: 8px * root.s; y: 64px * root.s; width: 52px * root.s; height: 3px * root.s; background: #b9b9b9; border-radius: 1px * root.s; }
+            Rectangle { x: 8px * root.s; y: 72px * root.s; width: 52px * root.s; height: 3px * root.s; background: #b9b9b9; border-radius: 1px * root.s; }
+            // mounting feet
+            Rectangle { x: 10px * root.s; y: 92px * root.s; width: 12px * root.s; height: 4px * root.s; background: #9a9a9a; }
+            Rectangle { x: 46px * root.s; y: 92px * root.s; width: 12px * root.s; height: 4px * root.s; background: #9a9a9a; }
         }
         Text {
-            x: 0px; y: 374px; width: 300px;
-            text: dcbus-text;
-            font-size: 13px;
-            color: c-muted;
-            horizontal-alignment: center;
+            x: 10px * root.s; y: 350px * root.s; width: 140px * root.s;
+            text: stat-out-text;
+            font-size: 12px * root.s;
+            color: c-text;
+            horizontal-alignment: left;
         }
         Text {
-            x: 0px; y: 396px; width: 300px;
-            text: invtemp-text;
-            font-size: 13px;
+            x: 150px * root.s; y: 350px * root.s; width: 140px * root.s;
+            text: stat-pv-text;
+            font-size: 12px * root.s;
+            color: c-text;
+            horizontal-alignment: right;
+        }
+        Text {
+            x: 10px * root.s; y: 372px * root.s; width: 140px * root.s;
+            text: stat-batt-text;
+            font-size: 12px * root.s;
+            color: c-text;
+            horizontal-alignment: left;
+        }
+        Text {
+            x: 150px * root.s; y: 372px * root.s; width: 140px * root.s;
+            text: stat-mppt-text;
+            font-size: 12px * root.s;
+            color: c-text;
+            horizontal-alignment: right;
+        }
+        Text {
+            x: 0px * root.s; y: 394px * root.s; width: 300px * root.s;
+            text: stat-extra-text;
+            font-size: 12px * root.s;
             color: c-muted;
             horizontal-alignment: center;
         }
     }
 
-    // --- RIGHT, top: grid ---
+    // --- LEFT, below solar: generator (input, under the solar array) ---
     FlowBox {
-        x: 758px; y: 72px; width: 250px; height: 110px;
-        label: "GRID"; value: grid-text; meta: grid-meta;
+        s: root.s;
+        x: 140px * root.s; y: 368px * root.s; width: 230px * root.s; height: 134px * root.s;
+        label: "GENERATOR"; value: gen-text; meta: gen-meta;
         accent: c-grid; fg: c-text; muted: c-muted;
     }
     Pill {
-        x: 924px; y: 82px; width: 76px;
-        text: grid-pill-text; accent: c-grid;
+        s: root.s;
+        x: 286px * root.s; y: 378px * root.s; width: 76px * root.s;
+        text: gen-pill-text; accent: c-grid;
     }
 
-    // --- RIGHT, middle: home load ---
+    // --- RIGHT, top: home load (widened 200 -> 240) ---
     FlowBox {
-        x: 758px; y: 198px; width: 250px; height: 110px;
+        s: root.s;
+        x: 758px * root.s; y: 72px * root.s; width: 240px * root.s; height: 160px * root.s;
         label: "HOME LOAD"; value: load-text; meta: load-meta;
         accent: c-load; fg: c-text; muted: c-muted;
     }
     Pill {
-        x: 924px; y: 208px; width: 76px;
+        s: root.s;
+        x: 914px * root.s; y: 82px * root.s; width: 76px * root.s;
         text: "NORMAL"; accent: c-load;
     }
 
-    // --- RIGHT, bottom: battery bank ---
+    // --- RIGHT, bottom: battery bank (widened 200 -> 240) ---
     Rectangle {
-        x: 758px; y: 324px; width: 250px; height: 178px;
+        x: 758px * root.s; y: 248px * root.s; width: 240px * root.s; height: 254px * root.s;
         background: transparent;
-        border-width: 2px;
+        border-width: 2px * root.s;
         border-color: c-battery;
-        border-radius: 10px;
+        border-radius: 10px * root.s;
 
         Text {
-            x: 10px; y: 10px;
+            x: 10px * root.s; y: 10px * root.s;
             text: "BATTERY BANK";
-            font-size: 13px;
+            font-size: 13px * root.s;
             font-weight: 700;
-            letter-spacing: 2px;
+            letter-spacing: 2px * root.s;
             color: c-muted;
         }
         Text {
-            x: 10px; y: 34px;
+            x: 10px * root.s; y: 34px * root.s;
             text: batt-text;
-            font-size: 40px;
+            font-size: 48px * root.s;
             font-weight: 700;
             color: c-text;
         }
         Rectangle {
-            x: 10px; y: 84px; width: 230px; height: 10px;
+            x: 10px * root.s; y: 100px * root.s; width: 220px * root.s; height: 12px * root.s;
             background: c-surface;
-            border-radius: 5px;
+            border-radius: 6px * root.s;
             Rectangle {
-                x: 0px; y: 0px;
-                width: 230px * root.soc-frac;
-                height: 10px;
+                x: 0px * root.s; y: 0px * root.s;
+                width: 220px * root.s * root.soc-frac;
+                height: 12px * root.s;
                 background: c-battery;
-                border-radius: 5px;
+                border-radius: 6px * root.s;
             }
         }
         Text {
-            x: 10px; y: 102px;
+            x: 10px * root.s; y: 126px * root.s;
             text: batt-remain-text;
-            font-size: 13px;
+            font-size: 12px * root.s;
             color: c-muted;
         }
         Text {
-            x: 10px; y: 124px;
+            x: 10px * root.s; y: 150px * root.s;
             text: batt-meta;
-            font-size: 13px;
+            font-size: 13px * root.s;
             color: c-muted;
         }
     }
     Pill {
-        x: 916px; y: 334px; width: 84px;
+        s: root.s;
+        // Value row, under the big SOC number at the top right.
+        x: 906px * root.s; y: 288px * root.s; width: 84px * root.s;
         text: batt-pill-text; accent: c-battery;
     }
+    }
 
-    // --- footer: themes + quit ---
+    // --- ENERGY view: 24h history graphs + parity KPIs/bars/forecast ---
+    Rectangle {
+        x: 0px * root.s; y: 0px * root.s; width: 100%; height: 100%;
+        background: transparent;
+        visible: root.view == 1;
+        ScrollView {
+            x: 140px * root.s; y: 72px * root.s; width: 868px * root.s; height: 512px * root.s;
+            VerticalLayout {
+                width: 868px * root.s;
+                spacing: 10px * root.s;
+                HorizontalLayout {
+                    width: 868px * root.s;
+                    spacing: 10px * root.s;
+                    Text {
+                        text: "ENERGY HISTORY · LAST 24 HOURS";
+                        font-size: 13px * root.s;
+                        font-weight: 700;
+                        letter-spacing: 2px * root.s;
+                        color: c-muted;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    Pill {
+                        s: root.s;
+                        width: 136px * root.s;
+                        text: chart-source-text; accent: c-solar;
+                    }
+                }
+                Text {
+                    width: 868px * root.s;
+                    text: chart-totals-text;
+                    font-size: 13px * root.s;
+                    color: c-text;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                ChartFrame {
+                    s: root.s;
+                    width: 868px * root.s; height: 140px * root.s;
+                    label: "PV PRODUCTION"; note: pv-note; series-path: pv-path;
+                    accent: c-solar; fg: c-text; muted: c-muted; grid: c-border;
+                }
+                ChartFrame {
+                    s: root.s;
+                    width: 868px * root.s; height: 140px * root.s;
+                    label: "HOME CONSUMPTION"; note: load-note; series-path: load-path;
+                    accent: c-load; fg: c-text; muted: c-muted; grid: c-border;
+                }
+                ChartFrame {
+                    s: root.s;
+                    width: 868px * root.s; height: 140px * root.s;
+                    label: "BATTERY SOC"; note: soc-note; series-path: soc-path;
+                    accent: c-battery; fg: c-text; muted: c-muted; grid: c-border;
+                }
+                Text { width: 868px * root.s; text: en-note; font-size: 12px * root.s; color: c-muted; wrap: word-wrap; visible: en-note != ""; }
+                HorizontalLayout {
+                    width: 868px * root.s;
+                    spacing: 10px * root.s;
+                    KpiBox { s: root.s; label: "SOLAR TODAY"; value: en-today-pv; meta: "PV energy"; accent: c-solar; fg: c-text; muted: c-muted; }
+                    KpiBox { s: root.s; label: "USED TODAY"; value: en-today-load; meta: "Home load"; accent: c-load; fg: c-text; muted: c-muted; }
+                    KpiBox { s: root.s; label: "THIS WEEK"; value: en-week-pv; meta: "Solar kWh"; accent: c-solar; fg: c-text; muted: c-muted; }
+                }
+                HorizontalLayout {
+                    width: 868px * root.s;
+                    spacing: 10px * root.s;
+                    KpiBox { s: root.s; label: "THIS MONTH"; value: en-month-pv; meta: "Solar kWh"; accent: c-solar; fg: c-text; muted: c-muted; }
+                    KpiBox { s: root.s; label: "YEAR TO DATE"; value: en-ytd-pv; meta: "Solar kWh"; accent: c-solar; fg: c-text; muted: c-muted; }
+                    KpiBox { s: root.s; label: "GENERATOR TODAY"; value: en-gen-today; meta: "kWh"; accent: c-grid; fg: c-text; muted: c-muted; }
+                }
+                Text { text: "Last 24 hours — hourly average power (gold = solar, orange = load)"; font-size: 13px * root.s; font-weight: 700; color: c-text; }
+                Rectangle {
+                    width: 868px * root.s;
+                    height: 190px * root.s;
+                    background: transparent;
+                    border-width: 2px * root.s; border-color: c-border; border-radius: 10px * root.s;
+                    HorizontalLayout {
+                        spacing: 2px * root.s; padding: 10px * root.s;
+                        for bar in root.en-bars : VerticalLayout {
+                            alignment: end; spacing: 2px * root.s;
+                            HorizontalLayout {
+                                spacing: 2px * root.s; alignment: center;
+                                Rectangle { width: 11px * root.s; height: 132px * root.s * bar.pv; background: c-solar; border-radius: 2px * root.s; }
+                                Rectangle { width: 11px * root.s; height: 132px * root.s * bar.load; background: c-load; border-radius: 2px * root.s; }
+                            }
+                            Text { text: bar.hour; font-size: 10px * root.s; color: c-muted; horizontal-alignment: center; }
+                        }
+                    }
+                }
+                Text { width: 868px * root.s; text: en-forecast-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; }
+                HorizontalLayout {
+                    width: 868px * root.s;
+                    spacing: 10px * root.s;
+                    ActionButton { s: root.s; label: "Refresh History"; fg: c-text; accent: c-solar; btn-w: 170px; clicked => { root.en-refresh(); } }
+                    ActionButton { s: root.s; label: "Refresh Forecast"; fg: c-text; accent: c-solar; btn-w: 170px; clicked => { root.en-refresh-forecast(); } }
+                }
+            }
+        }
+    }
+
+    // --- LEFT: menu bar (same wireframe frame style as the rest) ---
+    // One nav for all six views; only the content area swaps.
+    Rectangle {
+        x: 8px * root.s; y: 72px * root.s; width: 116px * root.s; height: 430px * root.s;
+        background: transparent;
+        border-width: 2px * root.s;
+        border-color: c-border;
+        border-radius: 10px * root.s;
+
+        Text {
+            x: 10px * root.s; y: 10px * root.s;
+            text: "MENU";
+            font-size: 13px * root.s;
+            font-weight: 700;
+            letter-spacing: 2px * root.s;
+            color: c-muted;
+        }
+        NavButton {
+            s: root.s;
+            x: 8px * root.s; y: 36px * root.s;
+            label: "POWER FLOW"; active: view == 0;
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.nav(0); }
+        }
+        NavButton {
+            s: root.s;
+            x: 8px * root.s; y: 88px * root.s;
+            label: "ENERGY"; active: view == 1;
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.nav(1); }
+        }
+        NavButton {
+            s: root.s;
+            x: 8px * root.s; y: 140px * root.s;
+            label: "DEVICES"; active: view == 2;
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.nav(2); }
+        }
+        NavButton {
+            s: root.s;
+            x: 8px * root.s; y: 192px * root.s;
+            label: "CONTROLS"; active: view == 3;
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.nav(3); }
+        }
+        NavButton {
+            s: root.s;
+            x: 8px * root.s; y: 244px * root.s;
+            label: "ALERTS"; active: view == 4;
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.nav(4); }
+        }
+        NavButton {
+            s: root.s;
+            x: 8px * root.s; y: 296px * root.s;
+            label: "SETTINGS"; active: view == 5;
+            fg: c-text; muted: c-muted; accent: c-solar;
+            clicked => { root.nav(5); }
+        }
+        // Quit sits at the bottom of the menu rail instead of floating
+        // at the bottom-right: the rail is dead space below SETTINGS
+        // otherwise, and the footer is gone.
+        NavButton {
+            s: root.s;
+            x: 8px * root.s; y: 374px * root.s;
+            label: "QUIT"; active: false;
+            fg: c-text; muted: c-muted; accent: c-grid;
+            clicked => { root.quit(); }
+        }
+    }
+
+    // --- DEVICES ---
+    Rectangle {
+        x: 140px * root.s; y: 72px * root.s;        width: 868px * root.s; height: 512px * root.s;        background: transparent;
+        visible: root.view == 2;
+        ScrollView {
+            x: 0px * root.s; y: 0px * root.s; width: parent.width; height: parent.height;
+            VerticalLayout {
+                width: 868px * root.s;
+                spacing: 10px * root.s;
+                Text { text: "Devices"; font-size: 24px * root.s; font-weight: 700; color: c-text; }
+                Text { text: "Inverters, battery packs, generator and this Pi — live from the daemon snapshot, config and system status. Add / edit devices in Settings → Devices."; font-size: 12px * root.s; color: c-muted; wrap: word-wrap; }
+                Text { text: "INVERTERS"; font-size: 13px * root.s; font-weight: 700; color: c-text; }
+                Text { text: dev-inverters-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; }
+                Text { text: "BATTERY BANK"; font-size: 13px * root.s; font-weight: 700; color: c-text; }
+                Text { text: dev-battery-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; }
+                Text { text: "GENERATOR"; font-size: 13px * root.s; font-weight: 700; color: c-text; }
+                Text { text: dev-gen-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; }
+                Text { text: "THIS PI"; font-size: 13px * root.s; font-weight: 700; color: c-text; }
+                Text { text: dev-pi-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; }
+                Text { text: "REMOTE ACCESS"; font-size: 13px * root.s; font-weight: 700; color: c-text; }
+                Text { text: dev-remote-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 10px * root.s;
+                    ActionButton { s: root.s;  label: "Refresh"; fg: c-text; accent: c-solar; btn-w: 130px; clicked => { root.dev-refresh(); } }
+                    ActionButton { s: root.s;  label: "Rotate Claim Code"; fg: c-text; accent: c-grid; btn-w: 190px; clicked => { root.dev-rotate-claim(); } }
+                }
+                Text { text: "Tailscale auth key (connect this Pi to Tailscale):"; font-size: 13px * root.s; color: c-text; }
+                FieldInput { s: root.s;  text: rem-ts-key; fg: c-text; muted: c-muted; border: c-border; is-password: true; edited(t) => { root.rem-ts-key = t; } }
+                HorizontalLayout {
+                    spacing: 10px * root.s;
+                    ActionButton { s: root.s;  label: "Connect Tailscale"; fg: c-text; accent: c-grid; btn-w: 190px; clicked => { root.dev-tailscale(); } }
+                }
+                Text { text: "Cloudflare tunnel token:"; font-size: 13px * root.s; color: c-text; }
+                FieldInput { s: root.s;  text: rem-cf-token; fg: c-text; muted: c-muted; border: c-border; is-password: true; edited(t) => { root.rem-cf-token = t; } }
+                HorizontalLayout {
+                    spacing: 10px * root.s;
+                    ActionButton { s: root.s;  label: "Connect Cloudflare"; fg: c-text; accent: c-grid; btn-w: 190px; clicked => { root.dev-cloudflare(); } }
+                }
+            }
+        }
+    }
+
+
+    // --- CONTROLS ---
+    Rectangle {
+        x: 140px * root.s; y: 72px * root.s;        width: 868px * root.s; height: 512px * root.s;        background: transparent;
+        visible: root.view == 3;
+        ScrollView {
+            x: 0px * root.s; y: 0px * root.s; width: parent.width; height: parent.height;
+            VerticalLayout {
+                width: 868px * root.s;
+                spacing: 10px * root.s;
+                Text { text: "Controls"; font-size: 24px * root.s; font-weight: 700; color: c-text; }
+                Text { text: ctl-readonly ? "READ-ONLY MODE IS ON — hardware writes are blocked by the daemon. Turn it off in Settings → Write Safety (two-step acknowledgement) to enable controls. Nothing here bypasses that gate." : "Hardware writes enabled (read-only mode off). AGS and load commands still ask twice."; font-size: 12px * root.s; color: ctl-readonly ? c-load : c-muted; wrap: word-wrap; }
+                Text { text: "GENERATOR (AGS)"; font-size: 13px * root.s; font-weight: 700; color: c-text; }
+                Text { text: ctl-ags-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 10px * root.s;
+                    ActionButton { s: root.s;  label: ctl-ags-armed ? "Tap again to confirm START" : "Start Generator"; fg: c-text; accent: c-solar; btn-w: 210px; enabled: !ctl-readonly; clicked => { root.ctl-ags("start"); } }
+                    ActionButton { s: root.s;  label: "Stop"; fg: c-text; accent: c-load; btn-w: 100px; enabled: !ctl-readonly; clicked => { root.ctl-ags("stop"); } }
+                    ActionButton { s: root.s;  label: "Exercise"; fg: c-text; accent: c-grid; btn-w: 120px; enabled: !ctl-readonly; clicked => { root.ctl-ags("exercise"); } }
+                    ActionButton { s: root.s;  label: "Auto"; fg: c-text; accent: c-battery; btn-w: 100px; enabled: !ctl-readonly; clicked => { root.ctl-ags("auto"); } }
+                }
+                Text { text: "LOAD SHEDDING / DUMP LOADS"; font-size: 13px * root.s; font-weight: 700; color: c-text; }
+                Text { text: ctl-tiers-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; }
+                for row[idx] in root.ctl-rows : HorizontalLayout {
+                    spacing: 10px * root.s;
+                    Text { text: row; font-size: 13px * root.s; color: c-text; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                    ActionButton { s: root.s;  label: "Shed"; fg: c-text; accent: c-load; btn-w: 80px; enabled: !ctl-readonly; clicked => { root.ctl-row-action(idx, "shed"); } }
+                    ActionButton { s: root.s;  label: "Restore"; fg: c-text; accent: c-battery; btn-w: 90px; enabled: !ctl-readonly; clicked => { root.ctl-row-action(idx, "restore"); } }
+                    ActionButton { s: root.s;  label: "Auto"; fg: c-text; accent: c-grid; btn-w: 80px; enabled: !ctl-readonly; clicked => { root.ctl-row-action(idx, "auto"); } }
+                }
+                Text { text: "AUTOMATIONS"; font-size: 13px * root.s; font-weight: 700; color: c-text; }
+                Text { text: ctl-auto-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; }
+                for arow[aidx] in root.ctl-auto-rows : HorizontalLayout {
+                    spacing: 10px * root.s;
+                    Text { text: arow; font-size: 13px * root.s; color: c-text; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                    ActionButton { s: root.s;  label: "Toggle"; fg: c-text; accent: c-solar; btn-w: 90px; clicked => { root.ctl-auto-toggle(aidx); } }
+                }
+                HorizontalLayout {
+                    spacing: 10px * root.s;
+                    ActionButton { s: root.s;  label: "Evaluate Automations"; fg: c-text; accent: c-solar; btn-w: 200px; clicked => { root.ctl-auto-evaluate(); } }
+                }
+                Text { text: "EV CHARGER"; font-size: 13px * root.s; font-weight: 700; color: c-text; }
+                Text { text: ctl-ev-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 10px * root.s;
+                    ActionButton { s: root.s;  label: "Auto (solar surplus)"; fg: c-text; accent: c-solar; btn-w: 190px; enabled: !ctl-readonly; clicked => { root.ctl-ev("auto_solar"); } }
+                    ActionButton { s: root.s;  label: "Charge"; fg: c-text; accent: c-battery; btn-w: 110px; enabled: !ctl-readonly; clicked => { root.ctl-ev("charge"); } }
+                    ActionButton { s: root.s;  label: "Pause"; fg: c-text; accent: c-load; btn-w: 100px; enabled: !ctl-readonly; clicked => { root.ctl-ev("pause"); } }
+                }
+                Text { text: "INVERTER SETTING WRITE (Power Management)"; font-size: 13px * root.s; font-weight: 700; color: c-text; }
+                Text { text: "Writes go through the daemon write pipeline (dry-run, daily cap, EEPROM cooldown, verification) — same as the web Power Management tab. Blocked while read-only mode is on."; font-size: 12px * root.s; color: c-muted; wrap: word-wrap; }
+                Text { text: "Device id:"; font-size: 13px * root.s; color: c-text; }
+                FieldInput { s: root.s;  text: ctl-w-device; fg: c-text; muted: c-muted; border: c-border; edited(t) => { root.ctl-w-device = t; } }
+                Text { text: "Setting key:"; font-size: 13px * root.s; color: c-text; }
+                FieldInput { s: root.s;  text: ctl-w-key; fg: c-text; muted: c-muted; border: c-border; edited(t) => { root.ctl-w-key = t; } }
+                Text { text: "Value:"; font-size: 13px * root.s; color: c-text; }
+                FieldInput { s: root.s;  text: ctl-w-value; fg: c-text; muted: c-muted; border: c-border; edited(t) => { root.ctl-w-value = t; } }
+                CheckRow { s: root.s;  label: "Dry-run (log the write, do not send it)"; fg: c-text; accent: c-solar; checked: ctl-w-dryrun; toggled(v) => { root.ctl-w-dryrun = v; } }
+                HorizontalLayout {
+                    spacing: 10px * root.s;
+                    ActionButton { s: root.s;  label: "Dry-Run Write"; fg: c-text; accent: c-grid; btn-w: 170px; enabled: !ctl-readonly; clicked => { root.ctl-write-dryrun(); } }
+                    ActionButton { s: root.s;  label: "Apply Write (asks twice)"; fg: c-text; accent: c-load; btn-w: 210px; enabled: !ctl-readonly; clicked => { root.ctl-write-apply(); } }
+                }
+                Text { text: ctl-settings-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; }
+                Text { text: "ENCRYPTED BACKUP"; font-size: 13px * root.s; font-weight: 700; color: c-text; }
+                Text { text: "Backup passphrase (same passphrase the web backup uses):"; font-size: 13px * root.s; color: c-text; }
+                FieldInput { s: root.s;  text: ctl-backup-pass; fg: c-text; muted: c-muted; border: c-border; is-password: true; edited(t) => { root.ctl-backup-pass = t; } }
+                HorizontalLayout {
+                    spacing: 10px * root.s;
+                    ActionButton { s: root.s;  label: "Run Encrypted Backup"; fg: c-text; accent: c-solar; btn-w: 210px; clicked => { root.ctl-backup-run(); } }
+                    ActionButton { s: root.s;  label: "Refresh"; fg: c-text; accent: c-grid; btn-w: 110px; clicked => { root.ctl-refresh(); } }
+                }
+                Text { text: ctl-backup-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; }
+            }
+        }
+    }
+
+
+    // --- ALERTS ---
+    Rectangle {
+        x: 140px * root.s; y: 72px * root.s;        width: 868px * root.s; height: 512px * root.s;        background: transparent;
+        visible: root.view == 4;
+        ScrollView {
+            x: 0px * root.s; y: 0px * root.s; width: parent.width; height: parent.height;
+            VerticalLayout {
+                width: 868px * root.s;
+                spacing: 10px * root.s;
+                Text { text: "Alerts"; font-size: 24px * root.s; font-weight: 700; color: c-text; }
+                Text { text: "Recent alert events from the daemon (latest 50, newest first). Sending or testing needs an Edge Admin sign-in (Settings → Security)."; font-size: 12px * root.s; color: c-muted; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 10px * root.s;
+                    ActionButton { s: root.s;  label: "Refresh"; fg: c-text; accent: c-solar; btn-w: 130px; clicked => { root.al-refresh(); } }
+                    ActionButton { s: root.s;  label: "Test First Enabled Channel"; fg: c-text; accent: c-grid; btn-w: 230px; clicked => { root.al-test(); } }
+                    ActionButton { s: root.s;  label: "Silence Cabin Beacon"; fg: c-text; accent: c-load; btn-w: 200px; clicked => { root.al-silence(); } }
+                }
+                Text { text: al-status-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; }
+                for arow in root.al-rows : Text { text: arow; font-size: 13px * root.s; color: c-text; wrap: word-wrap; }
+                Text { text: "SEND A LOCAL ALERT (LoRa / SMS / cabin beacon — works with no internet):"; font-size: 13px * root.s; font-weight: 700; color: c-text; }
+                FieldInput { s: root.s;  text: al-msg-text; fg: c-text; muted: c-muted; border: c-border; edited(t) => { root.al-msg-text = t; } }
+                HorizontalLayout {
+                    spacing: 10px * root.s;
+                    ActionButton { s: root.s;  label: "Send via LoRa"; fg: c-text; accent: c-solar; btn-w: 160px; clicked => { root.al-dispatch("meshtastic_lora"); } }
+                    ActionButton { s: root.s;  label: "Send via SMS"; fg: c-text; accent: c-grid; btn-w: 160px; clicked => { root.al-dispatch("usb_gsm_sms"); } }
+                    ActionButton { s: root.s;  label: "Sound Cabin Beacon"; fg: c-text; accent: c-load; btn-w: 190px; clicked => { root.al-dispatch("cabin_beacon"); } }
+                }
+            }
+        }
+    }
+
+
+    // --- SETTINGS ---
+    Rectangle {
+        x: 140px * root.s; y: 72px * root.s;        width: 868px * root.s; height: 512px * root.s;        background: transparent;
+        visible: root.view == 5;
+        HorizontalLayout {
+            x: 0px * root.s; y: 0px * root.s; width: parent.width; height: parent.height;
+            spacing: 0px * root.s;
+            VerticalLayout {
+                width: 200px * root.s; spacing: 4px * root.s; padding: 12px * root.s;
+                Text { text: "Settings"; font-size: 20px * root.s; font-weight: 700; color: c-text; }
+                NavButton { label: "1 Site & Polling"; active: set-section == 0; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.set-section-sel(0); } }
+                NavButton { label: "2 Devices"; active: set-section == 1; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.set-section-sel(1); } }
+                NavButton { label: "3 Write Safety"; active: set-section == 2; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.set-section-sel(2); } }
+                NavButton { label: "4 Generator (AGS)"; active: set-section == 3; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.set-section-sel(3); } }
+                NavButton { label: "5 Battery & CAN-BMS"; active: set-section == 4; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.set-section-sel(4); } }
+                NavButton { label: "6 Load Shedding"; active: set-section == 5; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.set-section-sel(5); } }
+                NavButton { label: "7 Alerts"; active: set-section == 6; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.set-section-sel(6); } }
+                NavButton { label: "8 Homestead & HW"; active: set-section == 7; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.set-section-sel(7); } }
+                NavButton { label: "9 MQTT"; active: set-section == 8; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.set-section-sel(8); } }
+                NavButton { label: "10 Plugins"; active: set-section == 9; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.set-section-sel(9); } }
+                NavButton { label: "11 OTA & Appliance"; active: set-section == 10; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.set-section-sel(10); } }
+                NavButton { label: "12 Profiles"; active: set-section == 11; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.set-section-sel(11); } }
+                NavButton { label: "13 Appearance"; active: set-section == 12; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.set-section-sel(12); } }
+                NavButton { label: "14 Security & 2FA"; active: set-section == 13; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.set-section-sel(13); } }
+            }
+            ScrollView {
+                width: parent.width - 200px * root.s; height: parent.height;
+                VerticalLayout {
+                    width: 668px * root.s;
+                    spacing: 10px * root.s; padding: 12px * root.s;
+                    Text { text: set-title; font-size: 20px * root.s; font-weight: 700; color: c-text; }
+                    Text { text: set-note; font-size: 12px * root.s; color: c-muted; wrap: word-wrap; }
+                    Text { text: set-rows-title; font-size: 13px * root.s; font-weight: 700; color: c-text; visible: set-rows-title != ""; }
+                    for srow[sidx] in root.set-rows : HorizontalLayout {
+                        spacing: 10px * root.s;
+                        Text { text: srow; font-size: 13px * root.s; color: c-text; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                        ActionButton { s: root.s;  label: "Edit"; fg: c-text; accent: c-solar; btn-w: 70px; clicked => { root.set-row-edit(sidx); } }
+                        ActionButton { s: root.s;  label: "Delete"; fg: c-text; accent: c-load; btn-w: 80px; clicked => { root.set-row-delete(sidx); } }
+                        ActionButton { s: root.s;  label: "Test"; fg: c-text; accent: c-grid; btn-w: 70px; visible: set-rows-testable; clicked => { root.set-row-test(sidx); } }
+                    }
+                    ActionButton { s: root.s;  label: "+ Add"; fg: c-text; accent: c-battery; btn-w: 110px; visible: set-can-add; clicked => { root.set-add-item(); } }
+                    for f[fidx] in root.set-fields : VerticalLayout {
+                        spacing: 2px * root.s;
+                        Text { text: f.label; font-size: 13px * root.s; font-weight: 700; color: c-text; }
+                        Text { text: f.hint; font-size: 11px * root.s; color: c-muted; wrap: word-wrap; visible: f.hint != ""; }
+                        CheckRow { s: root.s;  label: f.label; fg: c-text; accent: c-solar; checked: f.value == "true"; visible: f.kind == "bool"; toggled(v) => { root.set-field-edited(fidx, v ? "true" : "false"); } }
+                        FieldInput { s: root.s;  text: f.value; fg: c-text; muted: c-muted; border: c-border; visible: f.kind != "bool"; edited(t) => { root.set-field-edited(fidx, t); } }
+                    }
+                    CheckRow { s: root.s;  label: "I understand this enables hardware writes — I have verified the register map against my hardware."; fg: c-text; accent: c-load; checked: set-safety-ack; visible: set-safety-unsafe; toggled(v) => { root.set-safety-ack = v; } }
+                    HorizontalLayout {
+                        spacing: 10px * root.s;
+                        ActionButton { s: root.s;  label: "Save"; fg: c-text; accent: c-battery; btn-w: 130px; enabled: set-can-save && (!set-safety-unsafe || set-safety-ack); clicked => { root.set-save(); } }
+                        ActionButton { s: root.s;  label: "Discard Changes"; fg: c-text; accent: c-grid; btn-w: 170px; enabled: set-dirty; clicked => { root.set-discard(); } }
+                    }
+                    Text { text: "OTA SYSTEM STATUS"; font-size: 13px * root.s; font-weight: 700; color: c-text; visible: set-section == 10; }
+                    Text { text: set-sys-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; visible: set-section == 10; }
+                    Text { text: "New OTA signing key (64 hex chars) — two-step: tap Rotate once to arm, again to confirm."; font-size: 12px * root.s; color: c-muted; wrap: word-wrap; visible: set-section == 10; }
+                    FieldInput { s: root.s;  text: set-ota-key; fg: c-text; muted: c-muted; border: c-border; visible: set-section == 10; edited(t) => { root.set-ota-key = t; } }
+                    HorizontalLayout {
+                        spacing: 10px * root.s; visible: set-section == 10;
+                        ActionButton { s: root.s;  label: "Rotate OTA Key"; fg: c-text; accent: c-load; btn-w: 170px; clicked => { root.set-ota-rotate(); } }
+                        ActionButton { s: root.s;  label: "Rollback OTA Version"; fg: c-text; accent: c-load; btn-w: 200px; clicked => { root.set-ota-rollback(); } }
+                        ActionButton { s: root.s;  label: "Refresh Status"; fg: c-text; accent: c-grid; btn-w: 150px; clicked => { root.set-sys-refresh(); } }
+                    }
+                    Text { text: "PROFILE STUDIO (YAML)"; font-size: 13px * root.s; font-weight: 700; color: c-text; visible: set-section == 11; }
+                    Text { text: "Paste or type a device-profile YAML, validate it against the daemon, then save. Saved profiles land in /data/profiles/ and take effect after a daemon restart. Multi-line editing works here; the web Profile Studio has the same validate/save calls."; font-size: 12px * root.s; color: c-muted; wrap: word-wrap; visible: set-section == 11; }
+                    TextEdit {
+                        height: 180px * root.s; visible: set-section == 11;
+                        text: set-yaml-text;
+                        edited(t) => { root.set-yaml-edited(t); }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px * root.s; visible: set-section == 11;
+                        ActionButton { s: root.s;  label: "Validate YAML"; fg: c-text; accent: c-grid; btn-w: 150px; clicked => { root.set-profile-validate(); } }
+                        ActionButton { s: root.s;  label: "Save Custom Profile"; fg: c-text; accent: c-battery; btn-w: 190px; clicked => { root.set-profile-save(); } }
+                        ActionButton { s: root.s;  label: "Refresh Profiles"; fg: c-text; accent: c-solar; btn-w: 170px; clicked => { root.set-profile-refresh(); } }
+                    }
+                    Text { text: "APPEARANCE"; font-size: 13px * root.s; font-weight: 700; color: c-text; visible: set-section == 12; }
+                    HorizontalLayout {
+                        spacing: 8px * root.s; visible: set-section == 12;
+                        ThemeButton { s: root.s;  label: "Victron"; active: theme-id == "victron"; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.select-theme("victron"); } }
+                        ThemeButton { s: root.s;  label: "LCARS"; active: theme-id == "lcars"; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.select-theme("lcars"); } }
+                        ThemeButton { s: root.s;  label: "Dark"; active: theme-id == "dark"; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.select-theme("dark"); } }
+                        ThemeButton { s: root.s;  label: "Light"; active: theme-id == "light"; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.select-theme("light"); } }
+                        ThemeButton { s: root.s;  label: "Daylight"; active: theme-id == "daylight"; fg: c-text; muted: c-muted; accent: c-solar; clicked => { root.select-theme("daylight"); } }
+                    }
+                                        HorizontalLayout {
+                        spacing: 10px * root.s; visible: set-section == 12;
+                        ThemeButton { s: root.s; label: sound-on ? "Sound: On" : "Sound: Off"; active: sound-on; fg: c-text; muted: c-muted; accent: c-solar; visible: theme-id == "lcars"; clicked => { root.toggle-sound(); } }
+                    }
+                    Text { text: "SECURITY & TWO-FACTOR SIGN-IN"; font-size: 13px * root.s; font-weight: 700; color: c-text; visible: set-section == 13; }
+                    Text { text: auth-state-text; font-size: 13px * root.s; color: c-text; wrap: word-wrap; visible: set-section == 13; }
+                    Text { text: "Admin password:"; font-size: 13px * root.s; color: c-text; visible: set-section == 13 && !auth-logged-in; }
+                    FieldInput { s: root.s;  text: auth-pass; fg: c-text; muted: c-muted; border: c-border; is-password: true; visible: set-section == 13 && !auth-logged-in; edited(t) => { root.auth-pass = t; } }
+                    Text { text: "6-digit code (only if 2FA is on):"; font-size: 13px * root.s; color: c-text; visible: set-section == 13 && !auth-logged-in; }
+                    FieldInput { s: root.s;  text: auth-totp-code; fg: c-text; muted: c-muted; border: c-border; visible: set-section == 13 && !auth-logged-in; edited(t) => { root.auth-totp-code = t; } }
+                    HorizontalLayout {
+                        spacing: 10px * root.s; visible: set-section == 13;
+                        ActionButton { s: root.s;  label: "Sign In"; fg: c-text; accent: c-battery; btn-w: 130px; visible: !auth-logged-in; clicked => { root.auth-login(); } }
+                        ActionButton { s: root.s;  label: "Sign Out"; fg: c-text; accent: c-load; btn-w: 130px; visible: auth-logged-in; clicked => { root.auth-logout(); } }
+                    }
+                    Text { text: "Two-factor status:"; font-size: 13px * root.s; font-weight: 700; color: c-text; visible: set-section == 13 && auth-logged-in; }
+                    Text { text: auth-totp-state == 1 ? "Two-factor sign-in is ON for the Edge admin." : auth-totp-state == 0 ? "Two-factor sign-in is OFF." : "Loading two-factor status…"; font-size: 13px * root.s; color: c-text; wrap: word-wrap; visible: set-section == 13 && auth-logged-in; }
+                    HorizontalLayout {
+                        spacing: 10px * root.s; visible: set-section == 13 && auth-logged-in && auth-totp-state == 0;
+                        ActionButton { s: root.s;  label: "Set Up 2FA (show secret)"; fg: c-text; accent: c-solar; btn-w: 220px; clicked => { root.auth-totp-setup(); } }
+                    }
+                    Text { text: auth-totp-secret; font-size: 12px * root.s; color: c-text; wrap: word-wrap; visible: set-section == 13 && auth-totp-secret != ""; }
+                    Text { text: auth-totp-uri; font-size: 12px * root.s; color: c-muted; wrap: word-wrap; visible: set-section == 13 && auth-totp-uri != ""; }
+                    Text { text: "6-digit code from your authenticator app:"; font-size: 13px * root.s; color: c-text; visible: set-section == 13 && auth-logged-in && auth-totp-secret != ""; }
+                    FieldInput { s: root.s;  text: auth-totp-enable-code; fg: c-text; muted: c-muted; border: c-border; visible: set-section == 13 && auth-logged-in && auth-totp-secret != ""; edited(t) => { root.auth-totp-enable-code = t; } }
+                    HorizontalLayout {
+                        spacing: 10px * root.s; visible: set-section == 13 && auth-logged-in && auth-totp-secret != "";
+                        ActionButton { s: root.s;  label: "Enable 2FA"; fg: c-text; accent: c-battery; btn-w: 150px; clicked => { root.auth-totp-enable(); } }
+                    }
+                    Text { text: "Admin password (to turn 2FA off):"; font-size: 13px * root.s; color: c-text; visible: set-section == 13 && auth-logged-in && auth-totp-state == 1; }
+                    FieldInput { s: root.s;  text: auth-totp-disable-pass; fg: c-text; muted: c-muted; border: c-border; is-password: true; visible: set-section == 13 && auth-logged-in && auth-totp-state == 1; edited(t) => { root.auth-totp-disable-pass = t; } }
+                    HorizontalLayout {
+                        spacing: 10px * root.s; visible: set-section == 13 && auth-logged-in && auth-totp-state == 1;
+                        ActionButton { s: root.s;  label: "Disable Two-Factor"; fg: c-text; accent: c-load; btn-w: 190px; clicked => { root.auth-totp-disable(); } }
+                    }
+                }
+            }
+        }
+    }
+
+
+
     Text {
-        x: 24px; y: 548px;
-        text: "Theme";
-        font-size: 14px;
-        color: c-muted;
-        vertical-alignment: center;
+        x: 140px * root.s; y: 540px * root.s;
+        text: msg-text;
+        font-size: 12px * root.s;
+        color: c-solar;
+        visible: msg-text != "";
     }
-    HorizontalLayout {
-        x: 90px; y: 536px;
-        spacing: 8px;
-        ThemeButton {
-            label: "Victron"; active: theme-id == "victron";
-            fg: c-text; muted: c-muted; accent: c-solar;
-            clicked => { root.select-theme("victron"); }
-        }
-        ThemeButton {
-            label: "LCARS"; active: theme-id == "lcars";
-            fg: c-text; muted: c-muted; accent: c-solar;
-            clicked => { root.select-theme("lcars"); }
-        }
-        ThemeButton {
-            label: "Dark"; active: theme-id == "dark";
-            fg: c-text; muted: c-muted; accent: c-solar;
-            clicked => { root.select-theme("dark"); }
-        }
-        ThemeButton {
-            label: "Light"; active: theme-id == "light";
-            fg: c-text; muted: c-muted; accent: c-solar;
-            clicked => { root.select-theme("light"); }
-        }
-        ThemeButton {
-            label: "Daylight"; active: theme-id == "daylight";
-            fg: c-text; muted: c-muted; accent: c-solar;
-            clicked => { root.select-theme("daylight"); }
-        }
-    }
-    ThemeButton {
-        x: 770px; y: 536px;
-        label: sound-on ? "Sound: On" : "Sound: Off"; active: sound-on;
-        fg: c-text; muted: c-muted; accent: c-solar;
-        // LCARS only: sounds are an LCARS-theme feature.
-        visible: theme-id == "lcars";
-        clicked => { root.toggle-sound(); }
-    }
-    ThemeButton {
-        x: 890px; y: 536px;
-        label: "Quit"; active: false;
-        fg: c-text; muted: c-muted; accent: c-grid;
-        clicked => { root.quit(); }
     }
 }

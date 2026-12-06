@@ -1,0 +1,375 @@
+{
+  "version": 2,
+  "config": {
+    "title": "OpenSolarPi // SETTINGS — Appearance",
+    "columns": 12,
+    "rows": 12,
+    "rowHeight": 44,
+    "gap": 6,
+    "themeId": "picard",
+    "targetWidth": 1024,
+    "targetHeight": 600
+  },
+  "widgets": [
+    {
+      "id": "ap-top-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 1,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "OPENSOLARPI",
+      "code": "01-47",
+      "color": "primary",
+      "corner": "top-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "ap-title-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 1,
+      "colSpan": 10,
+      "rowSpan": 1,
+      "label": "APPEARANCE // 10.40 kW PV · 3.2 kW HOME · 75% BATTERY · GEN STANDBY",
+      "code": "47281",
+      "color": "accent",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "right"
+    },
+    {
+      "id": "ap-nav",
+      "type": "button-group",
+      "col": 1,
+      "row": 3,
+      "colSpan": 2,
+      "rowSpan": 6,
+      "label": "NAVIGATION",
+      "color": "primary",
+      "items": [
+        {
+          "id": "n1",
+          "label": "POWER FLOW",
+          "code": "01-11",
+          "color": "primary"
+        },
+        {
+          "id": "n2",
+          "label": "ENERGY",
+          "code": "02-47",
+          "color": "secondary"
+        },
+        {
+          "id": "n3",
+          "label": "DEVICES",
+          "code": "03-84",
+          "color": "info"
+        },
+        {
+          "id": "n4",
+          "label": "CONTROLS",
+          "code": "04-19",
+          "color": "accent"
+        },
+        {
+          "id": "n5",
+          "label": "ALERTS",
+          "code": "05-32",
+          "color": "highlight"
+        },
+        {
+          "id": "n6",
+          "label": "SETTINGS",
+          "code": "06-09",
+          "color": "muted",
+          "active": true
+        }
+      ]
+    },
+    {
+      "id": "ap-sections",
+      "type": "status-list",
+      "col": 3,
+      "row": 2,
+      "colSpan": 3,
+      "rowSpan": 10,
+      "label": "SETTINGS SECTIONS",
+      "color": "secondary",
+      "statusItems": [
+        {
+          "id": "s1",
+          "label": "Site & Polling",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s2",
+          "label": "Devices",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s3",
+          "label": "Write Safety",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s4",
+          "label": "Generator (AGS)",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s5",
+          "label": "Battery & CAN-BMS",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s6",
+          "label": "Load Shedding",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s7",
+          "label": "Alerts",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s8",
+          "label": "Homestead & Hardware",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s9",
+          "label": "MQTT",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s10",
+          "label": "Plugins",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s11",
+          "label": "OTA & Appliance",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s12",
+          "label": "Profiles",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s13",
+          "label": "Appearance",
+          "value": "OPEN ›",
+          "status": "nominal",
+          "color": "accent"
+        },
+        {
+          "id": "s14",
+          "label": "Security & 2FA",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ],
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ap-save",
+      "type": "button",
+      "col": 1,
+      "row": 10,
+      "colSpan": 2,
+      "rowSpan": 1,
+      "label": "SAVE",
+      "code": "06-10",
+      "color": "primary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ap-bottom-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 11,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "RX-12K",
+      "code": "02-93",
+      "color": "primary",
+      "corner": "bottom-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "ap-footer-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 12,
+      "colSpan": 10,
+      "rowSpan": 1,
+      "label": "RUiXU RX-12K · 10 × RX-LFP48100 · 51.2 kWh",
+      "code": "03-12",
+      "color": "primary",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "left",
+      "binding": {
+        "source": "opensolarpi",
+        "path": "system.cpu_temp_c",
+        "format": "number",
+        "unit": "°C",
+        "decimals": 1
+      }
+    },
+    {
+      "id": "ap-pane-header",
+      "type": "text-bar",
+      "col": 6,
+      "row": 2,
+      "colSpan": 7,
+      "rowSpan": 1,
+      "label": "APPEARANCE",
+      "color": "accent",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ap-theme-button",
+      "type": "button",
+      "col": 6,
+      "row": 3,
+      "colSpan": 7,
+      "rowSpan": 1,
+      "label": "THEME: PICARD — TAP TO CHANGE",
+      "code": "13-01",
+      "color": "primary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ap-theme-list",
+      "type": "status-list",
+      "col": 6,
+      "row": 4,
+      "colSpan": 7,
+      "rowSpan": 5,
+      "label": "DISPLAY THEMES",
+      "color": "secondary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "statusItems": [
+        {
+          "id": "t1",
+          "label": "Classic",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "t2",
+          "label": "Lower Decks",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "t3",
+          "label": "Lower Decks PADD",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "t4",
+          "label": "Nemesis Blue",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "t5",
+          "label": "Picard",
+          "value": "CURRENT",
+          "status": "nominal",
+          "color": "accent"
+        },
+        {
+          "id": "t6",
+          "label": "Voyager",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ]
+    },
+    {
+      "id": "ap-note-saved",
+      "type": "text-bar",
+      "col": 6,
+      "row": 9,
+      "colSpan": 7,
+      "rowSpan": 1,
+      "label": "SAVED ON THIS DEVICE · APPLIED BEFORE FIRST PAINT",
+      "color": "accent",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ap-design-only",
+      "type": "text-bar",
+      "col": 6,
+      "row": 10,
+      "colSpan": 7,
+      "rowSpan": 1,
+      "label": "TAP A THEME TO APPLY IT · SAVED ON THIS DEVICE",
+      "color": "muted",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    }
+  ]
+}

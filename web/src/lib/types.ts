@@ -393,6 +393,18 @@ export interface RelayAlert {
   message: string;
 }
 
+/** One row of GET /api/v1/alerts/events — the daemon's persisted alert log
+ *  (alert_events table). `resolved` is stored but no backend endpoint sets
+ *  it yet, so the UI acknowledge/dismiss is local-only (see api.ts). */
+export interface AlertEventRecord {
+  id: number;
+  timestamp: string;
+  severity: string;
+  title: string;
+  message: string;
+  resolved: boolean;
+}
+
 export interface RemoteStatusResponse {
   mode: 'local_only' | 'open_relay' | 'tailscale' | 'cloudflare_tunnel';
   relay_url: string;

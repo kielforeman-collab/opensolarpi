@@ -1,0 +1,2 @@
+# Enable the OpenSolarPi daemon on install (Fedora preset mechanism).
+enable opensolarpi.service

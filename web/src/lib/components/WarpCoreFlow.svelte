@@ -299,6 +299,7 @@
     justify-content: space-between;
     align-items: center;
     gap: 6px;
+    flex-wrap: wrap;
   }
   .warp-head-center { justify-content: center; }
   .warp-label {
@@ -406,4 +407,40 @@
     line-height: 1.6;
   }
   .warp-fault { color: var(--danger); font-weight: 700; }
+
+  /* Phone widths: the three-column warp layout collapses to ~80px
+     panels at 360px, clipping every label, pill and value mid-word.
+     Stack the five panels in flow order instead (Solar -> Core ->
+     Grid -> Load -> Battery); the SVG conduits no longer line up with
+     the panels, so they are hidden. Desktop layout is untouched. */
+  @media (max-width: 720px) {
+    .warp-stage {
+      aspect-ratio: auto;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .warp-svg {
+      display: none;
+    }
+    .warp-panel {
+      position: static !important;
+      left: auto !important;
+      top: auto !important;
+      width: 100% !important;
+      height: auto !important;
+    }
+    .warp-segments {
+      /* Keep the core's segmented column visible instead of collapsing
+         to its 6px segment minimums once the panel height is content-sized. */
+      flex: none;
+      height: 108px;
+      width: 72px;
+    }
+    .warp-soc {
+      width: 100%;
+      height: auto;
+    }
+  }
 </style>

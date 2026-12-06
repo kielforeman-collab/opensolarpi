@@ -1,7 +1,7 @@
-# OpenSolarPi 64-bit Raspberry Pi OS Lite (Debian Bookworm arm64) pi-gen configuration
+# OpenSolarPi 64-bit Raspberry Pi OS Lite (Debian Trixie arm64) pi-gen configuration
 # Compatible with Raspberry Pi Zero 2 W, Pi 3B+, Pi 4B, Pi 5, and CM4/CM5.
 IMG_NAME='opensolarpi'
-RELEASE='bookworm'
+RELEASE='trixie'
 DEPLOY_COMPRESSION='xz'
 LOCALE_DEFAULT='en_US.UTF-8'
 TARGET_HOSTNAME='opensolar'
@@ -9,6 +9,8 @@ KEYBOARD_KEYMAP='us'
 KEYBOARD_LAYOUT='English (US)'
 TIMEZONE_DEFAULT='UTC'
 FIRST_USER_NAME='opensolar'
+# WARNING: well-known default password, required by pi-gen. Change it on first
+# login (`passwd`) — see os-image/README.md "First boot". SSH is off by default.
 FIRST_USER_PASS='opensolar'
 ENABLE_SSH=0
 STAGE_LIST="stage0 stage1 stage2 stage-opensolar"

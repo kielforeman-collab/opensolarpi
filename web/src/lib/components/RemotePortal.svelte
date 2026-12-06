@@ -366,8 +366,11 @@
           6-digit code it shows. 2FA only turns on after a correct code.
         </p>
         {#if totpSetup.qr_svg}
-          <div class="qr-box" aria-label="Authenticator QR Code">
-            {@html totpSetup.qr_svg}
+          <div class="qr-box">
+            <img
+              src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(totpSetup.qr_svg)}`}
+              alt="Authenticator QR Code"
+            />
           </div>
         {/if}
         <div class="kpi-meta mono" style="margin-bottom:8px;">Secret: <strong>{totpSetup.secret}</strong></div>
@@ -397,7 +400,7 @@
         </div>
         <div class="field">
           <label for="claim-name">Friendly Site Name (Optional)</label>
-          <input id="claim-name" class="input" bind:value={claimSiteName} placeholder="Cabin EG4 12000XP" />
+          <input id="claim-name" class="input" bind:value={claimSiteName} placeholder="Home RX-12K" />
         </div>
       </div>
       <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
@@ -548,8 +551,11 @@
 
       <div style="display:flex; gap:16px; align-items:flex-start; flex-wrap:wrap; margin-bottom:14px;">
         {#if remoteStatus.pairing_qr_svg}
-          <div class="qr-box" aria-label="Pi Pairing QR Code">
-            {@html remoteStatus.pairing_qr_svg}
+          <div class="qr-box">
+            <img
+              src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(remoteStatus.pairing_qr_svg)}`}
+              alt="Pi Pairing QR Code"
+            />
           </div>
         {/if}
         <div style="flex:1; min-width:210px; display:grid; gap:8px;">
@@ -677,7 +683,7 @@
     border-radius: var(--radius-sm);
     flex-shrink: 0;
   }
-  .qr-box :global(svg) {
+  .qr-box img {
     width: 100%;
     height: 100%;
     display: block;

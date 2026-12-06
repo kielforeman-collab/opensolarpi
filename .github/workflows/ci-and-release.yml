@@ -1,4 +1,4 @@
-name: CI & Release (Linux, ARM64 .deb, Signed OTA & Pi SD Image)
+name: CI & Release (Linux, Fedora 45 RPM, Signed OTA & Pi SD Image)
 
 on:
   push:
@@ -6,6 +6,8 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main]
+  # Manual runs let the installer jobs be tested without cutting a release.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -13,11 +15,50 @@ permissions:
 jobs:
   rust-and-web-ci:
     name: Rust Workspace Tests & Svelte 5 PWA Build
-    runs-on: ubuntu-latest
+    runs-on: groundbox-4vcpu
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+
+      # Build-speed stack (see Cargo.toml [profile.release-fast]):
+      # mold links far faster than the default linker, sccache reuses
+      # compilation results across runs, and rust-cache persists the
+      # target dir + registry. All three are best-effort: if mold is
+      # unavailable the build falls back to the default linker.
+      - name: Install mold linker
+        run: |
+          if command -v mold >/dev/null 2>&1; then
+            echo "mold already installed"
+          elif sudo apt-get update -qq && sudo apt-get install -y -qq mold; then
+            echo "mold installed"
+          else
+            echo "mold unavailable — falling back to the default linker"
+          fi
+          if command -v mold >/dev/null 2>&1; then
+            echo 'RUSTFLAGS=-C link-arg=-fuse-ld=mold' >> "$GITHUB_ENV"
+          fi
+
+      - name: Enable sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Tag builds use the full-LTO release profile. Every other run
+      # (PRs, pushes to main, dispatch) uses release-fast: same
+      # binaries, no LTO, 16 codegen units. (This job's amd64 binaries
+      # are a compile check — the shipped artifacts are built by the
+      # tag-only jobs below.)
+      - name: Select build profile
+        id: profile
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "name=release" >> "$GITHUB_OUTPUT"
+            echo "dir=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=release-fast" >> "$GITHUB_OUTPUT"
+            echo "dir=release-fast" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/setup-node@v4
         with:
@@ -32,40 +73,43 @@ jobs:
       - name: Run Cargo Workspace Tests
         run: cargo test --workspace --locked
 
-      - name: Build Release Binaries (amd64)
-        run: cargo build --release --locked --bin opensolarpi --bin oscli --bin opensolar-sim --bin opensolar-relay
+      - name: Build Binaries (amd64)
+        run: cargo build --profile ${{ steps.profile.outputs.name }} --locked --bin opensolarpi --bin oscli --bin opensolar-sim --bin opensolar-relay
 
-      - name: Package amd64 .deb
-        run: |
-          chmod +x deploy/build-deb.sh
-          ./deploy/build-deb.sh "${GITHUB_REF_NAME#v}" amd64 target/release
-
-      - name: Upload amd64 .deb Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: opensolarpi-amd64-deb
-          path: dist/*.deb
-
-  arm64-deb-and-pi-image:
-    name: Raspberry Pi ARM64 Cross-Build, .deb & pi-gen SD Image
-    runs-on: ubuntu-latest
+  arm64-pi-image:
+    name: Raspberry Pi ARM64 Native Build, OTA Tarball & pi-gen SD Image
+    runs-on: groundbox-arm
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [rust-and-web-ci]
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-unknown-linux-gnu
+
+      # Same build-speed stack as rust-and-web-ci, minus the profile
+      # switch: this job only runs on tags and ships the OTA tarball +
+      # Pi image, so it stays on the full-LTO release profile.
+      - name: Install mold linker
+        run: |
+          if command -v mold >/dev/null 2>&1; then
+            echo "mold already installed"
+          elif sudo apt-get update -qq && sudo apt-get install -y -qq mold; then
+            echo "mold installed"
+          else
+            echo "mold unavailable — falling back to the default linker"
+          fi
+          if command -v mold >/dev/null 2>&1; then
+            echo 'RUSTFLAGS=-C link-arg=-fuse-ld=mold' >> "$GITHUB_ENV"
+          fi
+
+      - name: Enable sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - uses: Swatinem/rust-cache@v2
 
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-
-      - name: Install ARM64 Cross Linker
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
 
       - name: Build Svelte 5 PWA
         working-directory: web
@@ -73,38 +117,201 @@ jobs:
           npm ci || npm install
           npm run build
 
-      - name: Cross-Compile ARM64 Binaries
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+      - name: Build ARM64 Binaries (native)
         run: |
-          cargo build --release --locked --target aarch64-unknown-linux-gnu \
+          cargo build --release --locked \
             --bin opensolarpi --bin oscli --bin opensolar-sim
 
-      - name: Build arm64 .deb & OTA Tarball
+      - name: Build OTA Tarball
+        # TODO(ota-signing): the tarball below is NOT signed yet, despite the
+        # workflow name. Before the first real OTA release, add a signing
+        # step here (e.g. minisign/Ed25519 with the release signing key from
+        # GitHub Secrets) and verify the daemon rejects an unsigned tarball.
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          chmod +x deploy/build-deb.sh
-          ./deploy/build-deb.sh "${VERSION}" arm64 target/aarch64-unknown-linux-gnu/release
           mkdir -p os-image/stage-opensolar/01-install-appliance/files/dist
-          cp target/aarch64-unknown-linux-gnu/release/opensolarpi \
-             target/aarch64-unknown-linux-gnu/release/oscli \
+          cp target/release/opensolarpi \
+             target/release/oscli \
              os-image/stage-opensolar/01-install-appliance/files/dist/
           cp -a web/build os-image/stage-opensolar/01-install-appliance/files/dist/web-build
           cp -a edge/profiles os-image/stage-opensolar/01-install-appliance/files/dist/profiles
+          # Version + shared deploy files the pi-gen stage needs (00-run.sh
+          # reads VERSION and fails loudly if any of these are absent).
+          echo "${VERSION}" > os-image/stage-opensolar/01-install-appliance/files/dist/VERSION
+          cp deploy/99-opensolarpi.rules os-image/stage-opensolar/01-install-appliance/files/99-opensolarpi.rules
+          cp deploy/mosquitto.conf os-image/stage-opensolar/01-install-appliance/files/mosquitto.conf
           tar -czf "dist/opensolarpi-${VERSION}-arm64.tar.gz" -C os-image/stage-opensolar/01-install-appliance/files/dist .
-          sha256sum dist/* > dist/SHA256SUMS.txt
+          sha256sum dist/*.tar.gz > dist/SHA256SUMS.txt
 
       - name: Build 64-bit Raspberry Pi SD Image via pi-gen
+        id: pigen
         uses: usimd/pi-gen-action@v1
         with:
-          config: os-image/config
-          stage-list: stage0 stage1 stage2 stage-opensolar
-          custom-stages: os-image/stage-opensolar
-          arm64: true
+          # Inputs mapped from os-image/config — the action has no `config`,
+          # `custom-stages` or `arm64` inputs, and `image-name` is required.
+          # (run #27 failed with "Input required and not supplied: image-name")
+          # Bookworm is unbuildable on pi-gen's arm64 branch since Debian's
+          # 2025 archive-key rotation: bookworm's debian-archive-keyring is
+          # frozen at 2023.3, which lacks the keys now signing bookworm
+          # InRelease files, so stage0's apt-get update fails with NO_PUBKEY
+          # (run #57, tag v0.1.0 at a048620). Trixie's keyring (2025.1) has
+          # the current keys, and the arm64 branch is trixie-intended (its
+          # prerun warns when RELEASE != trixie). The daemon is
+          # distro-agnostic, so only the SD image's base OS changes.
+          image-name: opensolarpi
+          release: trixie
+          compression: xz
+          stage-list: stage0 stage1 stage2 os-image/stage-opensolar
+          locale: en_US.UTF-8
+          hostname: opensolar
+          keyboard-keymap: us
+          keyboard-layout: English (US)
+          timezone: Etc/UTC
+          username: opensolar
+          password: opensolar
+          wpa-country: US
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/*
-            deploy/*.img.xz
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+            ${{ steps.pigen.outputs.image-path }}
+
+  linux-rpm:
+    name: Linux x64 .rpm for Fedora 45
+    # Genuine Fedora 45 package: the RPM is assembled by Fedora 45's
+    # rpmbuild, inside a Fedora 45 container (fedora-toolbox:45 — plain
+    # fedora:45 has no git, which actions/checkout needs). The toolchain
+    # comes from Fedora's own repos (dnf rust 1.100 / nodejs 22), so the
+    # binaries, dependencies, scriptlets and .fc45 dist tag are all
+    # Fedora 45 native. Do NOT move the packaging to an Ubuntu runner: an
+    # RPM assembled there would not be a Fedora 45 package.
+    # The job itself runs on the host runner (not `container:`): the build
+    # enters the container with `docker run` (deploy/build-rpm-ci.sh) and
+    # the upload runs on the host, because actions/upload-artifact@v4
+    # cannot run inside a container job on Groundbox — it fails with
+    # "Unable to get the ACTIONS_RESULTS_URL env variable".
+    # Tag builds + manual dispatch + PRs (PRs prove the packaging; the
+    # publish step below is tag-only).
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
+    runs-on: groundbox-4vcpu
+    needs: [rust-and-web-ci]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Fedora 45 RPM (in container)
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/work" \
+            -w /work \
+            registry.fedoraproject.org/fedora-toolbox:45 \
+            bash deploy/build-rpm-ci.sh "${GITHUB_REF_NAME#v}"
+
+      - name: Upload Fedora .rpm Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opensolarpi-fedora-rpm
+          path: |
+            dist/*.rpm
+            dist/SHA256SUMS-fedora.txt
+
+  publish-rpm:
+    name: Publish Fedora .rpm to GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: groundbox-4vcpu
+    needs: [linux-rpm]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: opensolarpi-fedora-rpm
+          path: dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.rpm
+            dist/SHA256SUMS-fedora.txt
+
+  windows-portable:
+    name: Windows x64 Build & Portable Zip
+    # Tag builds + manual dispatch only — a release artifact, not a per-push
+    # check. Windows compile has never been verified; the first run of this
+    # job is the test.
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: groundbox-windows-4vcpu
+    needs: [rust-and-web-ci]
+    steps:
+      - uses: actions/checkout@v4
+
+      # dtolnay/rust-toolchain is a pure-JavaScript action. Do NOT swap in a
+      # bash-based toolchain action: Groundbox Windows runners have no bash
+      # and it fails in ~20s (hit before on decor-pos).
+      - uses: dtolnay/rust-toolchain@stable
+
+      # Dependency-layer caching so re-runs (manual dispatch) don't
+      # rebuild every crate. Full-LTO release profile is unchanged:
+      # this job ships the portable zip.
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Svelte 5 PWA
+        working-directory: web
+        shell: pwsh
+        run: |
+          npm ci; if ($LASTEXITCODE -ne 0) { npm install }
+          npm run build
+
+      - name: Build Release Binaries (Windows x64)
+        shell: pwsh
+        run: cargo build --release --locked --bin opensolarpi --bin oscli --bin opensolar-sim --bin opensolar-relay
+
+      - name: Package Portable Zip
+        # TODO(msi): no Windows installer exists yet — no cargo-wix config,
+        # no WiX .wxs, no code-signing cert, so an MSI would be unsigned and
+        # trip SmartScreen. The portable zip below is the shippable artifact
+        # until a signed MSI is set up. Also TODO: Windows needs COM-port
+        # discovery, a Service wrapper, firewall rule and data dir before a
+        # real installer makes sense (see Dec 2 installers plan).
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          if ($version -eq "${{ github.ref_name }}") { $version = "0.1.0-dev" }
+          $stage = "dist\opensolarpi-$version-windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target\release\opensolarpi.exe, target\release\oscli.exe, target\release\opensolar-sim.exe, target\release\opensolar-relay.exe $stage
+          Copy-Item -Recurse web\build "$stage\web-build"
+          Copy-Item -Recurse edge\profiles "$stage\profiles"
+          Compress-Archive -Path $stage -DestinationPath "dist\opensolarpi-$version-windows-x64.zip"
+          Get-FileHash "dist\opensolarpi-$version-windows-x64.zip" -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  opensolarpi-$version-windows-x64.zip" } | Out-File -Encoding ascii dist\SHA256SUMS-windows.txt
+
+      - name: Upload Windows Zip Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opensolarpi-windows-x64-zip
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS-windows.txt
+
+  publish-windows:
+    name: Publish Windows Artifact to GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: groundbox-4vcpu
+    needs: [windows-portable]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: opensolarpi-windows-x64-zip
+          path: dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS-windows.txt

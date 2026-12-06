@@ -64,3 +64,15 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
+
+# Fast build profile for day-to-day and CI (PR/push) builds: same shape as
+# release but no LTO and 16 codegen units, so a clean build takes minutes
+# instead of ~10. The shipped artifacts (.deb, Pi image, Windows zip) still
+# use full [profile.release]; CI selects the profile per ref (see
+# .github/workflows/ci-and-release.yml).
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+opt-level = 2
+debug = false

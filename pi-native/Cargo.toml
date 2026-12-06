@@ -22,3 +22,12 @@ slint-build = "1"
 [profile.release]
 lto = true
 codegen-units = 1
+
+# Fast build profile for day-to-day and CI (PR/push) builds: no LTO, 16
+# codegen units. Shipped artifacts still use full [profile.release].
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+opt-level = 2
+debug = false

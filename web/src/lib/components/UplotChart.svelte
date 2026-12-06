@@ -99,7 +99,7 @@
       chart.destroy();
       chart = null;
     }
-    const width = Math.max(container.clientWidth, 300);
+    const width = Math.max(container.clientWidth, 240);
     // Chart colours come from the active theme plugin, so charts follow
     // any theme (including LCARS) instead of a hardcoded dark/light pair.
     const v = theme.vars;
@@ -172,7 +172,9 @@
     createChart();
     resizeObserver = new ResizeObserver(() => {
       if (chart && container) {
-        chart.setSize({ width: Math.max(container.clientWidth, 300), height: 290 });
+        // Floor guards the hidden-container (0px) mount case; 240px
+        // still fits the narrowest supported phone (320px viewport).
+        chart.setSize({ width: Math.max(container.clientWidth, 240), height: 290 });
       }
     });
     resizeObserver.observe(container);

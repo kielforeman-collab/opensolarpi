@@ -4,7 +4,7 @@ mod db;
 use anyhow::Result;
 use auth::{
     generate_totp_secret, hash_password, issue_jwt, random_challenge_b64, totp_otpauth_uri,
-    totp_qr_svg, verify_jwt, verify_password, verify_totp, AuthRateLimiter, JwtClaims,
+    totp_qr_svg, verify_jwt, verify_password, verify_totp_step, AuthRateLimiter, JwtClaims,
     RELAY_JWT_TTL_SECS,
 };
 use axum::body::{to_bytes, Body};
@@ -120,6 +120,11 @@ struct RelayState {
     tunnels: RwLock<HashMap<String, Arc<ActiveTunnel>>>,
     offline_tracker: RwLock<HashMap<String, OfflineTrackerEntry>>,
     passkey_challenges: RwLock<HashMap<String, String>>,
+    /// In-memory pending TOTP secrets per user_id so `/totp/setup` never clobbers
+    /// or disables an active 2FA secret before verification.
+    pending_totp_secrets: RwLock<HashMap<String, String>>,
+    /// Highest consumed 30-second TOTP step per user_id to prevent code replay.
+    last_totp_step: std::sync::Mutex<HashMap<String, u64>>,
     revoked_jtis: std::sync::Mutex<HashMap<String, i64>>,
     rate_limiter: AuthRateLimiter,
     claim_failures_by_site: std::sync::Mutex<HashMap<String, u32>>,
@@ -206,6 +211,8 @@ async fn main() -> Result<()> {
         tunnels: RwLock::new(HashMap::new()),
         offline_tracker: RwLock::new(HashMap::new()),
         passkey_challenges: RwLock::new(HashMap::new()),
+        pending_totp_secrets: RwLock::new(HashMap::new()),
+        last_totp_step: std::sync::Mutex::new(HashMap::new()),
         revoked_jtis: std::sync::Mutex::new(persisted_revoked),
         rate_limiter: AuthRateLimiter::default(),
         claim_failures_by_site: std::sync::Mutex::new(HashMap::new()),
@@ -569,13 +576,29 @@ async fn post_login(
             )
                 .into_response();
         };
-        if !verify_totp(secret, code) {
+        let Some(matched_step) = verify_totp_step(secret, code) else {
             state.rate_limiter.record_failure(&keys);
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({"error": "Invalid 2FA TOTP code"})),
             )
                 .into_response();
+        };
+        {
+            let mut last = state.last_totp_step.lock().unwrap();
+            if let Some(&prev) = last.get(&user.id) {
+                if matched_step <= prev {
+                    state.rate_limiter.record_failure(&keys);
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({
+                            "error": "TOTP code already used — wait for next 30s code"
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+            last.insert(user.id.clone(), matched_step);
         }
     }
     let token = match issue_jwt(&user.id, &user.email, &state.jwt_secret, RELAY_JWT_TTL_SECS) {
@@ -656,12 +679,26 @@ async fn post_totp_setup(State(state): State<Arc<RelayState>>, headers: HeaderMa
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    let Ok(Some(user)) = state.db.find_user_by_id(&claims.sub) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if user.totp_enabled {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "TOTP 2FA is already enabled — disable it with your password before re-enrolling"
+            })),
+        )
+            .into_response();
+    }
     let secret = generate_totp_secret();
-    let _ = state.db.set_totp_secret(&claims.sub, Some(&secret), false);
+    // Keep enrolment secret in memory ONLY — never clobber or disable the DB secret before verification.
+    state
+        .pending_totp_secrets
+        .write()
+        .await
+        .insert(claims.sub.clone(), secret.clone());
     let uri = totp_otpauth_uri(&claims.email, &secret);
-    // QR encode of a short otpauth URI effectively never fails; fall back to
-    // an empty string (the UI still shows the secret text) rather than
-    // failing enrolment over it.
     let qr_svg = totp_qr_svg(&uri).unwrap_or_default();
     Json(serde_json::json!({
         "secret": secret,
@@ -703,33 +740,106 @@ async fn post_totp_enable(
     let Ok(Some(user)) = state.db.find_user_by_id(&claims.sub) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let Some(secret) = user.totp_secret.as_deref() else {
+    if user.totp_enabled {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "TOTP 2FA is already enabled — disable it with your password before re-enrolling"
+            })),
+        )
+            .into_response();
+    }
+    let Some(secret) = state
+        .pending_totp_secrets
+        .read()
+        .await
+        .get(&claims.sub)
+        .cloned()
+    else {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": "Call /totp/setup first"})),
         )
             .into_response();
     };
-    if !verify_totp(secret, &req.code) {
+    let Some(matched_step) = verify_totp_step(&secret, &req.code) else {
         state.rate_limiter.record_failure(&keys);
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": "Invalid 6-digit TOTP code"})),
         )
             .into_response();
-    }
+    };
     state.rate_limiter.record_success(&keys);
-    let _ = state.db.set_totp_secret(&user.id, Some(secret), true);
+    let _ = state.db.set_totp_secret(&user.id, Some(&secret), true);
+    state.pending_totp_secrets.write().await.remove(&claims.sub);
+    state
+        .last_totp_step
+        .lock()
+        .unwrap()
+        .insert(user.id.clone(), matched_step);
     Json(serde_json::json!({"ok": true, "totp_enabled": true})).into_response()
 }
 
-async fn post_totp_disable(State(state): State<Arc<RelayState>>, headers: HeaderMap) -> Response {
+#[derive(Deserialize)]
+struct TotpDisableReq {
+    password: String,
+}
+
+async fn post_totp_disable(
+    State(state): State<Arc<RelayState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<TotpDisableReq>,
+) -> Response {
     let claims = match require_user(&state, &headers, None) {
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    let ip_key = format!("ip:{}", relay_client_ip(peer, &headers, &state.trusted_proxies));
+    let acct_key = format!("totp-disable:{}", claims.sub);
+    let keys = [ip_key.as_str(), acct_key.as_str()];
+    if let Err(retry_after) = state.rate_limiter.check(&keys) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, retry_after.to_string())],
+            Json(serde_json::json!({
+                "error": format!("Too many failed 2FA disable attempts. Retry in {retry_after}s."),
+                "retry_after_seconds": retry_after,
+            })),
+        )
+            .into_response();
+    }
+    let Ok(Some(user)) = state.db.find_user_by_id(&claims.sub) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if !verify_password(&req.password, &user.password_hash) {
+        state.rate_limiter.record_failure(&keys);
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "Current account password is required to disable 2FA"})),
+        )
+            .into_response();
+    }
+    state.rate_limiter.record_success(&keys);
     let _ = state.db.set_totp_secret(&claims.sub, None, false);
-    Json(serde_json::json!({"ok": true, "totp_enabled": false})).into_response()
+    state.pending_totp_secrets.write().await.remove(&claims.sub);
+    state.last_totp_step.lock().unwrap().remove(&claims.sub);
+    revoke_relay_jti(&state, &claims.jti, claims.exp);
+    match issue_jwt(&user.id, &user.email, &state.jwt_secret, RELAY_JWT_TTL_SECS) {
+        Ok(token) => Json(serde_json::json!({
+            "ok": true,
+            "totp_enabled": false,
+            "token": token,
+            "ttl_seconds": RELAY_JWT_TTL_SECS,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
 }
 
 async fn post_passkey_challenge(
@@ -1798,6 +1908,8 @@ mod tests {
             tunnels: RwLock::new(HashMap::new()),
             offline_tracker: RwLock::new(HashMap::new()),
             passkey_challenges: RwLock::new(HashMap::new()),
+            pending_totp_secrets: RwLock::new(HashMap::new()),
+            last_totp_step: std::sync::Mutex::new(HashMap::new()),
             revoked_jtis: std::sync::Mutex::new(HashMap::new()),
             rate_limiter: AuthRateLimiter::default(),
             claim_failures_by_site: std::sync::Mutex::new(HashMap::new()),
@@ -1825,6 +1937,8 @@ mod tests {
             "api/v1/settings",
             "api/v1/sys/status",
             "api/v1/diagnostics/modbus-scan",
+            "api/v1/profiles/custom",
+            "api/v1/offgrid/status",
         ] {
             let resp = client
                 .get(format!("http://{addr}/proxy/{}/{path}", site.site_id))
@@ -1883,6 +1997,8 @@ mod tests {
             tunnels: RwLock::new(HashMap::new()),
             offline_tracker: RwLock::new(HashMap::new()),
             passkey_challenges: RwLock::new(HashMap::new()),
+            pending_totp_secrets: RwLock::new(HashMap::new()),
+            last_totp_step: std::sync::Mutex::new(HashMap::new()),
             revoked_jtis: std::sync::Mutex::new(
                 db.load_active_revoked_jtis(Utc::now().timestamp())
                     .unwrap_or_default(),
@@ -2001,6 +2117,8 @@ mod tests {
             tunnels: RwLock::new(HashMap::new()),
             offline_tracker: RwLock::new(HashMap::new()),
             passkey_challenges: RwLock::new(HashMap::new()),
+            pending_totp_secrets: RwLock::new(HashMap::new()),
+            last_totp_step: std::sync::Mutex::new(HashMap::new()),
             revoked_jtis: std::sync::Mutex::new(
                 db.load_active_revoked_jtis(Utc::now().timestamp())
                     .unwrap_or_default(),
@@ -2110,6 +2228,8 @@ mod tests {
             tunnels: RwLock::new(HashMap::new()),
             offline_tracker: RwLock::new(HashMap::new()),
             passkey_challenges: RwLock::new(HashMap::new()),
+            pending_totp_secrets: RwLock::new(HashMap::new()),
+            last_totp_step: std::sync::Mutex::new(HashMap::new()),
             revoked_jtis: std::sync::Mutex::new(HashMap::new()),
             rate_limiter: AuthRateLimiter::default(),
             claim_failures_by_site: std::sync::Mutex::new(HashMap::new()),
@@ -2219,6 +2339,175 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("http://localhost:5173")
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn relay_totp_prevents_clobber_replay_and_requires_password_to_disable() {
+        use auth::totp_code_for_step;
+        let dir = std::env::temp_dir().join(format!("osp_relay_totp_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Arc::new(RelayDb::open(&dir.join("relay.db")).unwrap());
+        let pw_hash = hash_password("RelayTotpPass2026!").unwrap();
+        let _user = db.create_user("totp@example.com", &pw_hash).unwrap();
+
+        let secret = b"test-relay-jwt-secret-0123456789abcdef".to_vec();
+        let state = Arc::new(RelayState {
+            db: Arc::clone(&db),
+            jwt_secret: secret,
+            offline_alert_after_s: 120,
+            alert_webhook_url: None,
+            tunnels: RwLock::new(HashMap::new()),
+            offline_tracker: RwLock::new(HashMap::new()),
+            passkey_challenges: RwLock::new(HashMap::new()),
+            pending_totp_secrets: RwLock::new(HashMap::new()),
+            last_totp_step: std::sync::Mutex::new(HashMap::new()),
+            revoked_jtis: std::sync::Mutex::new(HashMap::new()),
+            rate_limiter: AuthRateLimiter::default(),
+            claim_failures_by_site: std::sync::Mutex::new(HashMap::new()),
+            trusted_proxies: Vec::new(),
+        });
+
+        let app = Router::new()
+            .route("/api/v1/auth/login", post(post_login))
+            .route("/api/v1/auth/me", get(get_me))
+            .route("/api/v1/auth/totp/setup", post(post_totp_setup))
+            .route("/api/v1/auth/totp/enable", post(post_totp_enable))
+            .route("/api/v1/auth/totp/disable", post(post_totp_disable))
+            .with_state(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let client = reqwest::Client::new();
+        let now_step = || (Utc::now().timestamp().max(0) as u64) / 30;
+
+        // 1. Login and start TOTP setup (pending only, DB still totp_enabled=false)
+        let login: serde_json::Value = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({
+                "email": "totp@example.com",
+                "password": "RelayTotpPass2026!"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let jwt = login["token"].as_str().unwrap().to_string();
+
+        let setup: serde_json::Value = client
+            .post(format!("http://{addr}/api/v1/auth/totp/setup"))
+            .bearer_auth(&jwt)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let totp_secret = setup["secret"].as_str().unwrap().to_string();
+
+        // 2. Confirm enrolment with step - 1
+        let enrol_code = totp_code_for_step(&totp_secret, now_step() - 1).unwrap();
+        let en_resp = client
+            .post(format!("http://{addr}/api/v1/auth/totp/enable"))
+            .bearer_auth(&jwt)
+            .json(&serde_json::json!({"code": enrol_code}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(en_resp.status(), StatusCode::OK);
+
+        // 3. Re-calling /totp/setup while 2FA is active MUST return 409 and NOT disable/clobber 2FA!
+        let re_setup = client
+            .post(format!("http://{addr}/api/v1/auth/totp/setup"))
+            .bearer_auth(&jwt)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(re_setup.status(), StatusCode::CONFLICT);
+        let u_check = db.find_user_by_email("totp@example.com").unwrap().unwrap();
+        assert!(
+            u_check.totp_enabled && u_check.totp_secret.as_deref() == Some(totp_secret.as_str()),
+            "Calling /totp/setup while active must never disable or clobber TOTP secret"
+        );
+
+        // 4. Login with next step succeeds, but replaying that same code fails (401)!
+        let code_now = totp_code_for_step(&totp_secret, now_step()).unwrap();
+        let ok_login = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({
+                "email": "totp@example.com",
+                "password": "RelayTotpPass2026!",
+                "totp_code": code_now
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_login.status(), StatusCode::OK);
+
+        let replay_login = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({
+                "email": "totp@example.com",
+                "password": "RelayTotpPass2026!",
+                "totp_code": code_now
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            replay_login.status(),
+            StatusCode::UNAUTHORIZED,
+            "Replayed TOTP code on Relay login must be rejected"
+        );
+
+        // 5. Disabling TOTP without password -> 422; wrong password -> 401; right password -> 200 & revokes old JWT
+        let no_pw = client
+            .post(format!("http://{addr}/api/v1/auth/totp/disable"))
+            .bearer_auth(&jwt)
+            .send()
+            .await
+            .unwrap();
+        assert!(no_pw.status().is_client_error());
+
+        let bad_pw = client
+            .post(format!("http://{addr}/api/v1/auth/totp/disable"))
+            .bearer_auth(&jwt)
+            .json(&serde_json::json!({"password": "WrongPassword!"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_pw.status(), StatusCode::UNAUTHORIZED);
+
+        let dis_ok = client
+            .post(format!("http://{addr}/api/v1/auth/totp/disable"))
+            .bearer_auth(&jwt)
+            .json(&serde_json::json!({"password": "RelayTotpPass2026!"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(dis_ok.status(), StatusCode::OK);
+        let dis_json: serde_json::Value = dis_ok.json().await.unwrap();
+        assert_eq!(dis_json["totp_enabled"], false);
+        assert!(dis_json["token"].as_str().is_some());
+
+        // Old JWT was revoked on disable
+        let old_jwt_check = client
+            .get(format!("http://{addr}/api/v1/auth/me"))
+            .bearer_auth(&jwt)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(old_jwt_check.status(), StatusCode::UNAUTHORIZED);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

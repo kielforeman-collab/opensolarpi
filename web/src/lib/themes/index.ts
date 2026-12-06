@@ -3,6 +3,12 @@ import { darkTheme } from './dark';
 import { lightTheme } from './light';
 import { daylightTheme } from './daylight';
 import { lcarsTheme } from './lcars';
+import { classicTheme } from './classic';
+import { nemesisBlueTheme } from './nemesis-blue';
+import { lowerDecksTheme } from './lower-decks';
+import { lowerDecksPaddTheme } from './lower-decks-padd';
+import { voyagerTheme } from './voyager';
+import { picardTheme } from './picard';
 import { mockupTheme } from './mockup';
 import { mockupDarkTheme } from './mockup-dark';
 
@@ -17,6 +23,12 @@ import { mockupDarkTheme } from './mockup-dark';
  */
 export const THEMES: ThemePlugin[] = [
   lcarsTheme,
+  classicTheme,
+  nemesisBlueTheme,
+  lowerDecksTheme,
+  lowerDecksPaddTheme,
+  voyagerTheme,
+  picardTheme,
   darkTheme,
   lightTheme,
   daylightTheme,

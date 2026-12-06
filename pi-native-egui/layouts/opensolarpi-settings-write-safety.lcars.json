@@ -1,0 +1,422 @@
+{
+  "version": 2,
+  "config": {
+    "title": "OpenSolarPi // SETTINGS — Write Safety",
+    "columns": 12,
+    "rows": 12,
+    "rowHeight": 44,
+    "gap": 6,
+    "themeId": "picard",
+    "targetWidth": 1024,
+    "targetHeight": 600
+  },
+  "widgets": [
+    {
+      "id": "ws-top-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 1,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "OPENSOLARPI",
+      "code": "01-47",
+      "color": "primary",
+      "corner": "top-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "ws-title-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 1,
+      "colSpan": 10,
+      "rowSpan": 1,
+      "label": "WRITE SAFETY // 10.40 kW PV · 3.2 kW HOME · 75% BATTERY · GEN STANDBY",
+      "code": "47281",
+      "color": "accent",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "right"
+    },
+    {
+      "id": "ws-nav",
+      "type": "button-group",
+      "col": 1,
+      "row": 3,
+      "colSpan": 2,
+      "rowSpan": 6,
+      "label": "NAVIGATION",
+      "color": "primary",
+      "items": [
+        {
+          "id": "n1",
+          "label": "POWER FLOW",
+          "code": "01-11",
+          "color": "primary"
+        },
+        {
+          "id": "n2",
+          "label": "ENERGY",
+          "code": "02-47",
+          "color": "secondary"
+        },
+        {
+          "id": "n3",
+          "label": "DEVICES",
+          "code": "03-84",
+          "color": "info"
+        },
+        {
+          "id": "n4",
+          "label": "CONTROLS",
+          "code": "04-19",
+          "color": "accent"
+        },
+        {
+          "id": "n5",
+          "label": "ALERTS",
+          "code": "05-32",
+          "color": "highlight"
+        },
+        {
+          "id": "n6",
+          "label": "SETTINGS",
+          "code": "06-09",
+          "color": "muted",
+          "active": true
+        }
+      ]
+    },
+    {
+      "id": "ws-sections",
+      "type": "status-list",
+      "col": 3,
+      "row": 2,
+      "colSpan": 3,
+      "rowSpan": 10,
+      "label": "SETTINGS SECTIONS",
+      "color": "secondary",
+      "statusItems": [
+        {
+          "id": "s1",
+          "label": "Site & Polling",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s2",
+          "label": "Devices",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s3",
+          "label": "Write Safety",
+          "value": "OPEN ›",
+          "status": "nominal",
+          "color": "accent"
+        },
+        {
+          "id": "s4",
+          "label": "Generator (AGS)",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s5",
+          "label": "Battery & CAN-BMS",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s6",
+          "label": "Load Shedding",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s7",
+          "label": "Alerts",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s8",
+          "label": "Homestead & Hardware",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s9",
+          "label": "MQTT",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s10",
+          "label": "Plugins",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s11",
+          "label": "OTA & Appliance",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s12",
+          "label": "Profiles",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s13",
+          "label": "Appearance",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s14",
+          "label": "Security & 2FA",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ],
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ws-save",
+      "type": "button",
+      "col": 1,
+      "row": 10,
+      "colSpan": 2,
+      "rowSpan": 1,
+      "label": "SAVE",
+      "code": "06-10",
+      "color": "primary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ws-bottom-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 11,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "RX-12K",
+      "code": "02-93",
+      "color": "primary",
+      "corner": "bottom-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "ws-footer-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 12,
+      "colSpan": 10,
+      "rowSpan": 1,
+      "label": "RUiXU RX-12K · 10 × RX-LFP48100 · 51.2 kWh",
+      "code": "03-12",
+      "color": "primary",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "left",
+      "binding": {
+        "source": "opensolarpi",
+        "path": "system.cpu_temp_c",
+        "format": "number",
+        "unit": "°C",
+        "decimals": 1
+      }
+    },
+    {
+      "id": "ws-header",
+      "type": "text-bar",
+      "col": 6,
+      "row": 2,
+      "colSpan": 7,
+      "rowSpan": 1,
+      "label": "WRITE SAFETY",
+      "color": "accent",
+      "labelSize": 16
+    },
+    {
+      "id": "ws-readonly",
+      "type": "toggle",
+      "col": 6,
+      "row": 3,
+      "colSpan": 7,
+      "rowSpan": 1,
+      "label": "READ-ONLY MODE",
+      "color": "primary",
+      "active": true,
+      "onLabel": "ON — NO WRITES",
+      "offLabel": "OFF",
+      "fontSize": 16,
+      "labelSize": 16
+    },
+    {
+      "id": "ws-ui",
+      "type": "toggle",
+      "col": 6,
+      "row": 4,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "ALLOW UI WRITES",
+      "color": "secondary",
+      "active": false,
+      "onLabel": "ON",
+      "offLabel": "OFF",
+      "fontSize": 16,
+      "labelSize": 16
+    },
+    {
+      "id": "ws-rest",
+      "type": "toggle",
+      "col": 9,
+      "row": 4,
+      "colSpan": 4,
+      "rowSpan": 1,
+      "label": "ALLOW REST WRITES",
+      "color": "secondary",
+      "active": false,
+      "onLabel": "ON",
+      "offLabel": "OFF",
+      "fontSize": 16,
+      "labelSize": 16
+    },
+    {
+      "id": "ws-auto",
+      "type": "toggle",
+      "col": 6,
+      "row": 5,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "ALLOW AUTOMATION WRITES",
+      "color": "secondary",
+      "active": false,
+      "onLabel": "ON",
+      "offLabel": "OFF",
+      "fontSize": 16,
+      "labelSize": 16
+    },
+    {
+      "id": "ws-dryrun",
+      "type": "toggle",
+      "col": 9,
+      "row": 5,
+      "colSpan": 4,
+      "rowSpan": 1,
+      "label": "GLOBAL DRY-RUN",
+      "color": "info",
+      "active": false,
+      "onLabel": "ON",
+      "offLabel": "OFF",
+      "fontSize": 16,
+      "labelSize": 16
+    },
+    {
+      "id": "ws-cap",
+      "type": "slider",
+      "col": 6,
+      "row": 6,
+      "colSpan": 7,
+      "rowSpan": 1,
+      "label": "DAILY WRITE CAP PER DEVICE",
+      "color": "primary",
+      "value": 100,
+      "min": 1,
+      "max": 500,
+      "unit": "writes",
+      "fontSize": 16,
+      "labelSize": 16
+    },
+    {
+      "id": "ws-unverified",
+      "type": "toggle",
+      "col": 6,
+      "row": 7,
+      "colSpan": 7,
+      "rowSpan": 1,
+      "label": "ALLOW UNVERIFIED MAP WRITES",
+      "color": "alert",
+      "active": false,
+      "onLabel": "ALLOWED",
+      "offLabel": "BLOCKED",
+      "fontSize": 16,
+      "labelSize": 16
+    },
+    {
+      "id": "ws-state",
+      "type": "status-list",
+      "col": 6,
+      "row": 8,
+      "colSpan": 7,
+      "rowSpan": 2,
+      "label": "SAFETY STATE",
+      "color": "secondary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "statusItems": [
+        {
+          "id": "ws-ro-state",
+          "label": "Read-only",
+          "value": "ON — SAFE STATE",
+          "status": "nominal",
+          "color": "primary"
+        },
+        {
+          "id": "ws-hw-state",
+          "label": "Hardware Writes",
+          "value": "BLOCKED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "ws-maps-state",
+          "label": "Unverified Maps",
+          "value": "19 PROFILES · WRITE-BLOCKED",
+          "status": "caution",
+          "color": "accent"
+        }
+      ]
+    },
+    {
+      "id": "ws-design-note",
+      "type": "text-bar",
+      "col": 6,
+      "row": 10,
+      "colSpan": 7,
+      "rowSpan": 1,
+      "label": "DESIGN ONLY — GATES ARE STATIC; SAVE NEEDS ACK IF UNSAFE",
+      "color": "muted",
+      "labelSize": 16
+    }
+  ]
+}

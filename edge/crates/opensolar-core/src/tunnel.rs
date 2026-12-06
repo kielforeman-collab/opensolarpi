@@ -68,6 +68,9 @@ pub fn is_admin_only_proxy_path(path_and_query: &str) -> bool {
         ["api", "v1", tail @ ..] => tail,
         all => all,
     };
+    if matches!(rest, ["profiles", "custom", ..]) {
+        return true;
+    }
     matches!(
         rest.first().copied(),
         Some(
@@ -82,6 +85,7 @@ pub fn is_admin_only_proxy_path(path_and_query: &str) -> bool {
                 | "automations"
                 | "plugins"
                 | "auth"
+                | "offgrid"
         )
     )
 }
@@ -191,4 +195,47 @@ pub struct PairingPayload {
     pub site_name: String,
     pub device_public_key: String,
     pub lan_hint: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewer_rbac_blocks_offgrid_and_custom_profiles_but_allows_public_reads() {
+        for blocked in [
+            "/api/v1/config",
+            "/api/v1/offgrid/status",
+            "/api/v1/profiles/custom",
+            "/api/v1/profiles/custom/my_inv",
+            "/api/v1/auth/totp/setup",
+            "/api/v1/sys/ota/key",
+            "/api/v1/plugins/spot-tariffs",
+        ] {
+            assert!(
+                !SiteRole::Viewer.can_access_proxy_request("GET", blocked),
+                "Viewer must be denied GET {blocked}"
+            );
+            assert!(
+                SiteRole::Admin.can_access_proxy_request("GET", blocked),
+                "Admin must be allowed GET {blocked}"
+            );
+        }
+
+        for allowed in [
+            "/api/v1/metrics",
+            "/api/v1/history",
+            "/api/v1/totals",
+            "/api/v1/profiles",
+        ] {
+            assert!(
+                SiteRole::Viewer.can_access_proxy_request("GET", allowed),
+                "Viewer must be allowed GET {allowed}"
+            );
+            assert!(
+                !SiteRole::Viewer.can_access_proxy_request("POST", allowed),
+                "Viewer must be denied POST {allowed}"
+            );
+        }
+    }
 }

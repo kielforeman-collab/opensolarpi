@@ -1,0 +1,444 @@
+{
+  "version": 2,
+  "config": {
+    "title": "OpenSolarPi // SETTINGS — Load Shedding",
+    "columns": 12,
+    "rows": 12,
+    "rowHeight": 44,
+    "gap": 6,
+    "themeId": "picard",
+    "targetWidth": 1024,
+    "targetHeight": 600
+  },
+  "widgets": [
+    {
+      "id": "ls-top-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 1,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "OPENSOLARPI",
+      "code": "01-47",
+      "color": "primary",
+      "corner": "top-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "ls-title-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 1,
+      "colSpan": 10,
+      "rowSpan": 1,
+      "label": "LOAD SHEDDING // 10.40 kW PV · 3.2 kW HOME · 75% BATTERY · GEN STANDBY",
+      "code": "47281",
+      "color": "accent",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "right"
+    },
+    {
+      "id": "ls-nav",
+      "type": "button-group",
+      "col": 1,
+      "row": 3,
+      "colSpan": 2,
+      "rowSpan": 6,
+      "label": "NAVIGATION",
+      "color": "primary",
+      "items": [
+        {
+          "id": "ls-n1",
+          "label": "POWER FLOW",
+          "code": "01-11",
+          "color": "primary"
+        },
+        {
+          "id": "ls-n2",
+          "label": "ENERGY",
+          "code": "02-47",
+          "color": "secondary"
+        },
+        {
+          "id": "ls-n3",
+          "label": "DEVICES",
+          "code": "03-84",
+          "color": "info"
+        },
+        {
+          "id": "ls-n4",
+          "label": "CONTROLS",
+          "code": "04-19",
+          "color": "accent"
+        },
+        {
+          "id": "ls-n5",
+          "label": "ALERTS",
+          "code": "05-32",
+          "color": "highlight"
+        },
+        {
+          "id": "ls-n6",
+          "label": "SETTINGS",
+          "code": "06-09",
+          "color": "muted",
+          "active": true
+        }
+      ]
+    },
+    {
+      "id": "ls-sections",
+      "type": "status-list",
+      "col": 3,
+      "row": 2,
+      "colSpan": 3,
+      "rowSpan": 10,
+      "label": "SETTINGS SECTIONS",
+      "color": "secondary",
+      "statusItems": [
+        {
+          "id": "s1",
+          "label": "Site & Polling",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s2",
+          "label": "Devices",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s3",
+          "label": "Write Safety",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s4",
+          "label": "Generator (AGS)",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s5",
+          "label": "Battery & CAN-BMS",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s6",
+          "label": "Load Shedding",
+          "value": "OPEN ›",
+          "status": "nominal",
+          "color": "accent"
+        },
+        {
+          "id": "s7",
+          "label": "Alerts",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s8",
+          "label": "Homestead & Hardware",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s9",
+          "label": "MQTT",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s10",
+          "label": "Plugins",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s11",
+          "label": "OTA & Appliance",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s12",
+          "label": "Profiles",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s13",
+          "label": "Appearance",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s14",
+          "label": "Security & 2FA",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ],
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ls-save",
+      "type": "button",
+      "col": 1,
+      "row": 10,
+      "colSpan": 2,
+      "rowSpan": 1,
+      "label": "SAVE",
+      "code": "06-10",
+      "color": "primary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ls-bottom-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 11,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "RX-12K",
+      "code": "02-93",
+      "color": "primary",
+      "corner": "bottom-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "ls-footer-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 12,
+      "colSpan": 10,
+      "rowSpan": 1,
+      "label": "RUiXU RX-12K · 10 × RX-LFP48100 · 51.2 kWh",
+      "code": "03-12",
+      "color": "primary",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "left",
+      "binding": {
+        "source": "opensolarpi",
+        "path": "system.cpu_temp_c",
+        "format": "number",
+        "unit": "°C",
+        "decimals": 1
+      }
+    },
+    {
+      "id": "ls-pane-header",
+      "type": "text-bar",
+      "col": 6,
+      "row": 2,
+      "colSpan": 7,
+      "rowSpan": 1,
+      "label": "LOAD SHEDDING & DUMP LOADS",
+      "color": "accent",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ls-home-load",
+      "type": "readout",
+      "col": 6,
+      "row": 3,
+      "colSpan": 3,
+      "rowSpan": 2,
+      "label": "HOME LOAD",
+      "color": "accent",
+      "secondaryColor": "primary",
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "unit": "kW",
+      "value": 3.2,
+      "binding": {
+        "source": "opensolarpi",
+        "path": "totals.load_power_w",
+        "format": "number",
+        "unit": "kW",
+        "decimals": 2,
+        "scale": 0.001
+      }
+    },
+    {
+      "id": "ls-battery-soc",
+      "type": "readout",
+      "col": 9,
+      "row": 3,
+      "colSpan": 4,
+      "rowSpan": 2,
+      "label": "BATTERY SOC",
+      "color": "info",
+      "secondaryColor": "primary",
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "unit": "%",
+      "value": 75,
+      "binding": {
+        "source": "opensolarpi",
+        "path": "totals.battery_soc_pct",
+        "format": "percent",
+        "unit": "%",
+        "decimals": 0
+      }
+    },
+    {
+      "id": "ls-shedding-enabled",
+      "type": "toggle",
+      "col": 6,
+      "row": 5,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "SHEDDING ENABLED",
+      "color": "highlight",
+      "secondaryColor": "ice",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "active": true,
+      "onLabel": "ARMED",
+      "offLabel": "OFF"
+    },
+    {
+      "id": "ls-add-tier",
+      "type": "button",
+      "col": 9,
+      "row": 5,
+      "colSpan": 4,
+      "rowSpan": 1,
+      "label": "+ ADD SHED TIER",
+      "code": "06-11",
+      "color": "primary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ls-max-imbalance",
+      "type": "slider",
+      "col": 6,
+      "row": 6,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "MAX IMBALANCE",
+      "color": "info",
+      "secondaryColor": "primary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "value": 2000,
+      "min": 0,
+      "max": 6000,
+      "unit": "W"
+    },
+    {
+      "id": "ls-leg-overload",
+      "type": "slider",
+      "col": 9,
+      "row": 6,
+      "colSpan": 4,
+      "rowSpan": 1,
+      "label": "LEG OVERLOAD",
+      "color": "info",
+      "secondaryColor": "primary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "value": 3000,
+      "min": 0,
+      "max": 6000,
+      "unit": "W"
+    },
+    {
+      "id": "ls-shed-tiers",
+      "type": "status-list",
+      "col": 6,
+      "row": 7,
+      "colSpan": 7,
+      "rowSpan": 3,
+      "label": "SHED TIERS & DUMP LOADS",
+      "color": "secondary",
+      "statusItems": [
+        {
+          "id": "l1",
+          "label": "Tier 1 · Shelly",
+          "value": "SHED < 40% · RESTORE > 55%",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "l2",
+          "label": "Tier 2 · Tasmota",
+          "value": "SHED < 30% · RESTORE > 45%",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "l3",
+          "label": "Tier 3 · GPIO",
+          "value": "SHED < 20% · RESTORE > 35%",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "l4",
+          "label": "Dump load · Shelly",
+          "value": "ENABLE > 95% · MIN 500 W SURPLUS",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ],
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ls-design-note",
+      "type": "bar",
+      "col": 6,
+      "row": 10,
+      "colSpan": 7,
+      "rowSpan": 1,
+      "label": "DESIGN ONLY — VALUES ARE PLACEHOLDERS, NOT LIVE",
+      "color": "muted",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "left"
+    }
+  ]
+}

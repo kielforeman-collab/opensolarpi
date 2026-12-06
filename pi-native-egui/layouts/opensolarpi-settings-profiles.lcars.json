@@ -1,0 +1,485 @@
+{
+  "version": 2,
+  "config": {
+    "title": "OpenSolarPi // SETTINGS — Profiles",
+    "columns": 12,
+    "rows": 12,
+    "rowHeight": 44,
+    "gap": 6,
+    "themeId": "picard",
+    "targetWidth": 1024,
+    "targetHeight": 600
+  },
+  "widgets": [
+    {
+      "id": "pf-top-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 1,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "OPENSOLARPI",
+      "code": "01-47",
+      "color": "primary",
+      "corner": "top-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "pf-title-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 1,
+      "colSpan": 10,
+      "rowSpan": 1,
+      "label": "PROFILES // 10.40 kW PV · 3.2 kW HOME · 75% BATTERY · GEN STANDBY",
+      "code": "47281",
+      "color": "accent",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "right"
+    },
+    {
+      "id": "pf-nav",
+      "type": "button-group",
+      "col": 1,
+      "row": 3,
+      "colSpan": 2,
+      "rowSpan": 6,
+      "label": "NAVIGATION",
+      "color": "primary",
+      "items": [
+        {
+          "id": "n1",
+          "label": "POWER FLOW",
+          "code": "01-11",
+          "color": "primary"
+        },
+        {
+          "id": "n2",
+          "label": "ENERGY",
+          "code": "02-47",
+          "color": "secondary"
+        },
+        {
+          "id": "n3",
+          "label": "DEVICES",
+          "code": "03-84",
+          "color": "info"
+        },
+        {
+          "id": "n4",
+          "label": "CONTROLS",
+          "code": "04-19",
+          "color": "accent"
+        },
+        {
+          "id": "n5",
+          "label": "ALERTS",
+          "code": "05-32",
+          "color": "highlight"
+        },
+        {
+          "id": "n6",
+          "label": "SETTINGS",
+          "code": "06-09",
+          "color": "muted",
+          "active": true
+        }
+      ]
+    },
+    {
+      "id": "pf-sections",
+      "type": "status-list",
+      "col": 3,
+      "row": 2,
+      "colSpan": 3,
+      "rowSpan": 10,
+      "label": "SETTINGS SECTIONS",
+      "color": "secondary",
+      "statusItems": [
+        {
+          "id": "s1",
+          "label": "Site & Polling",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s2",
+          "label": "Devices",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s3",
+          "label": "Write Safety",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s4",
+          "label": "Generator (AGS)",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s5",
+          "label": "Battery & CAN-BMS",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s6",
+          "label": "Load Shedding",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s7",
+          "label": "Alerts",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s8",
+          "label": "Homestead & Hardware",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s9",
+          "label": "MQTT",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s10",
+          "label": "Plugins",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s11",
+          "label": "OTA & Appliance",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s12",
+          "label": "Profiles",
+          "value": "OPEN ›",
+          "status": "nominal",
+          "color": "accent"
+        },
+        {
+          "id": "s13",
+          "label": "Appearance",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s14",
+          "label": "Security & 2FA",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ],
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "pf-save",
+      "type": "button",
+      "col": 1,
+      "row": 10,
+      "colSpan": 2,
+      "rowSpan": 1,
+      "label": "SAVE",
+      "code": "06-10",
+      "color": "primary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "pf-bottom-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 11,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "RX-12K",
+      "code": "02-93",
+      "color": "primary",
+      "corner": "bottom-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "pf-footer-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 12,
+      "colSpan": 10,
+      "rowSpan": 1,
+      "label": "RUiXU RX-12K · 10 × RX-LFP48100 · 51.2 kWh",
+      "code": "03-12",
+      "color": "primary",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "left",
+      "binding": {
+        "source": "opensolarpi",
+        "path": "system.cpu_temp_c",
+        "format": "number",
+        "unit": "°C",
+        "decimals": 1
+      }
+    },
+    {
+      "id": "pf-pane-header",
+      "type": "text-bar",
+      "col": 6,
+      "row": 2,
+      "colSpan": 7,
+      "rowSpan": 1,
+      "label": "HARDWARE PROFILES — 19 SHIPPED · 0 VERIFIED",
+      "color": "accent",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "pf-inverters",
+      "type": "status-list",
+      "col": 6,
+      "row": 3,
+      "colSpan": 7,
+      "rowSpan": 4,
+      "label": "INVERTERS — 12",
+      "color": "secondary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "statusItems": [
+        {
+          "id": "in1",
+          "label": "RUiXU RX-12K",
+          "value": "ACTIVE · 35/14 · UNVERIFIED",
+          "status": "nominal",
+          "color": "accent"
+        },
+        {
+          "id": "in2",
+          "label": "EG4 12000XP",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "in3",
+          "label": "EG4 18kPV / FlexBOSS",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "in4",
+          "label": "Deye / SunSynk 15K",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "in5",
+          "label": "EPEVER Tracer",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "in6",
+          "label": "GoodWe ET / EH",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "in7",
+          "label": "Growatt SPH / SPF",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "in8",
+          "label": "MidNite Classic",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "in9",
+          "label": "Solis S6 Hybrid",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "in10",
+          "label": "SRNE / PowMr",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "in11",
+          "label": "Victron Venus",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "in12",
+          "label": "Voltronic Axpert",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ]
+    },
+    {
+      "id": "pf-batt-meter",
+      "type": "status-list",
+      "col": 6,
+      "row": 7,
+      "colSpan": 7,
+      "rowSpan": 2,
+      "label": "BATTERIES & METERS — 7",
+      "color": "secondary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "statusItems": [
+        {
+          "id": "ba1",
+          "label": "EG4 LL-S BMS",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "ba2",
+          "label": "JBD / Daly 16S",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "ba3",
+          "label": "JK BMS",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "ba4",
+          "label": "Pylontech US5000",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "ba5",
+          "label": "RUiXU Lithi2-16",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "ba6",
+          "label": "Seplos V3 BMS",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "ba7",
+          "label": "Shelly Pro 3EM",
+          "value": "UNVERIFIED",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ]
+    },
+    {
+      "id": "pf-refresh-custom",
+      "type": "button",
+      "col": 6,
+      "row": 9,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "REFRESH CUSTOM PROFILES",
+      "code": "12-01",
+      "color": "primary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "pf-profile-studio",
+      "type": "button",
+      "col": 9,
+      "row": 9,
+      "colSpan": 4,
+      "rowSpan": 1,
+      "label": "PROFILE STUDIO",
+      "code": "12-02",
+      "color": "secondary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "pf-design-only",
+      "type": "text-bar",
+      "col": 6,
+      "row": 10,
+      "colSpan": 7,
+      "rowSpan": 1,
+      "label": "DESIGN ONLY — ALL 19 MAPS UNVERIFIED · WRITES BLOCKED",
+      "color": "muted",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    }
+  ]
+}
