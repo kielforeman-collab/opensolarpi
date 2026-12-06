@@ -18,6 +18,8 @@
 mod api;
 mod auth;
 mod daemon;
+mod layout;
+mod layout_render;
 mod lcars;
 mod settings;
 mod sound;
@@ -271,6 +273,11 @@ fn clock() -> String {
     Local::now().format("%I:%M %p").to_string()
 }
 
+/// 24-hour clock with seconds, for layout status-strip clocks.
+fn clock_hms() -> String {
+    Local::now().format("%H:%M:%S").to_string()
+}
+
 enum Msg {
     Sample(Sample, Value),
     Auth(bool),
@@ -361,6 +368,22 @@ struct App {
     alert_mode: AlertMode,
     sounds_enabled: bool,
     prev_view: View,
+    // Layout-driven screens (LCARdS Studio v2 JSON — see layout.rs).
+    // When a screen's doc loaded, it renders instead of the
+    // hand-coded view; when it failed to load, the hand-coded view
+    // is the fallback and the error is in `layouts.errors`.
+    layouts: layout_render::LayoutScreens,
+    /// Settings subpage currently shown (file stem), if any; None =
+    /// the settings menu.
+    settings_subpage: Option<String>,
+    /// Rolling live history per line-chart series, keyed
+    /// "<widget-id>:<series-id>", seeded from demo values.
+    layout_chart: HashMap<String, Vec<f64>>,
+    /// When the current snapshot arrived (stale > 5 s → bindings
+    /// show `—`, per the layout schema).
+    snapshot_at: Option<Instant>,
+    /// Render notes already logged once (dedupes the per-frame notes).
+    layout_notes_seen: std::collections::HashSet<String>,
 }
 
 /// Embed Antonio (OFL, assets/fonts/) as the proportional face. Without
@@ -439,6 +462,20 @@ impl App {
         lcars::set_theme(theme);
         let sounds_enabled = api::load_sounds_enabled().unwrap_or(false);
         sound::set_enabled(sounds_enabled);
+        // Layout screens: embedded JSONs, with a `layouts/` folder
+        // next to the binary overriding them. A bad file is reported
+        // here and its screen falls back to the hand-coded view.
+        let layouts = layout_render::load_all_screens();
+        if !layouts.errors.is_empty() {
+            for e in &layouts.errors {
+                eprintln!("layout: {e}");
+            }
+        }
+        eprintln!(
+            "layout: {} screens loaded from {}",
+            layouts.docs.len(),
+            layouts.source
+        );
         let mut app = App {
             api,
             daemon,
@@ -506,6 +543,11 @@ impl App {
             alert_mode: AlertMode::Green,
             sounds_enabled,
             prev_view: View::WarpCore,
+            layouts,
+            settings_subpage: None,
+            layout_chart: HashMap::new(),
+            snapshot_at: None,
+            layout_notes_seen: Default::default(),
         };
         setup_fonts(&cc.egui_ctx);
         app.apply_theme(&cc.egui_ctx);
@@ -732,7 +774,9 @@ impl eframe::App for App {
             match msg {
                 Msg::Sample(s, snap) => {
                     self.sample = s;
+                    self.update_chart_rolling(&snap);
                     self.snapshot = Some(snap);
+                    self.snapshot_at = Some(Instant::now());
                 }
                 Msg::Auth(ok) => self.authed = ok,
                 // Daemon state is tracked by the daemon thread; the
@@ -779,7 +823,11 @@ impl eframe::App for App {
             self.prev_view = self.view;
             sound::play(lcars::SoundEvent::ViewSwitch);
         }
-        if self.view == View::WarpCore {
+        // Layout screens animate (flow dashes, alert band), so they
+        // repaint at ~10 Hz like the warp view; hand-coded sub-views
+        // only need the 1 Hz style path below.
+        let layout_active = self.layout_doc_for_view().is_some();
+        if self.view == View::WarpCore || layout_active {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         } else {
             // Capture the unscaled base styles on the first frame, then
@@ -803,6 +851,51 @@ impl eframe::App for App {
             let bp = style.spacing.button_padding;
             style.spacing.button_padding = egui::Vec2::new(bp.x * s, bp.y * s);
             ui.set_style(std::sync::Arc::new(style));
+        }
+
+        // ---- Layout-driven views (LCARdS Studio screens) ----
+        // The layout doc is the whole screen — elbows, nav, content,
+        // status strip — so the hand-coded shell below is skipped.
+        // A screen whose doc failed to load falls through to the
+        // hand-coded view instead.
+        if layout_active {
+            let mut nav = layout_render::LayoutNav::None;
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(Color32::BLACK).inner_margin(0.0))
+                .show(ui, |ui| {
+                    if let Some(doc) = self.layout_doc_for_view() {
+                        let fresh = self
+                            .snapshot_at
+                            .map(|t| t.elapsed() <= Duration::from_secs(5))
+                            .unwrap_or(false);
+                        let data = layout_render::RenderData {
+                            snapshot: self.snapshot.as_ref(),
+                            fresh,
+                            chart_rolling: &self.layout_chart,
+                            alert_mode: self.alert_mode,
+                            time: ui.input(|i| i.time) as f32,
+                            clock: clock_hms(),
+                        };
+                        let outcome = layout_render::draw_layout(ui, doc, &data);
+                        for note in outcome.notes {
+                            if self.layout_notes_seen.insert(note.clone()) {
+                                eprintln!("layout: {note}");
+                            }
+                        }
+                        nav = outcome.nav;
+                    }
+                });
+            match nav {
+                layout_render::LayoutNav::View(v) => self.on_navigate(v),
+                layout_render::LayoutNav::SettingsSubpage(stem) => {
+                    self.settings_subpage = Some(stem);
+                }
+                layout_render::LayoutNav::SettingsMenu => {
+                    self.settings_subpage = None;
+                }
+                layout_render::LayoutNav::None => {}
+            }
+            return;
         }
 
         if self.view == View::WarpCore {
@@ -878,9 +971,78 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// The layout document for the current view, if it loaded: the
+    /// settings subpage when one is open, else the view's screen.
+    fn layout_doc_for_view(&self) -> Option<&layout::LayoutDoc> {
+        if self.view == View::Settings {
+            if let Some(stem) = &self.settings_subpage {
+                return self
+                    .layouts
+                    .get(stem)
+                    .or_else(|| self.layouts.get("opensolarpi-settings"));
+            }
+        }
+        self.layouts.get(layout_render::stem_for_view(self.view))
+    }
+
+    /// Append one live point per bound line-chart series in the active
+    /// layout (Studio `line-chart`: rolling window seeded from the
+    /// series' demo values, appended once per poll).
+    fn update_chart_rolling(&mut self, snap: &Value) {
+        // Collect the jobs first: the doc borrow must end before the
+        // rolling map is mutated.
+        let jobs: Vec<(String, layout::Binding, Vec<f64>)> = match self.layout_doc_for_view() {
+            Some(doc) => doc
+                .visible_widgets()
+                .filter(|w| w.widget_type == layout::WidgetType::LineChart)
+                .flat_map(|w| {
+                    w.chart_series
+                        .as_deref()
+                        .unwrap_or(&[])
+                        .iter()
+                        .filter(|sr| {
+                            sr.binding
+                                .as_ref()
+                                .map(|b| b.source == layout::BindingSource::Opensolarpi)
+                                .unwrap_or(false)
+                        })
+                        .map(|sr| {
+                            (
+                                format!("{}:{}", w.id, sr.id),
+                                sr.binding.clone().unwrap(),
+                                sr.values.clone().unwrap_or_default(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        for (key, b, demo) in jobs {
+            let Some(r) = layout::resolve_binding(snap, &b) else {
+                continue;
+            };
+            let Some(num) = r.display_numeric else {
+                continue;
+            };
+            let cap = demo.len().max(1);
+            let entry = self
+                .layout_chart
+                .entry(key)
+                .or_insert_with(|| demo.clone());
+            entry.push(num);
+            while entry.len() > cap {
+                entry.remove(0);
+            }
+        }
+    }
+
     /// Navigation with the per-view lazy loads.
     fn on_navigate(&mut self, v: View) {
         self.view = v;
+        if v != View::Settings {
+            self.settings_subpage = None;
+        }
         if v == View::Settings && !self.settings_loaded {
             self.refresh_settings();
         }
