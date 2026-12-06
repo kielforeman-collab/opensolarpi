@@ -832,7 +832,7 @@
   .readout-value { font-weight: 700; line-height: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .readout-sub { color: #a3a3a3; margin-top: 2px; }
   .bargraph-cols { display: flex; align-items: stretch; gap: 8px; flex: 1 1 auto; min-height: 0; padding: 10px 12px 6px; }
-  .bargraph-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .bargraph-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; line-height: 1.15; }
   .bargraph-col-track { flex: 1 1 auto; width: 100%; background: #13151b; border-radius: 4px 4px 0 0; display: flex; align-items: flex-end; overflow: hidden; padding: 2px; box-sizing: border-box; min-height: 0; }
   .bargraph-col-fill { display: block; width: 100%; border-radius: 2px 2px 0 0; }
   .lcars-button { width: 100%; height: 100%; border: none; cursor: default; font-weight: 700; letter-spacing: 0.5px; display: flex; align-items: flex-end; justify-content: space-between; padding: 8px 12px; }

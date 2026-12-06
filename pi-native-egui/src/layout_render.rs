@@ -1346,7 +1346,21 @@ fn draw_readout(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect, hero: bool) {
             value_size = (value_size * (body.width() - 24.0 * s) / approx).max(16.0 * s);
         }
     }
-    let cy = body.center().y - if w.sublabel.is_some() { 6.0 * s } else { 0.0 };
+    // Value + sublabel are centred as a group (Studio: justify-center).
+    // The old code centred the value alone and hung the sublabel
+    // `value_size * 0.75` below it, so in a 2-row panel the sublabel
+    // spilled past the panel's bottom edge ("CHARGED TODAY" clipped).
+    let sub_h = if w.sublabel.is_some() {
+        t.sublabel * s + 2.0 * s
+    } else {
+        0.0
+    };
+    if value_size + sub_h > body.height() {
+        value_size = (body.height() - sub_h).max(10.0 * s);
+    }
+    let group_h = value_size + sub_h;
+    let group_top = body.center().y - group_h / 2.0;
+    let cy = group_top + value_size / 2.0;
     // Value + unit on one centred line: measure the value width, then
     // place value and unit side by side.
     let value_w = value_text.chars().count() as f32 * value_size * CHAR_W;
@@ -1379,7 +1393,7 @@ fn draw_readout(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect, hero: bool) {
     if let Some(sub) = &w.sublabel {
         text_mono(
             p,
-            Pos2::new(body.center().x, cy + value_size * 0.75),
+            Pos2::new(body.center().x, group_top + value_size + 2.0 * s),
             Align2::CENTER_TOP,
             &truncate(sub, body.width() - 16.0 * s, t.sublabel * s),
             t.sublabel * s,
@@ -1764,7 +1778,7 @@ fn draw_line_chart(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     let show_area = w.chart_show_area.unwrap_or(true);
     let show_min_max = w.chart_show_min_max.unwrap_or(true);
     // Plot area: legend row on top, axis labels at the edges.
-    let legend_h = 20.0 * s;
+    let legend_h = 24.0 * s;
     let plot = Rect::from_min_max(
         Pos2::new(body.min.x + 34.0 * s, body.min.y + legend_h),
         Pos2::new(body.max.x - 8.0 * s, body.max.y - 16.0 * s),
