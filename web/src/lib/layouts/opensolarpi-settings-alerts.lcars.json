@@ -1,0 +1,470 @@
+{
+  "version": 2,
+  "config": {
+    "title": "OpenSolarPi // SETTINGS — Alerts",
+    "columns": 12,
+    "rows": 12,
+    "rowHeight": 44,
+    "gap": 6,
+    "themeId": "picard",
+    "targetWidth": 1024,
+    "targetHeight": 600
+  },
+  "widgets": [
+    {
+      "id": "al-top-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 1,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "OPENSOLARPI",
+      "code": "01-47",
+      "color": "primary",
+      "corner": "top-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "al-title-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 1,
+      "colSpan": 10,
+      "rowSpan": 1,
+      "label": "ALERTS // 10.40 kW PV · 3.2 kW HOME · 75% BATTERY · GEN STANDBY",
+      "code": "47281",
+      "color": "accent",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "right"
+    },
+    {
+      "id": "al-nav",
+      "type": "button-group",
+      "col": 1,
+      "row": 3,
+      "colSpan": 2,
+      "rowSpan": 6,
+      "label": "NAVIGATION",
+      "color": "primary",
+      "items": [
+        {
+          "id": "n1",
+          "label": "POWER FLOW",
+          "code": "01-11",
+          "color": "primary"
+        },
+        {
+          "id": "n2",
+          "label": "ENERGY",
+          "code": "02-47",
+          "color": "secondary"
+        },
+        {
+          "id": "n3",
+          "label": "DEVICES",
+          "code": "03-84",
+          "color": "info"
+        },
+        {
+          "id": "n4",
+          "label": "CONTROLS",
+          "code": "04-19",
+          "color": "accent"
+        },
+        {
+          "id": "n5",
+          "label": "ALERTS",
+          "code": "05-32",
+          "color": "highlight"
+        },
+        {
+          "id": "n6",
+          "label": "SETTINGS",
+          "code": "06-09",
+          "color": "muted",
+          "active": true
+        }
+      ]
+    },
+    {
+      "id": "al-sections",
+      "type": "status-list",
+      "col": 3,
+      "row": 2,
+      "colSpan": 3,
+      "rowSpan": 10,
+      "label": "SETTINGS SECTIONS",
+      "color": "secondary",
+      "statusItems": [
+        {
+          "id": "s1",
+          "label": "Site & Polling",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s2",
+          "label": "Devices",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s3",
+          "label": "Write Safety",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s4",
+          "label": "Generator (AGS)",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s5",
+          "label": "Battery & CAN-BMS",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s6",
+          "label": "Load Shedding",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s7",
+          "label": "Alerts",
+          "value": "OPEN ›",
+          "status": "nominal",
+          "color": "accent"
+        },
+        {
+          "id": "s8",
+          "label": "Homestead & Hardware",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s9",
+          "label": "MQTT",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s10",
+          "label": "Plugins",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s11",
+          "label": "OTA & Appliance",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s12",
+          "label": "Profiles",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s13",
+          "label": "Appearance",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s14",
+          "label": "Security & 2FA",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ],
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "al-save",
+      "type": "button",
+      "col": 1,
+      "row": 10,
+      "colSpan": 2,
+      "rowSpan": 1,
+      "label": "SAVE",
+      "code": "06-10",
+      "color": "primary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "al-bottom-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 11,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "RX-12K",
+      "code": "02-93",
+      "color": "primary",
+      "corner": "bottom-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "al-footer-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 12,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "RUiXU RX-12K · 10 × RX-LFP48100 · 51.2 kWh",
+      "code": "03-12",
+      "color": "primary",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "left"
+    },
+    {
+      "id": "al-cpu-temp",
+      "type": "readout",
+      "col": 9,
+      "row": 12,
+      "colSpan": 4,
+      "rowSpan": 1,
+      "label": "CPU TEMP",
+      "color": "primary",
+      "fontSize": 20,
+      "labelSize": 12,
+      "value": 52,
+      "unit": "°C",
+      "binding": {
+        "source": "opensolarpi",
+        "path": "system.cpu_temp_c",
+        "format": "number",
+        "unit": "°C",
+        "decimals": 1
+      }
+    },
+    {
+      "id": "al-pane-header",
+      "type": "text-bar",
+      "col": 7,
+      "row": 2,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "ALERT CHANNELS",
+      "color": "accent",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "al-channels",
+      "type": "status-list",
+      "col": 7,
+      "row": 3,
+      "colSpan": 6,
+      "rowSpan": 3,
+      "label": "CHANNELS",
+      "color": "secondary",
+      "statusItems": [
+        {
+          "id": "c1",
+          "label": "NTFY",
+          "value": "NONE",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "c2",
+          "label": "GOTIFY",
+          "value": "NONE",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "c3",
+          "label": "TELEGRAM BOT",
+          "value": "NONE",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "c4",
+          "label": "DISCORD WEBHOOK",
+          "value": "NONE",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "c5",
+          "label": "GENERIC WEBHOOK",
+          "value": "NONE",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ],
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "sublabel": "NO CHANNELS CONFIGURED"
+    },
+    {
+      "id": "al-local-header",
+      "type": "text-bar",
+      "col": 7,
+      "row": 6,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "ZERO-INTERNET LOCAL ALERTS",
+      "color": "accent",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "al-meshtastic",
+      "type": "toggle",
+      "col": 7,
+      "row": 7,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "MESHTASTIC / LORA",
+      "color": "highlight",
+      "secondaryColor": "ice",
+      "active": false,
+      "onLabel": "ON",
+      "offLabel": "OFF",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "al-sms",
+      "type": "toggle",
+      "col": 10,
+      "row": 7,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "SMS MODEM",
+      "color": "info",
+      "secondaryColor": "ice",
+      "active": false,
+      "onLabel": "ON",
+      "offLabel": "OFF",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "al-beacon",
+      "type": "toggle",
+      "col": 7,
+      "row": 8,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "CABIN BEACON",
+      "color": "accent",
+      "secondaryColor": "ice",
+      "active": true,
+      "onLabel": "ON",
+      "offLabel": "OFF",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "al-test",
+      "type": "button",
+      "col": 10,
+      "row": 8,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "TEST CHANNEL",
+      "code": "07-02",
+      "color": "secondary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "al-add",
+      "type": "button",
+      "col": 7,
+      "row": 9,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "ADD CHANNEL",
+      "code": "07-01",
+      "color": "primary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "al-clear-token",
+      "type": "button",
+      "col": 10,
+      "row": 9,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "CLEAR TOKEN",
+      "code": "07-03",
+      "color": "alert",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "al-note",
+      "type": "text-bar",
+      "col": 7,
+      "row": 10,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "DESIGN ONLY — CONFIG, NOT LIVE DATA",
+      "color": "muted",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    }
+  ]
+}

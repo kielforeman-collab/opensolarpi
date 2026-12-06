@@ -1,0 +1,431 @@
+{
+  "version": 2,
+  "config": {
+    "title": "OpenSolarPi // SETTINGS \u2014 Site & Polling",
+    "columns": 12,
+    "rows": 12,
+    "rowHeight": 44,
+    "gap": 6,
+    "themeId": "picard",
+    "targetWidth": 1024,
+    "targetHeight": 600
+  },
+  "widgets": [
+    {
+      "id": "sp-top-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 1,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "OPENSOLARPI",
+      "code": "01-47",
+      "color": "primary",
+      "corner": "top-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "sp-title-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 1,
+      "colSpan": 10,
+      "rowSpan": 1,
+      "label": "SITE & POLLING // 10.40 kW PV \u00b7 3.2 kW HOME \u00b7 75% BATTERY \u00b7 GEN STANDBY",
+      "code": "47281",
+      "color": "accent",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "right"
+    },
+    {
+      "id": "sp-nav",
+      "type": "button-group",
+      "col": 1,
+      "row": 3,
+      "colSpan": 2,
+      "rowSpan": 6,
+      "label": "NAVIGATION",
+      "color": "primary",
+      "items": [
+        {
+          "id": "n1",
+          "label": "POWER FLOW",
+          "code": "01-11",
+          "color": "primary"
+        },
+        {
+          "id": "n2",
+          "label": "ENERGY",
+          "code": "02-47",
+          "color": "secondary"
+        },
+        {
+          "id": "n3",
+          "label": "DEVICES",
+          "code": "03-84",
+          "color": "info"
+        },
+        {
+          "id": "n4",
+          "label": "CONTROLS",
+          "code": "04-19",
+          "color": "accent"
+        },
+        {
+          "id": "n5",
+          "label": "ALERTS",
+          "code": "05-32",
+          "color": "highlight"
+        },
+        {
+          "id": "n6",
+          "label": "SETTINGS",
+          "code": "06-09",
+          "color": "muted",
+          "active": true
+        }
+      ]
+    },
+    {
+      "id": "sp-sections",
+      "type": "status-list",
+      "col": 3,
+      "row": 2,
+      "colSpan": 3,
+      "rowSpan": 10,
+      "label": "SETTINGS SECTIONS",
+      "color": "secondary",
+      "statusItems": [
+        {
+          "id": "s1",
+          "label": "Site & Polling",
+          "value": "OPEN \u203a",
+          "status": "nominal",
+          "color": "accent"
+        },
+        {
+          "id": "s2",
+          "label": "Devices",
+          "value": "\u203a",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s3",
+          "label": "Write Safety",
+          "value": "\u203a",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s4",
+          "label": "Generator (AGS)",
+          "value": "\u203a",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s5",
+          "label": "Battery & CAN-BMS",
+          "value": "\u203a",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s6",
+          "label": "Load Shedding",
+          "value": "\u203a",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s7",
+          "label": "Alerts",
+          "value": "\u203a",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s8",
+          "label": "Homestead & Hardware",
+          "value": "\u203a",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s9",
+          "label": "MQTT",
+          "value": "\u203a",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s10",
+          "label": "Plugins",
+          "value": "\u203a",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s11",
+          "label": "OTA & Appliance",
+          "value": "\u203a",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s12",
+          "label": "Profiles",
+          "value": "\u203a",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s13",
+          "label": "Appearance",
+          "value": "\u203a",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s14",
+          "label": "Security & 2FA",
+          "value": "\u203a",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ],
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "sp-save",
+      "type": "button",
+      "col": 1,
+      "row": 10,
+      "colSpan": 2,
+      "rowSpan": 1,
+      "label": "SAVE",
+      "code": "06-10",
+      "color": "primary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "sp-bottom-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 11,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "RX-12K",
+      "code": "02-93",
+      "color": "primary",
+      "corner": "bottom-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "sp-footer-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 12,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "RUiXU RX-12K \u00b7 10 \u00d7 RX-LFP48100 \u00b7 51.2 kWh",
+      "code": "03-12",
+      "color": "primary",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "left"
+    },
+    {
+      "id": "sp-cpu-temp",
+      "type": "readout",
+      "col": 9,
+      "row": 12,
+      "colSpan": 4,
+      "rowSpan": 1,
+      "label": "CPU TEMP",
+      "color": "primary",
+      "fontSize": 20,
+      "labelSize": 12,
+      "value": 52.0,
+      "unit": "\u00b0C",
+      "binding": {
+        "source": "opensolarpi",
+        "path": "system.cpu_temp_c",
+        "format": "number",
+        "unit": "\u00b0C",
+        "decimals": 1
+      }
+    },
+    {
+      "id": "sp-header",
+      "type": "text-bar",
+      "col": 7,
+      "row": 2,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "SITE & POLLING",
+      "color": "accent",
+      "labelSize": 16
+    },
+    {
+      "id": "sp-identity",
+      "type": "status-list",
+      "col": 7,
+      "row": 3,
+      "colSpan": 6,
+      "rowSpan": 2,
+      "label": "SITE IDENTITY",
+      "color": "secondary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "statusItems": [
+        {
+          "id": "sp-site-name",
+          "label": "Site Name",
+          "value": "OpenSolarPi",
+          "status": "nominal",
+          "color": "primary",
+          "binding": {
+            "source": "opensolarpi",
+            "path": "site_name",
+            "format": "word"
+          }
+        },
+        {
+          "id": "sp-site-id",
+          "label": "Site ID (read-only)",
+          "value": "\u2014",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "sp-tz",
+          "label": "Timezone Offset",
+          "value": "UTC\u22128 \u00b7 PACIFIC",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ]
+    },
+    {
+      "id": "sp-poll",
+      "type": "slider",
+      "col": 7,
+      "row": 5,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "POLL INTERVAL",
+      "color": "primary",
+      "value": 2000,
+      "min": 500,
+      "max": 30000,
+      "unit": "ms",
+      "fontSize": 16,
+      "labelSize": 16
+    },
+    {
+      "id": "sp-flush",
+      "type": "slider",
+      "col": 7,
+      "row": 6,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "STORAGE FLUSH INTERVAL",
+      "color": "secondary",
+      "value": 60,
+      "min": 5,
+      "max": 300,
+      "unit": "s",
+      "fontSize": 16,
+      "labelSize": 16
+    },
+    {
+      "id": "sp-system",
+      "type": "status-list",
+      "col": 7,
+      "row": 7,
+      "colSpan": 6,
+      "rowSpan": 3,
+      "label": "SYSTEM SNAPSHOT",
+      "color": "secondary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "statusItems": [
+        {
+          "id": "sp-cpu-temp",
+          "label": "CPU Temp / Load",
+          "value": "52.0 \u00b0C \u00b7 0.42",
+          "status": "nominal",
+          "color": "primary",
+          "binding": {
+            "source": "opensolarpi",
+            "path": "system.cpu_temp_c",
+            "format": "number",
+            "unit": "\u00b0C",
+            "decimals": 1
+          }
+        },
+        {
+          "id": "sp-uptime",
+          "label": "Uptime",
+          "value": "12h 00m",
+          "status": "nominal",
+          "color": "ice",
+          "binding": {
+            "source": "opensolarpi",
+            "path": "system.uptime_seconds",
+            "format": "number",
+            "unit": "s",
+            "decimals": 0
+          }
+        },
+        {
+          "id": "sp-ram",
+          "label": "RAM Usage",
+          "value": "512 / 2048 MB",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "sp-sd",
+          "label": "SD Writes Recorded",
+          "value": "128 MB",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "sp-host",
+          "label": "Hostname / Arch",
+          "value": "opensolarpi \u00b7 aarch64",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ]
+    },
+    {
+      "id": "sp-design-note",
+      "type": "text-bar",
+      "col": 7,
+      "row": 10,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "DESIGN ONLY \u2014 POLL \u00b7 FLUSH \u00b7 TZ \u00b7 RAM \u00b7 SD WRITES ARE STATIC",
+      "color": "muted",
+      "labelSize": 16
+    }
+  ]
+}

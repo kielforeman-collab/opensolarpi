@@ -1,0 +1,519 @@
+{
+  "config": {
+    "columns": 12,
+    "gap": 6,
+    "rowHeight": 44,
+    "rows": 12,
+    "targetHeight": 600,
+    "targetWidth": 1024,
+    "themeId": "picard",
+    "title": "OpenSolarPi // Power Flow"
+  },
+  "version": 2,
+  "widgets": [
+    {
+      "code": "01-47",
+      "col": 1,
+      "colSpan": 2,
+      "color": "primary",
+      "corner": "top-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88,
+      "id": "pf-top-elbow",
+      "label": "OPENSOLARPI",
+      "row": 1,
+      "rowSpan": 2,
+      "type": "elbow"
+    },
+    {
+      "align": "right",
+      "capStyle": "right",
+      "code": "47281",
+      "col": 3,
+      "colSpan": 10,
+      "color": "accent",
+      "id": "pf-title-bar",
+      "label": "POWER FLOW // 10.40 kW PV · 3.2 kW HOME · 75% BATTERY · GEN STANDBY",
+      "row": 1,
+      "rowSpan": 1,
+      "secondaryColor": "secondary",
+      "type": "bar"
+    },
+    {
+      "col": 1,
+      "colSpan": 2,
+      "color": "primary",
+      "id": "pf-nav",
+      "items": [
+        {
+          "active": true,
+          "code": "01-11",
+          "color": "primary",
+          "id": "n1",
+          "label": "POWER FLOW"
+        },
+        {
+          "code": "02-47",
+          "color": "secondary",
+          "id": "n2",
+          "label": "ENERGY"
+        },
+        {
+          "code": "03-84",
+          "color": "info",
+          "id": "n3",
+          "label": "DEVICES"
+        },
+        {
+          "code": "04-19",
+          "color": "accent",
+          "id": "n4",
+          "label": "CONTROLS"
+        },
+        {
+          "code": "05-32",
+          "color": "highlight",
+          "id": "n5",
+          "label": "ALERTS"
+        },
+        {
+          "code": "06-09",
+          "color": "muted",
+          "id": "n6",
+          "label": "SETTINGS"
+        }
+      ],
+      "label": "NAVIGATION",
+      "row": 3,
+      "rowSpan": 6,
+      "type": "button-group"
+    },
+    {
+      "animated": true,
+      "col": 3,
+      "colSpan": 7,
+      "color": "primary",
+      "edges": [
+        {
+          "animated": true,
+          "from": "solar",
+          "label": "DC",
+          "to": "inverter"
+        },
+        {
+          "animated": false,
+          "from": "generator",
+          "label": "AC",
+          "to": "inverter"
+        },
+        {
+          "animated": true,
+          "from": "inverter",
+          "label": "AC",
+          "to": "home"
+        },
+        {
+          "animated": true,
+          "from": "inverter",
+          "label": "DC",
+          "to": "battery"
+        }
+      ],
+      "fontSize": 30,
+      "id": "pf-diagram",
+      "label": "POWER FLOW",
+      "labelSize": 16,
+      "nodes": [
+        {
+          "binding": {
+            "decimals": 2,
+            "format": "number",
+            "path": "totals.pv_power_w",
+            "scale": 0.001,
+            "source": "opensolarpi",
+            "unit": "kW"
+          },
+          "id": "solar",
+          "kind": "solar",
+          "label": "SOLAR ARRAY",
+          "secondaryUnit": "kWh today",
+          "secondaryValue": 28.4,
+          "state": "active",
+          "sublabel": "4 STRINGS",
+          "unit": "W",
+          "value": 10400,
+          "x": 0.16,
+          "y": 0.22
+        },
+        {
+          "binding": {
+            "decimals": 2,
+            "format": "number",
+            "path": "totals.generator_power_w",
+            "scale": 0.001,
+            "source": "opensolarpi",
+            "unit": "kW"
+          },
+          "id": "generator",
+          "kind": "generator",
+          "label": "GENERATOR",
+          "secondaryUnit": "kWh today",
+          "secondaryValue": 0,
+          "state": "standby",
+          "sublabel": "BACKUP",
+          "unit": "W",
+          "value": 0,
+          "x": 0.16,
+          "y": 0.68
+        },
+        {
+          "binding": {
+            "decimals": 2,
+            "format": "number",
+            "path": "inverters[0].load_power_w",
+            "scale": 0.001,
+            "source": "opensolarpi",
+            "unit": "kW"
+          },
+          "id": "inverter",
+          "kind": "inverter",
+          "label": "INVERTER",
+          "model": "RX-12K",
+          "secondaryUnit": "kWh today",
+          "secondaryValue": 9.7,
+          "state": "active",
+          "sublabel": "RX-12K",
+          "unit": "W",
+          "value": 3200,
+          "x": 0.5,
+          "y": 0.45
+        },
+        {
+          "binding": {
+            "decimals": 2,
+            "format": "number",
+            "path": "totals.load_power_w",
+            "scale": 0.001,
+            "source": "opensolarpi",
+            "unit": "kW"
+          },
+          "id": "home",
+          "kind": "load",
+          "label": "HOME LOAD",
+          "secondaryUnit": "kWh today",
+          "secondaryValue": 9.7,
+          "state": "active",
+          "unit": "W",
+          "value": 3200,
+          "x": 0.84,
+          "y": 0.22
+        },
+        {
+          "binding": {
+            "decimals": 0,
+            "format": "percent",
+            "path": "battery_bank.soc_pct",
+            "source": "opensolarpi",
+            "unit": "%"
+          },
+          "id": "battery",
+          "kind": "battery",
+          "label": "BATTERY BANK",
+          "secondaryUnit": "% SoC",
+          "secondaryValue": 75,
+          "state": "active",
+          "sublabel": "LFP48100",
+          "unit": "W",
+          "value": 1200,
+          "x": 0.84,
+          "y": 0.68
+        }
+      ],
+      "powerFlowPreset": "solar-home",
+      "row": 2,
+      "rowSpan": 7,
+      "secondaryColor": "info",
+      "sublabelSize": 14,
+      "type": "power-flow"
+    },
+    {
+      "binding": {
+        "decimals": 0,
+        "format": "percent",
+        "path": "battery_bank.soc_pct",
+        "source": "opensolarpi",
+        "unit": "%"
+      },
+      "col": 10,
+      "colSpan": 3,
+      "color": "ice",
+      "fontSize": 64,
+      "id": "pf-soc",
+      "label": "BATTERY BANK",
+      "labelSize": 16,
+      "row": 2,
+      "rowSpan": 3,
+      "secondaryColor": "primary",
+      "sublabel": "CHARGING",
+      "sublabelSize": 14,
+      "type": "hero-readout",
+      "unit": "%",
+      "value": 75
+    },
+    {
+      "animated": true,
+      "binding": {
+        "decimals": 2,
+        "format": "number",
+        "path": "totals.pv_power_w",
+        "scale": 0.001,
+        "source": "opensolarpi",
+        "unit": "kW"
+      },
+      "col": 10,
+      "colSpan": 3,
+      "color": "primary",
+      "id": "pf-pv",
+      "label": "SOLAR PRODUCTION",
+      "labelSize": 16,
+      "row": 5,
+      "rowSpan": 2,
+      "secondaryColor": "secondary",
+      "sublabel": "28.4 kWh TODAY",
+      "sublabelSize": 14,
+      "type": "readout",
+      "unit": "kW",
+      "value": 10.4
+    },
+    {
+      "animated": true,
+      "binding": {
+        "decimals": 2,
+        "format": "number",
+        "path": "totals.load_power_w",
+        "scale": 0.001,
+        "source": "opensolarpi",
+        "unit": "kW"
+      },
+      "col": 10,
+      "colSpan": 3,
+      "color": "secondary",
+      "id": "pf-load",
+      "label": "HOME LOAD",
+      "labelSize": 16,
+      "row": 7,
+      "rowSpan": 2,
+      "secondaryColor": "info",
+      "sublabel": "9.7 kWh TODAY",
+      "sublabelSize": 14,
+      "type": "readout",
+      "unit": "kW",
+      "value": 3.2
+    },
+    {
+      "col": 3,
+      "colSpan": 4,
+      "color": "primary",
+      "fontSize": 16,
+      "id": "pf-subsystems",
+      "label": "SUBSYSTEMS",
+      "labelSize": 16,
+      "row": 9,
+      "rowSpan": 2,
+      "statusItems": [
+        {
+          "color": "ice",
+          "id": "ss1",
+          "label": "PV ARRAY",
+          "status": "nominal",
+          "value": "10.40 kW · ONLINE"
+        },
+        {
+          "color": "primary",
+          "id": "ss2",
+          "label": "STORAGE",
+          "status": "nominal",
+          "value": "38.4 kWh · CHARGING"
+        },
+        {
+          "color": "info",
+          "id": "ss3",
+          "label": "GENERATOR",
+          "status": "nominal",
+          "value": "STANDBY · AUTO-START ARMED"
+        },
+        {
+          "color": "ice",
+          "id": "ss4",
+          "label": "RX-12K INVERTER",
+          "status": "nominal",
+          "value": "11.4 kW MAX · ONLINE"
+        }
+      ],
+      "sublabelSize": 14,
+      "type": "status-list"
+    },
+    {
+      "active": false,
+      "capStyle": "pill",
+      "col": 7,
+      "colSpan": 3,
+      "color": "primary",
+      "id": "pf-gen-start",
+      "label": "GEN START",
+      "row": 9,
+      "rowSpan": 1,
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "sublabelSize": 14,
+      "type": "button"
+    },
+    {
+      "active": false,
+      "capStyle": "pill",
+      "col": 7,
+      "colSpan": 3,
+      "color": "alert",
+      "id": "pf-gen-stop",
+      "label": "GEN STOP",
+      "row": 10,
+      "rowSpan": 1,
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "sublabelSize": 14,
+      "type": "button"
+    },
+    {
+      "animated": true,
+      "bars": [
+        {
+          "color": "ice",
+          "label": "01",
+          "value": 75
+        },
+        {
+          "color": "ice",
+          "label": "02",
+          "value": 75
+        },
+        {
+          "color": "ice",
+          "label": "03",
+          "value": 75
+        },
+        {
+          "color": "ice",
+          "label": "04",
+          "value": 75
+        },
+        {
+          "color": "ice",
+          "label": "05",
+          "value": 75
+        },
+        {
+          "color": "ice",
+          "label": "06",
+          "value": 75
+        },
+        {
+          "color": "ice",
+          "label": "07",
+          "value": 75
+        },
+        {
+          "color": "ice",
+          "label": "08",
+          "value": 75
+        },
+        {
+          "color": "ice",
+          "label": "09",
+          "value": 75
+        },
+        {
+          "color": "ice",
+          "label": "10",
+          "value": 75
+        }
+      ],
+      "col": 10,
+      "colSpan": 3,
+      "color": "ice",
+      "fontSize": 16,
+      "id": "pf-pack-soc",
+      "label": "PACK SOC · 01–10",
+      "labelSize": 16,
+      "row": 9,
+      "rowSpan": 2,
+      "sublabelSize": 14,
+      "type": "bar-graph"
+    },
+    {
+      "code": "02-93",
+      "col": 1,
+      "colSpan": 2,
+      "color": "primary",
+      "corner": "bottom-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88,
+      "id": "pf-bottom-elbow",
+      "label": "RX-12K",
+      "row": 11,
+      "rowSpan": 2,
+      "type": "elbow"
+    },
+    {
+      "col": 3,
+      "colSpan": 10,
+      "color": "primary",
+      "fontSize": 16,
+      "id": "pf-status-strip",
+      "label": "STATUS",
+      "labelSize": 16,
+      "row": 11,
+      "rowSpan": 1,
+      "secondaryColor": "info",
+      "showClock": true,
+      "stripItems": [
+        {
+          "color": "ice",
+          "id": "st1",
+          "label": "SYSTEM",
+          "status": "nominal",
+          "value": "NORMAL"
+        },
+        {
+          "color": "ice",
+          "id": "st2",
+          "label": "ALARM",
+          "status": "nominal",
+          "value": "NONE"
+        },
+        {
+          "color": "primary",
+          "id": "st3",
+          "label": "DATA",
+          "status": "nominal",
+          "value": "LIVE · 2s AGO"
+        }
+      ],
+      "sublabelSize": 14,
+      "type": "status-strip"
+    },
+    {
+      "align": "left",
+      "capStyle": "right",
+      "code": "03-12",
+      "col": 3,
+      "colSpan": 10,
+      "color": "primary",
+      "id": "pf-footer-bar",
+      "label": "RUiXU RX-12K · 10 × RX-LFP48100 · 51.2 kWh",
+      "row": 12,
+      "rowSpan": 1,
+      "secondaryColor": "secondary",
+      "type": "bar"
+    }
+  ]
+}

@@ -1,0 +1,478 @@
+{
+  "version": 2,
+  "config": {
+    "title": "OpenSolarPi // SETTINGS — OTA & Appliance",
+    "columns": 12,
+    "rows": 12,
+    "rowHeight": 44,
+    "gap": 6,
+    "themeId": "picard",
+    "targetWidth": 1024,
+    "targetHeight": 600
+  },
+  "widgets": [
+    {
+      "id": "ota-top-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 1,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "OPENSOLARPI",
+      "code": "01-47",
+      "color": "primary",
+      "corner": "top-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "ota-title-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 1,
+      "colSpan": 10,
+      "rowSpan": 1,
+      "label": "OTA & APPLIANCE // 10.40 kW PV · 3.2 kW HOME · 75% BATTERY · GEN STANDBY",
+      "code": "47281",
+      "color": "accent",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "right"
+    },
+    {
+      "id": "ota-nav",
+      "type": "button-group",
+      "col": 1,
+      "row": 3,
+      "colSpan": 2,
+      "rowSpan": 6,
+      "label": "NAVIGATION",
+      "color": "primary",
+      "items": [
+        {
+          "id": "n1",
+          "label": "POWER FLOW",
+          "code": "01-11",
+          "color": "primary"
+        },
+        {
+          "id": "n2",
+          "label": "ENERGY",
+          "code": "02-47",
+          "color": "secondary"
+        },
+        {
+          "id": "n3",
+          "label": "DEVICES",
+          "code": "03-84",
+          "color": "info"
+        },
+        {
+          "id": "n4",
+          "label": "CONTROLS",
+          "code": "04-19",
+          "color": "accent"
+        },
+        {
+          "id": "n5",
+          "label": "ALERTS",
+          "code": "05-32",
+          "color": "highlight"
+        },
+        {
+          "id": "n6",
+          "label": "SETTINGS",
+          "code": "06-09",
+          "color": "muted",
+          "active": true
+        }
+      ]
+    },
+    {
+      "id": "ota-sections",
+      "type": "status-list",
+      "col": 3,
+      "row": 2,
+      "colSpan": 3,
+      "rowSpan": 10,
+      "label": "SETTINGS SECTIONS",
+      "color": "secondary",
+      "statusItems": [
+        {
+          "id": "s1",
+          "label": "Site & Polling",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s2",
+          "label": "Devices",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s3",
+          "label": "Write Safety",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s4",
+          "label": "Generator (AGS)",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s5",
+          "label": "Battery & CAN-BMS",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s6",
+          "label": "Load Shedding",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s7",
+          "label": "Alerts",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s8",
+          "label": "Homestead & Hardware",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s9",
+          "label": "MQTT",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s10",
+          "label": "Plugins",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s11",
+          "label": "OTA & Appliance",
+          "value": "OPEN ›",
+          "status": "nominal",
+          "color": "accent"
+        },
+        {
+          "id": "s12",
+          "label": "Profiles",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s13",
+          "label": "Appearance",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s14",
+          "label": "Security & 2FA",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ],
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ota-save",
+      "type": "button",
+      "col": 1,
+      "row": 10,
+      "colSpan": 2,
+      "rowSpan": 1,
+      "label": "SAVE",
+      "code": "06-10",
+      "color": "primary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ota-bottom-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 11,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "RX-12K",
+      "code": "02-93",
+      "color": "primary",
+      "corner": "bottom-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "ota-footer-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 12,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "RUiXU RX-12K · 10 × RX-LFP48100 · 51.2 kWh",
+      "code": "03-12",
+      "color": "primary",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "left"
+    },
+    {
+      "id": "ota-cpu-temp",
+      "type": "readout",
+      "col": 9,
+      "row": 12,
+      "colSpan": 4,
+      "rowSpan": 1,
+      "label": "CPU TEMP",
+      "color": "primary",
+      "secondaryColor": "primary",
+      "fontSize": 20,
+      "labelSize": 12,
+      "unit": "°C",
+      "value": 52,
+      "binding": {
+        "source": "opensolarpi",
+        "path": "system.cpu_temp_c",
+        "format": "number",
+        "unit": "°C",
+        "decimals": 1
+      }
+    },
+    {
+      "id": "ota-pane-header",
+      "type": "text-bar",
+      "col": 7,
+      "row": 2,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "OTA & APPLIANCE",
+      "color": "accent",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ota-ota-status",
+      "type": "status-list",
+      "col": 7,
+      "row": 3,
+      "colSpan": 6,
+      "rowSpan": 3,
+      "label": "OTA STATUS",
+      "color": "secondary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "statusItems": [
+        {
+          "id": "ot1",
+          "label": "Active Version",
+          "value": "v1.0.0",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "ot2",
+          "label": "Previous Version",
+          "value": "v0.9.9",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "ot3",
+          "label": "OTA Channel",
+          "value": "stable",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "ot4",
+          "label": "Manifest URL",
+          "value": "—",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "ot5",
+          "label": "SoftAP SSID",
+          "value": "OpenSolarPi",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "ot6",
+          "label": "Signing Key",
+          "value": "ab12…",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ]
+    },
+    {
+      "id": "ota-watchdog",
+      "type": "slider",
+      "col": 7,
+      "row": 6,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "OTA WATCHDOG",
+      "color": "info",
+      "secondaryColor": "primary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "value": 300,
+      "min": 15,
+      "max": 600,
+      "unit": "s"
+    },
+    {
+      "id": "ota-ble",
+      "type": "toggle",
+      "col": 7,
+      "row": 7,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "BLE ONBOARDING",
+      "color": "highlight",
+      "secondaryColor": "ice",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "active": false,
+      "onLabel": "ON",
+      "offLabel": "OFF"
+    },
+    {
+      "id": "ota-refresh-status",
+      "type": "button",
+      "col": 10,
+      "row": 7,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "REFRESH STATUS",
+      "code": "11-02",
+      "color": "secondary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ota-hdmi",
+      "type": "button-group",
+      "col": 7,
+      "row": 8,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "HDMI MODE",
+      "color": "primary",
+      "items": [
+        {
+          "id": "h1",
+          "label": "DISABLED",
+          "code": "11-03",
+          "color": "primary",
+          "active": true
+        },
+        {
+          "id": "h2",
+          "label": "CONSOLE",
+          "code": "11-04",
+          "color": "secondary"
+        },
+        {
+          "id": "h3",
+          "label": "KIOSK",
+          "code": "11-05",
+          "color": "info"
+        }
+      ]
+    },
+    {
+      "id": "ota-rotate-key",
+      "type": "button",
+      "col": 7,
+      "row": 9,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "ROTATE OTA KEY…",
+      "code": "11-06",
+      "color": "alert",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ota-restore-prev",
+      "type": "button",
+      "col": 10,
+      "row": 9,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "RESTORE PREVIOUS",
+      "code": "11-07",
+      "color": "secondary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "ota-design-only",
+      "type": "text-bar",
+      "col": 7,
+      "row": 10,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "DESIGN ONLY — OTA VALUES ARE PLACEHOLDERS, NO LIVE BINDING",
+      "color": "muted",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    }
+  ]
+}

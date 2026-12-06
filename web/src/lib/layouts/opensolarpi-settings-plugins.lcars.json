@@ -1,0 +1,383 @@
+{
+  "version": 2,
+  "config": {
+    "title": "OpenSolarPi // SETTINGS — Plugins",
+    "columns": 12,
+    "rows": 12,
+    "rowHeight": 44,
+    "gap": 6,
+    "themeId": "picard",
+    "targetWidth": 1024,
+    "targetHeight": 600
+  },
+  "widgets": [
+    {
+      "id": "pl-top-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 1,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "OPENSOLARPI",
+      "code": "01-47",
+      "color": "primary",
+      "corner": "top-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "pl-title-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 1,
+      "colSpan": 10,
+      "rowSpan": 1,
+      "label": "PLUGINS // 10.40 kW PV · 3.2 kW HOME · 75% BATTERY · GEN STANDBY",
+      "code": "47281",
+      "color": "accent",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "right"
+    },
+    {
+      "id": "pl-nav",
+      "type": "button-group",
+      "col": 1,
+      "row": 3,
+      "colSpan": 2,
+      "rowSpan": 6,
+      "label": "NAVIGATION",
+      "color": "primary",
+      "items": [
+        {
+          "id": "n1",
+          "label": "POWER FLOW",
+          "code": "01-11",
+          "color": "primary"
+        },
+        {
+          "id": "n2",
+          "label": "ENERGY",
+          "code": "02-47",
+          "color": "secondary"
+        },
+        {
+          "id": "n3",
+          "label": "DEVICES",
+          "code": "03-84",
+          "color": "info"
+        },
+        {
+          "id": "n4",
+          "label": "CONTROLS",
+          "code": "04-19",
+          "color": "accent"
+        },
+        {
+          "id": "n5",
+          "label": "ALERTS",
+          "code": "05-32",
+          "color": "highlight"
+        },
+        {
+          "id": "n6",
+          "label": "SETTINGS",
+          "code": "06-09",
+          "color": "muted",
+          "active": true
+        }
+      ]
+    },
+    {
+      "id": "pl-sections",
+      "type": "status-list",
+      "col": 3,
+      "row": 2,
+      "colSpan": 3,
+      "rowSpan": 10,
+      "label": "SETTINGS SECTIONS",
+      "color": "secondary",
+      "statusItems": [
+        {
+          "id": "s1",
+          "label": "Site & Polling",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s2",
+          "label": "Devices",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s3",
+          "label": "Write Safety",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s4",
+          "label": "Generator (AGS)",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s5",
+          "label": "Battery & CAN-BMS",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s6",
+          "label": "Load Shedding",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s7",
+          "label": "Alerts",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s8",
+          "label": "Homestead & Hardware",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s9",
+          "label": "MQTT",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s10",
+          "label": "Plugins",
+          "value": "OPEN ›",
+          "status": "nominal",
+          "color": "accent"
+        },
+        {
+          "id": "s11",
+          "label": "OTA & Appliance",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s12",
+          "label": "Profiles",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s13",
+          "label": "Appearance",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s14",
+          "label": "Security & 2FA",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ],
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "pl-save",
+      "type": "button",
+      "col": 1,
+      "row": 10,
+      "colSpan": 2,
+      "rowSpan": 1,
+      "label": "SAVE",
+      "code": "06-10",
+      "color": "primary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "pl-bottom-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 11,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "RX-12K",
+      "code": "02-93",
+      "color": "primary",
+      "corner": "bottom-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "pl-footer-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 12,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "RUiXU RX-12K · 10 × RX-LFP48100 · 51.2 kWh",
+      "code": "03-12",
+      "color": "primary",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "left"
+    },
+    {
+      "id": "pl-cpu-temp",
+      "type": "readout",
+      "col": 9,
+      "row": 12,
+      "colSpan": 4,
+      "rowSpan": 1,
+      "label": "CPU TEMP",
+      "color": "primary",
+      "secondaryColor": "primary",
+      "fontSize": 20,
+      "labelSize": 12,
+      "unit": "°C",
+      "value": 52,
+      "binding": {
+        "source": "opensolarpi",
+        "path": "system.cpu_temp_c",
+        "format": "number",
+        "unit": "°C",
+        "decimals": 1
+      }
+    },
+    {
+      "id": "pl-pane-header",
+      "type": "text-bar",
+      "col": 7,
+      "row": 2,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "ECOSYSTEM PLUGINS",
+      "color": "accent",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "pl-plugin-list",
+      "type": "status-list",
+      "col": 7,
+      "row": 3,
+      "colSpan": 6,
+      "rowSpan": 4,
+      "label": "PLUGINS",
+      "color": "secondary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "statusItems": [
+        {
+          "id": "pl1",
+          "label": "Spot Tariffs",
+          "value": "OFF · TOKEN —",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "pl2",
+          "label": "Smart Meter",
+          "value": "OFF · TOKEN —",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "pl3",
+          "label": "EV Charger",
+          "value": "OFF · MANUAL",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ]
+    },
+    {
+      "id": "pl-edit-note",
+      "type": "text-bar",
+      "col": 7,
+      "row": 7,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "EDITING LIVES IN THE ECOSYSTEM & PI TAB",
+      "color": "accent",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "pl-token-note",
+      "type": "text-bar",
+      "col": 7,
+      "row": 8,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "TOKENS NEVER SHOWN BACK · NEVER SENT BLANK",
+      "color": "muted",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "pl-open-ecosystem",
+      "type": "button",
+      "col": 7,
+      "row": 9,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "OPEN ECOSYSTEM & PI TAB",
+      "code": "10-01",
+      "color": "primary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "pl-design-only",
+      "type": "text-bar",
+      "col": 7,
+      "row": 10,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "DESIGN ONLY — PLUGIN VALUES ARE PLACEHOLDERS, NO LIVE BINDING",
+      "color": "muted",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    }
+  ]
+}

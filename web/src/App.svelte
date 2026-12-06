@@ -14,6 +14,7 @@
   import RemotePortal from './lib/components/RemotePortal.svelte';
   import EcosystemAndSystem from './lib/components/EcosystemAndSystem.svelte';
   import Settings from './lib/components/Settings.svelte';
+  import LayoutView from './lib/components/LayoutView.svelte';
   import TotpSetup from './lib/components/TotpSetup.svelte';
   import {
     getActiveConnection,
@@ -67,6 +68,17 @@
 
   let activeView = $state<View>('overview');
   let settingsSection = $state<SettingsSection>('settings');
+  // Layout mode (?layout=1 or the sidebar toggle): the six screens +
+  // settings subpages as authored in LCARdS Studio, rendered by
+  // LayoutView from the same layout JSONs the native apps load.
+  // The app shell (sidebar, topbar, auth) stays; only the content
+  // column switches to the layout renderer.
+  const layoutParam =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('layout') === '1';
+  let layoutMode = $state(layoutParam);
+  // Epoch ms of the last snapshot (stale > 5 s → layout bindings show `—`).
+  let snapshotAt = $state<number | null>(null);
   let activeConn = $state<ActiveConnectionInfo>(getActiveConnection());
   // Active display theme (a theme plugin from web/src/lib/themes).
   // Applied to <html> + persisted in localStorage by applyTheme().
@@ -379,6 +391,7 @@
     stopStream = connectLiveStream(
       (s) => {
         snap = s;
+        snapshotAt = Date.now();
       },
       (c) => {
         wsConnected = c;
@@ -600,6 +613,10 @@
       <button class="nav-btn side-btn" class:active={activeView === 'settings'} onclick={() => goView('settings')}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.9 2.9l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.9-2.9l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.9-2.9l.1.1a1.7 1.7 0 0 0 1.9.3h0a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5h0a1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.9 2.9l-.1.1a1.7 1.7 0 0 0-.3 1.9v0a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.4 1z" /></svg>
         Settings
+      </button>
+      <button class="nav-btn side-btn" class:active={layoutMode} onclick={() => { layoutMode = !layoutMode; playUiSound('view'); }} title="LCARdS Studio layout screens (same JSONs as the native apps)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18M9 21V9" /></svg>
+        Layouts
       </button>
     </nav>
 
@@ -845,7 +862,19 @@
         </section>
       {/if}
 
-      {#if activeView === 'energy'}
+      {#if layoutMode}
+        <!-- LCARdS Studio layout screens (same JSONs as the native apps).
+             Works with or without a live snapshot: unbound/stale values
+             render as `—`. The layout's own nav switches views; the
+             sidebar stays in sync through activeView. -->
+        <LayoutView
+          view={activeView}
+          {snap}
+          {snapshotAt}
+          history={historyPoints}
+          onViewChange={(v) => goView(v)}
+        />
+      {:else if activeView === 'energy'}
         <EnergyView
           {snap}
           {totals}

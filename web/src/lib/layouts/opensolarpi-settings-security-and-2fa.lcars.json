@@ -1,0 +1,435 @@
+{
+  "version": 2,
+  "config": {
+    "title": "OpenSolarPi // SETTINGS — Security & 2FA",
+    "columns": 12,
+    "rows": 12,
+    "rowHeight": 44,
+    "gap": 6,
+    "themeId": "picard",
+    "targetWidth": 1024,
+    "targetHeight": 600
+  },
+  "widgets": [
+    {
+      "id": "sec-top-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 1,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "OPENSOLARPI",
+      "code": "01-47",
+      "color": "primary",
+      "corner": "top-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "sec-title-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 1,
+      "colSpan": 10,
+      "rowSpan": 1,
+      "label": "SECURITY & 2FA // 10.40 kW PV · 3.2 kW HOME · 75% BATTERY · GEN STANDBY",
+      "code": "47281",
+      "color": "accent",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "right"
+    },
+    {
+      "id": "sec-nav",
+      "type": "button-group",
+      "col": 1,
+      "row": 3,
+      "colSpan": 2,
+      "rowSpan": 6,
+      "label": "NAVIGATION",
+      "color": "primary",
+      "items": [
+        {
+          "id": "n1",
+          "label": "POWER FLOW",
+          "code": "01-11",
+          "color": "primary"
+        },
+        {
+          "id": "n2",
+          "label": "ENERGY",
+          "code": "02-47",
+          "color": "secondary"
+        },
+        {
+          "id": "n3",
+          "label": "DEVICES",
+          "code": "03-84",
+          "color": "info"
+        },
+        {
+          "id": "n4",
+          "label": "CONTROLS",
+          "code": "04-19",
+          "color": "accent"
+        },
+        {
+          "id": "n5",
+          "label": "ALERTS",
+          "code": "05-32",
+          "color": "highlight"
+        },
+        {
+          "id": "n6",
+          "label": "SETTINGS",
+          "code": "06-09",
+          "color": "muted",
+          "active": true
+        }
+      ]
+    },
+    {
+      "id": "sec-sections",
+      "type": "status-list",
+      "col": 3,
+      "row": 2,
+      "colSpan": 3,
+      "rowSpan": 10,
+      "label": "SETTINGS SECTIONS",
+      "color": "secondary",
+      "statusItems": [
+        {
+          "id": "s1",
+          "label": "Site & Polling",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s2",
+          "label": "Devices",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s3",
+          "label": "Write Safety",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s4",
+          "label": "Generator (AGS)",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s5",
+          "label": "Battery & CAN-BMS",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s6",
+          "label": "Load Shedding",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s7",
+          "label": "Alerts",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s8",
+          "label": "Homestead & Hardware",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s9",
+          "label": "MQTT",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s10",
+          "label": "Plugins",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s11",
+          "label": "OTA & Appliance",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s12",
+          "label": "Profiles",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s13",
+          "label": "Appearance",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "s14",
+          "label": "Security & 2FA",
+          "value": "OPEN ›",
+          "status": "nominal",
+          "color": "accent"
+        }
+      ],
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "sec-save",
+      "type": "button",
+      "col": 1,
+      "row": 10,
+      "colSpan": 2,
+      "rowSpan": 1,
+      "label": "SAVE",
+      "code": "06-10",
+      "color": "primary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "sec-bottom-elbow",
+      "type": "elbow",
+      "col": 1,
+      "row": 11,
+      "colSpan": 2,
+      "rowSpan": 2,
+      "label": "RX-12K",
+      "code": "02-93",
+      "color": "primary",
+      "corner": "bottom-left",
+      "elbowBarSize": 28,
+      "elbowPillarSize": 88
+    },
+    {
+      "id": "sec-footer-bar",
+      "type": "bar",
+      "col": 3,
+      "row": 12,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "RUiXU RX-12K · 10 × RX-LFP48100 · 51.2 kWh",
+      "code": "03-12",
+      "color": "primary",
+      "secondaryColor": "secondary",
+      "capStyle": "right",
+      "align": "left"
+    },
+    {
+      "id": "sec-cpu-temp",
+      "type": "readout",
+      "col": 9,
+      "row": 12,
+      "colSpan": 4,
+      "rowSpan": 1,
+      "label": "CPU TEMP",
+      "color": "primary",
+      "secondaryColor": "primary",
+      "fontSize": 20,
+      "labelSize": 12,
+      "unit": "°C",
+      "value": 52,
+      "binding": {
+        "source": "opensolarpi",
+        "path": "system.cpu_temp_c",
+        "format": "number",
+        "unit": "°C",
+        "decimals": 1
+      }
+    },
+    {
+      "id": "sec-pane-header",
+      "type": "text-bar",
+      "col": 7,
+      "row": 2,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "SECURITY & TWO-FACTOR SIGN-IN",
+      "color": "accent",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "sec-factors",
+      "type": "status-list",
+      "col": 7,
+      "row": 3,
+      "colSpan": 6,
+      "rowSpan": 2,
+      "label": "SIGN-IN FACTORS",
+      "color": "secondary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "statusItems": [
+        {
+          "id": "f1",
+          "label": "EDGE ADMIN PASSWORD",
+          "value": "FIRST FACTOR",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "f2",
+          "label": "TWO-FACTOR SIGN-IN",
+          "value": "OFF",
+          "status": "caution",
+          "color": "alert"
+        },
+        {
+          "id": "f3",
+          "label": "READ-ONLY DATA",
+          "value": "PUBLIC",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ]
+    },
+    {
+      "id": "sec-setup-header",
+      "type": "text-bar",
+      "col": 7,
+      "row": 5,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "SET UP AUTHENTICATOR APP",
+      "color": "accent",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "sec-code",
+      "type": "readout",
+      "col": 7,
+      "row": 6,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "6-DIGIT CODE",
+      "sublabel": "ENTER CODE FROM APP",
+      "color": "primary",
+      "secondaryColor": "primary",
+      "fontSize": 20,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "value": 0
+    },
+    {
+      "id": "sec-verify",
+      "type": "button",
+      "col": 10,
+      "row": 6,
+      "colSpan": 3,
+      "rowSpan": 1,
+      "label": "VERIFY & ENABLE 2FA",
+      "code": "14-01",
+      "color": "primary",
+      "secondaryColor": "ice",
+      "sound": "beep2",
+      "capStyle": "pill",
+      "active": false,
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "sec-steps",
+      "type": "status-list",
+      "col": 7,
+      "row": 7,
+      "colSpan": 6,
+      "rowSpan": 2,
+      "label": "SETUP STEPS",
+      "color": "secondary",
+      "fontSize": 16,
+      "labelSize": 16,
+      "sublabelSize": 14,
+      "statusItems": [
+        {
+          "id": "p1",
+          "label": "1 · SCAN QR CODE IN AUTHENTICATOR APP",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "p2",
+          "label": "2 · ENTER THE 6-DIGIT CODE IT SHOWS",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        },
+        {
+          "id": "p3",
+          "label": "3 · 2FA TURNS ON ONLY AFTER A CORRECT CODE",
+          "value": "›",
+          "status": "nominal",
+          "color": "ice"
+        }
+      ]
+    },
+    {
+      "id": "sec-disable-note",
+      "type": "text-bar",
+      "col": 7,
+      "row": 9,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "TO TURN 2FA OFF: ADMIN PASSWORD REQUIRED",
+      "color": "accent",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    },
+    {
+      "id": "sec-design-only",
+      "type": "text-bar",
+      "col": 7,
+      "row": 10,
+      "colSpan": 6,
+      "rowSpan": 1,
+      "label": "DESIGN ONLY — 2FA STATE HAS NO LIVE BINDING",
+      "color": "muted",
+      "secondaryColor": "muted",
+      "align": "left",
+      "labelSize": 16,
+      "sublabelSize": 14
+    }
+  ]
+}
