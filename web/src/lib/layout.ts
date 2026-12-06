@@ -222,6 +222,7 @@ export interface Widget {
   items?: ButtonItem[]; accordionItems?: AccordionItem[];
   keypadFooterLabels?: string[]; keypadBuffer?: string;
   bars?: BarItem[]; statusItems?: StatusItem[]; bulletItems?: BulletItem[];
+  alertLog?: boolean; // status-list bound to the daemon's alert history
   schematicPreset?: string; animated?: boolean; cascadeCols?: number; cascadeBullets?: boolean;
   bodyText?: string; imageUrl?: string;
   powerFlowPreset?: string; nodes?: PowerFlowNode[]; edges?: PowerFlowEdge[];

@@ -98,7 +98,7 @@
   let profiles = $state<DeviceProfileSummary[]>([]);
   let offgrid = $state<OffGridDashboardResponse | null>(null);
   let sysStatus = $state<ApplianceSystemStatus | null>(null);
-  let alertEvents = $state<AlertEventRecord[]>([]);
+  let alertEvents = $state<AlertEventRecord[] | null>(null);
   // Overview chart range under the Mockup layout: the mockup's 24 h / 7 d
   // segmented control. Other themes keep the 1/6/12/24 H buttons.
   let overviewRange = $state<'24h' | '7d'>('24h');
@@ -292,7 +292,7 @@
         config = null;
         offgrid = null;
         sysStatus = null;
-        alertEvents = [];
+        alertEvents = null;
       }
     } catch {
       // handled gracefully
@@ -360,7 +360,7 @@
       config = null;
       offgrid = null;
       sysStatus = null;
-      alertEvents = [];
+      alertEvents = null;
       showFirstBootTotp = false;
       authTotpCode = '';
       authTotpRequired = false;
@@ -459,7 +459,7 @@
   // Alerts: persisted events first; if none, derive live conditions so a
   // real problem still surfaces in the strip.
   const unresolvedEvents = $derived(
-    alertEvents.filter((e) => !e.resolved && !dismissedAlertIds.has(String(e.id)))
+    (alertEvents ?? []).filter((e) => !e.resolved && !dismissedAlertIds.has(String(e.id)))
   );
   const alertCount = $derived(unresolvedEvents.length);
   const derivedAlert = $derived.by(() => {
@@ -872,6 +872,7 @@
           {snap}
           {snapshotAt}
           history={historyPoints}
+          {alertEvents}
           onViewChange={(v) => goView(v)}
         />
       {:else if activeView === 'energy'}
@@ -1230,12 +1231,12 @@
               <div class="right"><span class="sub">Local log · kept on the Pi</span></div>
             </div>
             <div class="events">
-              {#if alertEvents.length === 0}
+              {#if (alertEvents ?? []).length === 0}
                 <p class="panel-sub" style="padding:8px 18px 14px; margin:0;">
                   No alert events recorded yet — the daemon logs alert events here (GET /api/v1/alerts/events).
                 </p>
               {:else}
-                {#each alertEvents.slice(0, 5) as ev}
+                {#each (alertEvents ?? []).slice(0, 5) as ev}
                   <div class="event">
                     <span class="dot {ev.severity === 'critical' ? 'red' : ev.severity === 'warning' ? 'amber' : ''}"></span>
                     <p>{ev.title} — <span>{ev.message}</span></p>
@@ -1275,14 +1276,14 @@
           </div>
         </div>
         <section class="panel">
-          {#if alertEvents.length === 0}
+          {#if (alertEvents ?? []).length === 0}
             <p class="panel-sub" style="margin:0;">
               No alert events recorded yet.
               {#if !edgeAuth?.authenticated}Sign in as Edge Admin — the events endpoint needs an admin session.{/if}
             </p>
           {:else}
             <div class="events">
-              {#each alertEvents as ev}
+              {#each alertEvents ?? [] as ev}
                 {@const isDismissed = dismissedAlertIds.has(String(ev.id))}
                 <div class="event" style={isDismissed ? 'opacity:0.55;' : ''}>
                   <span class="dot {ev.severity === 'critical' ? 'red' : ev.severity === 'warning' ? 'amber' : ''}"></span>

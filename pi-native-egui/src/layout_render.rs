@@ -83,6 +83,10 @@ pub struct RenderData<'a> {
     /// once per poll by the app; the renderer only reads it).
     pub chart_rolling: &'a HashMap<String, Vec<f64>>,
     pub alert_mode: AlertMode,
+    /// Alert history from GET /api/v1/alerts/events (newest first),
+    /// if the app has fetched it; None means no daemon data, not an
+    /// empty history.
+    pub alerts: Option<&'a Value>,
     /// egui time in seconds (animation clock).
     pub time: f32,
     /// Local clock string for strip clocks ("10:24:31").
@@ -710,7 +714,8 @@ fn elbow_pieces(
     // in the tessellator (normal / length_sq with near-cancelling
     // normals), throwing a feathered vertex ~30 px out and painting
     // a stray triangle across the notch — the inner "diagonal".
-    // (The clipped-away sliver is inside the pillar anyway.)
+    // The bar piece therefore stops the arc where it crosses the
+    // bar's bottom edge; the pillar piece below continues it.
     let arc_end = if bar_h < outer {
         // Angle where the arc crosses y = bar_h, on the left side.
         (-(outer - bar_h)).atan2(-(outer * outer - (outer - bar_h) * (outer - bar_h)).sqrt())
@@ -724,13 +729,40 @@ fn elbow_pieces(
         bar.push(Pos2::new(x, y + bar_h));
     }
     bar.push(Pos2::new(x + w, y + bar_h));
-    // Pillar: plain rect below the bar.
-    let pillar = vec![
-        Pos2::new(x, y + bar_h),
-        Pos2::new(x + pillar_w, y + bar_h),
-        Pos2::new(x + pillar_w, y + h),
-        Pos2::new(x, y + h),
-    ];
+    // Pillar: below the bar — but when the outer arc was clipped at
+    // the bar's edge, the pillar's top-left corner must follow the
+    // arc the rest of the way to (x, y+outer). A plain rect leaves
+    // the clipped arc meeting the bar's edge ~69° off tangent: a
+    // visible kink on the elbow's outside, on both left elbows (top
+    // elbow at the bottom of its arc, bottom elbow at the bottom of
+    // its pillar), plus a 3 px horizontal jog on the outline. The
+    // Studio's true two-arc elbow — and the web renderer's
+    // single-path elbow — run the full 90° arc tangentially into
+    // the pillar's edge, so the pillar does the same here.
+    let pillar = if bar_h < outer {
+        let clip = Pos2::new(
+            x + outer + outer * arc_end.cos(),
+            y + outer + outer * arc_end.sin(),
+        );
+        let mut pts = vec![clip];
+        // arc_points includes both ends; skip the first (= clip).
+        pts.extend(
+            arc_points(x + outer, y + outer, outer, arc_end, -PI)
+                .into_iter()
+                .skip(1),
+        );
+        pts.push(Pos2::new(x, y + h));
+        pts.push(Pos2::new(x + pillar_w, y + h));
+        pts.push(Pos2::new(x + pillar_w, y + bar_h));
+        pts
+    } else {
+        vec![
+            Pos2::new(x, y + bar_h),
+            Pos2::new(x + pillar_w, y + bar_h),
+            Pos2::new(x + pillar_w, y + h),
+            Pos2::new(x, y + h),
+        ]
+    };
     // Fillet lens: the corner square minus the inner quarter-disk,
     // fanned from the corner vertex so the arc renders curved.
     let mut lens = vec![Pos2::new(x + pillar_w, y + bar_h)];
@@ -1723,6 +1755,107 @@ fn device_theme_palette(config: &layout::CanvasConfig) -> layout::ThemePalette {
     layout::theme_palette_for_id(id)
 }
 
+/// RFC3339 "2026-12-06T08:15:00+00:00" → "12-06 08:15" for log rows.
+fn short_time(ts: &str) -> String {
+    match (ts.get(5..10), ts.get(11..16)) {
+        (Some(d), Some(t)) => format!("{d} {t}"),
+        _ => ts.to_string(),
+    }
+}
+
+/// Alert log: a history of past alerts from GET
+/// /api/v1/alerts/events (newest first, up to 50), not just the
+/// currently active ones. No entries are ever invented: with no
+/// daemon data the panel says the history is unavailable, and with
+/// an empty history it says so.
+fn draw_alert_log(p: &Painter, ctx: &Ctx, w: &Widget, body: Rect, s: f32, t: &Typo) {
+    let label_size = t.label * s;
+    let value_size = t.value * s;
+    let Some(alerts) = ctx.data.alerts else {
+        text(
+            p,
+            body.center(),
+            Align2::CENTER_CENTER,
+            "HISTORY UNAVAILABLE",
+            label_size,
+            ROW_LABEL,
+        );
+        return;
+    };
+    let events: Vec<&Value> = alerts
+        .as_array()
+        .map(|a| a.iter().collect())
+        .unwrap_or_default();
+    if events.is_empty() {
+        text(
+            p,
+            body.center(),
+            Align2::CENTER_CENTER,
+            "NO ALERTS RECORDED",
+            label_size,
+            ROW_LABEL,
+        );
+        return;
+    }
+    let row_h = 28.0 * s;
+    let shown = ((body.height() / row_h) as usize)
+        .min(events.len())
+        .max(1);
+    for (i, ev) in events.iter().take(shown).enumerate() {
+        let y = body.min.y + row_h * (i as f32 + 0.5);
+        let severity = ev
+            .get("severity")
+            .and_then(|v| v.as_str())
+            .unwrap_or("info");
+        let title = ev
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("ALERT");
+        let resolved = ev
+            .get("resolved")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let when = short_time(ev.get("timestamp").and_then(|v| v.as_str()).unwrap_or(""));
+        let status = match severity {
+            "critical" | "error" | "alert" | "fault" => ItemStatus::Alert,
+            "warning" | "warn" | "caution" => ItemStatus::Caution,
+            _ => ItemStatus::Nominal,
+        };
+        let row_color = if resolved {
+            ctx.token(ColorToken::Muted)
+        } else {
+            item_status_color(&ctx.pal, ctx.token(w.color), status)
+        };
+        let dot = Rect::from_center_size(
+            Pos2::new(body.min.x + 16.0 * s, y),
+            Vec2::new(16.0 * s, 8.0 * s),
+        );
+        p.rect_filled(dot, 4.0 * s, row_color);
+        // Same row rule as status-list: the time never truncates,
+        // the title takes what remains.
+        let time_w = when.chars().count() as f32 * value_size * CHAR_W;
+        let label_max = (body.width() - 32.0 * s - 12.0 * s - time_w - 8.0 * s).max(20.0 * s);
+        let label_text = truncate(title, label_max, label_size);
+        let label_w = label_text.chars().count() as f32 * label_size * CHAR_W;
+        text(
+            p,
+            Pos2::new(body.min.x + 32.0 * s, y),
+            Align2::LEFT_CENTER,
+            &label_text,
+            label_size,
+            ROW_LABEL,
+        );
+        text_mono(
+            p,
+            Pos2::new(body.min.x + 32.0 * s + label_w + 8.0 * s, y),
+            Align2::LEFT_CENTER,
+            &when,
+            value_size,
+            row_color,
+        );
+    }
+}
+
 fn draw_status_list(
     ui: &mut egui::Ui,
     p: &Painter,
@@ -1735,6 +1868,10 @@ fn draw_status_list(
     let t = typo(w);
     let primary = ctx.token(w.color);
     let body = panel(p, rect, &ctx.pal, primary, &w.label, t.label * s, s);
+    if w.alert_log.unwrap_or(false) {
+        draw_alert_log(p, ctx, w, body, s, &t);
+        return;
+    }
     let items = w.status_items.as_deref().unwrap_or(&[]);
     if items.is_empty() {
         return;
@@ -2510,6 +2647,20 @@ fn draw_power_flow(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         });
     }
 
+    // Breathing room between stacked nodes (grid gap, 6 px): the
+    // solar box is tall (string bars) and its anchor y=0.22 clamps
+    // it down to the top of the diagram, leaving ~3 px to the
+    // generator below — the two boxes butt up against each other.
+    // Nudge x-overlapping boxes apart to one grid gap, the same
+    // spacing every widget on the screens already uses.
+    {
+        let mut rects: Vec<Rect> = placed.iter().map(|n| n.rect).collect();
+        enforce_vertical_gaps(&mut rects, rect, 6.0 * s, 2.0 * s);
+        for (n, r) in placed.iter_mut().zip(rects) {
+            n.rect = r;
+        }
+    }
+
     // Edges under the nodes: orthogonal L-shaped routes between the
     // facing sides, animated dashes in the kind colour + alt colour.
     for edge in edges {
@@ -2540,6 +2691,62 @@ fn draw_power_flow(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
             );
             p.rect_filled(bg, 2.0 * s, alpha(ctx.pal.background, 0.85));
             text_mono(p, bg.center(), Align2::CENTER_CENTER, label, sublabel_size, ctx.pal.text_on_dark);
+        }
+    }
+}
+
+/// Enforce a minimum vertical gap between boxes that overlap in x
+/// (power-flow nodes stacked in one column): nudge the lower box
+/// down and, if it cannot move far enough inside `bounds`, the
+/// upper box up. Boxes in different columns never collide.
+fn enforce_vertical_gaps(rects: &mut [Rect], bounds: Rect, min_gap: f32, inset: f32) {
+    let mut order: Vec<usize> = (0..rects.len()).collect();
+    order.sort_by(|&a, &b| {
+        rects[a]
+            .center()
+            .y
+            .partial_cmp(&rects[b].center().y)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    // Every pair, not just adjacent ones in y order: a box stacked
+    // under another in the same column is not necessarily adjacent
+    // in that order — a box from another column can sit between
+    // them in y (solar/generator on Power Flow, with the inverter
+    // between them). An adjacent-only pass silently did nothing
+    // there. Repeat until stable; n is tiny (<= 6 nodes).
+    for _ in 0..rects.len() {
+        let mut moved = false;
+        for ii in 0..order.len() {
+            for jj in ii + 1..order.len() {
+                let (a, b) = (order[ii], order[jj]);
+                let (ra, rb) = (rects[a], rects[b]);
+                if ra.max.x <= rb.min.x || rb.max.x <= ra.min.x {
+                    continue;
+                }
+                let gap = rb.min.y - ra.max.y;
+                if gap >= min_gap {
+                    continue;
+                }
+                let mut need = min_gap - gap;
+                let down_room = (bounds.max.y - inset - rb.max.y).max(0.0);
+                let down = need.min(down_room);
+                if down > 0.0 {
+                    rects[b] = rb.translate(Vec2::new(0.0, down));
+                    moved = true;
+                }
+                need -= down;
+                if need > 0.0 {
+                    let up_room = (ra.min.y - bounds.min.y - inset).max(0.0);
+                    let up = need.min(up_room);
+                    if up > 0.0 {
+                        rects[a] = ra.translate(Vec2::new(0.0, -up));
+                        moved = true;
+                    }
+                }
+            }
+        }
+        if !moved {
+            break;
         }
     }
 }
@@ -3482,6 +3689,55 @@ mod tests {
         pieces.iter().any(|p| contains(p, pt))
     }
 
+    /// Point-in-triangle (inclusive of edges), for the tessellation tests.
+    fn in_tri(p: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
+        let s = |p1: Pos2, p2: Pos2, p3: Pos2| {
+            (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y)
+        };
+        let (d1, d2, d3) = (s(p, a, b), s(p, b, c), s(p, c, a));
+        let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+        let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+        !(neg && pos)
+    }
+
+    #[test]
+    fn stacked_nodes_keep_a_grid_gap() {
+        // Shipped Power Flow geometry (s=1): the solar box is tall
+        // (4 string bars) and its y=0.22 anchor clamps it to the top
+        // of the diagram, leaving ~3 px to the generator below.
+        let bounds = Rect::from_min_size(Pos2::new(172.0, 50.0), Vec2::new(852.0, 344.0));
+        let mut rects = vec![
+            Rect::from_min_size(Pos2::new(193.0, 52.0), Vec2::new(230.0, 172.0)),
+            Rect::from_min_size(Pos2::new(193.0, 227.0), Vec2::new(230.0, 114.0)),
+        ];
+        assert!((rects[1].min.y - rects[0].max.y - 3.0).abs() < 0.01);
+        enforce_vertical_gaps(&mut rects, bounds, 6.0, 2.0);
+        assert!((rects[1].min.y - rects[0].max.y - 6.0).abs() < 0.01);
+        // Solar unmoved (generator had room below); both still
+        // inside the diagram.
+        assert!((rects[0].min.y - 52.0).abs() < 0.01);
+        assert!(rects[1].max.y <= bounds.max.y - 2.0);
+        // The real Power Flow has a third box (the inverter) sitting
+        // between them in y order but in another column — an
+        // adjacent-only pass silently did nothing there. The gap
+        // must still be enforced with it present.
+        let mut with_inverter = vec![
+            Rect::from_min_size(Pos2::new(193.0, 52.0), Vec2::new(230.0, 172.0)),
+            Rect::from_min_size(Pos2::new(193.0, 227.0), Vec2::new(230.0, 114.0)),
+            Rect::from_min_size(Pos2::new(482.8, 106.8), Vec2::new(230.0, 196.0)),
+        ];
+        enforce_vertical_gaps(&mut with_inverter, bounds, 6.0, 2.0);
+        assert!((with_inverter[1].min.y - with_inverter[0].max.y - 6.0).abs() < 0.01);
+        assert!((with_inverter[2].min.y - 106.8).abs() < 0.01);
+        // Boxes in different columns are left alone.
+        let mut apart = vec![
+            Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(100.0, 100.0)),
+            Rect::from_min_size(Pos2::new(200.0, 50.0), Vec2::new(100.0, 100.0)),
+        ];
+        enforce_vertical_gaps(&mut apart, bounds, 6.0, 2.0);
+        assert_eq!(apart[1].min.y, 50.0);
+    }
+
     #[test]
     fn elbow_pieces_cover_the_elbow_but_not_the_notch() {
         // Shipped elbow geometry: bar 28, pillar 88, outer 44, inner 22.
@@ -3507,6 +3763,30 @@ mod tests {
         assert!(!in_any(&mirrored, Pos2::new(46.0, 45.0)));
         assert!(in_any(&mirrored, Pos2::new(76.0, 30.0)));
         assert!(in_any(&mirrored, Pos2::new(46.0, 14.0)));
+        // The outer arc must run the full 90° into the pillar's
+        // edge: the sliver between the clipped arc and the full arc
+        // (e.g. (1, 30) / (0, 36) — inside the old plain-rect
+        // pillar, outside the true two-arc shape) stays empty, or
+        // the elbow kinks where the arc meets the bar's edge. Same
+        // claim, mirrored, for every corner.
+        assert!(!in_any(&pieces, Pos2::new(1.0, 30.0)));
+        assert!(!in_any(&pieces, Pos2::new(0.0, 36.0)));
+        assert!(in_any(&pieces, Pos2::new(1.0, 40.0)));
+        assert!(!in_any(&mirrored, Pos2::new(165.0, 30.0)));
+        assert!(!in_any(&mirrored, Pos2::new(166.0, 36.0)));
+        let bottom = elbow_pieces(rect, layout::ElbowCorner::BottomLeft, 28.0, 88.0, 44.0, 22.0);
+        assert!(!in_any(&bottom, Pos2::new(1.0, 64.0)));
+        assert!(!in_any(&bottom, Pos2::new(0.0, 58.0)));
+        assert!(in_any(&bottom, Pos2::new(1.0, 54.0)));
+        // Bottom inner corner: same curvature claims, mirrored in y.
+        assert!(!in_any(&bottom, Pos2::new(120.0, 49.0)));
+        assert!(in_any(&bottom, Pos2::new(90.0, 64.0)));
+        let bottom_right =
+            elbow_pieces(rect, layout::ElbowCorner::BottomRight, 28.0, 88.0, 44.0, 22.0);
+        assert!(!in_any(&bottom_right, Pos2::new(165.0, 64.0)));
+        assert!(!in_any(&bottom_right, Pos2::new(166.0, 58.0)));
+        assert!(!in_any(&bottom_right, Pos2::new(46.0, 49.0)));
+        assert!(in_any(&bottom_right, Pos2::new(76.0, 64.0)));
     }
 
     #[test]
@@ -3583,6 +3863,107 @@ mod tests {
     #[test]
     fn elbow_tessellation_has_no_stray_triangles() {
         use egui::epaint::{PathShape, TessellationOptions, Tessellator};
+        // All four corners, at the 1024x600 design scale and at a
+        // maximized-laptop scale (s=1.8), and at pixel ratios 1 and 2:
+        // the bottom corners are y-mirrored (reversed winding), and a
+        // tessellator fault that only shows up mirrored or scaled is
+        // exactly the kind of thing that ships while the s=1 top-left
+        // screenshot looks fine.
+        let corners = [
+            layout::ElbowCorner::TopLeft,
+            layout::ElbowCorner::TopRight,
+            layout::ElbowCorner::BottomLeft,
+            layout::ElbowCorner::BottomRight,
+        ];
+        for corner in corners {
+            for s in [1.0f32, 1.8] {
+                let rect = Rect::from_min_size(
+                    Pos2::new(0.0, 0.0),
+                    Vec2::new(166.0 * s, 94.0 * s),
+                );
+                let pieces = elbow_pieces(
+                    rect,
+                    corner,
+                    28.0 * s,
+                    88.0 * s,
+                    44.0 * s,
+                    22.0 * s,
+                );
+                // Notch probes: points inside the inner quarter-disk
+                // (must stay empty) for each corner, scaled.
+                let mx = matches!(
+                    corner,
+                    layout::ElbowCorner::TopRight | layout::ElbowCorner::BottomRight
+                );
+                let my = matches!(
+                    corner,
+                    layout::ElbowCorner::BottomLeft | layout::ElbowCorner::BottomRight
+                );
+                let probe_base = [
+                    Pos2::new(100.0, 40.0),
+                    Pos2::new(110.0, 42.0),
+                    Pos2::new(120.0, 35.0),
+                    Pos2::new(90.0, 45.0),
+                ];
+                let probe: Vec<Pos2> = probe_base
+                    .iter()
+                    .map(|p| {
+                        Pos2::new(
+                            if mx { 166.0 - p.x } else { p.x } * s,
+                            if my { 94.0 - p.y } else { p.y } * s,
+                        )
+                    })
+                    .collect();
+                for pixel_ratio in [1.0f32, 2.0] {
+                    let mut tess = Tessellator::new(
+                        pixel_ratio,
+                        TessellationOptions::default(),
+                        [1024, 1024],
+                        Vec::new(),
+                    );
+                    for (pi, piece) in pieces.iter().enumerate() {
+                        for w in piece.windows(2) {
+                            assert!(
+                                (w[0] - w[1]).length() > 1e-4,
+                                "{corner:?} s={s} px={pixel_ratio} piece {pi} has duplicate consecutive vertices {w:?}"
+                            );
+                        }
+                        let shape = PathShape {
+                            points: piece.clone(),
+                            closed: true,
+                            fill: Color32::WHITE,
+                            stroke: Default::default(),
+                        };
+                        let mut mesh = egui::epaint::Mesh::default();
+                        tess.tessellate_shape(egui::Shape::Path(shape), &mut mesh);
+                        for v in &mesh.vertices {
+                            assert!(
+                                v.pos.x.is_finite() && v.pos.y.is_finite(),
+                                "{corner:?} s={s} px={pixel_ratio} piece {pi} tessellated to a non-finite vertex {v:?}"
+                            );
+                        }
+                        for t in mesh.indices.chunks_exact(3) {
+                            let (a, b, c) = (
+                                mesh.vertices[t[0] as usize].pos,
+                                mesh.vertices[t[1] as usize].pos,
+                                mesh.vertices[t[2] as usize].pos,
+                            );
+                            for pt in &probe {
+                                assert!(
+                                    !in_tri(*pt, a, b, c),
+                                    "{corner:?} s={s} px={pixel_ratio} piece {pi} triangle ({a:?}, {b:?}, {c:?}) covers notch probe {pt:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn elbow_tessellation_has_no_stray_triangles_single() {
+        use egui::epaint::{PathShape, TessellationOptions, Tessellator};
         let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(166.0, 94.0));
         let pieces = elbow_pieces(rect, layout::ElbowCorner::TopLeft, 28.0, 88.0, 44.0, 22.0);
         let mut tess = Tessellator::new(
@@ -3599,15 +3980,6 @@ mod tests {
             Pos2::new(120.0, 35.0),
             Pos2::new(90.0, 45.0),
         ];
-        fn in_tri(p: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
-            let s = |p1: Pos2, p2: Pos2, p3: Pos2| {
-                (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y)
-            };
-            let (d1, d2, d3) = (s(p, a, b), s(p, b, c), s(p, c, a));
-            let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
-            let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
-            !(neg && pos)
-        }
         for (pi, piece) in pieces.iter().enumerate() {
             for w in piece.windows(2) {
                 assert!(

@@ -11,19 +11,21 @@
     stemForView,
     type ViewKey
   } from '../layout';
-  import type { HistoryPoint, SiteSnapshot } from '../types';
+  import type { AlertEventRecord, HistoryPoint, SiteSnapshot } from '../types';
 
   let {
     view,
     snap = null,
     snapshotAt = null,
     history = [],
+    alertEvents = null,
     onViewChange
   }: {
     view: ViewKey;
     snap: SiteSnapshot | null;
     snapshotAt: number | null;
     history?: HistoryPoint[];
+    alertEvents?: AlertEventRecord[] | null;
     onViewChange: (view: ViewKey) => void;
   } = $props();
 
@@ -58,6 +60,7 @@
     {snapshotAt}
     {history}
     {alertMode}
+    {alertEvents}
     activeView={view}
     onNavigate={(v) => {
       settingsSubpage = null;
