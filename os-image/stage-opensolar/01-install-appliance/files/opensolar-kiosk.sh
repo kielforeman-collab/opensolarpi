@@ -1,7 +1,9 @@
 #!/bin/bash -e
 # OpenSolarPi HDMI Touchscreen Kiosk Launcher
 # Reads /etc/opensolar/hdmi-mode (`disabled`, `console`, `kiosk`).
-# Defaults to headless (`disabled`) to save ~200mW and ~250MB RAM on Raspberry Pi Zero 2 W.
+# First boot defaults to `kiosk` (Phase 1 #1) so the first-run QR screen
+# shows; once the site is claimed the daemon writes the user's HDMI
+# preference into the mode file and the kiosk stops unless they chose it.
 
 MODE=$(cat /etc/opensolar/hdmi-mode 2>/dev/null || echo "disabled")
 if [ "${MODE}" != "kiosk" ]; then

@@ -6,8 +6,8 @@ use axum::Json;
 use opensolar_core::{PairingPayload, RemoteMode, SiteLivePill};
 use opensolar_tunnel::{
     configure_cloudflare_tunnel, connect_tailscale, detect_cloudflare_status,
-    detect_tailscale_status, generate_claim_code, render_pairing_qr_svg,
-    spawn_reverse_tunnel_client, DeviceIdentity, TunnelConnectParams,
+    detect_tailscale_status, generate_claim_code, render_pairing_qr_svg, render_qr_svg,
+    spawn_reverse_tunnel_client, DeviceIdentity, TailscaleLoginStatus, TunnelConnectParams,
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -184,6 +184,87 @@ pub async fn post_cloudflare_connect(
         let mut cfg = state.config.write().await;
         cfg.remote.cloudflare_tunnel_configured = true;
         cfg.remote.mode = RemoteMode::CloudflareTunnel;
+        let _ = state.storage.save_config(&cfg);
+    }
+    Json(res)
+}
+
+// --- Phase 1b #2/#6: interactive Tailscale login (no auth key) -----------
+
+#[derive(Deserialize)]
+pub struct TailscaleLoginStartReq {
+    #[serde(default)]
+    pub login_server: Option<String>,
+    /// Re-authenticate an existing node (`tailscale up --force-reauth`):
+    /// the 180-day node-key expiry path.
+    #[serde(default)]
+    pub force_reauth: bool,
+}
+
+/// Renders the login URL as a QR (EcLevel H, same rendering as the
+/// onboarding QR) and merges the live tailscale status into the payload.
+fn login_status_json(status: &TailscaleLoginStatus) -> serde_json::Value {
+    let mut v = serde_json::to_value(status).unwrap_or(serde_json::Value::Null);
+    if let (Some(url), Some(obj)) = (&status.login_url, v.as_object_mut()) {
+        obj.insert(
+            "login_qr_svg".into(),
+            serde_json::json!(render_qr_svg(url).unwrap_or_default()),
+        );
+    }
+    v
+}
+
+/// When the node is live on the tailnet, make the persisted config agree
+/// (so Remote settings show "Remote: on (Tailscale)" without the user
+/// having to touch anything). Idempotent.
+async fn sync_tailscale_config_if_connected(state: &Arc<SharedState>) {
+    if !detect_tailscale_status().running {
+        return;
+    }
+    let mut cfg = state.config.write().await;
+    if !cfg.remote.tailscale_enabled || cfg.remote.mode != RemoteMode::Tailscale {
+        cfg.remote.tailscale_enabled = true;
+        cfg.remote.mode = RemoteMode::Tailscale;
+        let _ = state.storage.save_config(&cfg);
+    }
+}
+
+pub async fn post_tailscale_login_start(
+    State(state): State<Arc<SharedState>>,
+    Json(req): Json<TailscaleLoginStartReq>,
+) -> impl IntoResponse {
+    let site_id = state.config.read().await.site_id.clone();
+    let status = state
+        .tailscale_login
+        .start(&site_id, req.login_server.as_deref(), req.force_reauth)
+        .await;
+    sync_tailscale_config_if_connected(&state).await;
+    Json(login_status_json(&status))
+}
+
+pub async fn get_tailscale_login_status(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let status = state.tailscale_login.status();
+    sync_tailscale_config_if_connected(&state).await;
+    Json(login_status_json(&status))
+}
+
+pub async fn post_tailscale_login_cancel(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    state.tailscale_login.cancel().await;
+    Json(login_status_json(&state.tailscale_login.status()))
+}
+
+/// Wrong-account unjoin / resale-reset path (Phase 1b #6, #8): `tailscale
+/// logout` + clear the persisted Tailscale state. The status payload keeps
+/// showing the joined `tailnet` name until this is run, so the owner can
+/// see the Pi landed in someone else's tailnet before unjoining it.
+pub async fn post_tailscale_logout(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let res = state.tailscale_login.logout().await;
+    if res.ok {
+        let mut cfg = state.config.write().await;
+        cfg.remote.tailscale_enabled = false;
+        if cfg.remote.mode == RemoteMode::Tailscale {
+            cfg.remote.mode = RemoteMode::LocalOnly;
+        }
         let _ = state.storage.save_config(&cfg);
     }
     Json(res)

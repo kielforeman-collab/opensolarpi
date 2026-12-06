@@ -427,6 +427,10 @@ export interface RemoteStatusResponse {
     ip_addresses: string[];
     dns_name: string | null;
     detail: string;
+    /** Phase 1b #6 — node-key expiry, when the daemon reports it. Unix seconds; null = unknown. */
+    key_expires_at_unix?: number | null;
+    /** Tailnet the Pi joined, when known (e.g. `user@gmail.com`). */
+    tailnet?: string | null;
   };
   cloudflare: {
     installed: boolean;
@@ -437,13 +441,104 @@ export interface RemoteStatusResponse {
 }
 
 export interface ActiveConnectionInfo {
-  transport: 'lan' | 'relay';
+  transport: 'lan' | 'relay' | 'tailscale';
   baseUrl: string;
   siteId: string | null;
   siteName: string;
   role: SiteRole;
   probeRttMs: number | null;
   bearerToken: string | null;
+}
+
+// --- Phase 1 first-boot QR pairing + Phase 1b Tailscale interactive login ---
+//
+// Contract note: the daemon-side agent owns these endpoints. They do not
+// exist on main yet (checked Dec 6, 2026 — only the pairing-QR SVG and
+// rotate endpoints exist); the web client is written against the exact
+// contract in the Phase 1 plan and tolerates 404s until the daemon lands
+// them (fetchSetupState falls back to the remote-status endpoint).
+
+/** GET /api/v1/setup/state — is this Pi claimed yet, and what should the
+ *  first-run screen show? Served unauthenticated on the LAN / SoftAP only. */
+export interface SetupStateResponse {
+  claimed: boolean;
+  site_id: string;
+  site_name: string;
+  /** Current claim code (OSP-XXXX-XXXX); null once claimed. */
+  claim_code: string | null;
+  /** Unix expiry of the current claim code / QR; null = no expiry advertised. */
+  claim_expires_at_unix: number | null;
+  /** Daemon-rendered onboarding QR SVG (EcLevel H + emblem variant). */
+  pairing_qr_svg: string | null;
+  host: string | null;
+  lan_ip: string | null;
+  softap_active: boolean;
+  /** Canonical osp://onboard payload, when the daemon supplies it. */
+  onboarding_payload?: string | null;
+}
+
+/** POST /api/v1/setup/claim — phone presents the claim code (+ its own
+ *  device public key) and becomes the owner. Single-use code; the daemon
+ *  mints the passwordless owner credential (Phase 1 #5) and returns it as
+ *  `owner_token`, which the PWA stores as its Edge token. */
+export interface ClaimRequest {
+  claim_code: string;
+  device_public_key?: string | null;
+  device_name?: string | null;
+}
+
+export interface ClaimResponse {
+  ok: boolean;
+  claimed: boolean;
+  site_id: string;
+  site_name?: string | null;
+  /** Passwordless owner credential minted on successful claim. */
+  owner_token?: string | null;
+  expires_at?: string | null;
+  error?: string | null;
+}
+
+/** Tailscale interactive login (Phase 1b #2): the daemon runs
+ *  `tailscale up --hostname={site_id}` (no auth key), captures the
+ *  `login.tailscale.com/a/…` URL and exposes it for polling. */
+export type TailscaleLoginState =
+  | 'idle'
+  | 'waiting'
+  | 'waiting_for_approval'
+  | 'connected'
+  | 'expired'
+  | 'error';
+
+export interface TailscaleLoginStatus {
+  state: TailscaleLoginState;
+  /** Single-use login URL to render as a QR / open in a browser. */
+  login_url: string | null;
+  /** Unix expiry of the login URL; null = unknown. */
+  expires_at_unix: number | null;
+  tailnet: string | null;
+  dns_name: string | null;
+  ip_addresses: string[];
+  /** Node-key expiry (unix seconds); null = unknown. */
+  key_expires_at_unix: number | null;
+  detail: string | null;
+}
+
+/** Phase 2 detection endpoint contract (NOT built yet — the wizard calls
+ *  this shape and treats `status: 'not_implemented'` as "engine pending").
+ *  TODO(phase2-detection): replace the stub with the real engine. */
+export type DetectionKind = 'inverter' | 'battery' | 'generator';
+
+export interface DetectionResult {
+  status: 'not_implemented' | 'scanning' | 'found' | 'none' | 'error';
+  kind: DetectionKind;
+  devices: Array<{
+    id: string;
+    kind: DetectionKind;
+    label: string;
+    profile_id?: string | null;
+    detail?: string | null;
+  }>;
+  message?: string | null;
 }
 
 // --- Phase 2 Control & Automation Types ---

@@ -44,6 +44,10 @@ const BOOTSTRAP_CREATED_AT_KV_KEY: &str = "edge_bootstrap_created_at_ts";
 /// memory so an abandoned enrolment never lands on disk.
 const TOTP_SECRET_KV_KEY: &str = "edge_totp_secret";
 const TOTP_ENABLED_KV_KEY: &str = "edge_totp_enabled";
+/// Paired phones from the first-boot QR claim flow (Phase 1 #5): JSON list
+/// of [`PairedDevice`] records. Only SHA-256 hashes of the device tokens
+/// are stored — the token itself is shown once, to the phone that claimed.
+const PAIRED_DEVICES_KV_KEY: &str = "edge_paired_devices_json";
 /// RFC 6265bis `__Host-` cookie prefix requires `Secure`, `Path=/`, and no `Domain`.
 /// TLS termination is expected at a reverse proxy (e.g., Caddy/nginx) in front of `:8080`.
 pub const SESSION_COOKIE_NAME: &str = "__Host-osp_session";
@@ -199,6 +203,10 @@ pub(crate) fn is_loopback_or_private_ip(ip: IpAddr) -> bool {
 ///   is checked, so the LAN check is only as strong as the proxy's own reachability.
 /// - Dedicated in-memory ephemeral `tunnel_internal_token` used solely by the local loopback
 ///   reverse-tunnel client after Ed25519 + Relay RBAC authentication.
+/// - Device-bound long-lived tokens for phones paired by the first-boot QR
+///   claim flow (Phase 1 #5): random `osp_dev_…` tokens, stored SHA-256
+///   hashed in SQLite, revocable per device in Settings. They authenticate
+///   as the owner the same way a session token does.
 /// - Per-IP + per-account exponential backoff rate-limiting on login and setup (ignoring
 ///   untrusted `X-Forwarded-For` headers).
 pub struct EdgeAuthManager {
@@ -223,6 +231,64 @@ pub struct EdgeAuthManager {
     /// Highest 30-second TOTP time step already consumed, preventing code replay
     /// within the ±1 step (90s) acceptance window.
     last_totp_step: Mutex<Option<u64>>,
+    /// Paired phones (Phase 1 #5): device-bound long-lived tokens minted by
+    /// the claim handshake, stored hashed, revocable in Settings. Loaded
+    /// from SQLite at startup and kept in memory so the sync session
+    /// verifier can check them without storage access.
+    paired_devices: RwLock<Vec<PairedDevice>>,
+}
+
+/// One phone paired by the first-boot claim flow (Phase 1 #5).
+///
+/// The phone holds the raw token (`osp_dev_<64 hex chars>`) in secure
+/// storage; the daemon stores only its SHA-256 hash, so a database leak
+/// does not hand out the credential. The token authenticates as the owner
+/// (same rights as an admin session) until revoked in Settings or the
+/// admin password rotates the epoch. Full WebAuthn passkeys are a
+/// follow-up — the relay already has Passkey auth, but porting its server
+/// flow to the Edge is a larger piece than this token path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairedDevice {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_public_key: Option<String>,
+    /// SHA-256 hex of the raw `osp_dev_…` token.
+    pub token_hash: String,
+    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<i64>,
+}
+
+/// Public view of a paired device (no token hash) for Settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairedDeviceInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_public_key: Option<String>,
+    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<i64>,
+}
+
+impl PairedDevice {
+    pub fn info(&self) -> PairedDeviceInfo {
+        PairedDeviceInfo {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            device_public_key: self.device_public_key.clone(),
+            created_at: self.created_at,
+            last_used_at: self.last_used_at,
+        }
+    }
+}
+
+fn hash_device_token(token: &str) -> String {
+    use sha2::Digest;
+    let mut hasher = Sha256::new();
+    hasher.update(token.as_bytes());
+    format!("{:x}", hasher.finalize())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -324,6 +390,13 @@ impl EdgeAuthManager {
             .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
             .unwrap_or(true);
 
+        // Paired phones (Phase 1 #5): restore the hashed device tokens so
+        // previously claimed phones keep working across restarts.
+        let paired_devices: Vec<PairedDevice> = storage
+            .load_kv(PAIRED_DEVICES_KV_KEY)?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+
         tracing::info!(
             "Edge API authentication enforced (bootstrap token file: {}, password configured: {}, session TTL: {}s, persisted revocations: {}, trusted proxies: {}, LAN first-boot setup: {})",
             token_file_path.display(),
@@ -351,6 +424,7 @@ impl EdgeAuthManager {
             totp_enabled: RwLock::new(totp_enabled),
             totp_pending_secret: RwLock::new(None),
             last_totp_step: Mutex::new(None),
+            paired_devices: RwLock::new(paired_devices),
         })
     }
 
@@ -370,6 +444,130 @@ impl EdgeAuthManager {
 
     pub async fn setup_required(&self) -> bool {
         self.password_hash.read().await.is_none()
+    }
+
+    /// Whether the caller is on the local network: loopback, RFC1918-private,
+    /// or link-local — resolved the same way `local_setup_available` does
+    /// (only trusts `X-Forwarded-For` when the direct peer is a configured
+    /// trusted proxy; refuses outright when proxy headers arrive from an
+    /// untrusted peer, since the real caller cannot be verified then).
+    /// Used by the LAN-only claim handshake as well as first-boot setup.
+    pub fn is_local_request(&self, peer: SocketAddr, headers: &HeaderMap) -> bool {
+        // Fail closed behind an unconfigured reverse proxy (e.g. local Caddy/nginx on
+        // 127.0.0.1 or Docker bridge 172.17.0.1): if forwarding headers are present from
+        // a peer NOT listed in `OPENSOLAR_TRUSTED_PROXIES`, we cannot verify the real
+        // caller is local, so refuse token-free setup rather than trusting `peer.ip()`.
+        let has_proxy_header = headers.contains_key("x-forwarded-for")
+            || headers.contains_key("x-real-ip")
+            || headers.contains_key("forwarded");
+        if has_proxy_header && !self.trusted_proxies.contains(&peer.ip()) {
+            return false;
+        }
+        let client = self.client_ip(peer, headers);
+        client
+            .parse::<IpAddr>()
+            .map(is_loopback_or_private_ip)
+            .unwrap_or(false)
+    }
+
+    /// True when the request arrived through the reverse-tunnel loopback
+    /// proxy (it carries the ephemeral `x-opensolar-token`). The claim
+    /// handshake must never accept such requests — owner claims happen
+    /// over LAN / SoftAP only, never via the relay.
+    pub fn is_tunnel_request(&self, headers: &HeaderMap) -> bool {
+        match extract_token_from_headers(headers) {
+            Some(tok) => self.matches_tunnel_internal_token(&tok),
+            None => false,
+        }
+    }
+
+    /// True when an owner exists: an admin password is set, or at least one
+    /// phone has been paired by the claim flow. Drives the first-run screen
+    /// (`GET /api/v1/setup/state`).
+    pub async fn owner_exists(&self) -> bool {
+        if !self.setup_required().await {
+            return true;
+        }
+        self.has_paired_devices().await
+    }
+
+    pub async fn has_paired_devices(&self) -> bool {
+        !self.paired_devices.read().await.is_empty()
+    }
+
+    /// Public list of paired devices for Settings (no token hashes).
+    pub async fn list_paired_devices(&self) -> Vec<PairedDeviceInfo> {
+        self.paired_devices
+            .read()
+            .await
+            .iter()
+            .map(PairedDevice::info)
+            .collect()
+    }
+
+    /// Mints a device-bound long-lived token for a freshly claimed phone.
+    /// Returns `(device_info, raw_token)` — the raw token is shown to the
+    /// caller exactly once; only its SHA-256 hash is persisted.
+    pub async fn mint_paired_device(
+        &self,
+        storage: &Storage,
+        name: &str,
+        device_public_key: Option<String>,
+    ) -> Result<(PairedDeviceInfo, String)> {
+        let mut raw = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut raw);
+        let token: String = format!(
+            "osp_dev_{}",
+            raw.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        );
+        let device = PairedDevice {
+            id: Uuid::new_v4().to_string(),
+            name: name.trim().chars().take(64).collect(),
+            device_public_key: device_public_key
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            token_hash: hash_device_token(&token),
+            created_at: Utc::now().timestamp(),
+            last_used_at: None,
+        };
+        let info = device.info();
+        {
+            let mut guard = self.paired_devices.write().await;
+            guard.push(device);
+            let json = serde_json::to_string(&*guard)?;
+            storage.save_kv(PAIRED_DEVICES_KV_KEY, &json)?;
+        }
+        Ok((info, token))
+    }
+
+    /// Revokes a paired device by id. Returns true when one was removed.
+    pub async fn revoke_paired_device(&self, storage: &Storage, id: &str) -> Result<bool> {
+        let mut guard = self.paired_devices.write().await;
+        let before = guard.len();
+        guard.retain(|d| d.id != id);
+        if guard.len() == before {
+            return Ok(false);
+        }
+        let json = serde_json::to_string(&*guard)?;
+        storage.save_kv(PAIRED_DEVICES_KV_KEY, &json)?;
+        Ok(true)
+    }
+
+    /// Verifies a `osp_dev_…` device token against the stored hashes.
+    /// Sync (used by the session verifier); uses `try_read` and fails
+    /// closed when the lock is contended.
+    pub fn verify_device_token(&self, token: &str) -> bool {
+        let trimmed = token.trim();
+        if !trimmed.starts_with("osp_dev_") || trimmed.len() < 16 {
+            return false;
+        }
+        let hash = hash_device_token(trimmed);
+        match self.paired_devices.try_read() {
+            Ok(guard) => guard
+                .iter()
+                .any(|d| constant_time_str_eq(&d.token_hash, &hash)),
+            Err(_) => false,
+        }
     }
 
     /// Whether this request may complete first-boot setup with no token at
@@ -399,21 +597,7 @@ impl EdgeAuthManager {
         if !(0..=BOOTSTRAP_TOKEN_TTL_SECS).contains(&age_s) {
             return false;
         }
-        // Fail closed behind an unconfigured reverse proxy (e.g. local Caddy/nginx on
-        // 127.0.0.1 or Docker bridge 172.17.0.1): if forwarding headers are present from
-        // a peer NOT listed in `OPENSOLAR_TRUSTED_PROXIES`, we cannot verify the real
-        // caller is local, so refuse token-free setup rather than trusting `peer.ip()`.
-        let has_proxy_header = headers.contains_key("x-forwarded-for")
-            || headers.contains_key("x-real-ip")
-            || headers.contains_key("forwarded");
-        if has_proxy_header && !self.trusted_proxies.contains(&peer.ip()) {
-            return false;
-        }
-        let client = self.client_ip(peer, headers);
-        client
-            .parse::<IpAddr>()
-            .map(is_loopback_or_private_ip)
-            .unwrap_or(false)
+        self.is_local_request(peer, headers)
     }
 
     fn is_bootstrap_active_sync(&self) -> bool {
@@ -654,7 +838,10 @@ impl EdgeAuthManager {
 
     pub fn verify_session_token(&self, token: &str) -> bool {
         let trimmed = token.trim();
-        if self.matches_tunnel_internal_token(trimmed) || self.matches_bootstrap_token(trimmed) {
+        if self.matches_tunnel_internal_token(trimmed)
+            || self.matches_bootstrap_token(trimmed)
+            || self.verify_device_token(trimmed)
+        {
             return true;
         }
         self.decode_and_verify_session(trimmed).is_some()
@@ -952,7 +1139,10 @@ pub fn is_public_route(method: &Method, path: &str) -> bool {
     if *method == Method::POST {
         return matches!(
             path,
-            "/api/v1/auth/setup" | "/api/v1/auth/login" | "/api/v1/auth/logout"
+            "/api/v1/auth/setup"
+                | "/api/v1/auth/login"
+                | "/api/v1/auth/logout"
+                | "/api/v1/setup/claim"
         );
     }
     if *method == Method::GET || *method == Method::HEAD {
@@ -960,6 +1150,8 @@ pub fn is_public_route(method: &Method, path: &str) -> bool {
             path,
             "/api/v1/health"
                 | "/api/v1/auth/status"
+                | "/api/v1/setup/state"
+                | "/api/v1/setup/onboarding-qr.svg"
                 | "/api/v1/metrics"
                 | "/api/v1/metrics/topics"
                 | "/api/v1/history"
@@ -1038,7 +1230,7 @@ pub fn build_cors_layer() -> CorsLayer {
 }
 
 fn is_allowed_default_origin(norm: &str) -> bool {
-    matches!(
+    if matches!(
         norm,
         "http://localhost"
             | "https://localhost"
@@ -1048,6 +1240,23 @@ fn is_allowed_default_origin(norm: &str) -> bool {
     ) || norm.starts_with("http://localhost:")
         || norm.starts_with("http://127.0.0.1:")
         || norm.starts_with("http://opensolar.local:")
+    {
+        return true;
+    }
+    // Phase 1: the onboarding QR carries the Pi's LAN IP as well as
+    // opensolar.local, and the typed-code fallback is used from a browser
+    // opened at that LAN IP — so a plain-http origin on a loopback or
+    // RFC1918-private address is allowed too. This does not weaken the
+    // auth model: any host on the LAN can already call the API directly
+    // (CORS only constrains browsers), and the claim/setup endpoints still
+    // require the claim code / bootstrap token / LAN-only checks.
+    if let Some(hostport) = norm.strip_prefix("http://") {
+        let host = hostport.split(':').next().unwrap_or("");
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return is_loopback_or_private_ip(ip);
+        }
+    }
+    false
 }
 
 pub async fn get_auth_status(
@@ -1320,7 +1529,7 @@ pub struct TotpEnableRequest {
     pub code: String,
 }
 
-fn session_cookie_header(token: &str) -> String {
+pub(crate) fn session_cookie_header(token: &str) -> String {
     format!(
         "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={SESSION_TTL_SECS}"
     )
@@ -1758,6 +1967,43 @@ mod tests {
             !reloaded.matches_bootstrap_token(&tok),
             "Bootstrap token must remain expired based on persisted SQLite timestamp even with a fresh file mtime"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 1 #5: paired-device tokens mint, verify (as owner sessions),
+    /// persist across restarts, and revoke.
+    #[tokio::test]
+    async fn paired_device_token_mint_verify_revoke_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("osp_paired_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Storage::open(&dir.join("test.db")).unwrap();
+        let mgr = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
+
+        assert!(!mgr.owner_exists().await);
+        let (info, token) = mgr
+            .mint_paired_device(&storage, "Test Phone", Some("ed25519:AAAA".into()))
+            .await
+            .unwrap();
+        assert!(token.starts_with("osp_dev_"));
+        assert_eq!(info.name, "Test Phone");
+        assert!(mgr.verify_device_token(&token));
+        assert!(mgr.verify_session_token(&token));
+        assert!(!mgr.verify_device_token("osp_dev_0000000000000000000000000000000000000000000000000000000000000000"));
+        assert!(mgr.owner_exists().await);
+        assert_eq!(mgr.list_paired_devices().await.len(), 1);
+        // The raw token is never persisted — only its hash.
+        let raw_kv = storage.load_kv(PAIRED_DEVICES_KV_KEY).unwrap().unwrap();
+        assert!(!raw_kv.contains(&token));
+
+        // Survives a restart (loaded from SQLite KV).
+        let reloaded = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
+        assert!(reloaded.verify_device_token(&token));
+
+        // Revoke ends it.
+        assert!(reloaded.revoke_paired_device(&storage, &info.id).await.unwrap());
+        assert!(!reloaded.verify_device_token(&token));
+        assert!(!reloaded.revoke_paired_device(&storage, &info.id).await.unwrap());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

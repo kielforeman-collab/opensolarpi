@@ -19,6 +19,7 @@ use opensolar_offgrid::{
 use opensolar_plugins::SpotTariffSchedule;
 use opensolar_storage::Storage;
 use opensolar_tunnel::TunnelTelemetry;
+use opensolar_tunnel::TailscaleLoginManager;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,6 +51,8 @@ pub struct SharedState {
     pub http_client: Arc<reqwest::Client>,
     pub auth: Arc<EdgeAuthManager>,
     pub data_dir: PathBuf,
+    /// Phase 1b #2: owns the one interactive `tailscale up` login at a time.
+    pub tailscale_login: Arc<TailscaleLoginManager>,
 }
 
 /// Group enabled devices by physical bus key and poll distinct buses concurrently.
@@ -707,6 +710,7 @@ mod tests {
             http_client: Arc::new(reqwest::Client::new()),
             auth,
             data_dir: dir.clone(),
+            tailscale_login: Arc::new(TailscaleLoginManager::new()),
         };
 
         let refreshed = refresh_settings_cache(&state).await;

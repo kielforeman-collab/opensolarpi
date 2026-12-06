@@ -1,6 +1,43 @@
 import type { ActiveConnectionInfo, RelaySiteItem } from './types';
+import {
+  orderConnectionCandidates,
+  type TailnetInfo
+} from './onboarding';
 
 const STORAGE_KEY = 'opensolarpi_relay_session_v1';
+const TAILNET_KEY = 'opensolarpi_tailnet_v1';
+
+/** Last-known Pi tailnet identity, cached from GET /api/v1/remote/status
+ *  (detect_tailscale_status) so the PWA can reach the Pi over the tailnet
+ *  even before any fresh status fetch. Written by the setup / Remote
+ *  Portal flows after they read remote status. */
+export function loadTailnetInfo(): TailnetInfo | null {
+  try {
+    const raw = localStorage.getItem(TAILNET_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || (parsed.dnsName == null && !(parsed.ipAddresses ?? []).length)) return null;
+    return {
+      dnsName: parsed.dnsName ?? null,
+      ipAddresses: Array.isArray(parsed.ipAddresses) ? parsed.ipAddresses : [],
+      tailnet: parsed.tailnet ?? null
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveTailnetInfo(info: TailnetInfo | null) {
+  try {
+    if (!info) {
+      localStorage.removeItem(TAILNET_KEY);
+    } else {
+      localStorage.setItem(TAILNET_KEY, JSON.stringify(info));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export interface RelaySession {
   relayUrl: string;
@@ -61,33 +98,37 @@ export function saveRelaySession(session: RelaySession | null) {
 }
 
 /**
- * Automatic LAN ↔ Relay failover probe (Section 2.3):
+ * Automatic LAN → Tailscale → Relay failover probe (Phase 1b #5):
  * Races a fast 400ms local probe against the site's LAN endpoint; if reachable and matching
- * site_id, routes directly over LAN for zero-latency offline resilience; otherwise seamlessly
- * fails over to the authenticated zero-storage OpenSolarPi Relay tunnel.
+ * site_id, routes directly over LAN for zero-latency offline resilience; otherwise probes
+ * the Pi's MagicDNS name / 100.x IP on the tailnet (direct WireGuard, no relay hop);
+ * only then fails over to the authenticated zero-storage OpenSolarPi Relay tunnel.
+ * LAN-first behaviour is unchanged when no tailnet info is known.
  */
 export async function connectToSiteWithFailover(
   site: RelaySiteItem,
-  session: RelaySession
+  session: RelaySession,
+  tailscale?: TailnetInfo | null
 ): Promise<ActiveConnectionInfo> {
-  const lanCandidates: string[] = [];
-  if (site.lan_hint) {
-    lanCandidates.push(site.lan_hint.replace(/\/+$/, ''));
-  }
-  // If browser is currently served directly from a local Pi, probe current origin too
-  if (typeof window !== 'undefined' && window.location.origin.startsWith('http')) {
-    const origin = window.location.origin.replace(/\/+$/, '');
-    if (!lanCandidates.includes(origin)) {
-      lanCandidates.push(origin);
-    }
-  }
+  const tailnet = tailscale ?? loadTailnetInfo();
+  const candidates = orderConnectionCandidates({
+    lanHints: site.lan_hint ? [site.lan_hint] : [],
+    origin:
+      typeof window !== 'undefined' && window.location.origin.startsWith('http')
+        ? window.location.origin
+        : null,
+    tailscale: tailnet,
+    relayBase: session.relayUrl,
+    siteId: site.site_id
+  });
 
-  for (const candidate of lanCandidates) {
+  for (const candidate of candidates) {
+    if (candidate.kind === 'relay') break; // relay is the fallback below, not a probe
     const t0 = performance.now();
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 400);
     try {
-      const resp = await fetch(`${candidate}/api/v1/health`, {
+      const resp = await fetch(`${candidate.baseUrl}/api/v1/health`, {
         signal: ctrl.signal,
         mode: 'cors'
       });
@@ -96,8 +137,11 @@ export async function connectToSiteWithFailover(
         const health = await resp.json();
         if (health?.site_id === site.site_id) {
           const info: ActiveConnectionInfo = {
-            transport: 'lan',
-            baseUrl: candidate === window.location.origin ? '' : candidate,
+            transport: candidate.kind,
+            baseUrl:
+              candidate.kind === 'lan' && candidate.baseUrl === window.location.origin
+                ? ''
+                : candidate.baseUrl,
             siteId: site.site_id,
             siteName: site.site_name,
             role: site.role,
@@ -113,7 +157,7 @@ export async function connectToSiteWithFailover(
     }
   }
 
-  // LAN unreachable within 400ms -> automatic failover to Relay Tunnel
+  // LAN and tailnet unreachable within 400ms -> automatic failover to Relay Tunnel
   const relayBase = session.relayUrl.replace(/\/+$/, '');
   const info: ActiveConnectionInfo = {
     transport: 'relay',
@@ -168,7 +212,9 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
   const headers = new Headers(init.headers ?? {});
   if (conn.transport === 'relay' && conn.bearerToken) {
     headers.set('Authorization', `Bearer ${conn.bearerToken}`);
-  } else if (conn.transport === 'lan') {
+  } else if (conn.transport === 'lan' || conn.transport === 'tailscale') {
+    // Tailnet is a direct connection like LAN (same Edge token auth);
+    // only the relay proxy uses the relay session token.
     const edgeTok = loadEdgeToken();
     if (edgeTok && !headers.has('Authorization')) {
       headers.set('Authorization', `Bearer ${edgeTok}`);
@@ -209,6 +255,11 @@ export function buildStreamWsUrl(path: string = '/api/v1/ws/stream'): string {
 export function buildStreamWsProtocols(): string[] {
   const conn = getActiveConnection();
   if (conn.transport === 'lan') {
+    const edgeTok = loadEdgeToken();
+    if (edgeTok) {
+      return ['opensolar.v1', `opensolar-auth.${edgeTok}`];
+    }
+  } else if (conn.transport === 'tailscale') {
     const edgeTok = loadEdgeToken();
     if (edgeTok) {
       return ['opensolar.v1', `opensolar-auth.${edgeTok}`];

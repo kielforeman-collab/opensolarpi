@@ -4,11 +4,19 @@ Produces a flash-and-go `.img.xz` SD card image compatible with **Raspberry Pi Z
 
 ## First boot (important)
 
+- On first boot the Pi shows the **first-run screen** on HDMI (kiosk):
+  a big QR code plus the 8-char claim code. Point your phone at it (or
+  open `http://opensolar.local:8080/setup` and type the code) to claim
+  the Pi — no password is typed; the phone gets a device-bound credential
+  automatically. Once claimed, the kiosk falls back to your HDMI
+  preference (`disabled` by default). See `config.appliance.kiosk_on_first_boot`.
 - The OS user `opensolar` ships with the well-known password `opensolar`
   (required by pi-gen's `FIRST_USER_PASS`). **Change it on first login:**
   `passwd`. SSH is disabled by default (`ENABLE_SSH=0`).
 - The web UI has no default password: first-run admin setup uses a one-time
   bootstrap token (valid 24 h) at `/opt/opensolar/data/keys/admin.token`.
+  The QR claim flow replaces this for most users; the token stays as the
+  headless fallback.
 - If the Pi has no Ethernet or configured Wi-Fi, after 30 s it opens the
   setup hotspot `OpenSolarPi-XXXX` (password `opensolarpi`, printed on
   screen / in the docs) — connect, open `http://10.42.0.1:8080`, and
@@ -21,7 +29,23 @@ Produces a flash-and-go `.img.xz` SD card image compatible with **Raspberry Pi Z
 - **Zero-SSH Onboarding**:
   - Plug in Ethernet -> browse to `http://opensolar.local:8080` (`_opensolar._tcp` Avahi mDNS).
   - Or boot without Ethernet -> after 30s, `opensolar-softap.service` launches Wi-Fi hotspot `OpenSolarPi-XXXX` so you can configure Wi-Fi from your phone.
-- **HDMI Power Switcher**: Headless `disabled` by default (saves ~200mW & ~250MB RAM); toggle `disabled` / `console` / touchscreen `kiosk` from the **Ecosystem & Pi** UI tab. The kiosk uses Chromium, which is installed in the image.
+- **HDMI Power Switcher**: Kiosk on first boot (shows the first-run QR
+  screen until the site is claimed, then falls back to the user's
+  preference — `disabled` by default, saves ~200mW & ~250MB RAM); toggle
+  `disabled` / `console` / touchscreen `kiosk` from the **Ecosystem & Pi**
+  UI tab. The kiosk uses Chromium, which is installed in the image.
+  `config.appliance.kiosk_on_first_boot` (default true) disables the
+  first-boot kiosk override.
+- **Tailscale (primary remote access)**: `tailscaled` is installed from
+  the official Tailscale apt repo and enabled in the image. The daemon
+  joins your tailnet with an interactive QR login — no auth key to paste
+  (`POST /api/v1/remote/tailscale/login/start`, poll
+  `.../login/status`). The daemon runs as user `opensolar`, so a one-shot
+  unit (`opensolar-tailscale-operator.service`) grants it operator rights
+  once at first boot (`tailscale set --operator=opensolar`) — that is the
+  whole privilege mechanism; no sudoers rule is shipped. Node-key expiry
+  (default 180 days) is surfaced via the login-status endpoint with a
+  deep link to disable it in the Admin Console.
 - **Local MQTT**: `mosquitto` is installed and enabled with the repo's `deploy/mosquitto.conf`.
 - **Ed25519-Signed Atomic OTA Updates & 60s Watchdog**:
   - Releases stage under `/opt/opensolar/versions/{semver}/` with atomic `current` symlink swap.

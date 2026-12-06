@@ -4,7 +4,7 @@ use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use opensolar_core::PairingPayload;
 use qrcode::render::svg;
-use qrcode::QrCode;
+use qrcode::{EcLevel, QrCode};
 use rand::rngs::OsRng;
 use rand::Rng;
 use std::path::Path;
@@ -107,10 +107,13 @@ pub fn generate_claim_code() -> String {
     format!("OSP-{}-{}", part(4), part(4))
 }
 
-/// Render an offline self-contained SVG QR code encoding the Pi pairing payload JSON.
-pub fn render_pairing_qr_svg(payload: &PairingPayload) -> Result<String> {
-    let json = serde_json::to_string(payload)?;
-    let code = QrCode::new(json.as_bytes()).context("Failed generating QR matrix")?;
+/// Render an arbitrary payload as a self-contained SVG QR code at error
+/// correction level H (~30% recoverable). H is what lets a centred emblem
+/// (e.g. the UFP logo on the onboarding QR, overlaid by the UI) stay
+/// scannable — the default M level (~15%) does not leave enough margin.
+pub fn render_qr_svg(payload: &str) -> Result<String> {
+    let code = QrCode::with_error_correction_level(payload.as_bytes(), EcLevel::H)
+        .context("Failed generating QR matrix")?;
     let svg_str = code
         .render::<svg::Color>()
         .min_dimensions(200, 200)
@@ -119,6 +122,20 @@ pub fn render_pairing_qr_svg(payload: &PairingPayload) -> Result<String> {
         .quiet_zone(true)
         .build();
     Ok(svg_str)
+}
+
+/// Render an offline self-contained SVG QR code encoding the Pi pairing payload JSON.
+/// Uses error correction level H (see [`render_qr_svg`]) so the first-run
+/// screen can overlay a centred emblem on the pairing QR.
+pub fn render_pairing_qr_svg(payload: &PairingPayload) -> Result<String> {
+    let json = serde_json::to_string(payload)?;
+    render_qr_svg(&json)
+}
+
+/// Render the versioned onboarding payload URI (`osp://onboard?...`) as an
+/// SVG QR code at error correction level H.
+pub fn render_onboarding_qr_svg(payload: &opensolar_core::OnboardingPayload) -> Result<String> {
+    render_qr_svg(&payload.to_uri())
 }
 
 #[cfg(test)]
