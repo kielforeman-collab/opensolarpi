@@ -873,6 +873,7 @@ impl eframe::App for App {
                             fresh,
                             chart_rolling: &self.layout_chart,
                             alert_mode: self.alert_mode,
+                            alerts: self.alerts.as_ref(),
                             time: ui.input(|i| i.time) as f32,
                             clock: clock_hms(),
                         };
@@ -2212,11 +2213,15 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             let mut app = App::new(cc, base);
-            app.view = initial_view;
             app.prev_view = initial_view;
             if let Some(stem) = initial_subpage {
                 app.settings_subpage = Some(stem);
             }
+            // Route the initial view through on_navigate so its lazy
+            // loads fire (alerts on Alerts, settings on Settings) —
+            // a bare assignment skipped them, leaving the alert log
+            // showing HISTORY UNAVAILABLE on a cold start.
+            app.on_navigate(initial_view);
             Ok(Box::new(app))
         }),
     )

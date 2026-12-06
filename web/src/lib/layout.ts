@@ -222,6 +222,7 @@ export interface Widget {
   items?: ButtonItem[]; accordionItems?: AccordionItem[];
   keypadFooterLabels?: string[]; keypadBuffer?: string;
   bars?: BarItem[]; statusItems?: StatusItem[]; bulletItems?: BulletItem[];
+  alertLog?: boolean; // status-list bound to the daemon's alert history
   schematicPreset?: string; animated?: boolean; cascadeCols?: number; cascadeBullets?: boolean;
   bodyText?: string; imageUrl?: string;
   powerFlowPreset?: string; nodes?: PowerFlowNode[]; edges?: PowerFlowEdge[];
@@ -633,6 +634,42 @@ export function fitStateLine(sublabel: string | undefined, state: string | undef
   return `${sublabel.slice(0, budget)}… · ${word}`;
 }
 
+/** Wrap spec lines onto as many lines as they need to fit `maxWidth`
+ * at `fontSize` (mono estimate, 0.62 per char — the specs render in
+ * the condensed Antonio, so the estimate is a safe upper bound):
+ * split at " · " first, then by character if a single segment still
+ * does not fit. Never truncates — the inverter box grows taller for
+ * the extra lines instead. */
+export function wrapSpecLines(lines: string[], maxWidth: number, fontSize: number): string[] {
+  const charW = fontSize * 0.62;
+  const fits = (s: string) => s.length * charW <= maxWidth;
+  const out: string[] = [];
+  for (const line of lines) {
+    if (fits(line)) {
+      out.push(line);
+      continue;
+    }
+    let cur = '';
+    for (const seg of line.split(' · ')) {
+      const cand = cur === '' ? seg : `${cur} · ${seg}`;
+      if (fits(cand)) {
+        cur = cand;
+        continue;
+      }
+      if (cur !== '') out.push(cur);
+      let rest = seg;
+      while (rest !== '' && !fits(rest)) {
+        const n = Math.max(1, Math.floor(maxWidth / charW));
+        out.push(rest.slice(0, n));
+        rest = rest.slice(n);
+      }
+      cur = rest;
+    }
+    if (cur !== '') out.push(cur);
+  }
+  return out;
+}
+
 /** Node box height (powerFlow.ts / egui node_box_height): base + inverter icon/spec lines + solar string bars. */
 export function nodeBoxHeight(
   valueSize: number,
@@ -640,13 +677,14 @@ export function nodeBoxHeight(
   kind: string,
   model?: string,
   sublabel?: string,
-  stringBars = 0
+  stringBars = 0,
+  specLines = 0
 ): number {
   const base = Math.round(24 + valueSize * 1.15 + sublabelSize * 2.8 + 16);
   let extra = 0;
   if (kind === 'inverter') {
     extra += 30 + 6;
-    if (inverterSpecLines(model, sublabel).length > 0) extra += sublabelSize * 1.5 * 2 + 4;
+    if (specLines > 0) extra += sublabelSize * 1.5 * specLines + 4;
   }
   if (kind === 'solar' && stringBars > 0) extra += stringBars * 13 + 6;
   return base + extra;

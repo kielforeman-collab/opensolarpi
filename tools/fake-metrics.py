@@ -104,6 +104,18 @@ SNAPSHOT = {
 }
 
 
+# Test-only alert history for the Alerts screen log (GET
+# /api/v1/alerts/events). Clearly fake rows, newest first.
+EVENTS = [
+    {"id": 3, "timestamp": "2026-12-05T14:32:00+00:00", "severity": "warning",
+     "title": "BATTERY TEMP HIGH", "message": "Pack 03 at 41.2 C", "resolved": False},
+    {"id": 2, "timestamp": "2026-12-04T09:15:00+00:00", "severity": "critical",
+     "title": "INVERTER FAULT", "message": "Fault code 12 cleared", "resolved": True},
+    {"id": 1, "timestamp": "2026-12-03T18:20:00+00:00", "severity": "info",
+     "title": "GENERATOR STARTED", "message": "AGS auto-start", "resolved": True},
+]
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -111,6 +123,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/api/v1/metrics":
             body = json.dumps(SNAPSHOT).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/api/v1/alerts/events":
+            body = json.dumps(EVENTS).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))

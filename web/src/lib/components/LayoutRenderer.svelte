@@ -37,9 +37,10 @@
     tokenColor,
     typeSizes,
     widgetRect,
+    wrapSpecLines,
     SETTING_SECTIONS
   } from '../layout';
-  import type { HistoryPoint, SiteSnapshot } from '../types';
+  import type { AlertEventRecord, HistoryPoint, SiteSnapshot } from '../types';
 
   let {
     doc,
@@ -47,6 +48,7 @@
     snapshotAt = null,
     history = [],
     alertMode = 'green',
+    alertEvents = null,
     activeView = 'overview',
     onNavigate,
     onSettingsSubpage,
@@ -57,6 +59,7 @@
     snapshotAt: number | null;
     history?: HistoryPoint[];
     alertMode?: 'green' | 'yellow' | 'red';
+    alertEvents?: AlertEventRecord[] | null;
     activeView?: ViewKey;
     onNavigate: (view: ViewKey) => void;
     onSettingsSubpage: (stem: string) => void;
@@ -106,6 +109,10 @@
     return staticText;
   }
   function token(t: string | undefined): string { return tokenColor(pal, t as never); }
+  /** RFC3339 "2026-12-06T08:15:00+00:00" → "12-06 08:15" for log rows. */
+  function shortTime(ts: string): string {
+    return ts.length >= 16 ? `${ts.slice(5, 10)} ${ts.slice(11, 16)}` : ts;
+  }
 
   function viewForLabel(label: string | undefined): ViewKey | null {
     switch (label) {
@@ -194,6 +201,7 @@
   interface PlacedNode {
     node: PowerFlowNode; rect: Rect; watts: number; idle: boolean;
     color: string; alt: string; secondary: string; unavailable: boolean; fault: boolean;
+    specs: string[];
   }
   function solarStrings(w: Widget): { index: number; value: number | null }[] {
     const enabled = w.stringGraphs ?? true;
@@ -220,7 +228,11 @@
     const strings = solarStrings(w);
     // Box height counts every visible string row (Studio: the box is
     // sized for all visible strings; stale ones render `—` inside it).
-    return nodes.map((node) => {
+    // Breathing room between stacked nodes (grid gap, 6 px): the
+    // solar box is tall (string bars) and its anchor y=0.22 clamps
+    // it to the top of the diagram, leaving ~3 px to the generator
+    // below. Same pass as the egui renderer.
+    const placed = nodes.map((node) => {
       const b = nodeBinding(node.binding);
       const lv = b && b.source === 'opensolarpi' ? liveValue(snap, fresh, b) : null;
       let watts = node.value ?? 0;
@@ -242,7 +254,13 @@
         unavailable = true;
       }
       const stringBars = node.kind === 'solar' ? strings.length : 0;
-      const boxH = nodeBoxHeight(valueSize, sublabelSize, node.kind, node.model, node.sublabel, stringBars);
+      // Inverter spec lines wrap to fit the box width and the box
+      // grows taller for them; the wrapped lines are stored so the
+      // template renders exactly the lines the height counted.
+      const specs = node.kind === 'inverter'
+        ? wrapSpecLines(inverterSpecLines(node.model, node.sublabel), boxW - 16, sublabelSize)
+        : [];
+      const boxH = nodeBoxHeight(valueSize, sublabelSize, node.kind, node.model, node.sublabel, stringBars, specs.length);
       // Widget-relative: the node divs live inside the widget's own
       // container, so the widget origin must NOT be added again.
       const cx = Math.min(Math.max(node.x * r.w, boxW / 2 + 2), r.w - boxW / 2 - 2);
@@ -251,9 +269,47 @@
       const alt = nodeKindColor(pal, node.kind, true);
       return {
         node, rect: { x: cx - boxW / 2, y: cy - boxH / 2, w: boxW, h: boxH },
-        watts, idle: watts < IDLE_W, color, alt, secondary, unavailable, fault
+        watts, idle: watts < IDLE_W, color, alt, secondary, unavailable, fault, specs
       };
     });
+    enforceVerticalGaps(placed, { x: 0, y: 0, w: r.w, h: r.h });
+    return placed;
+  }
+  /** Keep one grid gap (6 px) between x-overlapping stacked nodes.
+   *  Every pair, not just adjacent ones in y order: a box stacked
+   *  under another in the same column is not necessarily adjacent
+   *  in that order — a box from another column can sit between
+   *  them in y (solar/generator on Power Flow, with the inverter
+   *  between them). An adjacent-only pass silently did nothing
+   *  there. Repeat until stable; n is tiny. */
+  function enforceVerticalGaps(placed: PlacedNode[], bounds: Rect) {
+    const minGap = 6;
+    const order = placed
+      .map((_, i) => i)
+      .sort((a, b) => placed[a].rect.y + placed[a].rect.h / 2 - (placed[b].rect.y + placed[b].rect.h / 2));
+    for (let pass = 0; pass < placed.length; pass++) {
+      let moved = false;
+      for (let ii = 0; ii < order.length; ii++) {
+        for (let jj = ii + 1; jj < order.length; jj++) {
+          const a = placed[order[ii]];
+          const b = placed[order[jj]];
+          if (a.rect.x + a.rect.w <= b.rect.x || b.rect.x + b.rect.w <= a.rect.x) continue;
+          const g = b.rect.y - (a.rect.y + a.rect.h);
+          if (g >= minGap) continue;
+          let need = minGap - g;
+          const downRoom = Math.max(0, bounds.y + bounds.h - 2 - (b.rect.y + b.rect.h));
+          const down = Math.min(need, downRoom);
+          if (down > 0) { b.rect.y += down; moved = true; }
+          need -= down;
+          if (need > 0) {
+            const upRoom = Math.max(0, a.rect.y - bounds.y - 2);
+            const up = Math.min(need, upRoom);
+            if (up > 0) { a.rect.y -= up; moved = true; }
+          }
+        }
+      }
+      if (!moved) break;
+    }
   }
   function nodeValueText(p: PlacedNode): string {
     if (p.unavailable) return '—';
@@ -421,7 +477,7 @@
   {@const isThemes = w.label === 'DISPLAY THEMES'}
   {@const headerH = Math.max(18, labelSize * 1.6 + 4)}
   {@const bodyH = Math.max(0, r.h - headerH - 12)}
-  {@const rowH = items.length > 0 ? bodyH / items.length : 0}
+  {@const rowH = w.alertLog ? 28 : items.length > 0 ? bodyH / items.length : 0}
   {@const rowLabelSize = Math.min(labelSize, rowH * 0.85)}
   {@const rowValueSize = Math.min(valueSize, rowH * 0.85)}
   <div class="panel" style="border-color:{pal.primary};">
@@ -429,6 +485,25 @@
       <div class="panel-header" style="background:{pal.primary}; color:{pal.textOnBlock}; font-size:{labelSize}px;">{w.label}</div>
     {/if}
     <div class="status-list-body" style="padding:6px 10px;">
+      {#if w.alertLog}
+        <!-- Alert log: real history from GET /api/v1/alerts/events
+             (newest first). No entries are ever invented: null means
+             no daemon data, an empty list means none recorded. -->
+        {#if alertEvents === null}
+          <div class="status-row" style="justify-content:center; height:28px;"><span class="status-row-label" style="color:#e5e5e5; font-size:{rowLabelSize}px;">HISTORY UNAVAILABLE</span></div>
+        {:else if alertEvents.length === 0}
+          <div class="status-row" style="justify-content:center; height:28px;"><span class="status-row-label" style="color:#e5e5e5; font-size:{rowLabelSize}px;">NO ALERTS RECORDED</span></div>
+        {:else}
+          {#each alertEvents.slice(0, Math.max(1, Math.floor(bodyH / 28))) as ev}
+            {@const sevColor = ev.resolved ? token('muted') : ['critical', 'error', 'alert', 'fault'].includes(ev.severity) ? pal.alert : ['warning', 'warn', 'caution'].includes(ev.severity) ? pal.highlight : token(w.color)}
+            <div class="status-row" style="font-size:{rowValueSize}px; height:28px;">
+              <span class="status-dot" style="background:{sevColor};"></span>
+              <span class="status-row-label" style="color:#e5e5e5; font-size:{rowLabelSize}px;">{ev.title}</span>
+              <span class="status-row-value mono" style="color:{sevColor}; font-size:{rowValueSize}px;">{shortTime(ev.timestamp)}</span>
+            </div>
+          {/each}
+        {/if}
+      {:else}
       {#each items as item}
         {@const lv = item.binding ? live(item.binding) : null}
         {@const value = displayFor(item.binding, lv, item.value ?? '')}
@@ -452,6 +527,7 @@
           {#if showArrow}<span class="status-row-arrow" style="color:{color}; font-size:{rowValueSize}px;">›</span>{/if}
         </button>
       {/each}
+      {/if}
     </div>
   </div>
 {/snippet}
@@ -668,7 +744,7 @@
       {/each}
     </svg>
     {#each placed as p}
-      {@const specLines = p.node.kind === 'inverter' ? inverterSpecLines(p.node.model, p.node.sublabel) : []}
+      {@const specLines = p.specs}
       <div
         class="power-node"
         style="left:{p.rect.x}px; top:{p.rect.y}px; width:{p.rect.w}px; height:{p.rect.h}px; border-color:{p.fault ? pal.alert : p.color};"

@@ -612,6 +612,9 @@ pub struct Widget {
     // telemetry / display
     pub bars: Option<Vec<BarGraphDatum>>,
     pub status_items: Option<Vec<StatusListItem>>,
+    /// Alert-log panel: rows come from GET /api/v1/alerts/events
+    /// (real history), not from `status_items`.
+    pub alert_log: Option<bool>,
     pub bullet_items: Option<Vec<BulletItem>>,
     pub schematic_preset: Option<SchematicPreset>,
     pub animated: Option<bool>,
