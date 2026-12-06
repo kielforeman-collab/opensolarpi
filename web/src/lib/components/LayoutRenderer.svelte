@@ -418,6 +418,7 @@
   {@const [valueSize, labelSize, subSize] = sizes(w)}
   {@const items = w.statusItems ?? []}
   {@const isSections = w.label === 'SETTINGS SECTIONS'}
+  {@const isThemes = w.label === 'DISPLAY THEMES'}
   {@const headerH = Math.max(18, labelSize * 1.6 + 4)}
   {@const bodyH = Math.max(0, r.h - headerH - 12)}
   {@const rowH = items.length > 0 ? bodyH / items.length : 0}
@@ -433,6 +434,12 @@
         {@const value = displayFor(item.binding, lv, item.value ?? '')}
         {@const color = lv ? statusColor(pal, token(item.color), lv.status) : token(item.color)}
         {@const section = isSections ? SETTING_SECTIONS.find(([name]) => name.toUpperCase() === (item.label ?? '').toUpperCase()) : undefined}
+        <!-- In the sections and themes lists the trailing "›" is a
+             navigation arrow, not part of the state word: pin it to
+             the list's right edge so every row's arrow lines up.
+             The state word ("OPEN", "CURRENT") stays after its label. -->
+        {@const showArrow = (isSections || isThemes) && value.trimEnd().endsWith('›')}
+        {@const stateValue = showArrow ? value.trimEnd().slice(0, -1).trimEnd() : value}
         <button
           class="status-row"
           class:clickable={isSections && section !== undefined}
@@ -441,7 +448,8 @@
         >
           <span class="status-dot" style="background:{color};"></span>
           <span class="status-row-label" style="color:#e5e5e5; font-size:{rowLabelSize}px;">{item.label}</span>
-          <span class="status-row-value" style="color:{color}; font-size:{rowValueSize}px;">{value}</span>
+          <span class="status-row-value" style="color:{color}; font-size:{rowValueSize}px;">{stateValue}</span>
+          {#if showArrow}<span class="status-row-arrow" style="color:{color}; font-size:{rowValueSize}px;">›</span>{/if}
         </button>
       {/each}
     </div>
@@ -833,6 +841,7 @@
   .status-dot { flex: none; width: 16px; height: 8px; border-radius: 999px; }
   .status-row-label { flex: 1 1 auto; color: #e5e5e5; overflow: hidden; text-overflow: ellipsis; }
   .status-row-value { flex: none; font-family: ui-monospace, monospace; }
+  .status-row-arrow { flex: none; font-family: ui-monospace, monospace; margin-left: auto; }
   .readout-body { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; padding: 4px 12px; min-height: 0; }
   .readout-value { font-weight: 700; line-height: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .readout-sub { color: #a3a3a3; margin-top: 2px; }

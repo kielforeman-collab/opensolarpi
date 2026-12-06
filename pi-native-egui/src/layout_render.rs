@@ -699,10 +699,30 @@ fn elbow_pieces(
     let w = rect.width();
     let h = rect.height();
     // Bar: full-width strip with the rounded outer corner.
-    let mut bar = vec![Pos2::new(x + w, y), Pos2::new(x + outer, y)];
-    // Outer arc: centre (x+outer, y+outer), -90° → -180°.
-    bar.extend(arc_points(x + outer, y + outer, outer, -PI / 2.0, -PI));
-    bar.push(Pos2::new(x, y + bar_h));
+    // (arc_points already starts at (x+outer, y): do NOT push that
+    // point first. A duplicate consecutive point corrupts the
+    // tessellator's feathering normals.)
+    let mut bar = vec![Pos2::new(x + w, y)];
+    // Outer arc: centre (x+outer, y+outer), -90° → -180° — but
+    // clipped at the bar's bottom edge. When the bar is shorter than
+    // the outer radius the full arc dips below the bar and doubles
+    // back up its left edge: a 180° spike whose miter join explodes
+    // in the tessellator (normal / length_sq with near-cancelling
+    // normals), throwing a feathered vertex ~30 px out and painting
+    // a stray triangle across the notch — the inner "diagonal".
+    // (The clipped-away sliver is inside the pillar anyway.)
+    let arc_end = if bar_h < outer {
+        // Angle where the arc crosses y = bar_h, on the left side.
+        (-(outer - bar_h)).atan2(-(outer * outer - (outer - bar_h) * (outer - bar_h)).sqrt())
+    } else {
+        -PI
+    };
+    bar.extend(arc_points(x + outer, y + outer, outer, -PI / 2.0, arc_end));
+    if bar_h >= outer {
+        // Arc ends at (x, y+outer) heading down; continuing down to
+        // the bar's bottom edge is a straight continuation, no spike.
+        bar.push(Pos2::new(x, y + bar_h));
+    }
     bar.push(Pos2::new(x + w, y + bar_h));
     // Pillar: plain rect below the bar.
     let pillar = vec![
@@ -716,6 +736,9 @@ fn elbow_pieces(
     let mut lens = vec![Pos2::new(x + pillar_w, y + bar_h)];
     if inner > 0.0 {
         // Inner arc: centre (x+pillar+inner, y+bar+inner), 270° → 180°.
+        // The arc already ends at (x+pillar, y+bar+inner): do NOT
+        // push it again — same duplicate-point corruption (the mesh
+        // even came out with NaN vertices).
         lens.extend(arc_points(
             x + pillar_w + inner,
             y + bar_h + inner,
@@ -723,7 +746,6 @@ fn elbow_pieces(
             3.0 * PI / 2.0,
             PI,
         ));
-        lens.push(Pos2::new(x + pillar_w, y + bar_h + inner));
     }
     // Mirror into the requested corner.
     let (mx, my) = match corner {
@@ -1805,16 +1827,37 @@ fn draw_status_list(
         // leave no room for any label at all. The value sits right
         // after its label — pinning it to the panel's far right edge
         // left a big empty gap in the middle of wide panels.
+        // Exception: in the settings-sections list and the display
+        // themes list the trailing "›" is a navigation arrow, not
+        // part of the state word — it is pinned to the list's right
+        // edge so every row's arrow lines up vertically. The state
+        // word ("OPEN", "CURRENT") stays right after its label.
+        let (value, pin_arrow) = if (is_sections || is_themes) && value.ends_with('›') {
+            (
+                value.trim_end_matches('›').trim_end().to_string(),
+                true,
+            )
+        } else {
+            (value, false)
+        };
+        // Reserve the arrow's width so a long label can never run
+        // underneath it.
+        let arrow_reserve = if pin_arrow {
+            value_size * CHAR_W + 16.0 * s
+        } else {
+            0.0
+        };
         let value_natural_w = value.chars().count() as f32 * value_size * CHAR_W;
-        let max_value_w =
-            (body.width() - 32.0 * s - 12.0 * s - 40.0 * s - 8.0 * s).max(40.0 * s);
+        let max_value_w = (body.width() - 32.0 * s - 12.0 * s - 40.0 * s - 8.0 * s - arrow_reserve)
+            .max(40.0 * s);
         let value_text = if value_natural_w > max_value_w {
             truncate(&value, max_value_w, value_size)
         } else {
             value.clone()
         };
         let value_w = value_text.chars().count() as f32 * value_size * CHAR_W;
-        let label_max = (body.width() - 32.0 * s - 12.0 * s - value_w - 8.0 * s).max(20.0 * s);
+        let label_max =
+            (body.width() - 32.0 * s - 12.0 * s - value_w - 8.0 * s - arrow_reserve).max(20.0 * s);
         let label_text = truncate(&item.label, label_max, label_size);
         let label_w = label_text.chars().count() as f32 * label_size * CHAR_W;
         text(
@@ -1825,14 +1868,26 @@ fn draw_status_list(
             label_size,
             ROW_LABEL,
         );
-        text_mono(
-            p,
-            Pos2::new(body.min.x + 32.0 * s + label_w + 8.0 * s, y),
-            Align2::LEFT_CENTER,
-            &value_text,
-            value_size,
-            value_color,
-        );
+        if !value_text.is_empty() {
+            text_mono(
+                p,
+                Pos2::new(body.min.x + 32.0 * s + label_w + 8.0 * s, y),
+                Align2::LEFT_CENTER,
+                &value_text,
+                value_size,
+                value_color,
+            );
+        }
+        if pin_arrow {
+            text_mono(
+                p,
+                Pos2::new(body.max.x - 8.0 * s, y),
+                Align2::RIGHT_CENTER,
+                "›",
+                value_size,
+                value_color,
+            );
+        }
     }
 }
 
@@ -3512,5 +3567,81 @@ mod tests {
         let solar = node_box_height(PowerFlowNodeKind::Solar, None, None, 30.0, 14.0, 0, 10);
         let solar_plain = node_box_height(PowerFlowNodeKind::Solar, None, None, 30.0, 14.0, 0, 0);
         assert!((solar - solar_plain).abs() < 1e-6);
+    }
+
+    // TEMPORARY debug test: tessellate the real elbow pieces with
+    // epaint's Tessellator and find which triangle covers the notch
+    // points the screenshots show filled. Remove before committing.
+    #[test]
+    /// Regression test: the elbow pieces must tessellate cleanly.
+    /// Two separate bugs painted a stray triangle across the notch
+    /// (the inner "diagonal"): duplicate consecutive vertices, and a
+    /// 180° spike where the outer arc doubled back up the bar's left
+    // edge, whose miter join exploded into a feathered vertex ~30 px
+    // out. Both are caught here: no NaN mesh vertices, no triangle
+    /// covering a point that must stay empty, no duplicate vertices.
+    #[test]
+    fn elbow_tessellation_has_no_stray_triangles() {
+        use egui::epaint::{PathShape, TessellationOptions, Tessellator};
+        let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(166.0, 94.0));
+        let pieces = elbow_pieces(rect, layout::ElbowCorner::TopLeft, 28.0, 88.0, 44.0, 22.0);
+        let mut tess = Tessellator::new(
+            1.0,
+            TessellationOptions::default(),
+            [1024, 1024],
+            Vec::new(),
+        );
+        // Points in the notch (the empty square between bar and
+        // pillar, inside the inner arc): must stay unpainted.
+        let probe = [
+            Pos2::new(100.0, 40.0),
+            Pos2::new(110.0, 42.0),
+            Pos2::new(120.0, 35.0),
+            Pos2::new(90.0, 45.0),
+        ];
+        fn in_tri(p: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
+            let s = |p1: Pos2, p2: Pos2, p3: Pos2| {
+                (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y)
+            };
+            let (d1, d2, d3) = (s(p, a, b), s(p, b, c), s(p, c, a));
+            let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+            let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+            !(neg && pos)
+        }
+        for (pi, piece) in pieces.iter().enumerate() {
+            for w in piece.windows(2) {
+                assert!(
+                    (w[0] - w[1]).length() > 1e-4,
+                    "piece {pi} has duplicate consecutive vertices {w:?}"
+                );
+            }
+            let shape = PathShape {
+                points: piece.clone(),
+                closed: true,
+                fill: Color32::WHITE,
+                stroke: Default::default(),
+            };
+            let mut mesh = egui::epaint::Mesh::default();
+            tess.tessellate_shape(egui::Shape::Path(shape), &mut mesh);
+            for v in &mesh.vertices {
+                assert!(
+                    v.pos.x.is_finite() && v.pos.y.is_finite(),
+                    "piece {pi} tessellated to a non-finite vertex {v:?}"
+                );
+            }
+            for t in mesh.indices.chunks_exact(3) {
+                let (a, b, c) = (
+                    mesh.vertices[t[0] as usize].pos,
+                    mesh.vertices[t[1] as usize].pos,
+                    mesh.vertices[t[2] as usize].pos,
+                );
+                for pt in probe {
+                    assert!(
+                        !in_tri(pt, a, b, c),
+                        "piece {pi} triangle ({a:?}, {b:?}, {c:?}) covers notch probe {pt:?}"
+                    );
+                }
+            }
+        }
     }
 }
