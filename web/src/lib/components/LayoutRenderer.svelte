@@ -37,6 +37,7 @@
     tokenColor,
     typeSizes,
     widgetRect,
+    wrapSpecLines,
     SETTING_SECTIONS
   } from '../layout';
   import type { AlertEventRecord, HistoryPoint, SiteSnapshot } from '../types';
@@ -200,6 +201,7 @@
   interface PlacedNode {
     node: PowerFlowNode; rect: Rect; watts: number; idle: boolean;
     color: string; alt: string; secondary: string; unavailable: boolean; fault: boolean;
+    specs: string[];
   }
   function solarStrings(w: Widget): { index: number; value: number | null }[] {
     const enabled = w.stringGraphs ?? true;
@@ -252,7 +254,13 @@
         unavailable = true;
       }
       const stringBars = node.kind === 'solar' ? strings.length : 0;
-      const boxH = nodeBoxHeight(valueSize, sublabelSize, node.kind, node.model, node.sublabel, stringBars);
+      // Inverter spec lines wrap to fit the box width and the box
+      // grows taller for them; the wrapped lines are stored so the
+      // template renders exactly the lines the height counted.
+      const specs = node.kind === 'inverter'
+        ? wrapSpecLines(inverterSpecLines(node.model, node.sublabel), boxW - 16, sublabelSize)
+        : [];
+      const boxH = nodeBoxHeight(valueSize, sublabelSize, node.kind, node.model, node.sublabel, stringBars, specs.length);
       // Widget-relative: the node divs live inside the widget's own
       // container, so the widget origin must NOT be added again.
       const cx = Math.min(Math.max(node.x * r.w, boxW / 2 + 2), r.w - boxW / 2 - 2);
@@ -261,7 +269,7 @@
       const alt = nodeKindColor(pal, node.kind, true);
       return {
         node, rect: { x: cx - boxW / 2, y: cy - boxH / 2, w: boxW, h: boxH },
-        watts, idle: watts < IDLE_W, color, alt, secondary, unavailable, fault
+        watts, idle: watts < IDLE_W, color, alt, secondary, unavailable, fault, specs
       };
     });
     enforceVerticalGaps(placed, { x: 0, y: 0, w: r.w, h: r.h });
@@ -736,7 +744,7 @@
       {/each}
     </svg>
     {#each placed as p}
-      {@const specLines = p.node.kind === 'inverter' ? inverterSpecLines(p.node.model, p.node.sublabel) : []}
+      {@const specLines = p.specs}
       <div
         class="power-node"
         style="left:{p.rect.x}px; top:{p.rect.y}px; width:{p.rect.w}px; height:{p.rect.h}px; border-color:{p.fault ? pal.alert : p.color};"
