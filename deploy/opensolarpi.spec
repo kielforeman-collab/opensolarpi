@@ -8,7 +8,7 @@
 # preset mechanism (deploy/opensolarpi.preset).
 #
 # Expected --define values (supplied by build-rpm.sh):
-#   version   package version, e.g. 0.1.1
+#   version   package version, e.g. 0.1.2
 #   bindir    directory holding the built binaries (absolute path)
 #   srcdir    repo root (for web/build, edge/profiles, deploy/ files)
 #
@@ -119,6 +119,11 @@ fi
 /usr/lib/systemd/system-preset/85-opensolarpi.preset
 
 %changelog
+* Mon Dec 07 2026 OpenSolarPi Maintainers <maintainers@opensolarpi.org> - 0.1.2-1
+- Release 0.1.2: voice AI Phases A-C (read-only MCP server, wake word +
+  Whisper STT, hybrid brain, cloud LLM/TTS with local fallback, 8 GB tier
+  model install + GUI chat panel); Windows release build fix (oscli
+  Unix-only file mode gated for MSVC).
 * Mon Dec 07 2026 OpenSolarPi Maintainers <maintainers@opensolarpi.org> - 0.1.1-1
 - Release 0.1.1: Phase 4 backend (TOTP recovery codes, telemetry staleness
   fail-safe, layout controls wired to config, Modbus RTU exceptions,

@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Builds a Fedora 45 RPM for OpenSolarPi.
 # Usage: ./deploy/build-rpm.sh [VERSION] [ARCH] [BIN_DIR]
-# Example: ./deploy/build-rpm.sh 0.1.1 x86_64 target/release
+# Example: ./deploy/build-rpm.sh 0.1.2 x86_64 target/release
 #
 # The RPM installs the versioned layout /opt/opensolar/versions/<ver>/ with
 # a `current` symlink, the systemd unit (deploy/opensolarpi.service, which
@@ -17,15 +17,15 @@ set -euo pipefail
 # uses) — not on Debian/Ubuntu. Requires rpmbuild:
 #   sudo dnf install -y rpm-build systemd-rpm-macros
 
-RAW_VERSION="${1:-0.1.1}"
+RAW_VERSION="${1:-0.1.2}"
 # RPM versions must start with a digit and contain only [A-Za-z0-9.+~]
 # (no '-', '/', ':'). A raw ref name is only usable if it fits; anything
-# else falls through to the sanitized 0.1.1+<ref>.<sha> form below.
+# else falls through to the sanitized 0.1.2+<ref>.<sha> form below.
 if [[ "${RAW_VERSION}" =~ ^[0-9][A-Za-z0-9.+~]*$ ]]; then
   VERSION="${RAW_VERSION}"
 else
   SHORT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
-  VERSION="0.1.1+${RAW_VERSION//[^a-zA-Z0-9.+~]/}.${SHORT_SHA}"
+  VERSION="0.1.2+${RAW_VERSION//[^a-zA-Z0-9.+~]/}.${SHORT_SHA}"
 fi
 ARCH="${2:-$(uname -m)}"
 BIN_DIR="$(cd "${3:-target/release}" && pwd)"
