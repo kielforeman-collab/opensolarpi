@@ -7,6 +7,7 @@
 //! Requires the MCP server binary built first:
 //!   cargo build -p opensolar-mcp-server
 
+use opensolar_voice::brain::ClassifierBrain;
 use opensolar_voice::config::VoiceConfig;
 use opensolar_voice::intent::Intent;
 use opensolar_voice::mcp::McpClient;
@@ -110,7 +111,11 @@ async fn make_service(
         transcript: String::new(),
     }));
     let tts: &'static RecordingTts = Box::leak(Box::new(RecordingTts::default()));
-    (VoiceService::new(config, mcp, stt, tts), tts)
+    // The §10 commands are all classifier-matched, so the classifier
+    // brain is the deterministic path here; the Needle bench
+    // (tests/needle_bench.rs) covers the hybrid + real model.
+    let brain: &'static ClassifierBrain = Box::leak(Box::new(ClassifierBrain));
+    (VoiceService::new(config, mcp, brain, stt, tts), tts)
 }
 
 #[tokio::test]

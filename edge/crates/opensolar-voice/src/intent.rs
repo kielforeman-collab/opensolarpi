@@ -89,6 +89,24 @@ fn contains(text: &str, words: &[&str]) -> bool {
     words.iter().any(|w| text.contains(w))
 }
 
+/// True when the transcript is a write-like command ("turn the
+/// generator on") — a command to change the system, not a question
+/// about it. This is a safety layer, not intent matching: it must run
+/// before any model sees the transcript, because Needle maps
+/// write-like speech to the matching status tool at high confidence
+/// ("turn the generator on" → generator at 0.96). A guard refusal is
+/// final — it never goes to Needle.
+pub fn is_write_like(transcript: &str) -> bool {
+    let t = normalise(transcript);
+    let words: Vec<&str> = t.split(' ').collect();
+    words.iter().any(|w| {
+        matches!(
+            *w,
+            "turn" | "start" | "stop" | "set" | "enable" | "disable" | "restart" | "reboot"
+        )
+    }) || contains(&t, &["switch on", "switch off", "power on", "power off"])
+}
+
 /// Classify a transcript. Order matters: the most specific rules first
 /// (charge rate before battery, "today" before "right now").
 pub fn classify(transcript: &str) -> Intent {
@@ -100,14 +118,7 @@ pub fn classify(transcript: &str) -> Intent {
     // a question about it — and this service can never act on one.
     // Whole-word match: "turn the generator on" never contains the
     // substring "turn on", so adjacency checks would miss it.
-    let words: Vec<&str> = t.split(' ').collect();
-    if words.iter().any(|w| {
-        matches!(
-            *w,
-            "turn" | "start" | "stop" | "set" | "enable" | "disable" | "restart" | "reboot"
-        )
-    }) || has(&["switch on", "switch off", "power on", "power off"])
-    {
+    if is_write_like(transcript) {
         return Intent::Unknown;
     }
 

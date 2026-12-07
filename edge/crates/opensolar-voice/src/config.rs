@@ -13,6 +13,8 @@
 use anyhow::{anyhow, Result};
 use std::path::{Path, PathBuf};
 
+use crate::brain::DEFAULT_CONFIDENCE_THRESHOLD;
+
 /// Default wake word (plan §9, decided Dec 7, 2026): "hey jarvis" —
 /// openWakeWord's built-in hey_jarvis model, so no custom training is
 /// needed. Still a setting, not hardcoded: change it in voice.toml /
@@ -22,7 +24,7 @@ pub const DEFAULT_WAKE_WORD: &str = "hey jarvis";
 /// RAM boundary for the STT model pick (plan §6): below this the 4 GB
 /// stack applies (Whisper tiny); at or above it, the 8 GB stack (Whisper
 /// base). The brain stays the same in both tiers in this phase — the
-/// classifier — so only the ears swap.
+/// hybrid (classifier + Needle) — so only the ears swap.
 pub const STT_RAM_BOUNDARY_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 
 /// Whisper.cpp model file names (plan §3, V1/V2).
@@ -70,6 +72,21 @@ pub struct VoiceConfig {
     pub silence_timeout_secs: f64,
     /// Max seconds of speech captured per command.
     pub max_utterance_secs: f64,
+    /// Brain engine: "hybrid" (default: classifier first, Needle for
+    /// what it can't match), "classifier" (B1 behaviour, no model),
+    /// or "needle" (pure Needle — benching only, not the default).
+    pub brain_engine: String,
+    /// Needle CLI binary (default: `needle` on PATH).
+    pub brain_binary: String,
+    /// tools.json path for Needle. Default: inside `stt_model_dir`
+    /// (`needle-tools.json`); the service writes it from the embedded
+    /// constant at startup, so it is always (re)creatable.
+    pub brain_tools_path: Option<PathBuf>,
+    /// Persisted Needle tool-embedding index, if set. Default: next
+    /// to the tools file (`needle-tools.idx`).
+    pub brain_tool_index: Option<PathBuf>,
+    /// Below this confidence a Needle call is a refusal, not a guess.
+    pub brain_confidence_threshold: f64,
 }
 
 impl Default for VoiceConfig {
@@ -95,6 +112,33 @@ impl Default for VoiceConfig {
             audit_log: PathBuf::from("/var/log/opensolarpi/voice-audit.jsonl"),
             silence_timeout_secs: 1.5,
             max_utterance_secs: 10.0,
+            brain_engine: "hybrid".to_string(),
+            brain_binary: "needle".to_string(),
+            brain_tools_path: None,
+            brain_tool_index: None,
+            brain_confidence_threshold: DEFAULT_CONFIDENCE_THRESHOLD,
+        }
+    }
+}
+
+impl VoiceConfig {
+    /// Resolved Needle tools file path: explicit path wins, otherwise
+    /// `needle-tools.json` inside the STT model directory.
+    pub fn resolved_brain_tools_path(&self) -> PathBuf {
+        match &self.brain_tools_path {
+            Some(p) => p.clone(),
+            None => self.stt_model_dir.join("needle-tools.json"),
+        }
+    }
+
+    /// Resolved Needle tool-index path: explicit path wins, otherwise
+    /// `needle-tools.idx` next to the tools file.
+    pub fn resolved_brain_tool_index(&self) -> PathBuf {
+        match &self.brain_tool_index {
+            Some(p) => p.clone(),
+            None => self
+                .resolved_brain_tools_path()
+                .with_file_name("needle-tools.idx"),
         }
     }
 }
@@ -155,6 +199,15 @@ impl VoiceConfig {
             "mcp.server_binary" => self.mcp_server_binary = value.to_string(),
             "mcp.daemon_url" => self.daemon_url = value.to_string(),
             "mcp.daemon_token" => self.daemon_token = Some(value.to_string()),
+            "brain.engine" => self.brain_engine = value.to_string(),
+            "brain.binary" => self.brain_binary = value.to_string(),
+            "brain.tools_path" => self.brain_tools_path = Some(PathBuf::from(value)),
+            "brain.tool_index" => self.brain_tool_index = Some(PathBuf::from(value)),
+            "brain.confidence_threshold" => {
+                self.brain_confidence_threshold = value
+                    .parse()
+                    .map_err(|_| anyhow!("brain.confidence_threshold is not a number: {value}"))?
+            }
             "audio.source_command" => self.audio_source_command = value.to_string(),
             "service.audit_log" => self.audit_log = PathBuf::from(value),
             "service.silence_timeout_secs" => {
@@ -188,9 +241,19 @@ impl VoiceConfig {
                 self.daemon_url = v;
             }
         }
-        if let Ok(v) = std::env::var("OPENSOLAR_DAEMON_TOKEN") {
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_DAEMON_TOKEN") {
             if !v.is_empty() {
                 self.daemon_token = Some(v);
+            }
+        }
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_BRAIN_ENGINE") {
+            if !v.is_empty() {
+                self.brain_engine = v;
+            }
+        }
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_NEEDLE_BIN") {
+            if !v.is_empty() {
+                self.brain_binary = v;
             }
         }
         if let Ok(v) = std::env::var("OPENSOLAR_VOICE_CONFIG") {
@@ -259,6 +322,17 @@ mod tests {
         assert_eq!(cfg.stt_engine, "whisper-cpp");
         assert_eq!(cfg.tts_engine, "piper");
         assert_eq!(cfg.daemon_url, "http://127.0.0.1:18081");
+        assert_eq!(cfg.brain_engine, "hybrid");
+        assert_eq!(cfg.brain_binary, "needle");
+        assert_eq!(cfg.brain_confidence_threshold, DEFAULT_CONFIDENCE_THRESHOLD);
+        assert_eq!(
+            cfg.resolved_brain_tools_path(),
+            cfg.stt_model_dir.join("needle-tools.json")
+        );
+        assert_eq!(
+            cfg.resolved_brain_tool_index(),
+            cfg.stt_model_dir.join("needle-tools.idx")
+        );
     }
 
     #[test]
