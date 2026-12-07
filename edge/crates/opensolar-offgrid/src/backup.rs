@@ -76,6 +76,40 @@ pub fn resolve_backup_dir(data_dir: &Path, cfg: &OfflineBackupConfig) -> PathBuf
     data_dir.join("backups")
 }
 
+/// Domain-separation label for the device-derived backup-download
+/// passphrase. Distinct from the TOTP wrapping label
+/// (`opensolarpi/totp-secret-wrap/v1`) — same trust boundary: anyone
+/// who can read `<data_dir>/keys/device.key` can derive it, exactly
+/// like the TOTP wrap key. That is the same boundary as the session
+/// secret, which also lives in `<data_dir>/keys/`.
+pub const BACKUP_DOWNLOAD_PASSPHRASE_LABEL: &str = "opensolarpi/backup-download/v1";
+
+/// Passphrase for backups created by the auth-gated download endpoint
+/// (GET /api/v1/offgrid/backup/download): the hex of the HMAC-derived
+/// wrapping key for the download label. Stable per device and never
+/// shown to the user — the download needs no passphrase prompt, and a
+/// downloaded `.ospbak` restores with a blank passphrase (see
+/// `resolve_backup_passphrase`). 64 hex chars, well above the 12-char
+/// minimum in `create_encrypted_backup`.
+pub fn device_download_passphrase(data_dir: &Path) -> Result<String> {
+    let identity =
+        opensolar_core::DeviceIdentity::load_or_generate(&data_dir.join("keys").join("device.key"))?;
+    let key = identity.derive_wrapping_key(BACKUP_DOWNLOAD_PASSPHRASE_LABEL);
+    Ok(key.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Resolves the passphrase for verify/restore: a blank passphrase
+/// means "a backup downloaded from this Pi" — the device-derived
+/// download key. A non-blank passphrase is used as given (backups
+/// created with an explicit passphrase still need that passphrase).
+pub fn resolve_backup_passphrase(passphrase: &str, data_dir: &Path) -> Result<String> {
+    if passphrase.trim().is_empty() {
+        device_download_passphrase(data_dir)
+    } else {
+        Ok(passphrase.to_string())
+    }
+}
+
 pub fn list_backups(data_dir: &Path, cfg: &OfflineBackupConfig) -> BackupInventory {
     let dir = resolve_backup_dir(data_dir, cfg);
     let mut backups = Vec::new();
@@ -699,6 +733,49 @@ mod tests {
                 key_mode
             );
         }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn device_download_passphrase_is_stable_and_restores_with_blank() {
+        let tmp = std::env::temp_dir().join(format!(
+            "opensolar_bak_dl_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // Stable per device: same data_dir derives the same passphrase.
+        let p1 = device_download_passphrase(&tmp).unwrap();
+        let p2 = device_download_passphrase(&tmp).unwrap();
+        assert_eq!(p1, p2);
+        assert_eq!(p1.len(), 64, "hex of a 32-byte wrapping key");
+        assert!(
+            p1.len() >= 12,
+            "download passphrase must clear the 12-char minimum"
+        );
+        // Blank resolves to the device key; anything else passes through.
+        assert_eq!(resolve_backup_passphrase("", &tmp).unwrap(), p1);
+        assert_eq!(
+            resolve_backup_passphrase("  ", &tmp).unwrap(),
+            p1,
+            "whitespace-only also means the device key"
+        );
+        assert_eq!(
+            resolve_backup_passphrase("my-own-passphrase", &tmp).unwrap(),
+            "my-own-passphrase"
+        );
+
+        // A backup created with the device key verifies + restores with a blank passphrase.
+        let storage = Storage::open(&tmp.join("test.db")).unwrap();
+        let cfg = AppConfig::default();
+        storage.save_config(&cfg).unwrap();
+        let created = create_encrypted_backup(&storage, &tmp, &cfg, &p1).unwrap();
+        let bak_path = PathBuf::from(&created.path);
+        let blank = resolve_backup_passphrase("", &tmp).unwrap();
+        assert!(verify_encrypted_backup(&bak_path, &blank).is_ok());
+        assert!(restore_encrypted_backup(&bak_path, &blank, &tmp.join("restored"), true).is_ok());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

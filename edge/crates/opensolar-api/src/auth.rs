@@ -2232,6 +2232,11 @@ mod tests {
         assert!(!is_public_route(&Method::GET, "/api/v1/config"));
         assert!(!is_public_route(&Method::POST, "/api/v1/settings/write"));
         assert!(!is_public_route(&Method::POST, "/api/v1/sys/ota/apply"));
+        assert!(!is_public_route(&Method::GET, "/api/v1/sys/ota/check"));
+        assert!(!is_public_route(
+            &Method::GET,
+            "/api/v1/offgrid/backup/download"
+        ));
         assert!(!is_public_route(&Method::POST, "/api/v1/sys/wifi/provision"));
         assert!(!is_public_route(&Method::POST, "/api/v1/offgrid/ags/command"));
         assert!(!is_public_route(&Method::GET, "/api/v1/ws/stream"));

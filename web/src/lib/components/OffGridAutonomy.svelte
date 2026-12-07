@@ -56,10 +56,8 @@ metrics:
   let studioResult = $state<string | null>(null);
 
   async function handleRestoreBackup(filename: string, dryRun: boolean) {
-    if (backupPassphrase.trim().length < 4) {
-      flash('Enter the backup encryption passphrase first.');
-      return;
-    }
+    // Blank passphrase = a backup downloaded from this Pi (device key).
+    // A backup created with an explicit passphrase still needs that passphrase.
     busy = true;
     try {
       const res = await restoreEncryptedBackupFile(filename, backupPassphrase.trim(), dryRun);
@@ -210,10 +208,7 @@ metrics:
   }
 
   async function handleVerifyBackup(filename: string) {
-    if (backupPassphrase.trim().length < 4) {
-      flash('Enter the passphrase used to create this backup first.');
-      return;
-    }
+    // Blank passphrase = a backup downloaded from this Pi (device key).
     busy = true;
     try {
       const res = await verifyEncryptedBackupFile(filename, backupPassphrase.trim());
@@ -532,7 +527,7 @@ metrics:
           type="password"
           class="input"
           style="flex:1; min-width:180px;"
-          placeholder="Encryption passphrase (min 4 chars)"
+          placeholder="Encryption passphrase — blank for a backup downloaded from this Pi"
           bind:value={backupPassphrase}
         />
         <button class="btn sm primary" onclick={handleRunBackup} disabled={busy}>Run Encrypted Backup Now</button>

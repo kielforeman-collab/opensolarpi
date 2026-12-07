@@ -19,9 +19,14 @@ import { mockupDarkTheme } from './mockup-dark';
  * `ThemePlugin` (see `types.ts` for the shape and the worked example),
  * import it here, and add it to `THEMES`. Nothing else changes.
  *
- * LCARS is listed first: it is the flagship / showcase theme.
+ * The Mockup (light) theme is the default for fresh installs: it is the
+ * reworked GUI mockup's light theme, and the mockup layout is the
+ * default GUI. A saved theme choice is never overridden — this only
+ * decides what a fresh install sees. LCARS stays selectable.
  */
 export const THEMES: ThemePlugin[] = [
+  mockupTheme,
+  mockupDarkTheme,
   lcarsTheme,
   classicTheme,
   nemesisBlueTheme,
@@ -31,12 +36,10 @@ export const THEMES: ThemePlugin[] = [
   picardTheme,
   darkTheme,
   lightTheme,
-  daylightTheme,
-  mockupTheme,
-  mockupDarkTheme
+  daylightTheme
 ];
 
-export const DEFAULT_THEME_ID = 'lcars';
+export const DEFAULT_THEME_ID = 'mockup';
 
 const STORAGE_KEY = 'opensolarpi_theme_v1';
 

@@ -24,11 +24,12 @@ mod layout;
 mod layout_controls;
 mod layout_render;
 mod lcars;
+mod mockup;
 mod settings;
 mod sound;
 mod warp;
 
-use api::Api;
+use api::{Api, GuiMode};
 use daemon::{DaemonHandle, DaemonState};
 use lcars::{AlertMode, Palette};
 use chrono::Local;
@@ -380,6 +381,18 @@ struct App {
     profile_yaml: String,
     profile_msg: String,
     theme: lcars::Theme,
+    /// Home-screen GUI: LCARS (default on first boot) or the reworked
+    /// light mockup flow. Switched in Settings → Appearance, saved
+    /// on this device; only the WarpCore view changes.
+    gui_mode: GuiMode,
+    /// AGS command armed by its first tap on the mockup screen,
+    /// awaiting the confirming second tap. Never shared with the
+    /// hand-coded Controls view's own `ags_armed`.
+    mockup_ags_armed: Option<String>,
+    /// Transient mockup-screen notice (arming prompts, AGS results).
+    mockup_msg: String,
+    /// When the mockup screen last (re)fetched offgrid status.
+    mockup_fetch_at: Option<Instant>,
     // TOTP
     totp_secret: Option<String>,
     totp_uri: Option<String>,
@@ -586,6 +599,10 @@ impl App {
             profile_yaml: String::new(),
             profile_msg: String::new(),
             theme,
+            gui_mode: api::load_gui_mode().unwrap_or(GuiMode::Lcars),
+            mockup_ags_armed: None,
+            mockup_msg: String::new(),
+            mockup_fetch_at: None,
             totp_secret: None,
             totp_uri: None,
             totp_code: String::new(),
@@ -1104,6 +1121,66 @@ impl eframe::App for App {
             let bp = style.spacing.button_padding;
             style.spacing.button_padding = egui::Vec2::new(bp.x * s, bp.y * s);
             ui.set_style(std::sync::Arc::new(style));
+        }
+
+        // ---- Mockup home screen (Settings → Appearance opt-in) ----
+        // Replaces the LCARS power-flow screen only; every other view
+        // keeps its layout / hand-coded rendering, and the layout nav's
+        // POWER FLOW button returns here while the mode is Mockup.
+        if self.gui_mode == GuiMode::Mockup && self.view == View::WarpCore {
+            // Keep offgrid status fresh enough for the generator card:
+            // fetch on first entry and at most every 30 s (blocking,
+            // like the energy view's lazy totals fetch).
+            let due = self
+                .mockup_fetch_at
+                .map(|t| t.elapsed() > Duration::from_secs(30))
+                .unwrap_or(true);
+            if due {
+                self.offgrid_status = self.api.offgrid_status().ok();
+                self.mockup_fetch_at = Some(Instant::now());
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            let clock_str = clock();
+            let data = mockup::MockupData {
+                sample: &self.sample,
+                snapshot: self.snapshot.as_ref(),
+                offgrid: self.offgrid_status.as_ref(),
+                authed: self.authed,
+                clock: &clock_str,
+                age_secs: self.snapshot_at.map(|t| t.elapsed().as_secs()),
+            };
+            let mut ags_armed = std::mem::take(&mut self.mockup_ags_armed);
+            let mut msg = std::mem::take(&mut self.mockup_msg);
+            let action = egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(mockup::BG).inner_margin(0.0))
+                .show(ui, |ui| {
+                    mockup::draw_mockup_flow(ui, &data, &mut ags_armed, &mut msg)
+                })
+                .inner;
+            self.mockup_ags_armed = ags_armed;
+            self.mockup_msg = msg;
+            match action {
+                mockup::MockupAction::None => {}
+                mockup::MockupAction::Navigate(v) => self.on_navigate(v),
+                mockup::MockupAction::SwitchToLcars => {
+                    self.gui_mode = GuiMode::Lcars;
+                    api::save_gui_mode(GuiMode::Lcars);
+                }
+                mockup::MockupAction::Ags(cmd) => {
+                    match self.api.ags_command(cmd, None) {
+                        Ok(v) => {
+                            self.mockup_msg = v
+                                .get("message")
+                                .and_then(|m| m.as_str())
+                                .unwrap_or("OK")
+                                .to_string();
+                            self.load_control_state();
+                        }
+                        Err(e) => self.mockup_msg = format!("AGS {cmd} failed: {e}"),
+                    }
+                }
+            }
+            return;
         }
 
         // ---- Layout-driven views (LCARdS Studio screens) ----
@@ -2422,6 +2499,26 @@ impl App {
             });
             ui.add_space(6.0 * self.scale);
         }
+        ui.add_space(10.0 * self.scale);
+        bar_label(ui, "HOME SCREEN (GUI MODE)", lcars::bright_blue(), self.scale);
+        ui.label("LCARS is the default on first boot. The mockup is the reworked light power-flow schematic — five nodes, SoC the biggest number, generator Start/Stop on the home screen — desktop 1024x600 only. Saved on this device only.");
+        ui.horizontal(|ui| {
+            for (mode, label) in [
+                (GuiMode::Lcars, "LCARS (default)"),
+                (GuiMode::Mockup, "Mockup"),
+            ] {
+                let active = self.gui_mode == mode;
+                let color = if active {
+                    lcars::accent()
+                } else {
+                    lcars::desaturate(lcars::bright_blue(), 0.7)
+                };
+                if lcars_button(ui, label, color, 180.0 * self.scale, 28.0 * self.scale) {
+                    self.gui_mode = mode;
+                    api::save_gui_mode(mode);
+                }
+            }
+        });
         ui.add_space(10.0 * self.scale);
         bar_label(ui, "INTERFACE SOUNDS", lcars::bright_blue(), self.scale);
         ui.horizontal(|ui| {

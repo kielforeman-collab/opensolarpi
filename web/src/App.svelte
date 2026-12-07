@@ -42,6 +42,7 @@
     loginEdgeAdmin,
     logoutEdgeAdmin,
     refreshEdgeAdmin,
+    sendAgsCommand,
     sendLoadOverride,
     setupEdgeAdmin,
     setupEdgeTotp
@@ -127,6 +128,53 @@
   // Overview chart range under the Mockup layout: the mockup's 24 h / 7 d
   // segmented control. Other themes keep the 1/6/12/24 H buttons.
   let overviewRange = $state<'24h' | '7d'>('24h');
+
+  // Overview phone pages (mockup layout only): Flow / Battery / System /
+  // Log — tab menu + Prev/Next + swipe. On desktop the wrappers are
+  // display:contents, so all four pages show stacked exactly as before.
+  type PhonePage = 'flow' | 'battery' | 'system' | 'log';
+  const PHONE_PAGES: PhonePage[] = ['flow', 'battery', 'system', 'log'];
+  const PHONE_LABELS: Record<PhonePage, string> = {
+    flow: 'Flow',
+    battery: 'Battery',
+    system: 'System',
+    log: 'Log'
+  };
+  let phonePage = $state<PhonePage>('flow');
+  function setPhonePage(page: PhonePage) {
+    if (!PHONE_PAGES.includes(page)) return;
+    phonePage = page;
+    if (window.matchMedia('(max-width: 900px)').matches) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }
+
+  // Generator Start/Stop from the home screen (mockup flow controls):
+  // the same real AGS command as Controls, with the same confirm.
+  let flowGenBusy = $state(false);
+  let flowGenMsg = $state<string | null>(null);
+  const genRunning = $derived(
+    offgrid?.ags.state === 'running' ||
+      (snap ? snap.totals.generator_power_w > 20 : false)
+  );
+  async function handleFlowGenToggle() {
+    if (flowGenBusy) return;
+    const cmd = genRunning ? 'stop' : 'start';
+    if (cmd === 'start' && !window.confirm('Start the generator now? This fires the AGS relay.'))
+      return;
+    flowGenBusy = true;
+    flowGenMsg = null;
+    try {
+      const res = await sendAgsCommand(cmd);
+      flowGenMsg = res.message;
+      const og = await fetchOffGridStatus().catch(() => null);
+      if (og) offgrid = og;
+    } catch (e: any) {
+      flowGenMsg = `AGS ${cmd} failed: ${e?.message ?? String(e)}`;
+    } finally {
+      flowGenBusy = false;
+    }
+  }
 
   // Live clock (topbar) + "updated Xs ago" ticker.
   let now = $state(Date.now());
@@ -243,6 +291,10 @@
   // AudioContext may start here). Preserves each view's refresh behaviour.
   function goView(view: View, section?: SettingsSection) {
     activeView = view;
+    // Chat has no Studio layout doc — it always renders in the
+    // hand-coded shell — so leaving layout mode here covers the
+    // sidebar/topbar chat buttons as well as the layout nav's CHAT.
+    if (view === 'chat') layoutMode = false;
     if (view === 'settings' && section) settingsSection = section;
     playUiSound('view');
     if (view === 'energy') loadHistory(historyHours);
@@ -439,13 +491,66 @@
     loadHistory(isMockupLayout ? 24 : 6);
     refreshAuxData();
     clockTimer = setInterval(() => (now = Date.now()), 1000);
+    document.addEventListener('touchstart', onTouchStart, { passive: true });
+    document.addEventListener('touchend', onTouchEnd, { passive: true });
   });
 
   onDestroy(() => {
     stopEdgeTokenRefresh();
     stopStream?.();
     if (clockTimer) clearInterval(clockTimer);
+    document.removeEventListener('touchstart', onTouchStart);
+    document.removeEventListener('touchend', onTouchEnd);
   });
+
+  // Phone swipe (mockup layout only, ≤900px): inside Overview a swipe
+  // moves between its four pages; on the other main views it moves
+  // between Overview / Energy / Devices / Controls. Swipes starting on
+  // a slider, switch, form field or the chart are left alone.
+  let swipeX: number | null = null;
+  let swipeY: number | null = null;
+  let swipeSkip = false;
+  function onTouchStart(e: TouchEvent) {
+    if (e.touches.length !== 1) {
+      swipeX = null;
+      return;
+    }
+    const t = e.touches[0];
+    swipeX = t.clientX;
+    swipeY = t.clientY;
+    swipeSkip = !!(
+      e.target &&
+      (e.target as Element).closest &&
+      (e.target as Element).closest('input, select, textarea, .switch, .chart-box')
+    );
+  }
+  function onTouchEnd(e: TouchEvent) {
+    if (swipeX === null || swipeY === null || swipeSkip) {
+      swipeX = null;
+      return;
+    }
+    if (!isMockupLayout || !window.matchMedia('(max-width: 900px)').matches) {
+      swipeX = null;
+      return;
+    }
+    const t = e.changedTouches[0];
+    const dx = t.clientX - swipeX;
+    const dy = t.clientY - swipeY;
+    swipeX = null;
+    if (Math.abs(dx) < 64 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+    const dir = dx < 0 ? 1 : -1;
+    if (activeView === 'overview') {
+      const idx = PHONE_PAGES.indexOf(phonePage);
+      setPhonePage(PHONE_PAGES[Math.max(0, Math.min(PHONE_PAGES.length - 1, idx + dir))]);
+    } else {
+      const mainViews: View[] = ['overview', 'energy', 'devices', 'controls'];
+      const idx = mainViews.indexOf(activeView);
+      if (idx >= 0) {
+        const nv = mainViews[Math.max(0, Math.min(mainViews.length - 1, idx + dir))];
+        if (nv !== activeView) goView(nv);
+      }
+    }
+  }
 
   // --- Derived Overview data (real hardware: RX-12K + RX-LFP48100 packs) ---
   const primaryInv = $derived(
@@ -568,6 +673,25 @@
   });
   const genState = $derived(offgrid?.ags.state ?? null);
   const fuelPct = $derived(offgrid?.homestead.fuel_tank_pct ?? null);
+  // Status strip (mockup layout): one status word + worst alarm only,
+  // always visible — the mockup's strip. GEN RUNNING wins over charging.
+  const stripState = $derived.by(() => {
+    if (!snap) return { word: '—', sub: '' };
+    if (genRunning) return { word: 'GEN RUNNING', sub: 'Generator' };
+    if (snap.totals.battery_power_w > 20) return { word: 'CHARGING', sub: 'Solar / Battery' };
+    if (snap.totals.battery_power_w < -20) return { word: 'DISCHARGING', sub: 'Battery / Home' };
+    return { word: 'IDLE', sub: 'Solar / Battery' };
+  });
+  // TODAY scoreboard (mockup layout): energy (kWh) only — live kW lives
+  // on the flow nodes above. Stored is the day's net into the bank.
+  const storedTodayKwh = $derived.by(() => {
+    if (!snap) return 0;
+    return (
+      snap.totals.pv_energy_today_kwh +
+      snap.totals.generator_energy_today_kwh -
+      snap.totals.load_energy_today_kwh
+    );
+  });
   const ringCircumference = 339.292;
   const ringOffset = $derived(
     snap ? ringCircumference * (1 - snap.totals.battery_soc_pct / 100) : ringCircumference
@@ -588,7 +712,7 @@
   }
 </script>
 
-<div class="shell">
+<div class="shell" class:mockup-layout={isMockupLayout}>
   {#if setupRoute}
     <SetupScreen />
   {:else if wizardRoute}
@@ -744,6 +868,9 @@
         <button class="icon-btn" onclick={() => goView('alerts')} aria-label="Alerts">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8" /><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0" /></svg>
           {#if alertCount > 0}<span class="pip"></span>{/if}
+        </button>
+        <button class="icon-btn" onclick={() => goView('chat')} aria-label="Chat" title="Chat — type a question, same answers as voice">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4c-1.5 0-3-.4-4.2-1.1L3 20l1.2-5.3A8.4 8.4 0 1 1 21 11.5z" /></svg>
         </button>
         <div class="clock">
           <div class="t mono">{clockTime}</div>
@@ -913,6 +1040,34 @@
         </section>
       {/if}
 
+      {#if isMockupLayout && snap && !layoutMode}
+        <!-- Status strip (mockup layout): one status word + worst alarm
+             only, always visible, with freshness so stale data is never
+             silent. The layout screens have their own strip widget. -->
+        <div class="status-strip" role="status" aria-label="System status">
+          <span class="ss-state">
+            <span class="live-dot" class:off={!wsConnected}></span>
+            <strong>{stripState.word}</strong>
+            <span class="ss-sub">{stripState.sub}</span>
+          </span>
+          {#if topAlert}
+            <button
+              class="ss-alarm"
+              onclick={() => goView('alerts')}
+              title="{topAlert.title} — {topAlert.message}"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" /><path d="M12 9v4M12 17h.01" /></svg>
+              {topAlert.title}
+            </button>
+          {/if}
+          <span class="ss-fresh mono">{wsConnected ? `LIVE · updated ${updatedSecs} s ago` : 'OFFLINE'}</span>
+          <span class="ss-clock mono">{clockTime}</span>
+          {#if topAlertEventId !== null}
+            <button class="ss-ack" onclick={() => resolveAlert(topAlertEventId)}>Acknowledge</button>
+          {/if}
+        </div>
+      {/if}
+
       {#if layoutMode}
         <!-- LCARdS Studio layout screens (same JSONs as the native apps).
              Works with or without a live snapshot: unbound/stale values
@@ -925,6 +1080,7 @@
           history={historyPoints}
           {alertEvents}
           onViewChange={(v) => goView(v)}
+          onOpenChat={() => goView('chat')}
         />
       {:else if activeView === 'energy'}
         <EnergyView
@@ -990,6 +1146,22 @@
           </div>
         {/if}
 
+        {#if isMockupLayout}
+          <nav class="phone-pager" aria-label="Overview sections — tap or swipe to switch">
+            {#each PHONE_PAGES as p}
+              <button
+                class:active={phonePage === p}
+                aria-current={phonePage === p ? 'page' : undefined}
+                onclick={() => setPhonePage(p)}
+              >
+                {PHONE_LABELS[p]}
+              </button>
+            {/each}
+          </nav>
+        {/if}
+
+        <!-- Phone page: Flow — the flow schematic + TODAY scoreboard -->
+        <div class="phone-page" data-phone-page="flow" class:active={phonePage === 'flow'}>
         <!-- Power flow -->
         <section class="panel flow-panel">
           <div class="panel-header card-h">
@@ -1008,12 +1180,44 @@
             {/if}
           </div>
           {#if isMockupLayout}
-            <MockupFlow {snap} {genState} {fuelPct} {arrayKwp} />
+            <MockupFlow
+              {snap}
+              {genState}
+              {fuelPct}
+              {arrayKwp}
+              genHours={offgrid?.ags.stats.total_runtime_hours ?? null}
+              agsEnabled={offgrid?.ags.enabled ?? null}
+              genBusy={flowGenBusy}
+              onGenToggle={handleFlowGenToggle}
+              onHistory={() => goView('energy')}
+              onBatteryDetail={() => setPhonePage('battery')}
+            />
+            {#if flowGenMsg}<p class="panel-sub" style="padding:0 14px 10px; margin:0;">{flowGenMsg}</p>{/if}
           {:else}
             <PowerFlow {snap} themeId={theme.id} {genState} {fuelPct} />
           {/if}
         </section>
 
+        {#if isMockupLayout}
+          <!-- Today scoreboard: one line, not a second dashboard. Live kW
+               lives on the flow nodes above; this line is energy (kWh) only. -->
+          <div class="panel scoreboard" aria-label="Today's energy totals">
+            <span class="sb-lab">TODAY</span>
+            <span>Solar <b class="mono">{snap.totals.pv_energy_today_kwh.toFixed(1)} kWh</b></span>
+            <span>Home <b class="mono">{snap.totals.load_energy_today_kwh.toFixed(1)} kWh</b></span>
+            <span>
+              Stored
+              <b class="mono">{storedTodayKwh >= 0 ? '+' : ''}{storedTodayKwh.toFixed(1)} kWh</b>
+            </span>
+            <span>Generator <b class="mono">{snap.totals.generator_energy_today_kwh.toFixed(1)} kWh</b></span>
+            <span>
+              Self-consumed
+              <b class="mono">
+                {#if selfSufficiencyToday !== null}{selfSufficiencyToday.toFixed(0)}%{:else}—{/if}
+              </b>
+            </span>
+          </div>
+        {:else}
         <!-- Day-total KPIs (live kW lives in the flow nodes now) -->
         <section class="kpi-grid">
           <div class="kpi">
@@ -1057,7 +1261,11 @@
             </div>
           </div>
         </section>
+        {/if}
+        </div><!-- /phone-page flow -->
 
+        <!-- Phone page: Battery — chart + battery detail (battery leads on phones) -->
+        <div class="phone-page" data-phone-page="battery" class:active={phonePage === 'battery'}>
         <!-- Chart + battery ring -->
         <section class="grid-2">
           <div class="panel">
@@ -1087,7 +1295,7 @@
             </div>
           </div>
 
-          <div class="panel">
+          <div class="panel" id="batteryCard">
             <div class="panel-header card-h">
               <div><h2 class="panel-title">Battery bank</h2></div>
               <div class="right"><span class="chip ok">Healthy</span></div>
@@ -1123,7 +1331,10 @@
             </div>
           </div>
         </section>
+        </div><!-- /phone-page battery -->
 
+        <!-- Phone page: System — inverter / generator / load-shed cards -->
+        <div class="phone-page" data-phone-page="system" class:active={phonePage === 'system'}>
         <!-- Inverter / generator / load-shed summary cards -->
         <section class="grid-3">
           <article class="panel mini">
@@ -1225,7 +1436,10 @@
             {/if}
           </article>
         </section>
+        </div><!-- /phone-page system -->
 
+        <!-- Phone page: Log — devices + recent events -->
+        <div class="phone-page" data-phone-page="log" class:active={phonePage === 'log'}>
         <!-- Devices + recent events -->
         <section class="grid-2b">
           <div class="panel">
@@ -1300,6 +1514,30 @@
             </div>
           </div>
         </section>
+        </div><!-- /phone-page log -->
+        {#if isMockupLayout}
+          <div class="phone-pagenav">
+            <button
+              class="btn"
+              disabled={phonePage === 'flow'}
+              onclick={() =>
+                setPhonePage(PHONE_PAGES[Math.max(0, PHONE_PAGES.indexOf(phonePage) - 1)])}
+            >
+              ← Prev
+            </button>
+            <span class="pg-lab mono">
+              {PHONE_PAGES.indexOf(phonePage) + 1} of 4 · {PHONE_LABELS[phonePage]}
+            </span>
+            <button
+              class="btn"
+              disabled={phonePage === 'log'}
+              onclick={() =>
+                setPhonePage(PHONE_PAGES[Math.min(3, PHONE_PAGES.indexOf(phonePage) + 1)])}
+            >
+              Next →
+            </button>
+          </div>
+        {/if}
       {:else if activeView === 'devices'}
         <DevicesView
           {snap}
@@ -1408,6 +1646,8 @@
             {theme}
             onThemeSelect={selectTheme}
             onConfigUpdated={refreshAuxData}
+            onOpenChat={() => goView('chat')}
+            onShowView={(view) => goView(view)}
           />
         {:else}
           <section class="panel">

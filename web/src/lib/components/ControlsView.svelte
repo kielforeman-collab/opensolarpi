@@ -2,7 +2,14 @@
   import PowerManagement from './PowerManagement.svelte';
   import AutomationBuilder from './AutomationBuilder.svelte';
   import OffGridAutonomy from './OffGridAutonomy.svelte';
-  import { saveConfig, sendAgsCommand } from '../api';
+  import {
+    applyOtaUpdate,
+    checkOtaUpdates,
+    downloadBackup,
+    saveConfig,
+    sendAgsCommand,
+    type OtaCheckResult
+  } from '../api';
   import type { AppConfig, OffGridDashboardResponse, SiteSnapshot } from '../types';
 
   /**
@@ -113,6 +120,76 @@
   const ags = $derived(offgrid?.ags ?? null);
   const fuelPct = $derived(offgrid?.homestead.fuel_tank_pct ?? null);
   const lastBackup = $derived(offgrid?.backups.backups[0] ?? null);
+
+  // Backup & updates (real behavior, not the mockup's toasts): Download
+  // backup streams a fresh encrypted .ospbak straight to the browser —
+  // no passphrase prompt, restores later with a blank passphrase.
+  // Check for updates asks the daemon for the signed manifest; Apply
+  // posts that manifest to the signed-OTA apply endpoint. Two separate
+  // buttons — never one combined "backup and update" action.
+  let backupBusy = $state(false);
+  let backupMsg = $state<string | null>(null);
+  let otaBusy = $state(false);
+  let otaCheck = $state<OtaCheckResult | null>(null);
+  let otaMsg = $state<string | null>(null);
+  let otaApplyBusy = $state(false);
+
+  async function handleDownloadBackup() {
+    if (backupBusy) return;
+    backupBusy = true;
+    backupMsg = null;
+    try {
+      const res = await downloadBackup();
+      backupMsg = `✓ Backup downloaded — ${res.filename}${res.sha256 ? ` · SHA-256 ${res.sha256.slice(0, 12)}…` : ''}. It restores with a blank passphrase.`;
+    } catch (e: any) {
+      backupMsg = `Backup download failed: ${e?.message ?? String(e)}`;
+    } finally {
+      backupBusy = false;
+    }
+  }
+
+  async function handleCheckUpdates() {
+    if (otaBusy) return;
+    otaBusy = true;
+    otaMsg = null;
+    otaCheck = null;
+    try {
+      otaCheck = await checkOtaUpdates();
+      otaMsg = otaCheck.update_available
+        ? `Update available: v${otaCheck.current_version} → v${otaCheck.latest_version} (${otaCheck.channel}${otaCheck.released_at ? `, released ${new Date(otaCheck.released_at).toLocaleDateString()}` : ''}).`
+        : `Up to date — v${otaCheck.current_version} is the latest ${otaCheck.channel} release.`;
+      if (!otaCheck.key_configured) {
+        otaMsg += ' No OTA signing key is configured — apply will fail until a key is set (Settings → OTA & Appliance).';
+      } else if (!otaCheck.signature_verified) {
+        otaMsg += ' The manifest signature did not verify — apply is refused.';
+      }
+    } catch (e: any) {
+      otaMsg = `Update check failed: ${e?.message ?? String(e)}`;
+    } finally {
+      otaBusy = false;
+    }
+  }
+
+  async function handleApplyUpdate() {
+    if (!otaCheck?.manifest || otaApplyBusy) return;
+    if (
+      !window.confirm(
+        `Apply update to v${otaCheck.latest_version}? The Pi installs the signed release and restarts into it. The previous version stays available for rollback.`
+      )
+    )
+      return;
+    otaApplyBusy = true;
+    otaMsg = null;
+    try {
+      const res = await applyOtaUpdate(otaCheck.manifest);
+      otaMsg = res.message;
+      otaCheck = null;
+    } catch (e: any) {
+      otaMsg = `Update apply failed: ${e?.message ?? String(e)}`;
+    } finally {
+      otaApplyBusy = false;
+    }
+  }
   const quietHours = $derived(
     config
       ? `${String(config.offgrid.ags.quiet_hours_start).padStart(2, '0')}:00 – ${String(config.offgrid.ags.quiet_hours_end).padStart(2, '0')}:00`
@@ -291,9 +368,23 @@
         <span class="chip ok">v{snap?.system.version ?? '—'}</span>
       </div>
       <div style="display:flex; gap:8px; margin-top:14px; flex-wrap:wrap;">
-        <button class="btn" onclick={() => (detail = 'offgrid')}>Download backup</button>
-        <button class="btn" onclick={() => onNavigate('settings', 'ota')}>Check for updates</button>
+        <button class="btn" disabled={backupBusy} onclick={handleDownloadBackup}>
+          {backupBusy ? 'Creating backup…' : 'Download backup'}
+        </button>
+        <button class="btn" disabled={otaBusy} onclick={handleCheckUpdates}>
+          {otaBusy ? 'Checking…' : 'Check for updates'}
+        </button>
+        {#if otaCheck?.update_available && otaCheck.signature_verified}
+          <button class="btn primary" disabled={otaApplyBusy} onclick={handleApplyUpdate}>
+            {otaApplyBusy ? 'Applying…' : `Apply update to v${otaCheck.latest_version}`}
+          </button>
+        {/if}
       </div>
+      {#if backupMsg}<p class="panel-sub" style="margin:10px 0 0;">{backupMsg}</p>{/if}
+      {#if otaMsg}<p class="panel-sub" style="margin:10px 0 0;">{otaMsg}</p>{/if}
+      {#if otaCheck?.release_notes}
+        <p class="panel-sub" style="margin:10px 0 0;">{otaCheck.release_notes}</p>
+      {/if}
       <div class="rows">
         <div class="r">
           <span>Last backup</span>
