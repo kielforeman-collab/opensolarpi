@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/kielforeman-collab/opensolarpi/main/install/install-pi.sh | sudo bash
 #
 # Or, from a local checkout:
-#   sudo ./install/install-pi.sh [--version 0.1.0] [--deb path/to/opensolarpi_0.1.0_arm64.deb]
+#   sudo ./install/install-pi.sh [--version 0.1.1] [--deb path/to/opensolarpi_0.1.1_arm64.deb]
 #                               [--from-source] [--with-mqtt] [--no-start]
 #
 # What it does:
@@ -15,7 +15,7 @@
 #      (SHA-256 verified), a local --deb file, or --from-source builds a
 #      .deb with deploy/build-deb.sh. The .deb is no longer published, so
 #      the release path is the tarball; releases that predate tarball
-#      publishing (v0.1.0) need --from-source.
+#      publishing (v0.1.1) need --from-source.
 #   4. The install (tarball or .deb) creates the `opensolar` system user,
 #      installs the systemd unit + udev rules, and enables/starts the
 #      service.
@@ -138,7 +138,7 @@ if [ "${FROM_SOURCE}" -eq 1 ]; then
     git clone --depth 1 "https://github.com/${REPO}.git" "${SRC}"
     cd "${SRC}/web" && npm ci --no-audit --no-fund && npm run build && cd "${SRC}"
     cargo build --release --locked --bin opensolarpi --bin oscli
-    ./deploy/build-deb.sh "${VERSION:-0.1.0}" arm64 target/release
+    ./deploy/build-deb.sh "${VERSION:-0.1.1}" arm64 target/release
     DEB_FILE="$(ls "${SRC}"/dist/opensolarpi_*_arm64.deb | head -n1)"
     [ -f "${DEB_FILE}" ] || die "source build did not produce a .deb."
     INSTALL_KIND="deb"

@@ -2,7 +2,7 @@
 # Installs the OpenSolarPi appliance stack into the pi-gen arm64 rootfs.
 #
 # Version: from $OPENSOLAR_VERSION, else files/dist/VERSION (written by CI),
-# else 0.1.0 with a loud warning. The build FAILS (rather than shipping an
+# else 0.1.1 with a loud warning. The build FAILS (rather than shipping an
 # empty image) if files/dist/ is missing the daemon binary or the web UI.
 
 VERSION="${OPENSOLAR_VERSION:-}"
@@ -10,8 +10,8 @@ if [ -z "${VERSION}" ] && [ -f "files/dist/VERSION" ]; then
     VERSION="$(cat files/dist/VERSION)"
 fi
 if [ -z "${VERSION}" ]; then
-    echo "WARNING: no OPENSOLAR_VERSION / files/dist/VERSION — using 0.1.0" >&2
-    VERSION="0.1.0"
+    echo "WARNING: no OPENSOLAR_VERSION / files/dist/VERSION — using 0.1.1" >&2
+    VERSION="0.1.1"
 fi
 
 # Fail loudly on a missing/empty staging dir instead of shipping an empty image.

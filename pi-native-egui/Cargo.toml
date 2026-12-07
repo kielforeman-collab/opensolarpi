@@ -1,6 +1,6 @@
 [package]
 name = "opensolarpi-egui"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Native Pi app for OpenSolarPi in Rust + egui — full-featured companion to the Slint native app (warp-core LCARS power flow, Energy, Devices, Controls, Alerts, Settings incl. TOTP)"
 license = "Apache-2.0"

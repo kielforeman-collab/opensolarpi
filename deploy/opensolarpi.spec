@@ -8,7 +8,7 @@
 # preset mechanism (deploy/opensolarpi.preset).
 #
 # Expected --define values (supplied by build-rpm.sh):
-#   version   package version, e.g. 0.1.0
+#   version   package version, e.g. 0.1.1
 #   bindir    directory holding the built binaries (absolute path)
 #   srcdir    repo root (for web/build, edge/profiles, deploy/ files)
 #
@@ -119,5 +119,9 @@ fi
 /usr/lib/systemd/system-preset/85-opensolarpi.preset
 
 %changelog
+* Mon Dec 07 2026 OpenSolarPi Maintainers <maintainers@opensolarpi.org> - 0.1.1-1
+- Release 0.1.1: Phase 4 backend (TOTP recovery codes, telemetry staleness
+  fail-safe, layout controls wired to config, Modbus RTU exceptions,
+  VE.Direct shunt parser).
 * Sat Dec 05 2026 OpenSolarPi Maintainers <maintainers@opensolarpi.org> - 0.1.0-1
 - First Fedora 45 RPM release (replaces the .deb).
