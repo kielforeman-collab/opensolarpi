@@ -67,7 +67,8 @@
     onStage = () => {},
     onSave = () => {},
     onAgsCommand = () => {},
-    onOtaRollback = () => {}
+    onOtaRollback = () => {},
+    onOpenChat = () => {}
   }: {
     doc: LayoutDoc;
     snap: SiteSnapshot | null;
@@ -93,6 +94,8 @@
     onSave?: () => void;
     onAgsCommand?: (command: string) => void;
     onOtaRollback?: () => void;
+    /** Chat lives in the hand-coded shell — the layout nav's CHAT item calls this. */
+    onOpenChat?: () => void;
   } = $props();
 
   // --- Control wiring (Phase 4 #25) ---
@@ -505,7 +508,7 @@
         class="btn-group-item"
         class:active
         style="font-size:{labelSize}px; background:{active ? '#ffffff' : pal.primary}; color:{active ? '#000000' : pal.textOnBlock}; border-radius:{w.capStyle === 'pill' ? '999px' : '0'};"
-        onclick={() => { if (view) onNavigate(view); }}
+        onclick={() => { if (item.label === 'CHAT') onOpenChat(); else if (view) onNavigate(view); }}
       >
         {item.label}
         {#if item.code}<span class="btn-code">{item.code}</span>{/if}

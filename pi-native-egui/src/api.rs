@@ -83,6 +83,44 @@ pub fn load_sounds_enabled() -> Option<bool> {
     }
 }
 
+/// Which GUI the native app shows on its home (power-flow) screen.
+/// Persisted on this device in `gui-mode`; default LCARS — the
+/// reworked mockup GUI is opt-in, switched in Settings → Appearance.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GuiMode {
+    Lcars,
+    Mockup,
+}
+
+impl GuiMode {
+    pub fn id(self) -> &'static str {
+        match self {
+            GuiMode::Lcars => "lcars",
+            GuiMode::Mockup => "mockup",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        match id.trim() {
+            "mockup" => GuiMode::Mockup,
+            _ => GuiMode::Lcars,
+        }
+    }
+}
+
+pub fn load_gui_mode() -> Option<GuiMode> {
+    let path = config_dir()?.join("gui-mode");
+    let raw = std::fs::read_to_string(path).ok()?;
+    Some(GuiMode::from_id(raw.trim()))
+}
+
+pub fn save_gui_mode(mode: GuiMode) {
+    if let Some(dir) = config_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("gui-mode"), mode.id());
+    }
+}
+
 pub fn save_sounds_enabled(on: bool) {
     if let Some(dir) = config_dir() {
         let _ = std::fs::create_dir_all(&dir);

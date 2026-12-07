@@ -1683,3 +1683,212 @@ pre.codebox {
     animation: none;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Mockup layout — status strip, TODAY scoreboard, phone pages        */
+/* Ported from the reworked GUI mockup (space opensolarpi-gui-mockup, */
+/* flow2 / status-strip / scoreboard / phone-pager). Gated on          */
+/* .mockup-layout (the shell's class when a Mockup theme is active)   */
+/* so the other themes keep their own layout untouched.               */
+/* ------------------------------------------------------------------ */
+.mockup-layout .status-strip {
+  position: sticky;
+  top: 74px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(20, 26, 18, 0.05), 0 8px 24px rgba(20, 26, 18, 0.06);
+  padding: 9px 14px;
+  margin-bottom: 16px;
+  font-size: 15px;
+}
+.mockup-layout .ss-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+.mockup-layout .ss-state strong {
+  font-size: 19px;
+  letter-spacing: 0.04em;
+}
+.mockup-layout .ss-sub {
+  color: var(--text-muted);
+  font-size: 14px;
+}
+.mockup-layout .ss-alarm {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--solar);
+  background: var(--solar-soft);
+  border: 1px solid var(--border-strong);
+  border-radius: 99px;
+  padding: 7px 13px;
+  min-height: 44px;
+  text-align: left;
+  cursor: pointer;
+}
+.mockup-layout .ss-alarm svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+}
+.mockup-layout .ss-fresh {
+  margin-left: auto;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--battery);
+}
+.mockup-layout .ss-clock {
+  font-size: 15px;
+  font-weight: 600;
+}
+.mockup-layout .ss-ack {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--solar);
+  padding: 6px 10px;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+/* TODAY scoreboard: one line, not a second dashboard. */
+.mockup-layout .scoreboard {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  align-items: baseline;
+  padding: 13px 18px;
+  margin-bottom: 14px;
+  font-size: 14.5px;
+}
+.mockup-layout .scoreboard .sb-lab {
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  font-size: 13px;
+  color: var(--text-faint);
+}
+.mockup-layout .scoreboard b {
+  font-weight: 600;
+}
+.mockup-layout .scoreboard span {
+  color: var(--text-muted);
+}
+
+/* Phone pages: hidden pager/nav on desktop; the four page wrappers
+   are display:contents so everything stacks exactly as before. */
+.mockup-layout .phone-pager,
+.mockup-layout .phone-pagenav {
+  display: none;
+}
+@media (min-width: 901px) {
+  .mockup-layout .phone-page {
+    display: contents;
+  }
+}
+@media (max-width: 900px) {
+  /* The status strip no longer sticks on phones — with the top bar and
+     bottom nav it would cover too much of the screen while scrolling. */
+  .mockup-layout .status-strip {
+    position: static;
+  }
+  .mockup-layout .ss-fresh {
+    margin-left: 0;
+  }
+  .mockup-layout .phone-pager {
+    display: flex;
+    gap: 5px;
+    position: sticky;
+    top: 60px;
+    z-index: 11;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: 0 1px 2px rgba(20, 26, 18, 0.05), 0 8px 24px rgba(20, 26, 18, 0.06);
+    padding: 5px;
+    margin-bottom: 14px;
+  }
+  .mockup-layout .phone-pager button {
+    flex: 1 1 0;
+    min-height: 44px;
+    border-radius: 8px;
+    padding: 8px 2px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text-muted);
+    white-space: nowrap;
+    cursor: pointer;
+    background: none;
+    border: 0;
+  }
+  .mockup-layout .phone-pager button.active {
+    background: var(--solar-soft);
+    color: var(--solar);
+  }
+  .mockup-layout .phone-page {
+    display: none;
+  }
+  .mockup-layout .phone-page.active {
+    display: block;
+  }
+  .mockup-layout .phone-page .grid-2,
+  .mockup-layout .phone-page .grid-3,
+  .mockup-layout .phone-page .grid-2b {
+    margin-bottom: 0;
+  }
+  /* Battery detail leads its own page; the chart sits below it. */
+  .mockup-layout .phone-page[data-phone-page='battery'] .grid-2 {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .mockup-layout #batteryCard {
+    order: -1;
+  }
+  .mockup-layout .phone-pagenav {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 14px;
+  }
+  .mockup-layout .phone-pagenav .btn {
+    flex: 1;
+    min-height: 48px;
+  }
+  .mockup-layout .phone-pagenav .btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .mockup-layout .phone-pagenav .pg-lab {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-faint);
+    white-space: nowrap;
+  }
+  .mockup-layout .scoreboard {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 16px;
+    font-size: 15px;
+  }
+  .mockup-layout .scoreboard .sb-lab {
+    grid-column: 1 / -1;
+  }
+  .mockup-layout .ss-state strong {
+    font-size: 18px;
+  }
+  .mockup-layout .ss-alarm {
+    flex: 1 1 100%;
+    order: 3;
+  }
+  .mockup-layout .ss-ack {
+    order: 4;
+  }
+}

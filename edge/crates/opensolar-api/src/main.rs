@@ -16,18 +16,18 @@ use auth::{
     require_edge_auth, EdgeAuthManager,
 };
 use ecosystem::{
-    get_ev_charger_status, get_smart_meter_status, get_spot_tariffs, get_sys_ota, get_sys_status,
-    post_ev_charger_control, post_refresh_spot_tariffs, post_sys_hdmi, post_sys_hotspot_password,
-    post_sys_os_password, post_sys_ota_apply, post_sys_ota_rollback, post_sys_ota_rotate_key,
-    post_sys_wifi_provision, put_plugins_config, run_ota_boot_watchdog_check,
-    spawn_ota_boot_watchdog,
+    get_ev_charger_status, get_smart_meter_status, get_spot_tariffs, get_sys_ota,
+    get_sys_ota_check, get_sys_status, post_ev_charger_control, post_refresh_spot_tariffs,
+    post_sys_hdmi, post_sys_hotspot_password, post_sys_os_password, post_sys_ota_apply,
+    post_sys_ota_rollback, post_sys_ota_rotate_key, post_sys_wifi_provision, put_plugins_config,
+    run_ota_boot_watchdog_check, spawn_ota_boot_watchdog,
 };
 use offgrid::{
-    delete_custom_profile, get_offgrid_status, list_custom_profiles, load_ags_stats,
-    post_ags_command, post_load_override, post_local_alert_dispatch, post_local_alert_silence,
-    post_offgrid_backup_restore, post_offgrid_backup_run, post_offgrid_backup_verify,
-    post_save_custom_profile, post_validate_profile_yaml, put_offgrid_config,
-    spawn_offgrid_supervisor,
+    delete_custom_profile, get_offgrid_backup_download, get_offgrid_status, list_custom_profiles,
+    load_ags_stats, post_ags_command, post_load_override, post_local_alert_dispatch,
+    post_local_alert_silence, post_offgrid_backup_restore, post_offgrid_backup_run,
+    post_offgrid_backup_verify, post_save_custom_profile, post_validate_profile_yaml,
+    put_offgrid_config, spawn_offgrid_supervisor,
 };
 use opensolar_offgrid::{
     AgsController, HardwareGuardEngine, LocalAlertManager, OffGridLoadManager, VirtualCanBmsEngine,
@@ -486,6 +486,7 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
             post(post_sys_hotspot_password),
         )
         .route("/api/v1/sys/ota", get(get_sys_ota))
+        .route("/api/v1/sys/ota/check", get(get_sys_ota_check))
         .route("/api/v1/sys/ota/apply", post(post_sys_ota_apply))
         .route("/api/v1/sys/ota/rollback", post(post_sys_ota_rollback))
         .route("/api/v1/sys/ota/key", post(post_sys_ota_rotate_key))
@@ -514,6 +515,10 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
             post(post_local_alert_silence),
         )
         .route("/api/v1/offgrid/backup/run", post(post_offgrid_backup_run))
+        .route(
+            "/api/v1/offgrid/backup/download",
+            get(get_offgrid_backup_download),
+        )
         .route(
             "/api/v1/offgrid/backup/verify",
             post(post_offgrid_backup_verify),
@@ -4180,6 +4185,85 @@ mod tests {
         let write_body: serde_json::Value = write.json().await.unwrap();
         assert_eq!(write_body["status"], "APPLIED");
         assert_eq!(bank.read().await.holding.get(&13824), Some(&1));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn backup_download_is_auth_gated_and_streams_ospbak() {
+        let dir = std::env::temp_dir().join(format!("osp_bak_dl_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (session_tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+
+        // No token → 401 (the download is admin-gated, never public).
+        let unauth = client
+            .get(format!("http://{addr}/api/v1/offgrid/backup/download"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // With a session token → 200 + attachment .ospbak + sha header.
+        let resp = client
+            .get(format!("http://{addr}/api/v1/offgrid/backup/download"))
+            .bearer_auth(&session_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let cd = resp
+            .headers()
+            .get(axum::http::header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(cd.starts_with("attachment;"), "Content-Disposition: {cd}");
+        assert!(cd.contains(".ospbak"), "Content-Disposition: {cd}");
+        assert!(resp.headers().contains_key("x-backup-sha256"));
+        let bytes = resp.bytes().await.unwrap();
+        assert!(!bytes.is_empty(), "downloaded backup must not be empty");
+        // A fresh backup must also have landed in the inventory.
+        let cfg = state.config.read().await.clone();
+        let inv = opensolar_offgrid::list_backups(&dir, &cfg.offgrid.backup);
+        assert_eq!(inv.backups.len(), 1);
+        assert!(inv.backups[0].filename.ends_with(".ospbak"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ota_check_reports_unreachable_manifest_as_bad_gateway() {
+        let dir = std::env::temp_dir().join(format!("osp_ota_check_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        // Point at a dead local port so the check fails deterministically
+        // without depending on outside network access.
+        state.config.write().await.appliance.ota_manifest_url =
+            "https://127.0.0.1:1/manifest.json".to_string();
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (session_tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+
+        // Unauthenticated → 401.
+        let unauth = client
+            .get(format!("http://{addr}/api/v1/sys/ota/check"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // Authenticated but manifest unreachable → 502 with an error, not a fake "up to date".
+        let resp = client
+            .get(format!("http://{addr}/api/v1/sys/ota/check"))
+            .bearer_auth(&session_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert!(body["error"].as_str().unwrap_or("").contains("manifest"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

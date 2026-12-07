@@ -2,11 +2,14 @@
   import { onMount } from 'svelte';
   import ThemePicker from './ThemePicker.svelte';
   import TotpSetup from './TotpSetup.svelte';
+  import ChatPanel from './ChatPanel.svelte';
   import { saveEdgeToken } from '../connection';
   import type { ThemePlugin } from '../themes';
   import {
+    applyOtaUpdate,
     changeHotspotPassword,
     changeOsPassword,
+    checkOtaUpdates,
     deleteCustomProfile,
     disableEdgeTotp,
     enableEdgeTotp,
@@ -22,7 +25,8 @@
     saveConfig,
     saveOffGridConfig,
     setupEdgeTotp,
-    testAlertChannel
+    testAlertChannel,
+    type OtaCheckResult
   } from '../api';
   import type {
     AlertChannelConfig,
@@ -41,7 +45,9 @@
     snap,
     theme,
     onThemeSelect,
-    onConfigUpdated
+    onConfigUpdated,
+    onOpenChat,
+    onShowView
   }: {
     config: AppConfig | null;
     profiles: DeviceProfileSummary[];
@@ -49,6 +55,8 @@
     theme: ThemePlugin;
     onThemeSelect: (id: string) => void;
     onConfigUpdated: () => void;
+    onOpenChat: () => void;
+    onShowView: (view: 'overview' | 'energy' | 'devices' | 'controls' | 'alerts' | 'settings') => void;
   } = $props();
 
   type Section =
@@ -59,6 +67,7 @@
     | 'battery'
     | 'loads'
     | 'alerts'
+    | 'voice'
     | 'homestead'
     | 'mqtt'
     | 'plugins'
@@ -75,6 +84,7 @@
     { id: 'battery', label: 'Battery & CAN-BMS' },
     { id: 'loads', label: 'Load Shedding' },
     { id: 'alerts', label: 'Alerts' },
+    { id: 'voice', label: 'Voice & Chat' },
     { id: 'homestead', label: 'Homestead & Hardware' },
     { id: 'mqtt', label: 'MQTT' },
     { id: 'plugins', label: 'Plugins' },
@@ -634,6 +644,59 @@
       await refreshSysStatus();
     } catch (e: any) {
       flash(`Rollback failed: ${e?.message ?? String(e)}`, true);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // --- OTA update check + apply (real behavior) -------------------------
+  // Check asks the daemon for the signed manifest; Apply posts that
+  // manifest to the signed-OTA apply endpoint. Separate buttons —
+  // never one combined "backup and update" action.
+  let otaCheck = $state<OtaCheckResult | null>(null);
+  let otaCheckBusy = $state(false);
+
+  async function handleCheckUpdates() {
+    if (otaCheckBusy) return;
+    otaCheckBusy = true;
+    otaCheck = null;
+    try {
+      otaCheck = await checkOtaUpdates();
+      if (otaCheck.update_available) {
+        flash(
+          `Update available: v${otaCheck.current_version} → v${otaCheck.latest_version} (${otaCheck.channel}).`
+        );
+      } else {
+        flash(`Up to date — v${otaCheck.current_version} is the latest ${otaCheck.channel} release.`);
+      }
+      if (!otaCheck.key_configured) {
+        flash('No OTA signing key is configured — apply will fail until a key is set below.', true);
+      } else if (!otaCheck.signature_verified) {
+        flash('The manifest signature did not verify — apply is refused.', true);
+      }
+    } catch (e: any) {
+      flash(`Update check failed: ${e?.message ?? String(e)}`, true);
+    } finally {
+      otaCheckBusy = false;
+    }
+  }
+
+  async function handleApplyUpdate() {
+    if (!otaCheck?.manifest || busy) return;
+    if (
+      !window.confirm(
+        `Apply update to v${otaCheck.latest_version}? The Pi installs the signed release and restarts into it. The previous version stays available for rollback.`
+      )
+    )
+      return;
+    busy = true;
+    try {
+      const res = await applyOtaUpdate(otaCheck.manifest);
+      flash(res.message);
+      otaCheck = null;
+      await refreshSysStatus();
+    } catch (e: any) {
+      flash(`Update apply failed: ${e?.message ?? String(e)}`, true);
     } finally {
       busy = false;
     }
@@ -1596,6 +1659,27 @@
         </button>
       </div>
     </section>
+  {:else if section === 'voice'}
+    <div class="pagehead" style="margin-bottom:14px;">
+      <div>
+        <h1 style="font-size:18px; margin:0;">Voice &amp; Chat</h1>
+        <p style="margin:3px 0 0;">
+          The chat panel — the typed twin of the voice pipeline — and the cloud-brain
+          key it runs on. Cloud only, off by default until you add your own API key;
+          nothing is sent to any provider until you do.
+        </p>
+      </div>
+      <div style="margin-left:auto;">
+        <button class="btn sm primary" onclick={onOpenChat}>Open Chat</button>
+      </div>
+    </div>
+    <p class="kpi-meta" style="margin-bottom:12px;">
+      Voice answers and chat answers are the same read-only answers from the same
+      cloud brain. The key below stays in this browser's local storage and is never
+      sent to the Pi or stored anywhere else. Voice itself (wake word, microphone,
+      speaker) is configured on the Pi in <span class="mono">voice.toml</span>.
+    </p>
+    <ChatPanel onShowView={onShowView} />
   {:else if section === 'homestead'}
     <section class="panel">
       <div class="panel-header">
@@ -1999,14 +2083,40 @@
           </div>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn sm" onclick={handleCheckUpdates} disabled={busy || otaCheckBusy}>
+            {otaCheckBusy ? 'Checking…' : 'Check for updates'}
+          </button>
+          {#if otaCheck?.update_available && otaCheck.signature_verified}
+            <button class="btn sm primary" onclick={handleApplyUpdate} disabled={busy}>
+              Apply update to v{otaCheck.latest_version}
+            </button>
+          {/if}
           <button class="btn sm" onclick={handleOtaRollback} disabled={busy || !sysStatus?.ota.previous_version}>
             Restore Previous Version
           </button>
           <button class="btn sm" onclick={refreshSysStatus} disabled={busy}>Refresh OTA Status</button>
         </div>
+        {#if otaCheck}
+          <p class="kpi-meta" style="margin-top:12px;">
+            {#if otaCheck.update_available}
+              v{otaCheck.latest_version} ({otaCheck.channel}
+              {#if otaCheck.released_at}· released {new Date(otaCheck.released_at).toLocaleDateString()}{/if})
+              is available — current version is v{otaCheck.current_version}.
+              {#if otaCheck.release_notes}<br />{otaCheck.release_notes}{/if}
+            {:else}
+              Up to date — v{otaCheck.current_version} is the latest {otaCheck.channel} release.
+            {/if}
+            {#if !otaCheck.key_configured}
+              <br />No OTA signing key is configured — apply will fail until a key is set below.
+            {:else if !otaCheck.signature_verified}
+              <br />The manifest signature did not verify — apply is refused.
+            {/if}
+          </p>
+        {/if}
         <p class="kpi-meta" style="margin-top:12px;">
-          Applying a new OTA release from a manifest is an Ecosystem &amp; Pi action; rollback is
-          here and there.
+          Checking asks the daemon for the signed release manifest; applying installs
+          that manifest's release into a new slot and restarts into it. Backup and
+          update are separate actions — check the Controls view for the backup download.
         </p>
       {:else}
         <p class="kpi-meta">No appliance configuration on this daemon yet.</p>

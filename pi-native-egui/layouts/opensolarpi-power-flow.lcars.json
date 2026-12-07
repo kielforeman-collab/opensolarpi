@@ -81,6 +81,12 @@
           "color": "muted",
           "id": "n6",
           "label": "SETTINGS"
+        },
+        {
+          "code": "07-23",
+          "color": "accent",
+          "id": "n7",
+          "label": "CHAT"
         }
       ],
       "label": "NAVIGATION",

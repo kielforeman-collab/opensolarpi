@@ -683,6 +683,97 @@ export async function rollbackOtaVersion(): Promise<{
   return body;
 }
 
+/** Signed release manifest, as the daemon returns it from the OTA check. */
+export interface OtaManifest {
+  version: string;
+  channel: string;
+  artifact_url: string;
+  sha256_hex: string;
+  released_at: string;
+  release_notes: string;
+  signature_b64: string;
+}
+
+export interface OtaCheckResult {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  channel: string;
+  released_at: string;
+  release_notes: string;
+  signature_verified: boolean;
+  key_configured: boolean;
+  manifest: OtaManifest;
+}
+
+/**
+ * Real "Check for updates": the daemon fetches the signed manifest from
+ * the configured OTA manifest URL and compares versions. Read-only —
+ * nothing is downloaded or installed by a check.
+ */
+export async function checkOtaUpdates(): Promise<OtaCheckResult> {
+  const res = await apiFetch('/api/v1/sys/ota/check');
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `OTA check HTTP ${res.status}`);
+  return body;
+}
+
+/**
+ * Applies a checked update: POSTs the manifest from `checkOtaUpdates()`
+ * to the existing signed-OTA apply endpoint. The daemon verifies the
+ * ML-DSA-87 signature against the configured key, downloads and
+ * SHA-256-verifies the artifact, and installs it into a new slot.
+ */
+export async function applyOtaUpdate(manifest: OtaManifest): Promise<{
+  ok: boolean;
+  active_version: string;
+  previous_version: string | null;
+  message: string;
+}> {
+  const res = await apiFetch('/api/v1/sys/ota/apply', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ manifest })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `OTA apply HTTP ${res.status}`);
+  return body;
+}
+
+/**
+ * Downloads a fresh encrypted `.ospbak` straight to the browser — no
+ * passphrase prompt. The daemon creates the backup with the
+ * device-derived download key, so the file restores later with a blank
+ * passphrase (verify/restore treat blank as the device key). Returns
+ * the suggested filename and the SHA-256 the daemon reported.
+ */
+export async function downloadBackup(): Promise<{ filename: string; sha256: string | null }> {
+  const res = await apiFetch('/api/v1/offgrid/backup/download');
+  if (!res.ok) {
+    let msg = `Backup download HTTP ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body?.error) msg = body.error;
+    } catch {
+      // keep the HTTP status message
+    }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const cd = res.headers.get('content-disposition') ?? '';
+  const match = /filename="([^"]+)"/.exec(cd);
+  const filename = match?.[1] ?? `opensolarpi-backup-${new Date().toISOString().slice(0, 10)}.ospbak`;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return { filename, sha256: res.headers.get('x-backup-sha256') };
+}
+
 export async function savePluginsConfig(
   plugins: import('./types').PluginsConfig
 ): Promise<import('./types').PluginsConfig> {

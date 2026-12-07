@@ -313,6 +313,35 @@ pub async fn get_sys_ota(State(state): State<Arc<SharedState>>) -> impl IntoResp
     }
 }
 
+/// GET /api/v1/sys/ota/check — real "Check for updates": fetches the
+/// signed manifest from the configured `appliance.ota_manifest_url`,
+/// verifies its ML-DSA-87 signature when a key is configured (fail
+/// closed on a bad signature), and compares versions. Read-only: it
+/// never downloads the artifact and never installs anything — apply
+/// stays a separate, explicit POST to `/api/v1/sys/ota/apply` with
+/// the returned manifest.
+pub async fn get_sys_ota_check(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await.clone();
+    let wd = cfg.appliance.ota_watchdog_seconds;
+    let manifest_url = cfg.appliance.ota_manifest_url.clone();
+    let key = cfg.appliance.ota_mldsa87_public_key_hex.clone();
+    match opensolar_sys::check_ota_update(
+        &state.data_dir,
+        &manifest_url,
+        key.as_deref(),
+        wd,
+    )
+    .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApplyOtaBody {

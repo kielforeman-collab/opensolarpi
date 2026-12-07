@@ -1,19 +1,20 @@
 use crate::control::execute_audited_write;
 use crate::poller::SharedState;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
 use chrono::Utc;
 use opensolar_core::{AgsRelayMode, OffGridConfig, WriteRequest, WriteSource};
 use opensolar_drivers::ProfileRegistry;
 use opensolar_offgrid::{
-    actuate_circuit_relay, compute_autonomy_forecast, create_encrypted_backup, dispatch_gpio_pin,
-    dispatch_shelly_relay, evaluate_offgrid_diagnostics, evaluate_parallel_stack, list_backups,
-    poll_homestead_sensors, read_live_shunt, restore_encrypted_backup, verify_encrypted_backup,
-    AgsPersistedStats, AgsStatus, AutonomyForecast, BackupInventory, HardwareGuardStatus,
-    HomesteadSensorSnapshot, LoadManagerStatus, LocalAlertingStatus, OffGridHealthReport,
-    ParallelStackReport, VirtualCanBmsStatus,
+    actuate_circuit_relay, compute_autonomy_forecast, create_encrypted_backup,
+    device_download_passphrase, dispatch_gpio_pin, dispatch_shelly_relay,
+    evaluate_offgrid_diagnostics, evaluate_parallel_stack, list_backups, poll_homestead_sensors,
+    read_live_shunt, resolve_backup_passphrase, restore_encrypted_backup,
+    verify_encrypted_backup, AgsPersistedStats, AgsStatus, AutonomyForecast, BackupInventory,
+    HardwareGuardStatus, HomesteadSensorSnapshot, LoadManagerStatus, LocalAlertingStatus,
+    OffGridHealthReport, ParallelStackReport, VirtualCanBmsStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -733,6 +734,68 @@ pub async fn post_offgrid_backup_run(
     }
 }
 
+/// GET /api/v1/offgrid/backup/download — creates a fresh encrypted
+/// `.ospbak` and streams it straight to the browser as a file download.
+///
+/// No passphrase prompt: the backup is encrypted with the
+/// device-derived download key (`device_download_passphrase` — the
+/// same HMAC-wrapping pattern as the TOTP secret), so the admin's
+/// session IS the authorization and the file restores later with a
+/// blank passphrase. The route is admin-gated by the auth middleware
+/// (GET /api/v1/offgrid/backup/download is NOT in `is_public_route`).
+/// Deliberately a GET with a side effect — a browser file download
+/// cannot POST a Bearer token — and documented as such.
+pub async fn get_offgrid_backup_download(
+    State(state): State<Arc<SharedState>>,
+) -> impl IntoResponse {
+    let cfg = state.config.read().await.clone();
+    let storage = Arc::clone(&state.storage);
+    let data_dir = state.data_dir.clone();
+    let created = tokio::task::spawn_blocking(move || {
+        let passphrase = device_download_passphrase(&data_dir)?;
+        let res = create_encrypted_backup(&storage, &data_dir, &cfg, &passphrase)?;
+        let bytes = std::fs::read(&res.path)?;
+        Ok::<_, anyhow::Error>((res, bytes))
+    })
+    .await;
+    match created {
+        Ok(Ok((res, bytes))) => {
+            let filename = std::path::Path::new(&res.path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "opensolarpi-backup.ospbak".to_string());
+            let mut headers = header::HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static("application/octet-stream"));
+            headers.insert(
+                header::CONTENT_DISPOSITION,
+                header::HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
+                    .unwrap_or_else(|_| header::HeaderValue::from_static("attachment")),
+            );
+            headers.insert(
+                header::CONTENT_LENGTH,
+                header::HeaderValue::from_str(&bytes.len().to_string())
+                    .unwrap_or_else(|_| header::HeaderValue::from_static("0")),
+            );
+            headers.insert(
+                "x-backup-sha256",
+                header::HeaderValue::from_str(&res.sha256_hex)
+                    .unwrap_or_else(|_| header::HeaderValue::from_static("")),
+            );
+            (headers, bytes).into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct VerifyBackupBody {
     pub filename: String,
@@ -753,8 +816,14 @@ pub async fn post_offgrid_backup_verify(
     let cfg = state.config.read().await.clone();
     let dir = opensolar_offgrid::resolve_backup_dir(&state.data_dir, &cfg.offgrid.backup);
     let path: PathBuf = dir.join(&body.filename);
+    let data_dir = state.data_dir.clone();
     let passphrase = body.passphrase;
-    match tokio::task::spawn_blocking(move || verify_encrypted_backup(&path, &passphrase)).await {
+    match tokio::task::spawn_blocking(move || {
+        // Blank means "downloaded from this Pi" — the device-derived key.
+        let resolved = resolve_backup_passphrase(&passphrase, &data_dir)?;
+        verify_encrypted_backup(&path, &resolved)
+    })
+    .await {
         Ok(Ok(res)) => Json(res).into_response(),
         Ok(Err(e)) => (
             StatusCode::BAD_REQUEST,
@@ -792,10 +861,13 @@ pub async fn post_offgrid_backup_restore(
     let dir = opensolar_offgrid::resolve_backup_dir(&state.data_dir, &cfg.offgrid.backup);
     let path: PathBuf = dir.join(&body.filename);
     let stage_dir = state.data_dir.join("restored");
+    let data_dir = state.data_dir.clone();
     let passphrase = body.passphrase;
     let dry_run = body.dry_run;
     match tokio::task::spawn_blocking(move || {
-        restore_encrypted_backup(&path, &passphrase, &stage_dir, dry_run)
+        // Blank means "downloaded from this Pi" — the device-derived key.
+        let resolved = resolve_backup_passphrase(&passphrase, &data_dir)?;
+        restore_encrypted_backup(&path, &resolved, &stage_dir, dry_run)
     })
     .await
     {
