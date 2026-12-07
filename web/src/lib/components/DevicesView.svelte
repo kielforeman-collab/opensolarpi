@@ -17,8 +17,9 @@
    * Devices view — the mockup's device-card grid, built from live data:
    * inverters, battery bank (packs), SmartShunt, generator, this Pi, and
    * remote access (Tailscale). The Modbus Scanner (old diagnostics tab) lives here
-   * as a second section. "+ Add device" is intentionally disabled: adding
-   * a device needs the identification wizard, which does not exist yet.
+   * as a second section. "+ Add device" opens the Phase 2 identification
+   * wizard (scan → identify → profile) at the inverter step; the wizard
+   * confirms the device into config and the grid refreshes on return.
    *
    * Honest gaps (shown, not invented): no firmware version is exposed per
    * inverter, no 24 h error count — the card shows live fault/warning
@@ -159,18 +160,14 @@
       <button class="btn sm" class:primary={section === 'devices'} onclick={() => (section = 'devices')}>Devices</button>
       <button class="btn sm" class:primary={section === 'scanner'} onclick={() => (section = 'scanner')}>Modbus Scanner</button>
     </div>
-    <button
-      class="btn primary"
-      disabled
-      title="Adding a device needs the identification wizard — not built yet"
-    >
+    <a class="btn primary" href="/?wizard=1&step=inverter" title="Scan for a device and add it with the identification wizard">
       + Add device
-    </button>
+    </a>
   </div>
 </div>
 <p class="panel-sub" style="margin:-6px 0 14px;">
-  + Add device is disabled on purpose — discovery needs an identification
-  wizard (scan → identify → profile) that hasn't been built yet.
+  + Add device opens the identification wizard (scan → identify → profile).
+  If the scan finds nothing, the wizard offers the manual add form instead.
 </p>
 
 {#if section === 'devices'}

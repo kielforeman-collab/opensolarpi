@@ -12,4 +12,10 @@
     <type>_http._tcp</type>
     <port>8080</port>
   </service>
+  <!-- LAN HTTPS (Phase 2 #16): Caddy terminates TLS on :443 in front of
+       the daemon, so browsers can discover the https endpoint too. -->
+  <service>
+    <type>_https._tcp</type>
+    <port>443</port>
+  </service>
 </service-group>

@@ -1,0 +1,6 @@
+# Let the opensolarpi daemon (user `opensolar`) change ONLY the `opensolar`
+# OS user's password, via the root-owned helper — no other command, no
+# password prompt. Installed by os-image 00-run.sh; validated with
+# `visudo -cf` at image build time. The helper itself hardcodes the
+# account, so this rule cannot be used to change any other password.
+opensolar ALL=(root) NOPASSWD: /usr/local/sbin/opensolar-set-os-password

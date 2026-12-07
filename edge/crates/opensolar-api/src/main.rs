@@ -1,5 +1,6 @@
 mod auth;
 mod control;
+mod detection;
 mod ecosystem;
 mod offgrid;
 mod poller;
@@ -15,9 +16,10 @@ use auth::{
 };
 use ecosystem::{
     get_ev_charger_status, get_smart_meter_status, get_spot_tariffs, get_sys_ota, get_sys_status,
-    post_ev_charger_control, post_refresh_spot_tariffs, post_sys_hdmi, post_sys_ota_apply,
-    post_sys_ota_rollback, post_sys_ota_rotate_key, post_sys_wifi_provision, put_plugins_config,
-    run_ota_boot_watchdog_check, spawn_ota_boot_watchdog,
+    post_ev_charger_control, post_refresh_spot_tariffs, post_sys_hdmi, post_sys_hotspot_password,
+    post_sys_os_password, post_sys_ota_apply, post_sys_ota_rollback, post_sys_ota_rotate_key,
+    post_sys_wifi_provision, put_plugins_config, run_ota_boot_watchdog_check,
+    spawn_ota_boot_watchdog,
 };
 use offgrid::{
     delete_custom_profile, get_offgrid_status, list_custom_profiles, load_ags_stats,
@@ -41,14 +43,15 @@ use clap::Parser;
 use control::{
     execute_audited_write, spawn_automation_loop, spawn_forecast_loop, spawn_mqtt_set_handler,
 };
+use detection::{get_detection_scan, post_detection_confirm, post_detection_scan};
 use futures_util::{SinkExt, StreamExt};
 use opensolar_alerts::send_alert;
 use opensolar_automation::{default_demo_rules, fetch_pv_forecast, AutomationEngine};
 use opensolar_core::{
     compute_totals_analytics, resample_daily_totals, topic_matches, us_tariff_presets,
-    AlertChannelConfig, AppConfig, AutomationRule, DailyEnergyTotals, DeviceSettingState,
-    RegisterSpace, SiteSnapshot, TariffConfig, TransportConfig, WriteRequest, WriteSource,
-    WriteStatus,
+    AlertChannelConfig, AppConfig, AutomationRule, DailyEnergyTotals, DeviceConfig,
+    DeviceSettingState, RegisterSpace, SiteSnapshot, TariffConfig, TransportConfig, WriteRequest,
+    WriteSource, WriteStatus,
 };
 use opensolar_drivers::{ProfileRegistry, WritePipeline};
 use opensolar_hal::{discover_serial_ports, scan_registers, BusArbitrator};
@@ -74,7 +77,7 @@ use setup::{
     post_setup_claim,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -99,6 +102,13 @@ struct Args {
     /// Seed 12 hours of realistic diurnal history when database is empty (helpful for testing/demo).
     #[arg(long, env = "OPENSOLAR_SEED_DEMO", default_value_t = false)]
     seed_demo_history: bool,
+    /// Developer/simulator opt-in: when no stored config exists yet, seed
+    /// Kiel's localhost sim rig (RX-12K on 15020, EG4 on 15021, RX-LFP48100
+    /// on 15022) instead of the empty first-run device list. Never the
+    /// default — a fresh install goes through the setup wizard. The egui
+    /// app's bundled-demo mode passes this when it also starts opensolar-sim.
+    #[arg(long, env = "OPENSOLAR_SIM_RIG", default_value_t = false)]
+    sim_rig: bool,
 }
 
 
@@ -149,7 +159,17 @@ async fn main() -> Result<()> {
     let mut config = match storage.load_config()? {
         Some(c) => c,
         None => {
-            let default_cfg = AppConfig::default();
+            // Fresh install: empty device list (setup wizard adds real
+            // devices), unless the developer explicitly opted into the
+            // localhost simulator rig with --sim-rig / OPENSOLAR_SIM_RIG=1.
+            let default_cfg = if args.sim_rig {
+                tracing::info!(
+                    "No stored config: seeding developer simulator rig (--sim-rig)"
+                );
+                AppConfig::sim_rig()
+            } else {
+                AppConfig::default()
+            };
             storage.save_config(&default_cfg)?;
             default_cfg
         }
@@ -264,6 +284,7 @@ async fn main() -> Result<()> {
         http_client,
         auth,
         data_dir,
+        detection_scans: RwLock::new(HashMap::new()),
         tailscale_login: Arc::new(TailscaleLoginManager::new()),
     });
 
@@ -361,8 +382,11 @@ async fn main() -> Result<()> {
     };
 
     // NOTE: In-process TLS is intentionally out of scope here. For HTTPS + `__Host-` Secure cookies
-    // on the LAN, terminate TLS in front of this listener using `deploy/Caddyfile.edge` (Caddy)
-    // or nginx bound to 443 -> 127.0.0.1:8080. Over plain HTTP LANs, the PWA uses the Bearer token
+    // on the LAN, terminate TLS in front of this listener: the Pi image ships Caddy on :443
+    // (`deploy/Caddyfile.edge`, self-signed internal CA, on-demand cert), or run nginx bound
+    // to 443 -> 127.0.0.1:8080. Either way set `OPENSOLAR_TRUSTED_PROXIES=127.0.0.1` so the
+    // LAN-only first-boot setup / claim gates see the real client IP through the proxy.
+    // Over plain HTTP LANs, the PWA uses the Bearer token
     // returned in the login/refresh JSON body (`Authorization: Bearer` + `Sec-WebSocket-Protocol`).
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;
     if !rolled_back_on_boot {
@@ -442,6 +466,11 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         .route("/api/v1/sys/status", get(get_sys_status))
         .route("/api/v1/sys/hdmi", post(post_sys_hdmi))
         .route("/api/v1/sys/wifi/provision", post(post_sys_wifi_provision))
+        .route("/api/v1/sys/os-password", post(post_sys_os_password))
+        .route(
+            "/api/v1/sys/hotspot-password",
+            post(post_sys_hotspot_password),
+        )
         .route("/api/v1/sys/ota", get(get_sys_ota))
         .route("/api/v1/sys/ota/apply", post(post_sys_ota_apply))
         .route("/api/v1/sys/ota/rollback", post(post_sys_ota_rollback))
@@ -492,6 +521,9 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         .route("/api/v1/config", get(get_config).put(put_config))
         .route("/api/v1/discovery/serial", get(get_serial_ports))
         .route("/api/v1/diagnostics/modbus-scan", post(post_modbus_scan))
+        .route("/api/v1/detection/scan", post(post_detection_scan))
+        .route("/api/v1/detection/scan/:id", get(get_detection_scan))
+        .route("/api/v1/detection/confirm", post(post_detection_confirm))
         .route("/api/v1/integrations/mqtt-bridge", get(get_mqtt_bridge))
         .route("/api/v1/alerts/events", get(get_alert_events))
         .route("/api/v1/alerts/test", post(post_test_alert))
@@ -1425,6 +1457,7 @@ mod tests {
             http_client: Arc::new(reqwest::Client::new()),
             auth,
             data_dir: dir.to_path_buf(),
+            detection_scans: RwLock::new(HashMap::new()),
             tailscale_login: Arc::new(TailscaleLoginManager::new()),
         })
     }
@@ -1749,6 +1782,22 @@ mod tests {
         let url = format!("http://{addr}/api/v1/config");
 
         let base_cfg = state.config.read().await.clone();
+
+        // Default config ships with no devices (Phase 2 #12), so build the
+        // one-device config these validation cases exercise.
+        let mut base_cfg = base_cfg;
+        base_cfg.devices = vec![DeviceConfig {
+            id: "inverter_1".into(),
+            name: "RUiXU RX-12K".into(),
+            profile_id: "ruixu_rx12k_saj_h2".into(),
+            enabled: true,
+            allow_writes: true,
+            transport: TransportConfig::ModbusTcp {
+                host: "127.0.0.1".into(),
+                port: 15020,
+                unit_id: 1,
+            },
+        }];
 
         // 1. Unknown profile_id -> 400
         let mut bad_prof = base_cfg.clone();
@@ -2273,6 +2322,186 @@ mod tests {
             .unwrap();
         assert_eq!(status2["setup_required"], false);
         assert_eq!(status2["local_setup_available"], false);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn hotspot_password_change_requires_reauth_and_persists_file() {
+        // Phase 2 #15: the setup-hotspot PSK changes from the UI. No
+        // nmcli in the test env, so the file must persist and
+        // applied_live must be false — never a faked "applied".
+        let dir = std::env::temp_dir().join(format!("osp_hotspot_pw_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let client = reqwest::Client::new();
+
+        // 1. Unauthenticated: the default-deny middleware refuses first.
+        let anon = client
+            .post(format!("http://{addr}/api/v1/sys/hotspot-password"))
+            .json(&serde_json::json!({
+                "current_password": "whatever123",
+                "new_password": "new-hotspot-pw",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(anon.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Set the admin password (token-free LAN setup, loopback).
+        let setup_resp = client
+            .post(format!("http://{addr}/api/v1/auth/setup"))
+            .json(&serde_json::json!({ "password": "HotspotAdmin2026!" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(setup_resp.status(), StatusCode::OK);
+        let tok = setup_resp.json::<serde_json::Value>().await.unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 3. Wrong current admin password → 401 (re-auth gate).
+        let wrong = client
+            .post(format!("http://{addr}/api/v1/sys/hotspot-password"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({
+                "current_password": "not-the-password",
+                "new_password": "new-hotspot-pw",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+        // 4. Too short → 400.
+        let short = client
+            .post(format!("http://{addr}/api/v1/sys/hotspot-password"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({
+                "current_password": "HotspotAdmin2026!",
+                "new_password": "short",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(short.status(), StatusCode::BAD_REQUEST);
+
+        // 5. Success: file written 0600, applied_live false (no nmcli).
+        let ok = client
+            .post(format!("http://{addr}/api/v1/sys/hotspot-password"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({
+                "current_password": "HotspotAdmin2026!",
+                "new_password": "new-hotspot-pw",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let body: serde_json::Value = ok.json().await.unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["applied_live"], false);
+        let pw_path = dir.join("sys").join("hotspot-password");
+        assert_eq!(
+            std::fs::read_to_string(&pw_path).unwrap().trim(),
+            "new-hotspot-pw"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&pw_path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+
+        // 6. Sys status now reports the hotspot password as changed.
+        let status: serde_json::Value = client
+            .get(format!("http://{addr}/api/v1/sys/status"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status["wifi"]["hotspot_password_is_default"], false);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn os_password_change_without_helper_is_honest_503() {
+        // Phase 2 #15: without the image's root helper the endpoint must
+        // say the install cannot do it (503), never pretend it worked.
+        let dir = std::env::temp_dir().join(format!("osp_os_pw_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let client = reqwest::Client::new();
+
+        let setup_resp = client
+            .post(format!("http://{addr}/api/v1/auth/setup"))
+            .json(&serde_json::json!({ "password": "OsPwAdmin2026!" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(setup_resp.status(), StatusCode::OK);
+        let tok = setup_resp.json::<serde_json::Value>().await.unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Wrong current admin password → 401 before the helper is even
+        // considered.
+        let wrong = client
+            .post(format!("http://{addr}/api/v1/sys/os-password"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({
+                "current_password": "not-the-password",
+                "new_password": "a-valid-new-os-password",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+        // Short new password → 400.
+        let short = client
+            .post(format!("http://{addr}/api/v1/sys/os-password"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({
+                "current_password": "OsPwAdmin2026!",
+                "new_password": "short",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(short.status(), StatusCode::BAD_REQUEST);
+
+        // Valid request on a machine without the helper → 503 + honest
+        // error (unless this test env genuinely has the helper installed,
+        // in which case a real change would run — the sys-level test pins
+        // the Unavailable path instead).
+        if !std::path::Path::new(opensolar_sys::OS_PASSWORD_HELPER).exists() {
+            let resp = client
+                .post(format!("http://{addr}/api/v1/sys/os-password"))
+                .bearer_auth(&tok)
+                .json(&serde_json::json!({
+                    "current_password": "OsPwAdmin2026!",
+                    "new_password": "a-valid-new-os-password",
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let body: serde_json::Value = resp.json().await.unwrap();
+            assert_eq!(body["unavailable"], true);
+            assert!(body["error"]
+                .as_str()
+                .unwrap()
+                .contains("not available on this install"));
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3032,6 +3261,208 @@ mod tests {
                 Some("starting") | Some("waiting_login") | Some("connected")
             ));
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 2 detection wizard end-to-end over HTTP against a virtual
+    /// Modbus TCP RX-12K: POST scan (202) -> poll GET until done ->
+    /// candidate shape matches the API contract -> POST confirm (201)
+    /// creates the device in persisted config -> double-confirm is 409.
+    #[tokio::test]
+    async fn detection_scan_to_confirm_flow_over_http() {
+        use opensolar_hal::{serve_modbus_tcp, RegisterBank};
+        use std::time::Duration;
+
+        let dir = std::env::temp_dir().join(format!("osp_detect_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+
+        // Virtual RX-12K: holding block @16384 with live-looking values.
+        let bank = Arc::new(tokio::sync::RwLock::new(RegisterBank::default()));
+        {
+            let mut b = bank.write().await;
+            let vals: [(u16, u16); 10] = [
+                (16388, 2),    // device_mode = Self-Use (Normal)
+                (16390, 4020), // pv_voltage_1 = 402.0 V
+                (16391, 1230), // pv_current_1 = 12.30 A
+                (16392, 4800), // pv_power_1 = 4800 W
+                (16404, 1210), // grid_voltage_l1 = 121.0 V
+                (16405, 1205), // grid_voltage_l2 = 120.5 V
+                (16406, 6001), // grid_frequency = 60.01 Hz
+                (16407, 1500), // grid_power_l1 = 1500 W
+                (16420, 520),  // battery_voltage = 52.0 V
+                (16423, 523),  // battery_soc = 52.3 %
+            ];
+            for (addr, val) in vals {
+                b.holding.insert(addr, val);
+            }
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let virt_port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let bind = format!("127.0.0.1:{virt_port}");
+        let srv_bank = Arc::clone(&bank);
+        tokio::spawn(async move {
+            let _ = serve_modbus_tcp(&bind, srv_bank).await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+
+        // 0. Unauthenticated scan must be rejected (routes sit behind edge auth).
+        let unauth = client
+            .post(format!("http://{addr}/api/v1/detection/scan"))
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 1. POST scan with explicit tcp_hosts (replaces the configured-device
+        // default) and no serial ports -> 202 + scan_id.
+        let scan_resp = client
+            .post(format!("http://{addr}/api/v1/detection/scan"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({
+                "tcp_hosts": [{ "host": "127.0.0.1", "port": virt_port }],
+                "serial_ports": []
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(scan_resp.status(), StatusCode::ACCEPTED);
+        let scan_json: serde_json::Value = scan_resp.json().await.unwrap();
+        let scan_id = scan_json["scan_id"].as_str().unwrap().to_string();
+        assert!(!scan_id.is_empty());
+
+        // 2. Unknown scan id -> 404.
+        let missing = client
+            .get(format!("http://{addr}/api/v1/detection/scan/does-not-exist"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        // 3. Poll until done (scan runs async; virtual device answers fast).
+        let mut scan: serde_json::Value = serde_json::json!({});
+        for _ in 0..120 {
+            scan = client
+                .get(format!("http://{addr}/api/v1/detection/scan/{scan_id}"))
+                .bearer_auth(&tok)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if scan["status"] == "done" {
+                break;
+            }
+            assert_ne!(
+                scan["status"], "failed",
+                "detection scan failed: {}",
+                scan["error"]
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        assert_eq!(scan["status"], "done");
+        let candidates = scan["candidates"].as_array().unwrap();
+        assert!(
+            !candidates.is_empty(),
+            "scan must find at least the virtual RX-12K"
+        );
+        let rx_idx = candidates
+            .iter()
+            .position(|c| c["profile_id"] == "ruixu_rx12k_saj_h2")
+            .expect("RX-12K candidate must be present");
+        let rx = &candidates[rx_idx];
+        // Exact contract shape for a candidate.
+        assert_eq!(rx["kind"], "inverter");
+        assert_eq!(rx["port"], format!("127.0.0.1:{virt_port}"));
+        assert_eq!(rx["transport"], "modbus_tcp");
+        assert_eq!(rx["baud"], 9600);
+        assert_eq!(rx["unit_id"], 1);
+        let conf = rx["confidence"].as_f64().unwrap();
+        assert!(
+            (0.0..=1.0).contains(&conf) && conf >= 0.70,
+            "RX-12K confidence must be >= 0.70, got {conf}"
+        );
+        assert!(rx["evidence"].as_array().unwrap().len() >= 2);
+        assert!(rx["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e.as_str().unwrap_or("").contains("grid_frequency")));
+
+        // 4. Confirm with an out-of-range index -> 400, nothing written.
+        let bad_idx = client
+            .post(format!("http://{addr}/api/v1/detection/confirm"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({ "scan_id": scan_id, "candidate_index": 999 }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_idx.status(), StatusCode::BAD_REQUEST);
+        // Phase 2 #12: first-run defaults ship an empty device list, so
+        // a failed confirm must leave zero devices behind.
+        assert_eq!(state.config.read().await.devices.len(), 0);
+
+        // 5. Confirm the RX-12K candidate -> 201 + created device.
+        let confirm = client
+            .post(format!("http://{addr}/api/v1/detection/confirm"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({ "scan_id": scan_id, "candidate_index": rx_idx }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(confirm.status(), StatusCode::CREATED);
+        let device: serde_json::Value = confirm.json().await.unwrap();
+        assert_eq!(device["profile_id"], "ruixu_rx12k_saj_h2");
+        assert_eq!(device["id"], "detected-ruixu_rx12k_saj_h2");
+        assert_eq!(device["transport"]["type"], "modbus_tcp");
+        assert_eq!(device["transport"]["host"], "127.0.0.1");
+        assert_eq!(device["transport"]["port"], virt_port);
+        assert_eq!(device["transport"]["unit_id"], 1);
+        assert_eq!(device["enabled"], true);
+        // Wizard-detected devices are read-only until deliberately enabled.
+        assert_eq!(device["allow_writes"], false);
+
+        // 6. Device is persisted in config (same save path as PUT /config).
+        let cfg: serde_json::Value = client
+            .get(format!("http://{addr}/api/v1/config"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(cfg["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["id"] == "detected-ruixu_rx12k_saj_h2"));
+        let saved = state.storage.load_config().unwrap().unwrap();
+        assert!(saved
+            .devices
+            .iter()
+            .any(|d| d.id == "detected-ruixu_rx12k_saj_h2"));
+
+        // 7. Confirming the same candidate again -> 409 (no duplicate device).
+        let again = client
+            .post(format!("http://{addr}/api/v1/detection/confirm"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({ "scan_id": scan_id, "candidate_index": rx_idx }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(again.status(), StatusCode::CONFLICT);
+        // Empty first-run defaults (Phase 2 #12) + the one confirmed
+        // device = 1; the duplicate confirm must not add a second.
+        assert_eq!(state.config.read().await.devices.len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

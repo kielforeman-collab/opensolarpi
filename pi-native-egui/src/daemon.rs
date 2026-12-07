@@ -15,6 +15,11 @@
 //!   show real simulated power instead of zeros. (Seeded history alone
 //!   only fills the history charts; without the simulator the live
 //!   totals stay at 0.) Its database lives next to the daemon binary.
+//!   The daemon is passed `--sim-rig` so a fresh bundled-demo database
+//!   seeds Kiel's localhost sim rig instead of the empty first-run
+//!   device list — that flag is the explicit opt-in for the sim rig
+//!   (Phase 2 #12); a daemon started any other way defaults to no
+//!   devices and the setup wizard.
 //! - When the app started the daemon (and simulator), it kills them on
 //!   exit. When it connected to an existing daemon, it leaves it alone.
 
@@ -177,11 +182,16 @@ pub fn manage(base: String, api: Api, tx: Sender<Msg>) -> DaemonHandle {
             }
         }
         // 3b. Spawn the bundled daemon in demo mode, next to the exe.
+        // --sim-rig is the explicit opt-in for the localhost simulator
+        // rig (Phase 2 #12): without it a fresh database would seed an
+        // empty device list and the bundled simulator would have nothing
+        // to poll, so the live snapshot would stay at zero.
         let port = port_of(&base);
         let data_dir = bin.parent().unwrap_or_else(|| std::path::Path::new(".")).join("data");
         let db_path = data_dir.join("opensolarpi.db");
         let spawned = Command::new(&bin)
             .arg("--seed-demo-history")
+            .arg("--sim-rig")
             .arg("--bind")
             .arg(format!("127.0.0.1:{port}"))
             .arg("--db-path")

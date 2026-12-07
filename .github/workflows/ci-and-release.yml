@@ -143,6 +143,7 @@ jobs:
           echo "${VERSION}" > os-image/stage-opensolar/01-install-appliance/files/dist/VERSION
           cp deploy/99-opensolarpi.rules os-image/stage-opensolar/01-install-appliance/files/99-opensolarpi.rules
           cp deploy/mosquitto.conf os-image/stage-opensolar/01-install-appliance/files/mosquitto.conf
+          cp deploy/Caddyfile.edge os-image/stage-opensolar/01-install-appliance/files/Caddyfile.edge
           tar -czf "dist/opensolarpi-${VERSION}-arm64.tar.gz" -C os-image/stage-opensolar/01-install-appliance/files/dist .
           sha256sum dist/*.tar.gz > dist/SHA256SUMS.txt
 

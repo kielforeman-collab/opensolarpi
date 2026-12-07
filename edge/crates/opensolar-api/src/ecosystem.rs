@@ -1,7 +1,7 @@
 use crate::poller::SharedState;
-use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use opensolar_core::{config::REDACTED_SECRET, ApplianceConfig, HdmiMode, PluginsConfig};
 use opensolar_plugins::{
@@ -9,11 +9,12 @@ use opensolar_plugins::{
     EvControlCommand,
 };
 use opensolar_sys::{
-    apply_hdmi_mode, detect_wifi_status, get_ota_state, provision_wifi, read_hdmi_status,
-    rollback_ota_version, HdmiStatus, OtaReleaseManifest, OtaState, WifiProvisionRequest,
-    WifiProvisioningStatus,
+    apply_hdmi_mode, detect_wifi_status, get_ota_state, hotspot_password_is_default,
+    provision_wifi, read_hdmi_status, rollback_ota_version, HdmiStatus, OtaReleaseManifest,
+    OtaState, WifiProvisionRequest, WifiProvisioningStatus,
 };
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 #[derive(Debug, Serialize)]
@@ -27,10 +28,13 @@ pub struct ApplianceSystemStatus {
 pub async fn get_sys_status(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
     let cfg = state.config.read().await.clone();
     let hdmi = read_hdmi_status(&state.data_dir, cfg.appliance.hdmi_mode);
-    let wifi = detect_wifi_status(
+    let mut wifi = detect_wifi_status(
         &cfg.appliance.softap_ssid_prefix,
         cfg.appliance.ble_onboarding_enabled,
     );
+    // Whether the setup hotspot still uses the well-known default PSK
+    // (`opensolarpi`) — the SoftAP status probe cannot see the data dir.
+    wifi.hotspot_password_is_default = hotspot_password_is_default(&state.data_dir);
     let ota = match get_ota_state(&state.data_dir, cfg.appliance.ota_watchdog_seconds) {
         Ok(o) => o,
         Err(e) => {
@@ -84,6 +88,213 @@ pub async fn post_sys_wifi_provision(
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// Shared gate for sensitive Settings actions (same pattern as OTA signing-key
+/// rotation): per-IP rate limiting + current admin password + TOTP code when
+/// 2FA is on. Returns `Some(error_response)` when the caller fails the gate,
+/// `None` when the action may proceed.
+async fn reauth_gate(
+    state: &Arc<SharedState>,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    rate_key: &str,
+    action_label: &str,
+    password: &str,
+    totp_code: Option<&str>,
+) -> Option<Response> {
+    let ip_key = format!("ip:{}", state.auth.client_ip(peer, headers));
+    let keys = [ip_key.as_str(), rate_key];
+    if let Err(retry_after) = state.auth.rate_limiter.check(&keys) {
+        return Some(
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, retry_after.to_string())],
+                Json(serde_json::json!({
+                    "error": format!("Too many failed {action_label} attempts. Retry in {retry_after}s."),
+                    "retry_after_seconds": retry_after,
+                })),
+            )
+                .into_response(),
+        );
+    }
+    if !state.auth.verify_admin_password(password).await {
+        state.auth.rate_limiter.record_failure(&keys);
+        return Some(
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({
+                    "error": format!("Current admin password is required to {action_label}")
+                })),
+            )
+                .into_response(),
+        );
+    }
+    if state.auth.totp_enabled().await {
+        match totp_code.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(code) if state.auth.verify_totp_code(code).await => {}
+            Some(_) => {
+                state.auth.rate_limiter.record_failure(&keys);
+                return Some(
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({ "error": "Invalid 2FA TOTP code" })),
+                    )
+                        .into_response(),
+                );
+            }
+            None => {
+                return Some(
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({
+                            "error": format!("2FA TOTP code required to {action_label}"),
+                            "totp_required": true,
+                        })),
+                    )
+                        .into_response(),
+                );
+            }
+        }
+    }
+    state.auth.rate_limiter.record_success(&keys);
+    None
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeOsPasswordBody {
+    /// Current Edge admin password (re-authentication — an authenticated
+    /// session alone is not enough to change the OS login).
+    pub current_password: String,
+    pub new_password: String,
+    /// Required when TOTP 2FA is enabled for the Edge admin account.
+    #[serde(default)]
+    pub totp_code: Option<String>,
+}
+
+/// Changes the `opensolar` OS user's password from the UI (Phase 2 #15).
+/// The daemon runs unprivileged, so this goes through the root-owned
+/// helper (`/usr/local/sbin/opensolar-set-os-password`, single-command
+/// NOPASSWD sudoers rule). On installs without the helper (dev machines,
+/// older images) the answer is an honest 503, never a faked success.
+pub async fn post_sys_os_password(
+    State(state): State<Arc<SharedState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<ChangeOsPasswordBody>,
+) -> impl IntoResponse {
+    if let Some(err) = reauth_gate(
+        &state,
+        peer,
+        &headers,
+        "edge:os-password",
+        "change the OS user password",
+        &body.current_password,
+        body.totp_code.as_deref(),
+    )
+    .await
+    {
+        return err;
+    }
+    if let Err(e) = opensolar_sys::validate_os_password(&body.new_password) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response();
+    }
+    let new_password = body.new_password.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        opensolar_sys::change_os_user_password(&new_password)
+    })
+    .await;
+    match res {
+        Ok(Ok(ok)) => Json(serde_json::json!({ "ok": true, "message": ok.message })).into_response(),
+        Ok(Err(opensolar_sys::ChangeOsPasswordError::Unavailable(msg))) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": msg, "unavailable": true })),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("OS password helper task failed: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeHotspotPasswordBody {
+    /// Current Edge admin password (re-authentication, same as the OS
+    /// password change above).
+    pub current_password: String,
+    pub new_password: String,
+    /// Required when TOTP 2FA is enabled for the Edge admin account.
+    #[serde(default)]
+    pub totp_code: Option<String>,
+}
+
+/// Changes the setup-hotspot PSK from the UI (Phase 2 #15). Persists to
+/// `<data_dir>/sys/hotspot-password` (0600, read by `opensolar-softap.sh`
+/// at boot) and applies it live to the `opensolar-setup` connection when
+/// `nmcli` is available.
+pub async fn post_sys_hotspot_password(
+    State(state): State<Arc<SharedState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<ChangeHotspotPasswordBody>,
+) -> impl IntoResponse {
+    if let Some(err) = reauth_gate(
+        &state,
+        peer,
+        &headers,
+        "edge:hotspot-password",
+        "change the hotspot password",
+        &body.current_password,
+        body.totp_code.as_deref(),
+    )
+    .await
+    {
+        return err;
+    }
+    if let Err(e) = opensolar_sys::validate_hotspot_password(&body.new_password) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response();
+    }
+    let data_dir = state.data_dir.clone();
+    let new_password = body.new_password.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        opensolar_sys::set_hotspot_password(&data_dir, &new_password)
+    })
+    .await;
+    match res {
+        Ok(Ok(ok)) => Json(serde_json::json!({
+            "ok": true,
+            "applied_live": ok.applied_live,
+            "message": ok.message,
+        }))
+        .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Hotspot password task failed: {e}") })),
         )
             .into_response(),
     }

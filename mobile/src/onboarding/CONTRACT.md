@@ -63,24 +63,35 @@ agent in this worktree):
   daemon build) — the phone reports it as "unknown" and never guesses
   "disabled".
 
-## 3. Detection — `POST /api/v1/setup/detect` (NEW, Phase 2 — stub only)
+## 3. Detection — `POST /api/v1/detection/scan` (LANDED in daemon, Phase 2)
 
-The wizard shell calls this; the engine is Phase 2 (plan #10–#11).
-Proposed contract (Phase 2 agent to confirm):
+Source of truth: `edge/crates/opensolar-api/src/detection.rs`. The
+wizard calls `detectDevices` in `mobile/src/onboarding/detection.ts`,
+which starts a scan, polls it, and maps the candidates:
 
 ```json
-// request
-{ "kind": "inverter" | "battery" | "generator" }
-// response 200
-{ "kind": "inverter", "status": "found" | "multiple" | "none",
-  "candidates": [{ "profile": "ruixu_rx12k_saj_h2", "label": "RUiXU RX-12K",
-                   "confidence": 0.97, "transport": "modbus-tcp",
-                   "address": "192.168.1.10:502" }] }
+// POST /api/v1/detection/scan {}  → 202
+{ "scan_id": "..." }
+// GET /api/v1/detection/scan/{id}  → 200
+{ "status": "running" | "done" | "failed",
+  "candidates": [{ "port": "192.168.1.10:502", "profile_id": "ruixu_rx12k_saj_h2",
+                   "kind": "inverter", "baud": 9600, "unit_id": 1,
+                   "confidence": 0.97, "evidence": ["..."], "transport": "modbus_tcp" }],
+  "error": "..." }
+// POST /api/v1/detection/confirm { "scan_id": "...", "candidate_index": 0 }  → 201
+{ "id": "detected-ruixu_rx12k_saj_h2", "name": "RUiXU RX-12K (detected)",
+  "profile_id": "ruixu_rx12k_saj_h2", "transport": { "type": "modbus_tcp", "...": "..." },
+  "enabled": true, "allow_writes": false }
 ```
 
-While the endpoint is absent the daemon answers `404` and the mobile
-`detection.ts` stub maps that to `status: "not-available"` — the wizard
-stays navigable and tells the user detection is not in this Pi build yet.
+Each wizard step runs a full bus scan; `kind` only labels the step.
+Confirm is the only step that writes config, and wizard-detected
+devices are read-only (`allow_writes: false`) until deliberately
+enabled. A 404/501 on scan start (daemon predates the engine) maps to
+`status: "not-available"` and the wizard stays navigable. Pick-and-
+confirm UI on the phone is still open — `confirmDetectionCandidate`
+is exported for it, but the wizard records the step without persisting
+the pick yet (the web wizard already does the full flow).
 
 ## 4. QR payload — `osp://onboard?...` (Phase 1 #3, LANDED in daemon)
 

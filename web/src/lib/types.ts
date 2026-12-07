@@ -462,22 +462,48 @@ export interface TailscaleLoginStatus {
   detail: string | null;
 }
 
-/** Phase 2 detection endpoint contract (NOT built yet — the wizard calls
- *  this shape and treats `status: 'not_implemented'` as "engine pending").
- *  TODO(phase2-detection): replace the stub with the real engine. */
+/** Phase 2 device-detection engine contract — the daemon endpoints the
+ *  wizard calls (POST /api/v1/detection/scan, GET
+ *  /api/v1/detection/scan/{id}, POST /api/v1/detection/confirm).
+ *  Field names are the contract: do not rename them client-side. */
 export type DetectionKind = 'inverter' | 'battery' | 'generator';
 
-export interface DetectionResult {
-  status: 'not_implemented' | 'scanning' | 'found' | 'none' | 'error';
-  kind: DetectionKind;
-  devices: Array<{
-    id: string;
-    kind: DetectionKind;
-    label: string;
-    profile_id?: string | null;
-    detail?: string | null;
-  }>;
+export interface DetectionCandidate {
+  port: string;
+  profile_id: string;
+  /** Device kind as reported by the engine ('inverter' | 'battery' |
+   *  'generator' …). Kept a plain string: the engine may report kinds
+   *  the wizard does not have a step for. */
+  kind: string;
+  baud: number;
+  unit_id: number;
+  /** 0..1 — how sure the engine is this candidate is the real device. */
+  confidence: number;
+  /** Human-readable why: what the engine actually read back. */
+  evidence: string;
+}
+
+export type DetectionScanState = 'running' | 'done' | 'failed';
+
+export interface DetectionScanStatus {
+  status: DetectionScanState;
+  candidates: DetectionCandidate[];
+  /** Present when status is 'failed'. The contract does not name this
+   *  field, so accept `error` or `message` — never invent candidates. */
+  error?: string | null;
   message?: string | null;
+}
+
+/** What POST /api/v1/detection/confirm returns: the created device.
+ *  The contract says "created device" without pinning its shape, so the
+ *  fields are optional — the wizard shows id/name when present and
+ *  otherwise reports the add as done without inventing details. */
+export interface DetectionConfirmedDevice {
+  id?: string;
+  name?: string;
+  kind?: string;
+  profile_id?: string;
+  [key: string]: unknown;
 }
 
 // --- Phase 2 Control & Automation Types ---
@@ -690,6 +716,8 @@ export interface ApplianceSystemStatus {
     lan_ip: string | null;
     mdns_service: string;
     volatile_journald: boolean;
+    /** True while the setup hotspot still uses the well-known default PSK. */
+    hotspot_password_is_default: boolean;
   };
   ota: {
     active_version: string;

@@ -1,0 +1,166 @@
+id: ruixu_rxlfp48100
+vendor: RUiXU
+model: RX-LFP48100 (51.2V 100Ah 5.12kWh 16S LiFePO4, rack-mount)
+kind: battery_bms
+phase_config: single_phase230
+description: >
+  Direct RS485 Modbus BMS profile for the RUiXU RX-LFP48100 rack-mount pack
+  (51.2 V nominal, 100 Ah, 5120 Wh, 16S LiFePO4). Provides pack SOC, SOH,
+  cycles, MOSFET state, temperatures, and all 16 cell voltages (mV).
+  Register map is inherited verbatim from the shared RUiXU 16S BMS map
+  (ruixu_lithi2_16) and is NOT bench-verified against an RX-LFP48100 pack
+  yet — a live hardware scan is required before presenting it as verified
+  (Phase 3 #19). Writes to this profile stay blocked until then unless the
+  operator explicitly enables control.allow_unverified_register_writes.
+wiring_notes: >
+  Connect USB-RS485 adapter to open RS485 monitoring port on the master battery pack
+  (9600 8N1) while keeping CAN connected to the RUiXU RX-12K / EG4 12000XP inverter.
+register_map_verified: false
+source_reference: >
+  Register map inherited from the shared RUiXU 16S BMS map (ruixu_lithi2_16);
+  pack identity (51.2 V nominal, 100 Ah, 5120 Wh, 16S LiFePO4, rack-mount)
+  per RUiXU RX-LFP48100 datasheet. Register map NOT bench-verified against
+  this pack — live hardware scan required (Phase 3 #19).
+transport_defaults:
+  baud_rate: 9600
+  unit_id: 1
+  inter_frame_delay_ms: 40
+  timeout_ms: 1200
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: bms_pack_and_cells
+    space: holding
+    start: 0
+    count: 36
+
+metrics:
+  - field: voltage
+    space: holding
+    address: 0
+    data_type: u16
+    scale: 0.01
+  - field: current
+    space: holding
+    address: 1
+    data_type: i16
+    scale: 0.01
+  - field: soc
+    space: holding
+    address: 2
+    data_type: u16
+    scale: 0.1
+  - field: soh
+    space: holding
+    address: 3
+    data_type: u16
+    scale: 0.1
+  - field: remaining_ah
+    space: holding
+    address: 4
+    data_type: u16
+    scale: 0.1
+  - field: full_ah
+    space: holding
+    address: 5
+    data_type: u16
+    scale: 0.1
+  - field: cycles
+    space: holding
+    address: 6
+    data_type: u16
+    scale: 1.0
+  - field: mosfet_status
+    space: holding
+    address: 7
+    data_type: u16
+  - field: balancing_active
+    space: holding
+    address: 8
+    data_type: u16
+  - field: temp_1
+    space: holding
+    address: 9
+    data_type: i16
+    scale: 0.1
+  - field: temp_2
+    space: holding
+    address: 10
+    data_type: i16
+    scale: 0.1
+  - field: temp_3
+    space: holding
+    address: 11
+    data_type: i16
+    scale: 0.1
+  - field: temp_4
+    space: holding
+    address: 12
+    data_type: i16
+    scale: 0.1
+
+  # 16S LiFePO4 Cell Voltages (mV)
+  - field: cell_voltage_1
+    space: holding
+    address: 16
+    data_type: u16
+  - field: cell_voltage_2
+    space: holding
+    address: 17
+    data_type: u16
+  - field: cell_voltage_3
+    space: holding
+    address: 18
+    data_type: u16
+  - field: cell_voltage_4
+    space: holding
+    address: 19
+    data_type: u16
+  - field: cell_voltage_5
+    space: holding
+    address: 20
+    data_type: u16
+  - field: cell_voltage_6
+    space: holding
+    address: 21
+    data_type: u16
+  - field: cell_voltage_7
+    space: holding
+    address: 22
+    data_type: u16
+  - field: cell_voltage_8
+    space: holding
+    address: 23
+    data_type: u16
+  - field: cell_voltage_9
+    space: holding
+    address: 24
+    data_type: u16
+  - field: cell_voltage_10
+    space: holding
+    address: 25
+    data_type: u16
+  - field: cell_voltage_11
+    space: holding
+    address: 26
+    data_type: u16
+  - field: cell_voltage_12
+    space: holding
+    address: 27
+    data_type: u16
+  - field: cell_voltage_13
+    space: holding
+    address: 28
+    data_type: u16
+  - field: cell_voltage_14
+    space: holding
+    address: 29
+    data_type: u16
+  - field: cell_voltage_15
+    space: holding
+    address: 30
+    data_type: u16
+  - field: cell_voltage_16
+    space: holding
+    address: 31
+    data_type: u16

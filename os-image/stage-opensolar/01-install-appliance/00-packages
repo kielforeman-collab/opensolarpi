@@ -1,11 +1,13 @@
 avahi-daemon
 ca-certificates
+caddy
 curl
 network-manager
 hostapd
 dnsmasq-base
 bluez
 jq
+sudo
 udev
 chromium
 mosquitto
