@@ -1,4 +1,4 @@
-//! `opensolarpi-voice` — on-device voice service (voice AI Phase B3).
+//! `opensolarpi-voice` — on-device voice service (voice AI Phase D).
 //!
 //! Modes:
 //! * `listen` (default): mic → wake word → capture → Whisper → hybrid
@@ -196,10 +196,15 @@ async fn main() -> Result<()> {
     // returns before either is built.
     if let Some(addr) = &args.wyoming_serve {
         let stt = WhisperCppEngine::new(&config.stt_binary, &config.resolved_stt_model());
-        let voice = config
-            .tts_voice_model
-            .clone()
-            .ok_or_else(|| anyhow!("wyoming serve needs a Piper voice model (tts.voice_model)"))?;
+        // Wyoming serve needs a real voice: explicit model wins,
+        // otherwise the installed default voice (Phase D), else fail
+        // plainly instead of serving silent TTS.
+        let voice = config.resolved_tts_voice_model().ok_or_else(|| {
+            anyhow!(
+                "wyoming serve needs a Piper voice model — set tts.voice_model or install the default voice {} (see README)",
+                config.default_tts_voice_path().display()
+            )
+        })?;
         let synth: Arc<dyn WavSynth> = Arc::new(PiperEngine {
             binary: config.tts_binary.clone(),
             voice_model: voice,
@@ -253,17 +258,24 @@ async fn main() -> Result<()> {
 
     // TTS: Piper when a voice model is configured, else log-and-print.
     // A configured cloud TTS provider wraps it: cloud voice when
-    // online, Piper when offline or the call fails.
+    // online, Piper when offline or the call fails. The voice is the
+    // explicit model, or the installed default voice (Phase D:
+    // en_US-lessac-medium, provisional until Kiel picks after hearing
+    // samples) — a missing default file stays text-only, as before.
     let mut tts_box: Box<dyn TtsEngine> = if args.no_tts {
         Box::new(LogTts)
-    } else if let Some(voice) = &config.tts_voice_model {
+    } else if let Some(voice) = config.resolved_tts_voice_model() {
         Box::new(PiperEngine {
             binary: config.tts_binary.clone(),
-            voice_model: voice.clone(),
+            voice_model: voice,
             player: config.tts_player.clone(),
         })
     } else {
-        eprintln!("voice: no TTS voice model configured — replies stay text-only");
+        eprintln!(
+            "voice: no TTS voice model configured — replies stay text-only (install {} to {})",
+            opensolar_voice::config::DEFAULT_TTS_VOICE_NAME,
+            config.default_tts_voice_path().display()
+        );
         Box::new(LogTts)
     };
     if let Some(tts_name) = &config.cloud_tts_provider {

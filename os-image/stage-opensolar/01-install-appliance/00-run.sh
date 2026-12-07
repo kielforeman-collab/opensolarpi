@@ -123,6 +123,12 @@ install -m 644 files/opensolar-softap.service "${ROOTFS_DIR}/etc/systemd/system/
 install -m 644 files/opensolar-kiosk.service "${ROOTFS_DIR}/etc/systemd/system/opensolar-kiosk.service"
 install -m 644 files/opensolar-tailscale-operator.service "${ROOTFS_DIR}/etc/systemd/system/opensolar-tailscale-operator.service"
 install -m 644 files/opensolar-voice-models.service "${ROOTFS_DIR}/etc/systemd/system/opensolar-voice-models.service"
+# Voice AI (Phase D): the voice service itself — read-only, capped at
+# 20% of RAM by the unit (MemoryMax=20%), niced down so the daemon
+# keeps priority. Enabled by default; a mic-less Pi fails fast and
+# stops after 3 tries (StartLimitBurst in the unit), never a restart
+# loop — `systemctl start opensolarpi-voice` after plugging in a mic.
+install -m 644 files/opensolarpi-voice.service "${ROOTFS_DIR}/etc/systemd/system/opensolarpi-voice.service"
 
 # Main OpenSolarPi daemon unit pointing through atomic /opt/opensolar/versions/current symlink
 cat <<'EOF' > "${ROOTFS_DIR}/etc/systemd/system/opensolarpi.service"
@@ -156,7 +162,7 @@ EOF
 
 # Enable core appliance units inside chroot
 on_chroot <<'EOF'
-usermod -aG dialout,bluetooth opensolar || true
+usermod -aG dialout,bluetooth,audio opensolar || true
 chown -R opensolar:opensolar /opt/opensolar /etc/opensolar
 # The OS-password sudoers rule must parse: a broken sudoers file breaks
 # sudo for every user, so fail the image build here, not on first boot.
@@ -175,6 +181,11 @@ systemctl enable opensolar-kiosk.service
 # first boot (tiny < 6 GiB, base >= 6 GiB). The script exits 0 with a
 # warning when offline, so an offline first boot still boots fine.
 systemctl enable opensolar-voice-models.service
+# Voice AI (Phase D): the voice service itself (capped at 20% of RAM
+# by its unit). It starts after the daemon and the model install; a
+# mic-less Pi fails fast and stops after 3 tries — plug in a mic and
+# `systemctl start opensolarpi-voice`.
+systemctl enable opensolarpi-voice.service
 EOF
 
 # Tailscale (Phase 1b #1): the daemon's interactive login

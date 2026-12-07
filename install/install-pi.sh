@@ -314,6 +314,66 @@ if [ -x /opt/opensolar/versions/current/opensolar-voice-models ]; then
     ln -sfn /opt/opensolar/versions/current/opensolarpi-mcp-server /usr/local/bin/opensolarpi-mcp-server 2>/dev/null || true
 fi
 
+# --- Voice AI (Phase D): the voice service itself ---------------------------
+# Mirrors os-image/stage-opensolar/01-install-appliance/files/opensolarpi-voice.service;
+# keep in sync. Read-only, capped at 20% of RAM by the unit
+# (MemoryMax=20%), niced down so the daemon keeps priority. A
+# mic-less Pi fails fast and stops after 3 tries — plug in a mic and
+# `systemctl start opensolarpi-voice`. Guarded by the binary being
+# present: an older tarball without voice just skips this block.
+if [ -x /opt/opensolar/versions/current/opensolarpi-voice ]; then
+    cat <<'EOF' > /etc/systemd/system/opensolarpi-voice.service
+[Unit]
+Description=OpenSolarPi voice service (voice AI, read-only)
+After=network-online.target opensolarpi.service opensolar-voice-models.service
+Wants=network-online.target opensolarpi.service
+# No Requires= on the daemon: voice is optional and must never block
+# boot. If the daemon is down, commands fail until it is back; the
+# service itself keeps listening.
+# A mic-less Pi (or a missing model) fails fast; try 3 times, then
+# stop — never a restart loop spamming the journal. `systemctl start
+# opensolarpi-voice` (after plugging in a mic) brings it back.
+StartLimitBurst=3
+StartLimitIntervalSec=300
+
+[Service]
+Type=simple
+User=opensolar
+Group=audio
+WorkingDirectory=/opt/opensolar/versions/current
+# voice.toml lives at /etc/opensolarpi/voice.toml when you create one;
+# a missing file is fine — built-in defaults apply.
+Environment=OPENSOLAR_VOICE_CONFIG=/etc/opensolarpi/voice.toml
+ExecStart=/opt/opensolar/versions/current/opensolarpi-voice
+Restart=on-failure
+RestartSec=10
+# Phase D: the voice stack can never take the monitor down. The
+# cgroup cap is the plan's 20% ceiling (800 MB on 4 GB, 1.6 GB on
+# 8 GB); systemd takes the percentage of physical RAM, so one unit
+# serves both tiers. There is deliberately no MemoryHigh: the 10%
+# figure is a design target, and enforcing it would throttle
+# legitimate 4 GB command bursts (~380 MB active). Voice is niced
+# down and low CPU weight so the daemon keeps priority under
+# contention (plan §1).
+MemoryMax=20%
+Nice=5
+CPUWeight=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    # The voice service runs as user opensolar in group audio so it can
+    # open the mic.
+    usermod -aG audio opensolar 2>/dev/null || true
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl enable opensolarpi-voice.service >/dev/null 2>&1 || true
+    if [ "${NO_START}" -eq 0 ]; then
+        systemctl start opensolarpi-voice.service >/dev/null 2>&1 || log "WARNING: voice service did not start (no mic? no model?) — see: journalctl -u opensolarpi-voice.service"
+    fi
+fi
+
 # --- Done: print the exact URL + first-run steps ------------------------------
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo
