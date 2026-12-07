@@ -1064,9 +1064,10 @@ fn validate_and_clamp_config(
     new_cfg.preserve_redacted_secrets_from(existing);
 
     // Forbid rotating OTA release signing public key via generic PUT /api/v1/config
-    if new_cfg.appliance.ota_public_key_hex != existing.appliance.ota_public_key_hex {
+    if new_cfg.appliance.ota_mldsa87_public_key_hex != existing.appliance.ota_mldsa87_public_key_hex
+    {
         return Err(
-            "Changing appliance.ota_public_key_hex is forbidden via PUT /api/v1/config; use a dedicated OTA key-rotation flow."
+            "Changing appliance.ota_mldsa87_public_key_hex is forbidden via PUT /api/v1/config; use a dedicated OTA key-rotation flow."
                 .into(),
         );
     }
@@ -1811,6 +1812,9 @@ mod tests {
     async fn ota_apply_rejects_caller_supplied_public_key_and_unconfigured_key() {
         let dir = std::env::temp_dir().join(format!("osp_ota_key_{}", Uuid::new_v4()));
         let state = make_test_state(&dir);
+        // Pin the key to None: release builds bake a default key in, and this
+        // test must exercise the fail-closed path regardless of build env.
+        state.config.write().await.appliance.ota_mldsa87_public_key_hex = None;
         let addr = spawn_test_server(Arc::clone(&state)).await;
         let (session_tok, _) = state.auth.issue_session_token().unwrap();
         let client = reqwest::Client::new();
@@ -1837,7 +1841,7 @@ mod tests {
             .unwrap();
         assert_eq!(resp1.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
-        // 2. Without a configured appliance.ota_public_key_hex, apply must fail closed (400)
+        // 2. Without a configured appliance.ota_mldsa87_public_key_hex, apply must fail closed (400)
         let body_no_key = serde_json::json!({
             "manifest": body_with_key["manifest"]
         });
@@ -1919,9 +1923,9 @@ mod tests {
             .unwrap();
         assert_eq!(r3.status(), StatusCode::BAD_REQUEST);
 
-        // 4. Attempting to change appliance.ota_public_key_hex via PUT /config -> 400
+        // 4. Attempting to change appliance.ota_mldsa87_public_key_hex via PUT /config -> 400
         let mut ota_key_cfg = base_cfg.clone();
-        ota_key_cfg.appliance.ota_public_key_hex = Some("deadbeef".repeat(8));
+        ota_key_cfg.appliance.ota_mldsa87_public_key_hex = Some("ab".repeat(2592));
         let r4 = client
             .put(&url)
             .bearer_auth(&session_tok)
@@ -2263,12 +2267,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("osp_ota_wd_{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
 
-        let id = DeviceIdentity::load_or_generate(&dir.join("keys/device.key")).unwrap();
-        let pub_b64 = id
-            .public_key_str
-            .strip_prefix("ed25519:")
-            .unwrap()
-            .to_string();
+        let (signing_key, pub_hex) = opensolar_sys::generate_mldsa87_keypair();
 
         // Prepare two signed local release binaries (v0.1.0 good, v0.2.0 unconfirmed)
         let bin_v1 = b"#!/bin/sh\necho opensolarpi-v0.1.0\n";
@@ -2288,8 +2287,7 @@ mod tests {
                 release_notes: "test".into(),
                 signature_b64: String::new(),
             };
-            let msg = opensolar_sys::canonical_manifest_message(&m);
-            m.signature_b64 = id.sign_b64(msg.as_bytes());
+            opensolar_sys::sign_ota_manifest(&mut m, &signing_key);
             m
         };
 
@@ -2300,19 +2298,19 @@ mod tests {
 
         // Install v0.1.0 and confirm it healthy
         let m1 = sign_manifest("0.1.0", &p1, bin_v1);
-        opensolar_sys::apply_signed_ota_update_with_options(&dir, &m1, Some(&pub_b64), &offline_opts)
+        opensolar_sys::apply_signed_ota_update_with_options(&dir, &m1, Some(&pub_hex), &offline_opts)
             .await
             .unwrap();
         opensolar_sys::confirm_ota_boot_health(&dir).unwrap();
 
         // Install v0.2.0 and do NOT confirm healthy (simulating crash-looping bad upgrade)
         let m2 = sign_manifest("0.2.0", &p2, bin_v2);
-        opensolar_sys::apply_signed_ota_update_with_options(&dir, &m2, Some(&pub_b64), &offline_opts)
+        opensolar_sys::apply_signed_ota_update_with_options(&dir, &m2, Some(&pub_hex), &offline_opts)
             .await
             .unwrap();
 
         let appliance = opensolar_core::ApplianceConfig {
-            ota_public_key_hex: Some(pub_b64),
+            ota_mldsa87_public_key_hex: Some(pub_hex),
             ota_watchdog_seconds: 60,
             ..Default::default()
         };
@@ -3506,6 +3504,9 @@ mod tests {
         use crate::auth::totp_code_for_step;
         let dir = std::env::temp_dir().join(format!("osp_ota_key_auth_{}", Uuid::new_v4()));
         let state = make_test_state(&dir);
+        // Pin the key to None: release builds bake a default key in, and this
+        // test asserts the key starts unset regardless of build env.
+        state.config.write().await.appliance.ota_mldsa87_public_key_hex = None;
         state
             .auth
             .set_password(&state.storage, "OtaAdminPass2026!")
@@ -3514,7 +3515,7 @@ mod tests {
         let addr = spawn_test_server(Arc::clone(&state)).await;
         let (tok, _) = state.auth.issue_session_token().unwrap();
         let client = reqwest::Client::new();
-        let new_key = "ab".repeat(32);
+        let new_key = "ab".repeat(2592);
 
         // 1. Missing password is rejected (422 deserialize error, key unchanged)
         let missing_pw = client
@@ -3538,7 +3539,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(wrong_pw.status(), StatusCode::UNAUTHORIZED);
-        assert!(state.config.read().await.appliance.ota_public_key_hex.is_none());
+        assert!(state.config.read().await.appliance.ota_mldsa87_public_key_hex.is_none());
 
         // 3. Enable TOTP (step - 1) -> password alone returns 401 with totp_required=true
         let (secret, _, _) = state.auth.start_totp_enrolment().await.unwrap();
@@ -3589,7 +3590,7 @@ mod tests {
                 .read()
                 .await
                 .appliance
-                .ota_public_key_hex
+                .ota_mldsa87_public_key_hex
                 .as_deref(),
             Some(new_key.as_str())
         );

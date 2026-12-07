@@ -700,7 +700,7 @@ export interface ApplianceConfig {
   ble_onboarding_enabled: boolean;
   ota_channel: string;
   ota_manifest_url: string;
-  ota_public_key_hex: string | null;
+  ota_mldsa87_public_key_hex: string | null;
   ota_watchdog_seconds: number;
 }
 

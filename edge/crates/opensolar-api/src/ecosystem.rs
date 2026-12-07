@@ -10,8 +10,9 @@ use opensolar_plugins::{
 };
 use opensolar_sys::{
     apply_hdmi_mode, detect_wifi_status, get_ota_state, hotspot_password_is_default,
-    provision_wifi, read_hdmi_status, rollback_ota_version, HdmiStatus, OtaReleaseManifest,
-    OtaState, WifiProvisionRequest, WifiProvisioningStatus,
+    provision_wifi, read_hdmi_status, rollback_ota_version, HdmiStatus,
+    MLDSA87_PUBLIC_KEY_HEX_CHARS, OtaReleaseManifest, OtaState, WifiProvisionRequest,
+    WifiProvisioningStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
@@ -323,7 +324,7 @@ pub async fn post_sys_ota_apply(
     Json(body): Json<ApplyOtaBody>,
 ) -> impl IntoResponse {
     // Strictly verify ONLY against the configured appliance OTA key; fail closed if unset.
-    let cfg_key = state.config.read().await.appliance.ota_public_key_hex.clone();
+    let cfg_key = state.config.read().await.appliance.ota_mldsa87_public_key_hex.clone();
     let allow_offline_file = std::env::var("OPENSOLAR_OTA_ALLOW_OFFLINE_FILE")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
@@ -349,7 +350,7 @@ pub async fn post_sys_ota_apply(
 }
 
 pub async fn post_sys_ota_rollback(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg_key = state.config.read().await.appliance.ota_public_key_hex.clone();
+    let cfg_key = state.config.read().await.appliance.ota_mldsa87_public_key_hex.clone();
     match rollback_ota_version(&state.data_dir, cfg_key.as_deref()) {
         Ok(res) => Json(res).into_response(),
         Err(e) => (
@@ -423,13 +424,14 @@ pub async fn put_plugins_config(
     Json(redact_plugins_config(&plugins)).into_response()
 }
 
-/// An Ed25519 OTA release-signing public key is 32 bytes = 64 hex chars.
-/// Anything else is rejected so a typo can never brick OTA verification.
-pub fn validate_ota_public_key_hex(key: &str) -> Result<(), String> {
+/// An ML-DSA-87 OTA release-signing public key is 2,592 bytes = 5,184 hex
+/// chars. Anything else is rejected so a typo can never brick OTA verification.
+pub fn validate_ota_mldsa87_public_key_hex(key: &str) -> Result<(), String> {
     let key = key.trim();
-    if key.len() != 64 || !key.chars().all(|c| c.is_ascii_hexdigit()) {
+    if key.len() != MLDSA87_PUBLIC_KEY_HEX_CHARS || !key.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(
-            "OTA public key must be 64 hex characters (32-byte Ed25519 public key)".to_string(),
+            "OTA public key must be 5184 hex characters (2592-byte ML-DSA-87 public key)"
+                .to_string(),
         );
     }
     Ok(())
@@ -447,7 +449,7 @@ pub struct RotateOtaKeyBody {
 }
 
 /// Dedicated OTA signing-key rotation. PUT /api/v1/config deliberately
-/// forbids changing `appliance.ota_public_key_hex` (see
+/// forbids changing `appliance.ota_mldsa87_public_key_hex` (see
 /// `validate_and_clamp_config`), so rotation goes through this endpoint
 /// only — admin-authenticated, re-authenticated with the current admin
 /// password (+ TOTP code when 2FA is enabled), rate-limited, validated, and
@@ -507,7 +509,7 @@ pub async fn post_sys_ota_rotate_key(
         }
     }
 
-    if let Err(e) = validate_ota_public_key_hex(&body.public_key_hex) {
+    if let Err(e) = validate_ota_mldsa87_public_key_hex(&body.public_key_hex) {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": e })),
@@ -519,7 +521,7 @@ pub async fn post_sys_ota_rotate_key(
     let fingerprint = key.chars().take(8).collect::<String>();
     {
         let mut cfg = state.config.write().await;
-        cfg.appliance.ota_public_key_hex = Some(key);
+        cfg.appliance.ota_mldsa87_public_key_hex = Some(key);
         if let Err(e) = state.storage.save_config(&cfg) {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -595,7 +597,7 @@ pub fn run_ota_boot_watchdog_check(
     opensolar_sys::enforce_ota_boot_watchdog(
         data_dir,
         appliance.ota_watchdog_seconds.max(15),
-        appliance.ota_public_key_hex.as_deref(),
+        appliance.ota_mldsa87_public_key_hex.as_deref(),
         now,
     )
 }
@@ -680,12 +682,14 @@ mod tests {
     }
 
     #[test]
-    fn ota_key_validation_accepts_64_hex_and_rejects_everything_else() {
-        assert!(validate_ota_public_key_hex(&"ab".repeat(32)).is_ok());
-        assert!(validate_ota_public_key_hex(&"AB".repeat(32)).is_ok());
-        assert!(validate_ota_public_key_hex("deadbeef").is_err());
-        assert!(validate_ota_public_key_hex(&"zz".repeat(32)).is_err());
-        assert!(validate_ota_public_key_hex("").is_err());
-        assert!(validate_ota_public_key_hex(&"ab".repeat(33)).is_err());
+    fn ota_key_validation_accepts_5184_hex_and_rejects_everything_else() {
+        assert!(validate_ota_mldsa87_public_key_hex(&"ab".repeat(2592)).is_ok());
+        assert!(validate_ota_mldsa87_public_key_hex(&"AB".repeat(2592)).is_ok());
+        assert!(validate_ota_mldsa87_public_key_hex("deadbeef").is_err());
+        assert!(validate_ota_mldsa87_public_key_hex(&"zz".repeat(2592)).is_err());
+        assert!(validate_ota_mldsa87_public_key_hex("").is_err());
+        assert!(validate_ota_mldsa87_public_key_hex(&"ab".repeat(2593)).is_err());
+        // Old 64-char Ed25519 length is not a key anymore
+        assert!(validate_ota_mldsa87_public_key_hex(&"ab".repeat(32)).is_err());
     }
 }

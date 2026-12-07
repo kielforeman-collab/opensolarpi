@@ -119,14 +119,16 @@ jobs:
 
       - name: Build ARM64 Binaries (native)
         run: |
+          # Bake the official ML-DSA-87 OTA public key into the release
+          # binaries as their default trust anchor (see
+          # edge/crates/opensolar-core/src/config.rs).
+          export OPENSOLAR_OTA_MLDSA87_PUBLIC_KEY_HEX="$(cat deploy/ota-mldsa87-public-key.hex)"
           cargo build --release --locked \
             --bin opensolarpi --bin oscli --bin opensolar-sim
 
       - name: Build OTA Tarball
-        # TODO(ota-signing): the tarball below is NOT signed yet, despite the
-        # workflow name. Before the first real OTA release, add a signing
-        # step here (e.g. minisign/Ed25519 with the release signing key from
-        # GitHub Secrets) and verify the daemon rejects an unsigned tarball.
+        # Signed by the next step ("Sign OTA Tarball (ML-DSA-87) & Build
+        # Manifest") with the ML-DSA-87 release key from GitHub Secrets.
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           # dist/ does not exist in a fresh checkout — create it before
@@ -146,6 +148,34 @@ jobs:
           cp deploy/Caddyfile.edge os-image/stage-opensolar/01-install-appliance/files/Caddyfile.edge
           tar -czf "dist/opensolarpi-${VERSION}-arm64.tar.gz" -C os-image/stage-opensolar/01-install-appliance/files/dist .
           sha256sum dist/*.tar.gz > dist/SHA256SUMS.txt
+
+      - name: Sign OTA Tarball (ML-DSA-87) & Build Manifest
+        # Signs the tarball with the ML-DSA-87 release key (FIPS 204, CNSA 2.0
+        # strongest tier) from the OTA_MLDSA87_SIGNING_KEY repo secret, and
+        # builds the signed manifest.json the daemon verifies before any OTA
+        # apply. Fails loudly if the secret is missing — an unsigned release
+        # must never ship silently. The .sig is a detached signature of the
+        # tarball itself for anyone to verify with the public key.
+        env:
+          OTA_MLDSA87_SIGNING_KEY: ${{ secrets.OTA_MLDSA87_SIGNING_KEY }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          TARBALL="dist/opensolarpi-${VERSION}-arm64.tar.gz"
+          ARTIFACT_URL="https://github.com/${{ github.repository }}/releases/download/v${VERSION}/opensolarpi-${VERSION}-arm64.tar.gz"
+          ./target/release/oscli ota sign-manifest \
+            --tarball "$TARBALL" \
+            --version "$VERSION" \
+            --channel stable \
+            --artifact-url "$ARTIFACT_URL" \
+            --out dist/manifest.json \
+            --detached-sig-out "dist/opensolarpi-${VERSION}-arm64.tar.gz.sig"
+          # Self-checks: the manifest and the detached sig must verify
+          # against the public key baked into the release binaries.
+          PUBKEY="$(cat deploy/ota-mldsa87-public-key.hex)"
+          ./target/release/oscli ota verify-manifest --manifest dist/manifest.json --public-key-hex "$PUBKEY"
+          ./target/release/oscli ota verify-file --file "$TARBALL" --sig "dist/opensolarpi-${VERSION}-arm64.tar.gz.sig" --public-key-hex "$PUBKEY"
+          # Extend the checksum file to the new release artifacts.
+          (cd dist && sha256sum manifest.json "opensolarpi-${VERSION}-arm64.tar.gz.sig" >> SHA256SUMS.txt)
 
       - name: Build 64-bit Raspberry Pi SD Image via pi-gen
         id: pigen
@@ -180,6 +210,8 @@ jobs:
         with:
           files: |
             dist/*.tar.gz
+            dist/*.sig
+            dist/manifest.json
             dist/SHA256SUMS.txt
             ${{ steps.pigen.outputs.image-path }}
 
@@ -210,6 +242,7 @@ jobs:
           docker run --rm \
             -v "${{ github.workspace }}:/work" \
             -w /work \
+            -e "OPENSOLAR_OTA_MLDSA87_PUBLIC_KEY_HEX=$(cat deploy/ota-mldsa87-public-key.hex)" \
             registry.fedoraproject.org/fedora-toolbox:45 \
             bash deploy/build-rpm-ci.sh "${GITHUB_REF_NAME#v}"
 
@@ -273,7 +306,10 @@ jobs:
 
       - name: Build Release Binaries (Windows x64)
         shell: pwsh
-        run: cargo build --release --locked --bin opensolarpi --bin oscli --bin opensolar-sim
+        run: |
+          # Bake the official ML-DSA-87 OTA public key into the release binaries.
+          $env:OPENSOLAR_OTA_MLDSA87_PUBLIC_KEY_HEX = (Get-Content deploy/ota-mldsa87-public-key.hex -Raw).Trim()
+          cargo build --release --locked --bin opensolarpi --bin oscli --bin opensolar-sim
 
       - name: Package Portable Zip
         # TODO(msi): no Windows installer exists yet — no cargo-wix config,

@@ -36,6 +36,11 @@ flate2 = "1.0"
 futures-util = "0.3"
 hmac = "0.12"
 libc = "0.2"
+# ML-DSA-87 (FIPS 204) for OTA release signing (CNSA 2.0 strongest tier).
+# Pinned >= 0.1.0-rc.4: versions >= 0.0.4 and < 0.1.0-rc.4 have
+# CVE-2026-24850 (signature malleability via a hint-verification bug).
+# NOTE: the RustCrypto implementation is unaudited - see ota.rs.
+ml-dsa = "0.1.2"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }

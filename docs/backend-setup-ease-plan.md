@@ -38,10 +38,18 @@ L = a multi-part job. Ordered smallest → largest inside each phase.
    20+ min build on the Pi. The "one-command install" is currently broken.
 4. **S — Re-run the release (move the v0.1.0 tag).** Still awaiting Kiel's
    go-ahead (asked Dec 5). Ships the OTA tarball + Pi image once #1 lands.
-5. **S — Sign the OTA tarball in CI.** Daemon-side Ed25519 verification
-   already exists (`edge/crates/opensolar-sys/src/ota.rs`), but
-   `.github/workflows/ci-and-release.yml` still carries
-   `# TODO(ota-signing): the tarball below is NOT signed yet`.
+5. **S — Sign the OTA tarball in CI.** ✅ DONE Dec 6, 2026 (ML-DSA-87 OTA
+   signing PR). OTA signing is post-quantum from day one: **ML-DSA-87
+   (FIPS 204, CNSA 2.0 strongest tier)** — Ed25519 was dropped before any
+   release key existed, so there was nothing to migrate. The daemon verifies
+   the signed manifest with ML-DSA-87 (`edge/crates/opensolar-sys/src/ota.rs`,
+   fail closed with no key configured); release CI signs the tarball and
+   builds `manifest.json` via `oscli ota sign-manifest` using the
+   `OTA_MLDSA87_SIGNING_KEY` repo secret (32-byte ML-DSA-87 seed) and
+   publishes the detached `.sig` + `manifest.json` as release assets; the
+   public key is baked into release binaries as the default trust anchor
+   from `deploy/ota-mldsa87-public-key.hex`. (RustCrypto `ml-dsa` is
+   unaudited and pinned >= 0.1.0-rc.4 for CVE-2026-24850.)
    *Why setup-easier: a signed, verified OTA is what makes future updates
    one-click instead of re-flashing.*
 
@@ -581,11 +589,12 @@ dropped. What it would touch when the time comes:
   tunnel and any HTTPS the box serves. This matters to the QR flow
   too: the phone-to-Pi claim handshake runs over that TLS, so the PQC
   migration has to cover the onboarding channel, not just remote access.
-- **OTA signing** — Ed25519 today; the daemon already verifies signatures
-  (`edge/crates/opensolar-sys/src/ota.rs`), but the CI tarball isn't even
-  signed yet (Phase 0 #5 comes first). PQC means ML-DSA (FIPS 204) /
-  SLH-DSA signatures, with dual-signing through the transition so old
-  images keep verifying.
+- **OTA signing** — ✅ DONE Dec 6, 2026: ML-DSA-87 (FIPS 204, CNSA 2.0
+  strongest tier) from day one — no transition/dual-signing needed because
+  no Ed25519 release key ever shipped. The daemon verifies ML-DSA-87
+  signatures (`edge/crates/opensolar-sys/src/ota.rs`) and CI signs the
+  tarball (Phase 0 #5). ML-KEM-1024 (FIPS 203) for TLS/key exchange is the
+  remaining PQC piece (see TLS bullet above).
 - **Stored secrets** — TOTP secret in plaintext SQLite KV (`auth.rs`),
   Ed25519 `device.key` carried in `.ospbak` backups, and now the
   auto-generated owner credentials from the QR flow (Phase 1 #5). Any PQC
