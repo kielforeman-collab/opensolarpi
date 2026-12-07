@@ -538,17 +538,21 @@ fn run_ota_keygen(seed_out: &std::path::Path) -> Result<()> {
     let (sk, pub_hex) = opensolar_sys::generate_mldsa87_keypair();
     let seed_hex = opensolar_sys::hex_encode(sk.to_seed().as_slice());
     {
+        // Mode 0600 is Unix-only: std::os::unix is cfg'd out on Windows, so
+        // OpenOptionsExt::mode does not exist there (this broke the Windows
+        // release build). Gate it; on Windows the file gets default ACLs.
+        #[cfg(unix)]
         use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(seed_out)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut f = opts.open(seed_out)?;
         writeln!(f, "{seed_hex}")?;
     }
     println!("ML-DSA-87 public key (hex, safe to share):\n{pub_hex}");
     println!(
-        "Seed written to {} (mode 0600) — store it as the OTA_MLDSA87_SIGNING_KEY repo secret, then delete this file.",
+        "Seed written to {} (mode 0600 on Unix) — store it as the OTA_MLDSA87_SIGNING_KEY repo secret, then delete this file.",
         seed_out.display()
     );
     Ok(())
