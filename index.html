@@ -77,7 +77,7 @@
   .kpi.solar{border-top:4px solid var(--orange)}
   .kpi.batt{border-top:4px solid var(--green)}
   .kpi.load{border-top:4px solid var(--blue)}
-  .kpi.grid{border-top:4px solid #7c8aa0}
+  .kpi.gen{border-top:4px solid #7c8aa0}
   .shot-flow{display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;margin:18px 0 6px;font-family:var(--mono);font-size:14px;color:var(--navy)}
   .flow-node{border:1.5px solid var(--navy);border-radius:9px;padding:8px 14px;font-weight:700;background:#fff}
   .flow-node.core{background:var(--navy);color:#fff}
@@ -167,6 +167,7 @@
     </a>
     <nav class="nav-links" aria-label="Main">
       <a href="#features">Features</a>
+      <a href="#new">What&rsquo;s new</a>
       <a href="#hardware">Hardware</a>
       <a href="#install">Install</a>
       <a href="#themes">Themes</a>
@@ -191,7 +192,7 @@
         <a class="btn btn-orange" href="https://github.com/kielforeman-collab/opensolarpi">Get OpenSolarPi — free</a>
         <a class="btn btn-outline" href="#how">See how it works</a>
       </div>
-      <p class="hero-note">Free forever · No account · No subscription · Pre-release software</p>
+      <p class="hero-note">Free forever · No passwords — scan the QR to pair · No subscription · Pre-release software</p>
       <ul class="trust">
         <li>No cloud required</li>
         <li>Your data stays on your Pi</li>
@@ -200,21 +201,21 @@
       </ul>
 
       <!-- Dashboard preview -->
-      <div class="shot" role="img" aria-label="Dashboard preview: solar 4.82 kilowatts, battery 87 percent of a 51.2 kilowatt-hour bank, load 2.31 kilowatts, grid exporting 0.40 kilowatts.">
+      <div class="shot" role="img" aria-label="Dashboard preview: solar 4.82 kilowatts, battery 87 percent of a 51.2 kilowatt-hour bank, load 2.31 kilowatts, generator on standby.">
         <div class="shot-bar"><i></i><i></i><i></i><span>OpenSolarPi · Main Power — Inverter</span></div>
         <div class="shot-body">
           <div class="shot-kpis">
             <div class="kpi solar"><div class="k">Solar</div><div class="v">4.82 <small>kW</small></div><div class="d">Producing now</div></div>
             <div class="kpi batt"><div class="k">Battery</div><div class="v">87<small>%</small></div><div class="d">51.2 kWh bank · 10 packs · charging</div></div>
             <div class="kpi load"><div class="k">Load</div><div class="v">2.31 <small>kW</small></div><div class="d">Home consumption</div></div>
-            <div class="kpi grid"><div class="k">Grid</div><div class="v">0.40 <small>kW</small></div><div class="d">Exporting</div></div>
+            <div class="kpi gen"><div class="k">Generator</div><div class="v">Standby</div><div class="d">Ready when needed</div></div>
           </div>
           <div class="shot-flow" aria-hidden="true">
             <span class="flow-node">☀ Solar</span><span class="flow-arrow">──▶</span>
             <span class="flow-node core">Inverter</span><span class="flow-arrow">──▶</span>
             <span class="flow-node">▮ Battery</span><span class="flow-arrow">·</span>
             <span class="flow-node">⌂ Home</span><span class="flow-arrow">·</span>
-            <span class="flow-node">↯ Grid</span>
+            <span class="flow-node">↯ Generator</span>
           </div>
           <div class="shot-chart" aria-hidden="true">
             <svg viewBox="0 0 900 170" role="presentation">
@@ -246,7 +247,7 @@
         <div class="card">
           <div class="icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d96e0e" stroke-width="2" stroke-linecap="round"><polyline points="3 17 8 11 12 14 21 4"/><polyline points="15 4 21 4 21 10"/></svg></div>
           <h3>Real-time analytics via Web, PWA &amp; native app</h3>
-          <p>Metrics live as they happen. OpenSolarPi is a standalone system that works without the internet — and when you are away from home, the optional self-hosted relay keeps every feature available remotely.</p>
+          <p>Metrics live as they happen. OpenSolarPi is a standalone system that works without the internet — and when you are away from home, Tailscale keeps every feature available remotely: scan the QR on first boot, sign in with Google once, and your phone joins your own private network. No server to run, no ports to open.</p>
         </div>
         <div class="card">
           <div class="icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d96e0e" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></div>
@@ -277,6 +278,59 @@
     </div>
   </section>
 
+  <!-- What's new -->
+  <section class="soft" id="new">
+    <div class="wrap center">
+      <span class="eyebrow">What&rsquo;s new</span>
+      <h2>Setup is the feature now</h2>
+      <p class="lede">The latest work is all about getting from a bare Pi to a live dashboard with no passwords, no terminal and no server of your own to run.</p>
+    </div>
+    <div class="wrap">
+      <div class="grid">
+        <div class="card">
+          <div class="icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d96e0e" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM21 14v.01M14 21v.01M18 18h.01"/></svg></div>
+          <h3>Password-free first boot</h3>
+          <p>First boot shows a QR code on the Pi&rsquo;s screen. Point your phone at it and the app pairs itself — no passwords to invent, no keys to copy, no terminal. Remote access comes along for free via Tailscale, with one Google sign-in.</p>
+        </div>
+        <div class="card">
+          <div class="icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d96e0e" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 3v18"/></svg></div>
+          <h3>LCARS Studio layout screens</h3>
+          <p>Power Flow, Energy, Devices, Controls, Alerts and Settings are built as LCARS Studio layouts — the same layout files drive the native app and the web dashboard, with live values bound to the daemon.</p>
+        </div>
+        <div class="card">
+          <div class="icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d96e0e" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></div>
+          <h3>Detection wizard</h3>
+          <p>The setup wizard probes your serial ports and Modbus hosts, ranks what it finds by confidence, and lets you confirm the right inverter and battery with one tap. Fresh installs start with an empty device list — nothing is assumed about your system.</p>
+        </div>
+        <div class="card">
+          <div class="icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d96e0e" stroke-width="2" stroke-linecap="round"><path d="M12 20a8 8 0 1 1 8-8"/><path d="M12 12l4-2"/><path d="M20 16v4M16 20h8"/></svg></div>
+          <h3>Real CPU usage %</h3>
+          <p>The dashboard now shows the Pi&rsquo;s actual CPU usage — read from the system, not a load average — in the footer next to CPU temperature, and in the Devices system box.</p>
+        </div>
+        <div class="card">
+          <div class="icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d96e0e" stroke-width="2" stroke-linecap="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><path d="M12 14v3"/></svg></div>
+          <h3>TOTP recovery codes</h3>
+          <p>Two-factor authentication now comes with ten single-use recovery codes, and the TOTP secret is encrypted at rest — so a lost phone no longer means a locked-out system.</p>
+        </div>
+        <div class="card">
+          <div class="icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d96e0e" stroke-width="2" stroke-linecap="round"><path d="M12 9v4l2.5 2.5"/><circle cx="12" cy="12" r="9"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg></div>
+          <h3>Telemetry staleness fail-safe</h3>
+          <p>If the poller dies, the system says so — stale readings are shown as unknown everywhere, never as healthy numbers, and generator start, automations and load shedding fail safe instead of acting on dead data.</p>
+        </div>
+        <div class="card">
+          <div class="icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d96e0e" stroke-width="2" stroke-linecap="round"><path d="M12 2l7 3v6c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V5l7-3z"/><path d="M9 12l2 2 4-4"/></svg></div>
+          <h3>ML-DSA-87 signed updates</h3>
+          <p>Over-the-air updates are signed with ML-DSA-87 — the NSA-recommended post-quantum signature scheme (NIST FIPS 204) — and the Pi verifies the signature before installing anything.</p>
+        </div>
+        <div class="card">
+          <div class="icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d96e0e" stroke-width="2" stroke-linecap="round"><path d="M13 2L4.5 13.5H11L10 22l8.5-11.5H12L13 2z"/></svg></div>
+          <h3>Tailscale remote, built in</h3>
+          <p>Remote access is Tailscale, not a self-hosted relay: the Pi joins your own tailnet, works behind Starlink and CGNAT with no ports to open, and your phone reaches it at its MagicDNS name. The old relay and Cloudflare code are gone.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- How it works -->
   <section class="soft" id="how">
     <div class="wrap center">
@@ -290,8 +344,8 @@
           <p>Wire the Raspberry Pi to any supported inverter over Modbus RS-485 (or CAN for the battery BMS).</p>
         </div>
         <div class="step">
-          <h3>Open the dashboard and set up</h3>
-          <p>First boot is GUI-only: open the page, pick an admin password, and you are in. No terminal, no copying keys — and read-only viewing needs no password at all.</p>
+          <h3>Scan the QR and you are in</h3>
+          <p>First boot is GUI-only: the Pi shows a QR code, you point your phone at it, and the app pairs itself. No passwords, no terminal, no copying keys — and read-only viewing needs no password at all.</p>
         </div>
         <div class="step">
           <h3>Monitor, automate, control</h3>
@@ -404,7 +458,7 @@
           <li>Full source code — Apache-2.0 OR MIT</li>
           <li>Runs entirely on your own Pi</li>
           <li>Live telemetry, automations &amp; alerts</li>
-          <li>MQTT, Home Assistant &amp; remote relay</li>
+          <li>MQTT, Home Assistant &amp; Tailscale remote</li>
           <li>Native Pi display &amp; web dashboard</li>
         </ul>
         <a class="btn btn-orange" href="https://github.com/kielforeman-collab/opensolarpi">Get it on GitHub</a>
@@ -416,7 +470,7 @@
           <tr><td>Licence</td><td class="yes">Open source (Apache-2.0 OR MIT)</td><td>Proprietary</td></tr>
           <tr><td>Cloud required</td><td class="yes">No — works offline</td><td>Cloud service for remote access</td></tr>
           <tr><td>Your data</td><td class="yes">Stays on your Pi</td><td>Stored with the vendor</td></tr>
-          <tr><td>Remote access</td><td class="yes">Optional self-hosted relay</td><td class="yes">Via vendor cloud</td></tr>
+          <tr><td>Remote access</td><td class="yes">Tailscale — QR + Google sign-in</td><td class="yes">Via vendor cloud</td></tr>
           <tr><td>Inverter settings</td><td class="yes">Yes — safety-gated writes</td><td>Yes — model dependent</td></tr>
           <tr><td>Home Assistant</td><td class="yes">MQTT / WebSocket / REST</td><td class="yes">Official integration</td></tr>
         </tbody>
@@ -434,7 +488,7 @@
     <div class="wrap faq">
       <details>
         <summary>Does OpenSolarPi need the internet?</summary>
-        <p>No. It runs entirely on your Pi, on your network. Monitoring, automations and the dashboard all work offline. Remote access is optional, through a self-hosted relay — not a vendor cloud.</p>
+        <p>No. It runs entirely on your Pi, on your network. Monitoring, automations and the dashboard all work offline. Remote access is optional, through Tailscale — your own private network, not a vendor cloud and no server of yours to run.</p>
       </details>
       <details>
         <summary>Is it really free?</summary>
@@ -447,6 +501,10 @@
       <details>
         <summary>Can it change inverter settings, or only monitor?</summary>
         <p>Both. Writes go through a safety-gated pipeline with a read-only mode, two-step confirmation and rate limits. Write support per inverter depends on its register map being validated against live hardware.</p>
+      </details>
+      <details>
+        <summary>Are the inverter register maps verified?</summary>
+        <p>Not yet against live hardware. The profiles ship from vendor documentation, and the code is ready to verify them — but no register map has been checked against a real inverter on the bench yet, so writes stay gated until a live scan verifies the map on your hardware.</p>
       </details>
       <details>
         <summary>Is it finished?</summary>
@@ -498,7 +556,7 @@
       </div>
     </div>
     <div class="foot-base">
-      <p style="margin:0 0 6px">OpenSolarPi is pre-release software under active development. Features marked in development — the installer, the Pi image and some GUI settings — are not yet released.</p>
+      <p style="margin:0 0 6px">OpenSolarPi is pre-release software under active development. Features marked in development — the installer, the Pi image and some GUI settings — are not yet released. No inverter register map has been verified against live hardware yet; writes stay gated until a live scan verifies the map.</p>
       <p style="margin:0">Licensed Apache-2.0 OR MIT · Not affiliated with SolarAssistant or with the Star Trek franchise — LCARS styling is a loving homage.</p>
     </div>
   </div>
