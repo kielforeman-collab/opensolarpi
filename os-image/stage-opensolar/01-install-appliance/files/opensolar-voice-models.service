@@ -1,0 +1,13 @@
+[Unit]
+Description=Install the Whisper model matching this board's RAM (one-shot)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/usr/share/opensolarpi/voice/models/.models-installed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/opensolar-voice-models
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

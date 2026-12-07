@@ -16,6 +16,7 @@ execFileSync(
     'src/lib/detection.ts',
     'src/lib/homestead.ts',
     'src/lib/layoutConfig.ts',
+    'src/lib/chat.ts',
     '--outDir',
     'tests/.compiled',
     '--module',
@@ -29,7 +30,7 @@ execFileSync(
   { cwd: webDir, stdio: 'inherit' }
 );
 
-const res = spawnSync('node', ['--test', 'tests/onboarding.test.mjs', 'tests/detection.test.mjs', 'tests/homestead.test.mjs', 'tests/layout-config.test.mjs'], {
+const res = spawnSync('node', ['--test', 'tests/onboarding.test.mjs', 'tests/detection.test.mjs', 'tests/homestead.test.mjs', 'tests/layout-config.test.mjs', 'tests/chat.test.mjs'], {
   cwd: webDir,
   stdio: 'inherit'
 });

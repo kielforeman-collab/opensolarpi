@@ -1,4 +1,4 @@
-# opensolar-voice — on-device voice service (voice AI Phase B3)
+# opensolar-voice — on-device voice service (voice AI Phase C)
 
 Wake word ("hey jarvis", configurable — openWakeWord's built-in
 hey_jarvis model, no custom training needed) → Whisper Tiny STT →
@@ -106,6 +106,28 @@ audio chunks, WAV header stripped, real sample rate declared).
 The brain step stays in this crate; Wyoming is the glue that lets
 the same stages be reached from outside the voice service.
 
+## Installing the Whisper model (Phase C — tier pick)
+
+The Pi image is built once for every board, so the Whisper model pick
+cannot happen at image-build time: it happens on first boot, from the
+board's actual RAM (plan §6). `opensolar-voice-models` (installed by
+the image as a oneshot service, and runnable by hand) reads
+`/proc/meminfo` and downloads the matching model from the whisper.cpp
+release into `/usr/share/opensolarpi/voice/models`:
+
+- total RAM < 6 GiB → `ggml-tiny.en.bin` (~42 MB, 4 GB tier)
+- total RAM >= 6 GiB → `ggml-base.en.bin` (~148 MB, 8 GB tier)
+
+The boundary is the same 6 GiB constant the service itself uses
+(`STT_RAM_BOUNDARY_BYTES` in `config.rs`), so the installed file is
+always the file the service picks at runtime; an explicit
+`stt.model` in voice.toml still wins over the RAM pick. The script is
+idempotent (a `.models-installed` stamp skips re-downloads) and, if
+the Pi is offline on first boot, warns and exits 0 without the stamp
+so the next boot retries — voice is optional and never blocks boot.
+`opensolarpi-voice --check` reports the installed model plainly.
+`install-pi.sh` runs the same script after a tarball install.
+
 ## Installing Needle (Pi image)
 
 The `needle` CLI binary is provided by the image, not bundled in
@@ -204,6 +226,27 @@ provider = "openai" # openai | grok | gemini | mistral | deepseek | openrouter |
 tts_provider = "openai"   # elevenlabs | openai | google | speechify | grok (unset → Piper only)
 # tts_voice = "alloy"
 ```
+
+## Chat panel (Phase C, plan §8)
+
+The typed twin of the voice pipeline, in two places:
+
+- **Web GUI** (`web/src/lib/chat.ts` + `ChatPanel.svelte`, a Chat view
+  in `App.svelte`): the browser calls the cloud LLM directly with the
+  same 11 tool definitions; the model only picks the tool, and the
+  answer is formatted locally from the daemon's read-only GETs with
+  the same one-sentence rules as `answer.rs` (ported to `chat.ts` —
+  keep the two in step). Cloud ONLY, off by default: it needs a
+  bring-your-own API key, stored in the browser's localStorage and
+  never sent to the Pi. No key, no chat. There is no local fallback in
+  the browser; a failed cloud call reports its error instead of
+  guessing. `show_view` turns switch the GUI view.
+- **egui app** (`pi-native-egui/src/chat.rs`, `--view chat`): each
+  question runs `opensolarpi-voice --cloud --no-tts --text "<q>"` on
+  a worker thread, so the cloud brain and key live in voice.toml /
+  env exactly as for voice. Reachable via `--view chat`; the Studio
+  layouts have no Chat button yet — `view_for_label` already maps
+  "CHAT", so adding the button in the designer later just works.
 
 ## What is NOT proven yet (honest gaps)
 

@@ -124,7 +124,8 @@ jobs:
           # edge/crates/opensolar-core/src/config.rs).
           export OPENSOLAR_OTA_MLDSA87_PUBLIC_KEY_HEX="$(cat deploy/ota-mldsa87-public-key.hex)"
           cargo build --release --locked \
-            --bin opensolarpi --bin oscli --bin opensolar-sim
+            --bin opensolarpi --bin oscli --bin opensolar-sim \
+            --bin opensolarpi-voice --bin opensolarpi-mcp-server
 
       - name: Build OTA Tarball
         # Signed by the next step ("Sign OTA Tarball (ML-DSA-87) & Build
@@ -138,6 +139,15 @@ jobs:
           cp target/release/opensolarpi \
              target/release/oscli \
              os-image/stage-opensolar/01-install-appliance/files/dist/
+          # Voice AI (Phase C): the voice service + read-only MCP server
+          # ship in the image and the OTA tarball alongside the daemon.
+          cp target/release/opensolarpi-voice \
+             target/release/opensolarpi-mcp-server \
+             os-image/stage-opensolar/01-install-appliance/files/dist/
+          # The first-boot model script rides in dist too, so a Pi
+          # installed from the tarball (install-pi.sh) gets it as well.
+          cp os-image/stage-opensolar/01-install-appliance/files/opensolar-voice-models \
+             os-image/stage-opensolar/01-install-appliance/files/dist/opensolar-voice-models
           cp -a web/build os-image/stage-opensolar/01-install-appliance/files/dist/web-build
           cp -a edge/profiles os-image/stage-opensolar/01-install-appliance/files/dist/profiles
           # Version + shared deploy files the pi-gen stage needs (00-run.sh
