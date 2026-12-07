@@ -1,0 +1,349 @@
+//! The voice pipeline (plan §2, §8 Phase B1).
+//!
+//! ```text
+//! mic → wake word → capture utterance → Whisper tiny → classifier
+//!     → read-only MCP tools → one-sentence answer → Piper reply
+//! ```
+//!
+//! Only the wake-word detector stays resident. STT and TTS are
+//! subprocesses that run per utterance and exit. Every command is
+//! logged locally (transcript + intent + tool + reply + timestamp,
+//! plan §7); no audio is stored by default.
+
+use anyhow::{anyhow, Result};
+use serde_json::json;
+use std::io::Write;
+
+use crate::answer::{answer, ToolData, REFUSAL};
+use crate::audio::{frame_rms, AudioSource, FRAME_SAMPLES};
+use crate::config::VoiceConfig;
+use crate::intent::{classify, Intent};
+use crate::mcp::McpClient;
+use crate::stt::SttEngine;
+use crate::tts::TtsEngine;
+use crate::wake::WakeWordDetector;
+
+/// Outcome of one handled command.
+#[derive(Debug)]
+pub struct Outcome {
+    pub transcript: String,
+    pub intent: Intent,
+    pub reply: String,
+    /// View the GUI should switch to, if the command was a "show".
+    pub view: Option<String>,
+}
+
+/// The voice service: owns the config, the MCP client, and the engines.
+pub struct VoiceService<'a> {
+    pub config: &'a VoiceConfig,
+    pub mcp: McpClient,
+    pub stt: &'a dyn SttEngine,
+    pub tts: &'a dyn TtsEngine,
+}
+
+impl<'a> VoiceService<'a> {
+    pub fn new(
+        config: &'a VoiceConfig,
+        mcp: McpClient,
+        stt: &'a dyn SttEngine,
+        tts: &'a dyn TtsEngine,
+    ) -> Self {
+        Self {
+            config,
+            mcp,
+            stt,
+            tts,
+        }
+    }
+
+    /// Handle one transcript end to end: classify → call the read-only
+    /// tool(s) → format the answer → speak it → audit-log it.
+    /// No audio is involved here, so this is the unit/integration-test
+    /// path as well as what `listen` calls after STT.
+    pub async fn handle_text(&mut self, transcript: &str) -> Result<Outcome> {
+        let transcript = transcript.trim().to_string();
+        let intent = classify(&transcript);
+        let (reply, view) = match &intent {
+            Intent::Unknown => (REFUSAL.to_string(), None),
+            Intent::ShowView(view) => {
+                let text = self
+                    .mcp
+                    .call_tool("switch_view", json!({"view": view}))
+                    .await?;
+                // The tool returns a deep link for the client to open; the
+                // spoken reply is the confirmation, not the link.
+                let _ = text;
+                (
+                    answer(&intent, &ToolData::default()),
+                    Some(view.to_string()),
+                )
+            }
+            _ => {
+                let mut data = ToolData::default();
+                for tool in intent.tools() {
+                    let text = self.mcp.call_tool(tool, json!({})).await?;
+                    match *tool {
+                        "get_metrics" => data.metrics_text = Some(text),
+                        "get_totals" => data.totals_text = Some(text),
+                        "get_alerts" => data.alerts_text = Some(text),
+                        _ => {}
+                    }
+                }
+                (answer(&intent, &data), None)
+            }
+        };
+        // Speak (best-effort: a TTS failure must not lose the answer —
+        // the reply is still returned and logged).
+        if let Err(e) = self.tts.speak(&reply) {
+            eprintln!("voice: TTS failed ({e}); reply kept as text");
+        }
+        self.audit(&transcript, &intent, &reply)?;
+        Ok(Outcome {
+            transcript,
+            intent,
+            reply,
+            view,
+        })
+    }
+
+    /// One JSON line per command in the audit log (plan §7).
+    fn audit(&self, transcript: &str, intent: &Intent, reply: &str) -> Result<()> {
+        let entry = json!({
+            "ts": chrono::Utc::now().to_rfc3339(),
+            "transcript": transcript,
+            "intent": format!("{intent:?}"),
+            "reply": reply,
+        });
+        let path = &self.config.audit_log;
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|e| anyhow!("open audit log {}: {e}", path.display()))?;
+        writeln!(f, "{}", serde_json::to_string(&entry)?)?;
+        Ok(())
+    }
+
+    /// Capture one utterance from the audio source after the wake word:
+    /// frames until `silence_timeout_secs` of quiet, or
+    /// `max_utterance_secs`, whichever comes first. Silence is an RMS
+    /// energy threshold (quiet room; a proper VAD is a Phase D tune).
+    pub fn capture_utterance(&self, audio: &mut dyn AudioSource) -> Result<Vec<i16>> {
+        capture_utterance(self.config, audio)
+    }
+
+    /// The listen loop: wake → capture → STT → handle → repeat.
+    /// Runs until the process is stopped.
+    pub async fn run_listen(
+        &mut self,
+        wake: &mut dyn WakeWordDetector,
+        audio: &mut dyn AudioSource,
+    ) -> Result<()> {
+        loop {
+            wake.wait_for_wake(audio)?;
+            eprintln!("voice: wake word heard — listening");
+            let pcm = self.capture_utterance(audio)?;
+            if pcm.len() < FRAME_SAMPLES * 10 {
+                eprintln!("voice: utterance too short, ignoring");
+                continue;
+            }
+            let transcript = self.stt.transcribe(&pcm)?;
+            if transcript.trim().is_empty() {
+                eprintln!("voice: no speech transcribed");
+                continue;
+            }
+            let outcome = self.handle_text(&transcript).await?;
+            eprintln!("voice: {:?} → {}", outcome.intent, outcome.reply);
+        }
+    }
+}
+
+/// Capture one utterance from an audio source: frames until
+/// `silence_timeout_secs` of quiet after speech, or `max_utterance_secs`.
+/// Free function so it is testable without a full service.
+pub fn capture_utterance(config: &VoiceConfig, audio: &mut dyn AudioSource) -> Result<Vec<i16>> {
+    let mut pcm: Vec<i16> = Vec::new();
+    let mut silent_frames = 0usize;
+    let silence_frames_needed = (config.silence_timeout_secs * 100.0) as usize; // 10 ms frames
+    let max_frames = (config.max_utterance_secs * 100.0) as usize;
+    let mut heard_speech = false;
+    while pcm.len() / FRAME_SAMPLES < max_frames {
+        let frame = match audio.next_frame()? {
+            Some(f) => f,
+            None => break,
+        };
+        let rms = frame_rms(&frame);
+        if rms > 0.02 {
+            heard_speech = true;
+            silent_frames = 0;
+        } else if heard_speech {
+            silent_frames += 1;
+            if silent_frames >= silence_frames_needed {
+                break;
+            }
+        }
+        pcm.extend_from_slice(&frame);
+    }
+    Ok(pcm)
+}
+
+/// Preflight check (for `--check`): report what is present and what is
+/// missing — wake binary, STT binary + model, TTS binary + voice, MCP
+/// server spawn + tool list. Never claims a missing piece works.
+pub struct CheckReport {
+    pub lines: Vec<(String, bool, String)>,
+}
+
+impl CheckReport {
+    pub fn run(config: &VoiceConfig) -> Self {
+        let mut lines = Vec::new();
+        // A bare name is looked up on PATH; a path (contains '/') is
+        // checked as a file, so `--mcp-server target/debug/...` works.
+        let on_path = |bin: &str| {
+            if bin.contains('/') {
+                return std::path::Path::new(bin).exists();
+            }
+            std::env::var("PATH")
+                .unwrap_or_default()
+                .split(':')
+                .any(|d| std::path::Path::new(d).join(bin).exists())
+        };
+        lines.push((
+            "wake-word detector".to_string(),
+            on_path(&config.wake_command),
+            if on_path(&config.wake_command) {
+                format!("`{}` found on PATH", config.wake_command)
+            } else {
+                format!(
+                    "`{}` not on PATH — install openWakeWord (Phase D, mic hardware)",
+                    config.wake_command
+                )
+            },
+        ));
+        lines.push((
+            "wake-word model".to_string(),
+            config.wake_model.as_ref().is_some_and(|m| m.exists()),
+            match &config.wake_model {
+                Some(m) if m.exists() => format!("model {}", m.display()),
+                Some(m) => format!("model {} not found", m.display()),
+                None => "no wake model configured — set wake.model".to_string(),
+            },
+        ));
+        lines.push((
+            "STT binary".to_string(),
+            on_path(&config.stt_binary),
+            if on_path(&config.stt_binary) {
+                format!("`{}` found on PATH", config.stt_binary)
+            } else {
+                format!("`{}` not on PATH — install whisper.cpp", config.stt_binary)
+            },
+        ));
+        let model = config.resolved_stt_model();
+        lines.push((
+            "STT model".to_string(),
+            model.exists(),
+            if model.exists() {
+                format!("model {}", model.display())
+            } else {
+                format!("model {} not found", model.display())
+            },
+        ));
+        lines.push((
+            "TTS binary".to_string(),
+            on_path(&config.tts_binary),
+            if on_path(&config.tts_binary) {
+                format!("`{}` found on PATH", config.tts_binary)
+            } else {
+                format!(
+                    "`{}` not on PATH — install Piper (replies stay text-only)",
+                    config.tts_binary
+                )
+            },
+        ));
+        lines.push((
+            "TTS voice".to_string(),
+            config.tts_voice_model.as_ref().is_some_and(|m| m.exists()),
+            match &config.tts_voice_model {
+                Some(m) if m.exists() => format!("voice {}", m.display()),
+                Some(m) => format!("voice {} not found", m.display()),
+                None => "no voice model configured — replies stay text-only".to_string(),
+            },
+        ));
+        lines.push((
+            "MCP server".to_string(),
+            on_path(&config.mcp_server_binary),
+            if on_path(&config.mcp_server_binary) {
+                format!("`{}` found on PATH", config.mcp_server_binary)
+            } else {
+                format!(
+                    "`{}` not on PATH — build it (`cargo build -p opensolar-mcp-server`)",
+                    config.mcp_server_binary
+                )
+            },
+        ));
+        Self { lines }
+    }
+
+    pub fn all_ok(&self) -> bool {
+        self.lines.iter().all(|(_, ok, _)| *ok)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silence_timeout_ends_utterance() {
+        let cfg = VoiceConfig {
+            silence_timeout_secs: 0.05, // 5 frames
+            max_utterance_secs: 10.0,
+            ..VoiceConfig::default()
+        };
+        // 20 loud frames then silence: capture should stop ~5 frames in.
+        let mut frames: Vec<Vec<i16>> = Vec::new();
+        for _ in 0..20 {
+            frames.push(vec![8000i16; FRAME_SAMPLES]);
+        }
+        for _ in 0..50 {
+            frames.push(vec![0i16; FRAME_SAMPLES]);
+        }
+        struct VecSource {
+            frames: std::vec::IntoIter<Vec<i16>>,
+        }
+        impl AudioSource for VecSource {
+            fn next_frame(&mut self) -> Result<Option<Vec<i16>>> {
+                Ok(self.frames.next())
+            }
+        }
+        let mut src = VecSource {
+            frames: frames.into_iter(),
+        };
+        let pcm = capture_utterance(&cfg, &mut src).unwrap();
+        let got_frames = pcm.len() / FRAME_SAMPLES;
+        assert!(
+            (20..=26).contains(&got_frames),
+            "expected ~20-25 frames, got {got_frames}"
+        );
+    }
+
+    #[test]
+    fn max_utterance_caps_capture() {
+        let cfg = VoiceConfig {
+            silence_timeout_secs: 1.5,
+            max_utterance_secs: 0.3, // 30 frames
+            ..VoiceConfig::default()
+        };
+        struct LoudForever;
+        impl AudioSource for LoudForever {
+            fn next_frame(&mut self) -> Result<Option<Vec<i16>>> {
+                Ok(Some(vec![8000i16; FRAME_SAMPLES]))
+            }
+        }
+        let pcm = capture_utterance(&cfg, &mut LoudForever).unwrap();
+        assert_eq!(pcm.len() / FRAME_SAMPLES, 30);
+    }
+}

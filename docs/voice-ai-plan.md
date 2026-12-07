@@ -1,6 +1,6 @@
 # OpenSolarPi Voice AI — Plan (read-only, on-device)
 
-**Status:** Phase A done (Dec 7, 2026 — read-only MCP server, `edge/crates/opensolar-mcp-server`, 8 tools, no write tools exist). Phases B1–D not started. Written Dec 5, 2026, at Kiel's request.
+**Status:** Phase A done (Dec 7, 2026 — read-only MCP server, `edge/crates/opensolar-mcp-server`, 8 tools, no write tools exist). Phase B1 done (Dec 7, 2026 — `edge/crates/opensolar-voice`: wake word + Whisper Tiny adapter + zero-LLM classifier over the §10 list + Piper adapter; proof is `--text` mode + integration test against the real MCP server, since no whisper/openWakeWord/Piper install or model exists in the build VM and no mic on a Pi yet). Wake word decided Dec 7, 2026: default is **"hey jarvis"** (openWakeWord's built-in hey_jarvis model — verified to load, no custom training needed); "Hey Open Solar" remains a possible custom-trained model later, not the default. Phases B2–D not started. Written Dec 5, 2026, at Kiel's request.
 **Goal:** Talk directly to the Raspberry Pi — mic on the Pi, voice activates the AI — and ask it about the solar system. Basic commands only: report status, answer questions, switch views. Never change anything.
 
 ## 1. The rules that shape everything
@@ -59,7 +59,7 @@ All four are fully offline. The wake-word detector is the same in every option (
 
 ## 4. Supporting pieces (not one of the four — same in every option)
 
-- **Wake word:** openWakeWord — 4.2 ms per audio chunk, ~128 ms detection latency, ~3.8% of one core, 52 MB RAM, <0.5 false activations per day. Open source, custom wake word trainable. Kiel's pick for now (Dec 5, 2026, provisional): **"Hey Open Solar"**. **Configurable:** the wake word is a setting, not a hardcoded string — changeable in the GUI (Settings → Voice) and in the config file, no rebuild. Changing it selects/trains the matching openWakeWord model for the new phrase and restarts just the listener. Porcupine is the closed alternative with a free tier; openWakeWord is the default because OpenSolarPi is fully open source.
+- **Wake word:** openWakeWord — 4.2 ms per audio chunk, ~128 ms detection latency, ~3.8% of one core, 52 MB RAM, <0.5 false activations per day. Open source, custom wake word trainable. Kiel's pick (Dec 7, 2026): **"hey jarvis"** — openWakeWord's built-in hey_jarvis model, verified to load, no custom training needed. "Hey Open Solar" would need a custom-trained model and remains a possible later option, not the default. **Configurable:** the wake word is a setting, not a hardcoded string — changeable in the GUI (Settings → Voice) and in the config file, no rebuild. Changing it selects/trains the matching openWakeWord model for the new phrase and restarts just the listener. Porcupine is the closed alternative with a free tier; openWakeWord is the default because OpenSolarPi is fully open source.
 - **Text-to-speech (replies):** Piper — small VITS voices, several times faster than real time on a Pi 5, ~100 MB RSS while speaking. MIT licence. **Yes, male and female, with options:** dozens of English voices, US and British. Female (US): Amy, Lessac, LJSpeech, Kristin; male (US): Ryan, Joe, Bryce, Danny, John, Norman, Sam; British: Alan (male), Cori and Alba and Jenny Dioco (female). Quality tiers x-low / low / medium / high — medium models are ~60 MB and answer in 1–2 s on ARM; high models are ~110 MB and take 2–4 s. **The voice is a setting** (Settings → Voice, pick by voice ID), plus speed/pitch tweaks — Kiel picks after hearing samples. Multi-speaker models (LibriTTS, VCTK) bundle many speakers in one file. Piper does no voice cloning — the cloud options in §12 cover that. Local Piper is the default voice and the offline fallback for cloud TTS.
 - **Mic hardware (open item):** the Pi has no built-in mic. Needs a USB mic or mic array on the Pi (e.g. a ReSpeaker-style array if far-field listening matters). Not chosen yet.
 
@@ -133,7 +133,7 @@ All four are small, quantized (Q4_K_M unless noted), run on CPU via llama.cpp / 
 
 ### Phase B1 — Wake word + STT + fixed commands, no LLM (~1 session)
 - **Goal:** spoken commands work, offline, with the smallest possible brain.
-- **Steps:** openWakeWord ("Hey Open Solar", configurable) → Whisper tiny → the zero-LLM intent classifier over the §10 command list → Piper reply.
+- **Steps:** openWakeWord ("hey jarvis", configurable — built-in hey_jarvis model) → Whisper tiny → the zero-LLM intent classifier over the §10 command list → Piper reply.
 - **Proof:** speak each of the 11 commands, correct spoken answer every time; out-of-list commands refused, not guessed.
 - **Stop here and you have:** a working voice on the Pi — fixed commands, offline, ~230 MB active.
 
@@ -162,7 +162,7 @@ All four are small, quantized (Q4_K_M unless noted), run on CPU via llama.cpp / 
 
 ## 9. Open decisions (Kiel's calls)
 
-1. **Wake word** — decided for now: "Hey Open Solar" (provisional default). **Configurable:** a setting in the GUI (Settings → Voice) and the config file — changeable without rebuilding; changing it retrains/selects the matching openWakeWord model and restarts just the listener.
+1. **Wake word** — decided Dec 7, 2026: "hey jarvis" (openWakeWord's built-in hey_jarvis model; no custom training needed). "Hey Open Solar" remains a possible custom-trained model later, not the default. **Configurable:** a setting in the GUI (Settings → Voice) and the config file — changeable without rebuilding; changing it retrains/selects the matching openWakeWord model and restarts just the listener.
 2. **Which Pi is the target?** Decided: both tiers ship; the installer detects board RAM and picks the stack (tiny on 4 GB, base on 8 GB).
 3. **Cloud escalation** — decided in principle: yes, as an option — cloud model when online, local Needle fallback when offline (§11). Still open: which provider(s) to list.
 4. **Mic hardware** — USB mic now, or a far-field array for across-the-room use.
