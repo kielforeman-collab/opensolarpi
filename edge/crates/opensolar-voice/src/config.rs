@@ -13,8 +13,11 @@
 use anyhow::{anyhow, Result};
 use std::path::{Path, PathBuf};
 
-/// Default wake word (plan §9: provisional, configurable).
-pub const DEFAULT_WAKE_WORD: &str = "Hey Open Solar";
+/// Default wake word (plan §9, decided Dec 7, 2026): "hey jarvis" —
+/// openWakeWord's built-in hey_jarvis model, so no custom training is
+/// needed. Still a setting, not hardcoded: change it in voice.toml /
+/// env / CLI and the matching model is selected instead.
+pub const DEFAULT_WAKE_WORD: &str = "hey jarvis";
 
 /// RAM boundary for the STT model pick (plan §6): below this the 4 GB
 /// stack applies (Whisper tiny); at or above it, the 8 GB stack (Whisper
@@ -28,7 +31,7 @@ pub const STT_MODEL_BASE: &str = "ggml-base.en.bin";
 
 #[derive(Debug, Clone)]
 pub struct VoiceConfig {
-    /// Wake phrase, e.g. "Hey Open Solar".
+    /// Wake phrase, e.g. "hey jarvis".
     pub wake_word: String,
     /// openWakeWord model file for the wake word, if one is installed.
     pub wake_model: Option<PathBuf>,
@@ -252,7 +255,7 @@ mod tests {
     #[test]
     fn defaults_match_the_plan() {
         let cfg = VoiceConfig::default();
-        assert_eq!(cfg.wake_word, "Hey Open Solar");
+        assert_eq!(cfg.wake_word, "hey jarvis");
         assert_eq!(cfg.stt_engine, "whisper-cpp");
         assert_eq!(cfg.tts_engine, "piper");
         assert_eq!(cfg.daemon_url, "http://127.0.0.1:18081");

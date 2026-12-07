@@ -1,9 +1,10 @@
 //! Wake-word detection (plan §4).
 //!
 //! The detector is the only piece that stays resident (plan §1 — idle
-//! ≤ ~60 MB, the openWakeWord figure). Default is openWakeWord with the
-//! provisional wake word "Hey Open Solar"; the word is a setting, and
-//! changing it selects the matching model and restarts just the listener.
+//! ≤ ~60 MB, the openWakeWord figure). Default is openWakeWord with its
+//! built-in hey_jarvis model ("hey jarvis", decided Dec 7, 2026 — no
+//! custom training needed); the word is a setting, and changing it
+//! selects the matching model and restarts just the listener.
 //!
 //! The adapter shells out to the configured wake-word command, streams
 //! it 16 kHz mono PCM on stdin, and treats a detection line on stdout

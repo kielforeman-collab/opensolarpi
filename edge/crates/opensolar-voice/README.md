@@ -1,6 +1,7 @@
 # opensolar-voice — on-device voice service (voice AI Phase B1)
 
-Wake word ("Hey Open Solar", configurable) → Whisper Tiny STT → the
+Wake word ("hey jarvis", configurable — openWakeWord's built-in
+hey_jarvis model, no custom training needed) → Whisper Tiny STT → the
 zero-LLM intent classifier over the plan's §10 command list → a spoken
 Piper reply. No LLM in this phase; B2 swaps the classifier for Needle.
 See `docs/voice-ai-plan.md` §8, Phase B1.
@@ -48,8 +49,10 @@ change it in the file, no rebuild. Example `voice.toml`:
 
 ```toml
 [wake]
-word = "Hey Open Solar"
-model = "/usr/share/opensolarpi/voice/models/hey_open_solar.onnx"
+word = "hey jarvis"
+# No model file needed: hey_jarvis is built into openWakeWord. A custom
+# wake word (e.g. "Hey Open Solar") would need a trained model file here:
+# model = "/usr/share/opensolarpi/voice/models/hey_open_solar.onnx"
 
 [stt]
 binary = "whisper-cli"

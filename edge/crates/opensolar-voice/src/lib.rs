@@ -1,7 +1,8 @@
 //! `opensolar-voice` — on-device voice service for OpenSolarPi.
 //!
 //! Voice AI plan (`docs/voice-ai-plan.md`), Phase B1: wake word
-//! ("Hey Open Solar", configurable) → Whisper Tiny STT → the zero-LLM
+//! ("hey jarvis", configurable — openWakeWord's built-in hey_jarvis
+//! model) → Whisper Tiny STT → the zero-LLM
 //! intent classifier over the plan's §10 command list → a spoken Piper
 //! reply. No LLM in this phase; B2 swaps the classifier for Needle.
 //!
