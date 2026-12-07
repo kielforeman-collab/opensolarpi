@@ -1062,7 +1062,7 @@ fn apply_field_edit(shared: &Shared, idx: usize, text: &str) {
                         .get("host")
                         .and_then(|v| v.as_str())
                         .unwrap_or("127.0.0.1");
-                    let port_n = prev.get("port").and_then(|v| v.as_i64()).unwrap_or(15020);
+                    let port_n = prev.get("port").and_then(|v| v.as_i64()).unwrap_or(502);
                     let port_s = prev
                         .get("port")
                         .and_then(|v| v.as_str())
@@ -1826,7 +1826,7 @@ fn new_default_item(shared: &Shared, kind: ItemKind) -> Value {
                 "profile_id": default_profile,
                 "enabled": true,
                 "allow_writes": false,
-                "transport": {"type": "modbus_tcp", "host": "127.0.0.1", "port": 15020, "unit_id": 1}
+                "transport": {"type": "modbus_tcp", "host": "127.0.0.1", "port": 502, "unit_id": 1}
             })
         }
         ItemKind::Channel => serde_json::json!({

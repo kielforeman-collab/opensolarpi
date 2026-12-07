@@ -70,6 +70,25 @@ install -m 644 files/99-opensolarpi.rules \
 install -m 644 files/mosquitto.conf \
     "${ROOTFS_DIR}/etc/mosquitto/conf.d/opensolarpi.conf"
 
+# LAN HTTPS (Phase 2 #16): Caddy terminates TLS on :443 with a self-signed
+# (internal CA) certificate, on-demand so the cert matches whatever
+# hostname/IP the browser used. The caddy package is in 00-packages
+# (Debian trixie main ships 2.6.2). Plain HTTP on :8080 stays the fallback.
+# Staged into files/ by CI from deploy/Caddyfile.edge.
+[ -f files/Caddyfile.edge ] || { echo "ERROR: files/Caddyfile.edge missing — stage deploy/Caddyfile.edge into files/ first." >&2; exit 1; }
+install -d "${ROOTFS_DIR}/etc/caddy"
+install -m 644 files/Caddyfile.edge "${ROOTFS_DIR}/etc/caddy/Caddyfile"
+
+# OS password change helper (Phase 2 #15): root-owned script that changes
+# ONLY the `opensolar` account, callable by the daemon via one
+# single-command NOPASSWD sudoers rule. The sudo package is in
+# 00-packages; validate the sudoers file at build time so a typo can
+# never ship an image whose daemon cannot change the password (or worse,
+# a sudoers file that breaks sudo entirely).
+install -m 755 files/opensolar-set-os-password "${ROOTFS_DIR}/usr/local/sbin/opensolar-set-os-password"
+install -d "${ROOTFS_DIR}/etc/sudoers.d"
+install -m 440 files/opensolar-sudoers "${ROOTFS_DIR}/etc/sudoers.d/opensolar-os-password"
+
 # Watchdog, SoftAP, and Kiosk helper scripts + systemd units
 install -m 755 files/opensolar-ota-watchdog.sh "${ROOTFS_DIR}/usr/local/bin/opensolar-ota-watchdog.sh"
 install -m 755 files/opensolar-softap.sh "${ROOTFS_DIR}/usr/local/bin/opensolar-softap.sh"
@@ -97,6 +116,11 @@ Environment=OPENSOLAR_BIND=0.0.0.0:8080
 Environment=OPENSOLAR_DB=/opt/opensolar/data/opensolarpi.db
 Environment=OPENSOLAR_WEB_DIR=/opt/opensolar/versions/current/web/build
 Environment=OPENSOLAR_PROFILES_DIR=/opt/opensolar/versions/current/profiles
+# Caddy (Phase 2 #16) reverse-proxies :443 -> 127.0.0.1:8080; trust its
+# X-Forwarded-For so the LAN-only first-boot setup / claim gates see the
+# real client IP through the proxy. Without this the gates fail closed
+# and first-boot setup over https:// breaks.
+Environment=OPENSOLAR_TRUSTED_PROXIES=127.0.0.1
 ExecStart=/opt/opensolar/versions/current/opensolarpi
 Restart=always
 RestartSec=3
@@ -110,8 +134,12 @@ EOF
 on_chroot <<'EOF'
 usermod -aG dialout,bluetooth opensolar || true
 chown -R opensolar:opensolar /opt/opensolar /etc/opensolar
+# The OS-password sudoers rule must parse: a broken sudoers file breaks
+# sudo for every user, so fail the image build here, not on first boot.
+visudo -cf /etc/sudoers.d/opensolar-os-password
 systemctl enable avahi-daemon.service
 systemctl enable mosquitto.service
+systemctl enable caddy.service
 systemctl enable opensolarpi.service
 systemctl enable opensolar-ota-watchdog.service
 systemctl enable opensolar-softap.service

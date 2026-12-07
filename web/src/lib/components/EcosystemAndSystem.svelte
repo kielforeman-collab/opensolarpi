@@ -343,6 +343,14 @@
           <div class="mono" style="font-size:13px;">{sysStatus.wifi.softap_ssid}</div>
         </div>
         <div class="field">
+          <span class="kpi-label">Setup Hotspot Password</span>
+          <div class="mono" style="font-size:13px;">
+            {sysStatus.wifi.hotspot_password_is_default
+              ? 'Default (opensolarpi) — change in Settings → Security & 2FA'
+              : 'Changed ✓'}
+          </div>
+        </div>
+        <div class="field">
           <span class="kpi-label">mDNS Discovery</span>
           <div class="mono" style="font-size:12px;">{sysStatus.wifi.mdns_service}</div>
         </div>

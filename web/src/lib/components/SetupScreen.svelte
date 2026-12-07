@@ -18,8 +18,10 @@
   import { onMount, onDestroy } from 'svelte';
   import {
     claimOnboard,
+    fetchEdgeAuthStatus,
     fetchSetupState,
     fetchTailscaleLoginStatus,
+    setupEdgeAdmin,
     startTailscaleLogin
   } from '../api';
   import { saveEdgeToken } from '../connection';
@@ -62,6 +64,63 @@
   let showScanner = $state(false);
   let scannerNote = $state<string | null>(null);
   let claimedSiteName = $state<string | null>(null);
+
+  // Phase 2 #14 — token-free first-boot admin setup on this screen.
+  // The daemon already accepts a password with no bootstrap token from
+  // the local network inside the 24h first-boot window; this panel is
+  // the UI for it, so a headless user on a laptop never has to read the
+  // token file (or open a terminal) to set the admin password.
+  let authSetupRequired = $state<boolean | null>(null);
+  let authLocalAvailable = $state(false);
+  let adminPw = $state('');
+  let adminPw2 = $state('');
+  let adminSetupBusy = $state(false);
+  let adminSetupError = $state<string | null>(null);
+  let adminSetupDone = $state(false);
+
+  async function refreshAuthStatus() {
+    if (demoMode) {
+      authSetupRequired = true;
+      authLocalAvailable = true;
+      return;
+    }
+    try {
+      const st = await fetchEdgeAuthStatus();
+      authSetupRequired = st.setup_required;
+      authLocalAvailable = st.local_setup_available;
+    } catch {
+      // Auth status is best-effort here — the claim flow still works
+      // without it; the panel just stays hidden.
+      authSetupRequired = null;
+    }
+  }
+
+  async function doAdminSetup() {
+    if (adminPw.length < 8) {
+      adminSetupError = 'Password must be at least 8 characters long.';
+      return;
+    }
+    if (adminPw !== adminPw2) {
+      adminSetupError = 'Passwords do not match.';
+      return;
+    }
+    adminSetupBusy = true;
+    adminSetupError = null;
+    try {
+      if (demoMode) {
+        adminSetupDone = true;
+        return;
+      }
+      const res = await setupEdgeAdmin(adminPw);
+      if (res.token) saveEdgeToken(res.token);
+      adminSetupDone = true;
+      authSetupRequired = false;
+    } catch (e: any) {
+      adminSetupError = e?.message ?? 'Could not set the admin password.';
+    } finally {
+      adminSetupBusy = false;
+    }
+  }
 
   // Tailscale interactive login (Phase 1b #2/#3)
   let tsLogin = $state<TailscaleLoginStatus | null>(null);
@@ -209,6 +268,7 @@
 
   onMount(() => {
     void refresh();
+    void refreshAuthStatus();
     pollTimer = setInterval(() => {
       if (phase === 'waiting') void refresh();
       void pollTailscale();
@@ -344,6 +404,69 @@
       {/if}
     </section>
 
+    <section class="panel" aria-label="Set the admin password">
+      <h2>No phone? Set the admin password here</h2>
+      {#if adminSetupDone}
+        <p>
+          ✓ Admin password set and you’re signed in. The claim code above
+          still pairs your phone whenever you’re ready.
+        </p>
+        <div class="actions">
+          <button class="btn primary big" onclick={goWizard}>Continue to guided setup →</button>
+        </div>
+      {:else if authSetupRequired === null}
+        <p class="fine">Checking whether this Pi still needs an admin password…</p>
+      {:else if !authSetupRequired}
+        <p>An admin password is already set — sign in from the dashboard to manage this Pi.</p>
+        <div class="actions">
+          <a class="btn primary big" href="/">Open the dashboard →</a>
+        </div>
+      {:else if !authLocalAvailable}
+        <p>
+          This Pi has no admin password yet, but password setup from this
+          device isn’t available right now — open this page from a device
+          on your home network within 24 hours of first boot, and the
+          password form appears here. (The QR claim above works from
+          anywhere on the local network in the meantime.)
+        </p>
+      {:else}
+        <p>
+          You’re on the local network, so you can set the admin password
+          right here — no token file, no terminal, no copying keys. This is
+          the same password the dashboard asks for when you sign in.
+        </p>
+        <form
+          onsubmit={(e) => {
+            e.preventDefault();
+            void doAdminSetup();
+          }}
+        >
+          <div class="claim-row" style="margin-bottom:8px;">
+            <input
+              class="input"
+              type="password"
+              placeholder="New admin password (min 8 chars)"
+              bind:value={adminPw}
+              autocomplete="new-password"
+            />
+          </div>
+          <div class="claim-row">
+            <input
+              class="input"
+              type="password"
+              placeholder="Confirm admin password"
+              bind:value={adminPw2}
+              autocomplete="new-password"
+            />
+            <button class="btn primary" type="submit" disabled={adminSetupBusy}>
+              {adminSetupBusy ? 'Setting…' : 'Set admin password'}
+            </button>
+          </div>
+          {#if adminSetupError}<p class="error" role="alert">{adminSetupError}</p>{/if}
+        </form>
+      {/if}
+    </section>
+
     <section class="panel" aria-label="Remote access with Tailscale">
       <h2>Remote access — no extra steps</h2>
       <p>
@@ -401,9 +524,11 @@
   {/if}
 
   <p class="fine">
-    No phone at all? The bootstrap-token path remains for headless / SSH
-    setup. The claim happens over LAN / SoftAP only, never over remote access,
-    and the code is single-use.
+    No phone and no local network? The bootstrap-token path remains for
+    headless / SSH setup (one-time token at
+    <span class="mono">/opt/opensolar/data/keys/admin.token</span>, valid
+    24 h). The claim happens over LAN / SoftAP only, never over remote
+    access, and the code is single-use.
   </p>
 </div>
 

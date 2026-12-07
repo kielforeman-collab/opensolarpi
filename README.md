@@ -28,14 +28,19 @@ See [`os-image/README.md`](./os-image/README.md) for first-boot notes.
 
 **First run (both options):**
 
-1. Open `http://opensolar.local:8080` (or `http://<pi-ip>:8080`).
-2. Create your admin password with the one-time bootstrap token, valid 24 h:
+1. Open `http://opensolar.local:8080` (or `http://<pi-ip>:8080` — the
+   image also serves `https://` on :443 with a self-signed certificate).
+2. Create your admin password: on your home network within 24 h of first
+   boot the first-run screen (`/setup`) lets you set it directly, no
+   token needed — or use the one-time bootstrap token, valid 24 h:
    `/var/lib/opensolarpi/keys/admin.token` (one-command install) or
    `/opt/opensolar/data/keys/admin.token` (flashed image).
 3. Add your inverter/BMS under Devices (19 built-in profiles). Writes stay
    **off** by default (`read_only_mode`) until you explicitly enable them.
-4. If you flashed the image, change the OS password first: `passwd`
-   (it ships as the well-known `opensolar`; SSH is off by default).
+4. If you flashed the image, change the well-known passwords in the
+   guided setup wizard (step 2, “Secure your Pi”): OS user `opensolar`
+   and the setup-hotspot password (SSH is off by default; `passwd` still
+   works too).
 5. No Ethernet/Wi-Fi? After 30 s the Pi opens the `OpenSolarPi-XXXX`
    setup hotspot (password `opensolarpi`) — join it, open
    `http://10.42.0.1:8080`, and configure Wi-Fi.

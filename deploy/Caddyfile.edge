@@ -1,16 +1,44 @@
-# Optional LAN HTTPS reverse proxy for OpenSolarPi Edge API (:8080).
-# Terminates TLS (using Caddy's internal CA or your own certificate) in front of
-# `opensolarpi --bind 127.0.0.1:8080` so browsers can store the `__Host-osp_session`
-# (`HttpOnly; Secure; SameSite=Strict`) cookie on the LAN.
+# OpenSolarPi LAN HTTPS reverse proxy — shipped in the Pi image (Phase 2 #16).
 #
-# Usage:
-#   EDGE_HOST=solarpi.local caddy run --config deploy/Caddyfile.edge
+# Caddy listens on :443 and terminates TLS with a self-signed certificate
+# from its internal CA, in front of `opensolarpi --bind 0.0.0.0:8080`.
+# Plain HTTP on :8080 keeps working as the fallback (the daemon still
+# binds it directly), so existing installs and bookmarks never break.
+# (Caddy also listens on :80 and redirects it to https; nothing else
+# uses :80 on the image.)
 #
-# Note: Over plain HTTP (`http://<pi-ip>:8080`), the PWA automatically uses the
-# Bearer token returned in the JSON body of `POST /api/v1/auth/login` + `/refresh`
-# and authenticates WebSockets via `Sec-WebSocket-Protocol: opensolar.v1, opensolar-auth.<token>`.
+# `tls internal { on_demand }` issues the certificate on demand for
+# whatever hostname/IP the browser used (opensolar.local, the LAN IP, or
+# the setup-hotspot 10.42.0.1), so there is no name-mismatch error — only
+# the first-visit "self-signed certificate" trust click. Browsers can
+# then store the `__Host-osp_session` (`HttpOnly; Secure; SameSite=Strict`)
+# cookie, which plain HTTP cannot carry.
+#
+# No `ask` endpoint is configured for on-demand TLS: this box only ever
+# answers on the LAN / setup hotspot, and the certificate is self-signed
+# anyway, so restricting issuance by hostname would buy nothing.
+#
+# The daemon MUST see the real client IP through this proxy for its
+# LAN-only first-boot setup / claim gates: the image sets
+# `OPENSOLAR_TRUSTED_PROXIES=127.0.0.1` in opensolarpi.service so
+# `X-Forwarded-For` (set by Caddy's reverse_proxy automatically) is
+# trusted. Without it the gates fail closed and first-boot setup over
+# https:// breaks.
+#
+# Dev usage (outside the image):
+#   caddy run --config deploy/Caddyfile.edge
+# (the image installs this file verbatim as /etc/caddy/Caddyfile and
+# enables the caddy service; the old `{$EDGE_HOST}` site block is gone —
+# the catch-all :443 serves every LAN hostname/IP the box answers on.)
+#
+# Note: over plain HTTP (`http://<pi-ip>:8080`), the PWA automatically uses
+# the Bearer token returned in the JSON body of `POST /api/v1/auth/login` +
+# `/refresh` and authenticates WebSockets via
+# `Sec-WebSocket-Protocol: opensolar.v1, opensolar-auth.<token>`.
 
-{$EDGE_HOST:localhost} {
-    tls internal
-    reverse_proxy 127.0.0.1:8080
+:443 {
+	tls internal {
+		on_demand
+	}
+	reverse_proxy 127.0.0.1:8080
 }

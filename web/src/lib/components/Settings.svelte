@@ -5,6 +5,8 @@
   import { saveEdgeToken } from '../connection';
   import type { ThemePlugin } from '../themes';
   import {
+    changeHotspotPassword,
+    changeOsPassword,
     deleteCustomProfile,
     disableEdgeTotp,
     enableEdgeTotp,
@@ -87,6 +89,80 @@
   let totpEnabled = $state<boolean | null>(null);
   let totpDisablePassword = $state('');
   let totpKey = $state(0); // bump to restart enrolment after a cancel
+
+  // Device passwords (Phase 2 #15): OS user + setup hotspot, changed
+  // from the UI instead of a terminal. Both re-authenticate with the
+  // current admin password, like OTA key rotation.
+  let osCurrentPw = $state('');
+  let osNewPw = $state('');
+  let osNewPw2 = $state('');
+  let osPwMsg = $state<string | null>(null);
+  let hotspotCurrentPw = $state('');
+  let hotspotNewPw = $state('');
+  let hotspotNewPw2 = $state('');
+  let hotspotPwMsg = $state<string | null>(null);
+
+  async function handleOsPasswordChange() {
+    osPwMsg = null;
+    if (!osCurrentPw || !osNewPw) return;
+    if (osNewPw.length < 8) {
+      flash('OS password must be at least 8 characters long.', true);
+      return;
+    }
+    if (osNewPw !== osNewPw2) {
+      flash('OS passwords do not match.', true);
+      return;
+    }
+    busy = true;
+    try {
+      const res = await changeOsPassword({ currentPassword: osCurrentPw, newPassword: osNewPw });
+      osPwMsg = res.message;
+      osCurrentPw = '';
+      osNewPw = '';
+      osNewPw2 = '';
+      flash('OS user password changed.');
+    } catch (e: any) {
+      if (e?.unavailable) {
+        flash(
+          'OS password change is not available on this install — the image helper is missing. Change it with `passwd` over SSH instead.',
+          true
+        );
+      } else {
+        flash(e?.message ?? 'Could not change the OS password.', true);
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleHotspotPasswordChange() {
+    hotspotPwMsg = null;
+    if (!hotspotCurrentPw || !hotspotNewPw) return;
+    if (hotspotNewPw.length < 8 || hotspotNewPw.length > 63) {
+      flash('Hotspot password must be 8–63 characters long.', true);
+      return;
+    }
+    if (hotspotNewPw !== hotspotNewPw2) {
+      flash('Hotspot passwords do not match.', true);
+      return;
+    }
+    busy = true;
+    try {
+      const res = await changeHotspotPassword({
+        currentPassword: hotspotCurrentPw,
+        newPassword: hotspotNewPw
+      });
+      hotspotPwMsg = res.message;
+      hotspotCurrentPw = '';
+      hotspotNewPw = '';
+      hotspotNewPw2 = '';
+      flash('Setup hotspot password changed.');
+    } catch (e: any) {
+      flash(e?.message ?? 'Could not change the hotspot password.', true);
+    } finally {
+      busy = false;
+    }
+  }
 
   async function refreshTotpStatus() {
     try {
@@ -235,7 +311,7 @@
       profile_id: defaultProfile?.id ?? '',
       enabled: true,
       allow_writes: false,
-      transport: { type: 'modbus_tcp', host: '127.0.0.1', port: 15020, unit_id: 1 }
+      transport: { type: 'modbus_tcp', host: '127.0.0.1', port: 502, unit_id: 1 }
     };
   }
 
@@ -254,7 +330,7 @@
     if (t === 'modbus_tcp' || t === 'rtu_over_tcp') {
       const prev = editingDevice.transport;
       const host = 'host' in prev ? prev.host : '127.0.0.1';
-      const port = 'port' in prev && typeof prev.port === 'number' ? prev.port : 15020;
+      const port = 'port' in prev && typeof prev.port === 'number' ? prev.port : 502;
       editingDevice.transport =
         t === 'modbus_tcp'
           ? { type: 'modbus_tcp', host, port, unit_id: 'unit_id' in prev ? prev.unit_id : 1 }
@@ -2006,6 +2082,119 @@
           />
         {/key}
       {/if}
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Device Passwords</h2>
+          <div class="panel-sub">
+            The image ships with well-known passwords — the OS user
+            <span class="mono">opensolar</span> / <span class="mono">opensolar</span>
+            and the setup hotspot <span class="mono">opensolarpi</span>. Change
+            them here instead of opening a terminal. Both ask for the current
+            admin password first, like OTA key rotation.
+          </div>
+        </div>
+      </div>
+      <div style="display:grid; gap:18px;">
+        <div>
+          <h3 style="margin:0 0 8px; font-size:14px;">OS user password</h3>
+          <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
+            <div class="field" style="flex:1; min-width:180px;">
+              <label for="os-current-pw">Current admin password</label>
+              <input
+                id="os-current-pw"
+                class="input"
+                type="password"
+                placeholder="••••••••••••"
+                bind:value={osCurrentPw}
+              />
+            </div>
+            <div class="field" style="flex:1; min-width:180px;">
+              <label for="os-new-pw">New OS password (min 8 chars)</label>
+              <input
+                id="os-new-pw"
+                class="input"
+                type="password"
+                placeholder="••••••••••••"
+                bind:value={osNewPw}
+              />
+            </div>
+            <div class="field" style="flex:1; min-width:180px;">
+              <label for="os-new-pw2">Confirm new OS password</label>
+              <input
+                id="os-new-pw2"
+                class="input"
+                type="password"
+                placeholder="••••••••••••"
+                bind:value={osNewPw2}
+              />
+            </div>
+            <button
+              class="btn"
+              onclick={handleOsPasswordChange}
+              disabled={busy || !osCurrentPw || !osNewPw}
+            >
+              Change OS Password
+            </button>
+          </div>
+          {#if osPwMsg}<p class="kpi-meta" style="margin-top:8px;">{osPwMsg}</p>{/if}
+          <p class="kpi-meta">
+            Runs through a root-owned helper that can only change the
+            <span class="mono">opensolar</span> account. On installs without
+            that helper the change is refused with an explanation — use
+            <span class="mono">passwd</span> over SSH there.
+          </p>
+        </div>
+        <div>
+          <h3 style="margin:0 0 8px; font-size:14px;">Setup hotspot password</h3>
+          <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
+            <div class="field" style="flex:1; min-width:180px;">
+              <label for="hotspot-current-pw">Current admin password</label>
+              <input
+                id="hotspot-current-pw"
+                class="input"
+                type="password"
+                placeholder="••••••••••••"
+                bind:value={hotspotCurrentPw}
+              />
+            </div>
+            <div class="field" style="flex:1; min-width:180px;">
+              <label for="hotspot-new-pw">New hotspot password (8–63 chars)</label>
+              <input
+                id="hotspot-new-pw"
+                class="input"
+                type="password"
+                placeholder="••••••••••••"
+                bind:value={hotspotNewPw}
+              />
+            </div>
+            <div class="field" style="flex:1; min-width:180px;">
+              <label for="hotspot-new-pw2">Confirm new hotspot password</label>
+              <input
+                id="hotspot-new-pw2"
+                class="input"
+                type="password"
+                placeholder="••••••••••••"
+                bind:value={hotspotNewPw2}
+              />
+            </div>
+            <button
+              class="btn"
+              onclick={handleHotspotPasswordChange}
+              disabled={busy || !hotspotCurrentPw || !hotspotNewPw}
+            >
+              Change Hotspot Password
+            </button>
+          </div>
+          {#if hotspotPwMsg}<p class="kpi-meta" style="margin-top:8px;">{hotspotPwMsg}</p>{/if}
+          <p class="kpi-meta">
+            Applies live to the setup hotspot when it is running; otherwise
+            it takes effect the next time the hotspot starts.
+          </p>
+        </div>
+      </div>
     </section>
   {/if}
 {/if}

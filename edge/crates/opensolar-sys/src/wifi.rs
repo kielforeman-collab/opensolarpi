@@ -13,6 +13,12 @@ pub struct WifiProvisioningStatus {
     pub lan_ip: Option<String>,
     pub mdns_service: String,
     pub volatile_journald: bool,
+    /// True when no hotspot-password override file exists, i.e. the SoftAP
+    /// still uses the well-known default `opensolarpi` (Phase 2 #15).
+    /// `detect_wifi_status` cannot see the data dir, so it reports
+    /// `false`; the API handler overwrites it with the real value.
+    #[serde(default)]
+    pub hotspot_password_is_default: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,8 +81,11 @@ pub fn detect_wifi_status(softap_prefix: &str, ble_enabled: bool) -> WifiProvisi
         ble_onboarding_enabled: ble_enabled,
         active_ssid,
         lan_ip,
-        mdns_service: "_opensolar._tcp.local (port 8080)".into(),
+        mdns_service: "_opensolar._tcp.local (port 8080) + _https._tcp (port 443, Caddy)".into(),
         volatile_journald,
+        // Real value is filled in by the API handler, which knows the
+        // data dir; `false` here means "unknown", never "changed".
+        hotspot_password_is_default: false,
     }
 }
 

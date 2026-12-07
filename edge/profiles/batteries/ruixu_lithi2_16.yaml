@@ -4,8 +4,10 @@ model: Lithi2-16 (16.07kWh 51.2V 16S LiFePO4 BMS)
 kind: battery_bms
 phase_config: single_phase230
 description: >
-  Direct RS485 Modbus BMS profile for RUiXU Lithi2-16 / RX-LFP48100 (16S LiFePO4).
+  Direct RS485 Modbus BMS profile for RUiXU Lithi2-16 (16.07kWh 51.2V 16S LiFePO4 BMS).
   Provides pack SOC, SOH, cycles, MOSFET state, temperatures, and all 16 cell voltages (mV).
+  For the RX-LFP48100 rack-mount pack use the dedicated `ruixu_rxlfp48100` profile instead
+  (same register map, pack-specific metadata).
 wiring_notes: >
   Connect USB-RS485 adapter to open RS485 monitoring port on the master battery pack
   (9600 8N1) while keeping CAN connected to the RUiXU RX-12K / EG4 12000XP inverter.

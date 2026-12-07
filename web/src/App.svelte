@@ -78,7 +78,16 @@
   const wizardRoute = pathname === '/wizard' || params?.get('wizard') === '1';
   const tailnetRoute = pathname === '/tailnet' || params?.get('tailnet') === '1';
 
-  let activeView = $state<View>('overview');
+  // Deep link into a view (?view=devices etc.) — used by the setup
+  // wizard's "View it in Devices" link after a device is confirmed.
+  const initialView: View = ((): View => {
+    const v = params?.get('view');
+    return v === 'overview' || v === 'energy' || v === 'devices' || v === 'controls' || v === 'alerts' || v === 'settings'
+      ? v
+      : 'overview';
+  })();
+
+  let activeView = $state<View>(initialView);
   let settingsSection = $state<SettingsSection>('settings');
   // Layout mode (?layout=1 or the sidebar toggle): the six screens +
   // settings subpages as authored in LCARdS Studio, rendered by

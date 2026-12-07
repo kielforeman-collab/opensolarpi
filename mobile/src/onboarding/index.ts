@@ -24,7 +24,7 @@ export { scanQrCode, cameraScanAvailable, cameraStateCopy } from './qr-scan';
 export type { CameraState, QrScanResult, QrScannerHandle } from './qr-scan';
 export { storeOwnerCredential, loadOwnerCredential, clearOwnerCredential, getPhoneDeviceId, getPhonePublicKey } from './secure-store';
 export type { OwnerCredential, StorageTier } from './secure-store';
-export { detectDevices, detectionNeedsConfirmation, DETECTION_ENDPOINT, DetectionNotAvailableError } from './detection';
+export { detectDevices, detectionNeedsConfirmation, confirmDetectionCandidate, DETECTION_ENDPOINT, DetectionNotAvailableError } from './detection';
 export type { DetectionKind, DetectionCandidate, DetectionResult, DetectionStatus } from './detection';
 export { fetchTailnetInfo, tailnetInfoFromStatus, tailnetDashboardUrl, keyExpiryFromStatus, keyExpiryCopy, tailscaleStoreUrl, detectPlatform, TAILSCALE_ADMIN_MACHINES_URL, TAILSCALE_IOS_APP_URL, TAILSCALE_ANDROID_APP_URL } from './tailscale';
 export type { PiTailscaleStatus, TailnetInfo, TailnetKeyExpiry } from './tailscale';

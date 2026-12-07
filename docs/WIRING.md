@@ -23,7 +23,8 @@
 ## 3. Direct 16S LiFePO4 Battery BMS (Optional Cell-Level Monitoring)
 
 Keep the primary **CAN** cable between your battery bank and inverter for closed-loop BMS control, and connect a second USB-RS485 cable from the Raspberry Pi to the open **RS485 monitoring port** on the master pack:
-- **RUiXU Lithi2-16 / RX-LFP48100:** Profile `ruixu_lithi2_16` (`9600 8N1`).
+- **RUiXU Lithi2-16:** Profile `ruixu_lithi2_16` (`9600 8N1`).
+- **RUiXU RX-LFP48100 (rack-mount):** Profile `ruixu_rxlfp48100` (`9600 8N1`) — register map inherited from the shared RUiXU 16S map, not yet bench-verified against this pack.
 - **EG4 LL-S / LifePower4 v2 / WallMount:** Profile `eg4_lls_bms` (`9600 8N1`).
 
 ## 4. Persistent USB Device Naming on Raspberry Pi

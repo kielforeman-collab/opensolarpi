@@ -328,7 +328,10 @@ async fn read_profile_blocks(
     Ok(map)
 }
 
-fn decode_metric(
+/// Decode one metric binding from a raw register map.
+/// Shared with the detection scorer (`detection.rs`) so the poller and the
+/// wizard agree on scaled values.
+pub(crate) fn decode_metric(
     binding: &MetricBinding,
     raw: &HashMap<(RegisterSpace, u16), u16>,
 ) -> Option<(f64, u16)> {

@@ -10,8 +10,8 @@ import type {
   AutomationRule,
   ClaimRequest,
   ClaimResponse,
-  DetectionKind,
-  DetectionResult,
+  DetectionConfirmedDevice,
+  DetectionScanStatus,
   DeviceProfileSummary,
   ForecastReport,
   HistoryPoint,
@@ -395,42 +395,105 @@ export async function fetchTailscaleLoginStatus(): Promise<TailscaleLoginStatus>
 }
 
 /**
- * Phase 2 device-detection client stub (TODO(phase2-detection)).
- * The wizard calls this exact shape; until the detection engine exists the
- * daemon answers `status: 'not_implemented'` (or 404, which we map to the
- * same) and the wizard shows the manual "add it by hand / coming soon"
- * path instead of pretending a scan happened. Do NOT present stub results
- * as detected hardware.
+ * Phase 2 device-detection client — the real engine contract:
+ * POST /api/v1/detection/scan {} → { scan_id }
+ * GET  /api/v1/detection/scan/{id} → { status, candidates }
+ * POST /api/v1/detection/confirm { scan_id, candidate_index } → created device
+ *
+ * The engine is built by a parallel stream: until it lands, the daemon
+ * answers 404 and the client throws DetectionNotAvailableError so the
+ * wizard can show the honest "engine not on this daemon yet" state plus
+ * the manual add path — never fake candidates.
  */
-export async function runSetupDetection(
-  kind: DetectionKind
-): Promise<DetectionResult> {
-  try {
-    const res = await apiFetch('/api/v1/setup/detect', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind })
-    });
-    if (!res.ok) {
-      return {
-        status: 'not_implemented',
-        kind,
-        devices: [],
-        message:
-          res.status === 404
-            ? 'Detection engine not available yet (Phase 2).'
-            : `Detection HTTP ${res.status}`
-      };
-    }
-    return res.json();
-  } catch (e: any) {
-    return {
-      status: 'error',
-      kind,
-      devices: [],
-      message: e?.message ?? 'Detection request failed'
-    };
+export class DetectionNotAvailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DetectionNotAvailableError';
   }
+}
+
+function detectionHttpError(status: number, body: any, what: string): Error {
+  if (status === 404 || status === 501) {
+    return new DetectionNotAvailableError(
+      `Detection engine not available on this daemon (HTTP ${status}) — the Phase 2 engine is not installed yet.`
+    );
+  }
+  return new Error(body?.error || body?.message || `${what} HTTP ${status}`);
+}
+
+export async function startDetectionScan(): Promise<{ scan_id: string }> {
+  const res = await apiFetch('/api/v1/detection/scan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({})
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw detectionHttpError(res.status, body, 'Detection scan');
+  }
+  const body = await res.json();
+  if (!body?.scan_id) throw new Error('Detection scan answered without a scan_id.');
+  return { scan_id: body.scan_id };
+}
+
+export async function fetchDetectionScan(scanId: string): Promise<DetectionScanStatus> {
+  const res = await apiFetch(`/api/v1/detection/scan/${encodeURIComponent(scanId)}`);
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw detectionHttpError(res.status, body, 'Detection scan status');
+  }
+  const body = await res.json();
+  return {
+    status: body.status,
+    candidates: Array.isArray(body.candidates) ? body.candidates : [],
+    error: body.error ?? null,
+    message: body.message ?? null
+  };
+}
+
+/** Poll GET /api/v1/detection/scan/{id} until the scan is done/failed.
+ *  Calls onUpdate with every polled status so the UI can show progress.
+ *  Throws on timeout (default 120 s) or on a fetch error. */
+export async function pollDetectionScan(
+  scanId: string,
+  opts: {
+    intervalMs?: number;
+    timeoutMs?: number;
+    onUpdate?: (status: DetectionScanStatus) => void;
+  } = {}
+): Promise<DetectionScanStatus> {
+  const intervalMs = opts.intervalMs ?? 1000;
+  const timeoutMs = opts.timeoutMs ?? 120_000;
+  const started = Date.now();
+  for (;;) {
+    const status = await fetchDetectionScan(scanId);
+    opts.onUpdate?.(status);
+    if (status.status === 'done' || status.status === 'failed') return status;
+    if (Date.now() - started > timeoutMs) {
+      throw new Error(
+        `Detection scan timed out after ${Math.round(timeoutMs / 1000)} s — the scan may still be running on the daemon.`
+      );
+    }
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+}
+
+/** Confirm one ranked candidate: POST /api/v1/detection/confirm.
+ *  Returns the created device as the daemon reported it. */
+export async function confirmDetectionCandidate(
+  scanId: string,
+  candidateIndex: number
+): Promise<DetectionConfirmedDevice> {
+  const res = await apiFetch('/api/v1/detection/confirm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scan_id: scanId, candidate_index: candidateIndex })
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw detectionHttpError(res.status, body, 'Detection confirm');
+  }
+  return res.json();
 }
 
 /** Connect to the live 1-2s WebSocket telemetry stream (uses the active LAN or tailnet connection). */
@@ -526,6 +589,58 @@ export async function provisionWifi(params: {
   });
   const body = await res.json();
   if (!res.ok) throw new Error(body.error || `Wi-Fi HTTP ${res.status}`);
+  return body;
+}
+
+/**
+ * Phase 2 #15 — change the well-known default passwords from the UI.
+ * Both endpoints re-authenticate with the current Edge admin password
+ * (+ TOTP code when 2FA is on), like OTA key rotation. The OS password
+ * change answers 503 with `unavailable: true` on installs without the
+ * image's root helper — the UI must say so plainly, never pretend it
+ * worked.
+ */
+export async function changeOsPassword(params: {
+  currentPassword: string;
+  newPassword: string;
+  totpCode?: string;
+}): Promise<{ ok: boolean; message: string }> {
+  const res = await apiFetch('/api/v1/sys/os-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      current_password: params.currentPassword,
+      new_password: params.newPassword,
+      totp_code: params.totpCode?.trim() || null
+    })
+  });
+  const body = await res.json();
+  if (!res.ok) {
+    const err = new Error(body.error || `OS password change HTTP ${res.status}`) as Error & {
+      unavailable?: boolean;
+    };
+    err.unavailable = body.unavailable === true;
+    throw err;
+  }
+  return body;
+}
+
+export async function changeHotspotPassword(params: {
+  currentPassword: string;
+  newPassword: string;
+  totpCode?: string;
+}): Promise<{ ok: boolean; applied_live: boolean; message: string }> {
+  const res = await apiFetch('/api/v1/sys/hotspot-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      current_password: params.currentPassword,
+      new_password: params.newPassword,
+      totp_code: params.totpCode?.trim() || null
+    })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Hotspot password change HTTP ${res.status}`);
   return body;
 }
 

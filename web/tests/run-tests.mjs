@@ -13,20 +13,21 @@ execFileSync(
   [
     'tsc',
     'src/lib/onboarding.ts',
+    'src/lib/detection.ts',
     '--outDir',
     'tests/.compiled',
     '--module',
-    'nodenext',
+    'esnext',
     '--target',
     'es2022',
     '--moduleResolution',
-    'nodenext',
+    'bundler',
     '--skipLibCheck'
   ],
   { cwd: webDir, stdio: 'inherit' }
 );
 
-const res = spawnSync('node', ['--test', 'tests/onboarding.test.mjs'], {
+const res = spawnSync('node', ['--test', 'tests/onboarding.test.mjs', 'tests/detection.test.mjs'], {
   cwd: webDir,
   stdio: 'inherit'
 });

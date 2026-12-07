@@ -19,7 +19,7 @@ use opensolar_offgrid::{
 use opensolar_plugins::SpotTariffSchedule;
 use opensolar_storage::Storage;
 use opensolar_core::TailscaleLoginManager;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -49,6 +49,11 @@ pub struct SharedState {
     pub http_client: Arc<reqwest::Client>,
     pub auth: Arc<EdgeAuthManager>,
     pub data_dir: PathBuf,
+    /// Phase 2 detection wizard: in-memory scan records (`scan_id` ->
+    /// status + ranked candidates). Scans are transient; only
+    /// `POST /api/v1/detection/confirm` persists anything (a device in
+    /// config). Never serialized to disk.
+    pub detection_scans: RwLock<HashMap<String, crate::detection::DetectionScanRecord>>,
     /// Phase 1b #2: owns the one interactive `tailscale up` login at a time.
     pub tailscale_login: Arc<TailscaleLoginManager>,
 }
@@ -700,6 +705,7 @@ mod tests {
             http_client: Arc::new(reqwest::Client::new()),
             auth,
             data_dir: dir.clone(),
+            detection_scans: RwLock::new(HashMap::new()),
             tailscale_login: Arc::new(TailscaleLoginManager::new()),
         };
 

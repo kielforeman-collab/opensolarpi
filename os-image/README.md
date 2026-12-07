@@ -11,17 +11,29 @@ Produces a flash-and-go `.img.xz` SD card image compatible with **Raspberry Pi Z
   automatically. Once claimed, the kiosk falls back to your HDMI
   preference (`disabled` by default). See `config.appliance.kiosk_on_first_boot`.
 - The OS user `opensolar` ships with the well-known password `opensolar`
-  (required by pi-gen's `FIRST_USER_PASS`). **Change it on first login:**
-  `passwd`. SSH is disabled by default (`ENABLE_SSH=0`).
-- The web UI has no default password: first-run admin setup uses a one-time
-  bootstrap token (valid 24 h) at `/opt/opensolar/data/keys/admin.token`.
-  The QR claim flow replaces this for most users; the token stays as the
-  headless fallback.
+  (required by pi-gen's `FIRST_USER_PASS`). **Change it in the guided
+  setup wizard (step 2, “Secure your Pi”) or later in Settings →
+  Security & 2FA → Device Passwords** — no terminal needed. It runs
+  through a root-owned helper that can only change the `opensolar`
+  account (`POST /api/v1/sys/os-password`); `passwd` over SSH still
+  works too. SSH is disabled by default (`ENABLE_SSH=0`).
+- The web UI has no default password. First run offers two GUI-only
+  paths, no token file needed: scan the QR / type the claim code, or —
+  with no phone at all — open `http://opensolar.local:8080/setup` (or
+  `https://…`) from a device on your home network within 24 h of first
+  boot and set the admin password right on the first-run screen. The
+  one-time bootstrap token (valid 24 h) at
+  `/opt/opensolar/data/keys/admin.token` stays as the headless/SSH
+  fallback (`OPENSOLAR_ALLOW_LAN_SETUP=0` disables the token-free path
+  and requires the token always).
 - If the Pi has no Ethernet or configured Wi-Fi, after 30 s it opens the
   setup hotspot `OpenSolarPi-XXXX` (password `opensolarpi`, printed on
   screen / in the docs) — connect, open `http://10.42.0.1:8080`, and
-  configure your home Wi-Fi from the UI. The hotspot is a setup network
-  only; it does not run once the Pi is online.
+  configure your home Wi-Fi from the UI. The hotspot password is
+  changeable in the setup wizard or Settings → Security & 2FA (it is
+  stored at `<data_dir>/sys/hotspot-password` and applied live when the
+  hotspot is running). The hotspot is a setup network only; it does not
+  run once the Pi is online.
 
 ## Built-In Appliance Features
 - **Single-Binary, Low-RAM Design**: Boots into <120 MB RAM with `opensolarpi.service` capped at 256 MB.
@@ -43,9 +55,23 @@ Produces a flash-and-go `.img.xz` SD card image compatible with **Raspberry Pi Z
   `.../login/status`). The daemon runs as user `opensolar`, so a one-shot
   unit (`opensolar-tailscale-operator.service`) grants it operator rights
   once at first boot (`tailscale set --operator=opensolar`) — that is the
-  whole privilege mechanism; no sudoers rule is shipped. Node-key expiry
-  (default 180 days) is surfaced via the login-status endpoint with a
-  deep link to disable it in the Admin Console.
+  whole privilege mechanism for Tailscale; no sudoers rule is shipped for
+  it. (A separate single-command sudoers rule exists for the OS-password
+  change helper — see “First boot” — and it can only run that one helper.)
+  Node-key expiry (default 180 days) is surfaced via the login-status
+  endpoint with a deep link to disable it in the Admin Console.
+- **LAN HTTPS (Caddy on :443)**: Caddy is installed from Debian trixie
+  main (2.6.2) and serves `https://opensolar.local` / `https://<lan-ip>`
+  with a self-signed certificate from its internal CA, issued on demand
+  for whatever hostname/IP the browser used — so there is no
+  name-mismatch error, only the first-visit trust click. Plain HTTP on
+  :8080 keeps working as the fallback. The internal CA root lives on the
+  Pi under `/var/lib/caddy/.local/share/caddy/pki/authorities/local/` —
+  installing that root certificate on your phone/computer (advanced,
+  optional) silences the warning entirely. The daemon sees the real
+  client IP through the proxy via `OPENSOLAR_TRUSTED_PROXIES=127.0.0.1`
+  in `opensolarpi.service`; Avahi advertises `_https._tcp` on 443
+  alongside `_opensolar._tcp` on 8080.
 - **Local MQTT**: `mosquitto` is installed and enabled with the repo's `deploy/mosquitto.conf`.
 - **Ed25519-Signed Atomic OTA Updates & 60s Watchdog**:
   - Releases stage under `/opt/opensolar/versions/{semver}/` with atomic `current` symlink swap.
@@ -60,8 +86,9 @@ Produces a flash-and-go `.img.xz` SD card image compatible with **Raspberry Pi Z
 2. Stage artifacts into `os-image/stage-opensolar/01-install-appliance/files/dist/`:
    `opensolarpi`, `oscli`, `opensolar-sim`, `web-build/` (the web bundle),
    `profiles/`, and a `VERSION` file holding the release version (e.g. `0.1.0`).
-   Also stage `deploy/99-opensolarpi.rules` as `files/99-opensolarpi.rules`
-   and `deploy/mosquitto.conf` as `files/mosquitto.conf`.
+   Also stage `deploy/99-opensolarpi.rules` as `files/99-opensolarpi.rules`,
+   `deploy/mosquitto.conf` as `files/mosquitto.conf`, and
+   `deploy/Caddyfile.edge` as `files/Caddyfile.edge`.
    The stage script (`00-run.sh`) **fails loudly** if any of these are
    missing, instead of shipping an image with an empty version directory.
 3. Run `pi-gen` (branch `arm64`) with `os-image/config` and `stage-opensolar` copied into the `pi-gen` workspace — automated in `.github/workflows/ci-and-release.yml`.
@@ -71,6 +98,3 @@ Produces a flash-and-go `.img.xz` SD card image compatible with **Raspberry Pi Z
 
 - **BLE GATT Wi-Fi provisioning**: claimed in older docs, not implemented.
   SoftAP is the onboarding path.
-- **Caddy / TLS**: the image serves plain HTTP on :8080. Put a reverse
-  proxy in front of it (see `deploy/Caddyfile.edge`) if you want HTTPS on
-  the LAN.

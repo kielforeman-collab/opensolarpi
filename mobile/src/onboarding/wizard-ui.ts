@@ -362,7 +362,7 @@ export function mountOnboardingWizard(
         'p',
         step === 'generator'
           ? 'If a generator is wired to the inverter, the Pi looks for it too. No generator? Skip this step.'
-          : 'The Pi probes its ports and profiles to identify what is connected. This is the Phase 2 detection engine — until it lands, this step reports that and lets you continue.'
+          : 'The Pi probes its ports and profiles to identify what is connected.'
       )
     );
     const result = state.detection[kind];
@@ -375,7 +375,7 @@ export function mountOnboardingWizard(
         card.appendChild(el('p', 'Nothing found on this scan. Check the wiring and try again, or continue and add it manually later.'));
       } else {
         card.appendChild(el('p', `Found: ${result.candidates.map((c) => `${c.label} (${Math.round(c.confidence * 100)}%)`).join(', ')}`, 'ok'));
-        card.appendChild(el('p', 'Confirm this is your hardware on the next step.', 'muted'));
+        card.appendChild(el('p', 'Saving a detected device from the phone is not wired yet — use the web setup wizard to save it, or add it manually later.', 'muted'));
       }
       wrap.appendChild(card);
     }

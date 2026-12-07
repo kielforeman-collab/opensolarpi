@@ -20,6 +20,7 @@ const BUILTIN_PROFILES: &[&str] = &[
     include_str!("../../../profiles/inverters/midnite_classic_mppt.yaml"),
     // Battery BMS
     include_str!("../../../profiles/batteries/ruixu_lithi2_16.yaml"),
+    include_str!("../../../profiles/batteries/ruixu_rxlfp48100.yaml"),
     include_str!("../../../profiles/batteries/eg4_lls.yaml"),
     include_str!("../../../profiles/batteries/pylontech_us5000.yaml"),
     include_str!("../../../profiles/batteries/jk_bms_modbus.yaml"),
@@ -224,6 +225,7 @@ mod tests {
             "epever_tracer_mppt",
             "midnite_classic_mppt",
             "ruixu_lithi2_16",
+            "ruixu_rxlfp48100",
             "eg4_lls_bms",
             "pylontech_us5000",
             "jk_bms_modbus",

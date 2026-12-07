@@ -53,48 +53,16 @@ impl Default for AppConfig {
             storage_flush_interval_s: 60,
             read_only_mode: true, // Safety default until user explicitly opts in
             control: ControlConfig::default(),
-            devices: vec![
-                DeviceConfig {
-                    id: "inverter_1".into(),
-                    name: "RUiXU RX-12K".into(),
-                    profile_id: "ruixu_rx12k_saj_h2".into(),
-                    enabled: true,
-                    allow_writes: true,
-                    transport: TransportConfig::ModbusTcp {
-                        host: "127.0.0.1".into(),
-                        port: 15020,
-                        unit_id: 1,
-                    },
-                },
-                DeviceConfig {
-                    id: "inverter_2".into(),
-                    name: "EG4 12000XP".into(),
-                    profile_id: "eg4_12000xp_luxpower".into(),
-                    enabled: true,
-                    allow_writes: true,
-                    transport: TransportConfig::ModbusTcp {
-                        host: "127.0.0.1".into(),
-                        port: 15021,
-                        unit_id: 1,
-                    },
-                },
-                DeviceConfig {
-                    id: "battery_1".into(),
-                    // Kiel's bank: RUiXU RX-LFP48100 rack-mount packs. There is
-                    // no dedicated RX-LFP48100 profile yet, so the pack is read
-                    // through the shared RUiXU 16S BMS map (ruixu_lithi2_16) —
-                    // unverified for this pack; do not present it as verified.
-                    name: "RUiXU RX-LFP48100 Pack 1".into(),
-                    profile_id: "ruixu_lithi2_16".into(),
-                    enabled: true,
-                    allow_writes: false,
-                    transport: TransportConfig::ModbusTcp {
-                        host: "127.0.0.1".into(),
-                        port: 15022,
-                        unit_id: 1,
-                    },
-                },
-            ],
+            // Phase 2 #12: a fresh install ships with NO devices. The old
+            // default pre-configured Kiel's own rig on the localhost
+            // simulator ports (RX-12K on 15020, EG4 on 15021, RX-LFP48100
+            // on 15022) — no new user has that rig, and silently polling
+            // dead localhost ports is the wrong first-run experience.
+            // First run goes through the setup wizard / detection flow
+            // (Phase 2 #10-#11) instead. Developers who want the sim rig
+            // back opt in explicitly via `AppConfig::sim_rig()` (daemon
+            // flag `--sim-rig` / `OPENSOLAR_SIM_RIG=1`).
+            devices: Vec::new(),
             mqtt: MqttConfig::default(),
             remote: RemoteConfig::default(),
             tariff: TariffConfig::default(),
@@ -104,6 +72,59 @@ impl Default for AppConfig {
             plugins: PluginsConfig::default(),
             offgrid: OffGridConfig::default(),
         }
+    }
+}
+
+impl AppConfig {
+    /// Developer/simulator rig — Kiel's own setup on the localhost
+    /// `opensolar-sim` ports. Explicit opt-in ONLY: the daemon seeds this
+    /// when started with `--sim-rig` / `OPENSOLAR_SIM_RIG=1`, and the egui
+    /// app's bundled-demo mode passes that flag when it also starts the
+    /// simulator. It is NEVER the default: `AppConfig::default()` ships
+    /// an empty device list and the setup wizard adds real devices.
+    /// The battery pack uses the dedicated `ruixu_rxlfp48100` profile;
+    /// its register map is still unverified for this pack (Phase 3 #19).
+    pub fn sim_rig() -> Self {
+        let mut cfg = Self::default();
+        cfg.devices = vec![
+            DeviceConfig {
+                id: "inverter_1".into(),
+                name: "RUiXU RX-12K".into(),
+                profile_id: "ruixu_rx12k_saj_h2".into(),
+                enabled: true,
+                allow_writes: true,
+                transport: TransportConfig::ModbusTcp {
+                    host: "127.0.0.1".into(),
+                    port: 15020,
+                    unit_id: 1,
+                },
+            },
+            DeviceConfig {
+                id: "inverter_2".into(),
+                name: "EG4 12000XP".into(),
+                profile_id: "eg4_12000xp_luxpower".into(),
+                enabled: true,
+                allow_writes: true,
+                transport: TransportConfig::ModbusTcp {
+                    host: "127.0.0.1".into(),
+                    port: 15021,
+                    unit_id: 1,
+                },
+            },
+            DeviceConfig {
+                id: "battery_1".into(),
+                name: "RUiXU RX-LFP48100 Pack 1".into(),
+                profile_id: "ruixu_rxlfp48100".into(),
+                enabled: true,
+                allow_writes: false,
+                transport: TransportConfig::ModbusTcp {
+                    host: "127.0.0.1".into(),
+                    port: 15022,
+                    unit_id: 1,
+                },
+            },
+        ];
+        cfg
     }
 }
 
@@ -891,9 +912,11 @@ pub struct GeneratorAgsConfig {
 }
 
 fn default_ags_target() -> String {
-    // The RUiXU RX-12K (inverter_1) is the default/main inverter; the
-    // EG4 12000XP (inverter_2) is just another option.
-    "inverter_1".into()
+    // No device exists by default (Phase 2 #12), so there is no main
+    // inverter to point at. The setup wizard / AGS settings pick the
+    // target once a real inverter device exists; an empty target means
+    // "not configured" and AGS stays disabled until then.
+    String::new()
 }
 fn default_ags_start_soc() -> f64 {
     20.0
@@ -1432,5 +1455,72 @@ impl Default for HardwareGuardConfig {
             critical_shutdown_voltage_v: default_lvd_v(),
             shutdown_dwell_seconds: default_lvd_dwell(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_ships_no_devices() {
+        // Phase 2 #12: a fresh install must not assume Kiel's sim rig.
+        let cfg = AppConfig::default();
+        assert!(
+            cfg.devices.is_empty(),
+            "AppConfig::default() must ship an empty device list, got {:?}",
+            cfg.devices.iter().map(|d| &d.id).collect::<Vec<_>>()
+        );
+        assert!(
+            !cfg.devices.iter().any(|d| matches!(
+                d.transport,
+                TransportConfig::ModbusTcp {
+                    port: 15020..=15022,
+                    ..
+                }
+            )),
+            "default config must not point at the localhost simulator ports"
+        );
+        // With no devices there is no main inverter for AGS to target.
+        assert!(
+            cfg.offgrid.ags.relay_target.is_empty(),
+            "default AGS relay_target must be empty, got {:?}",
+            cfg.offgrid.ags.relay_target
+        );
+        assert!(!cfg.offgrid.ags.enabled, "AGS stays disabled by default");
+    }
+
+    #[test]
+    fn sim_rig_is_an_explicit_opt_in_with_the_old_three_devices() {
+        let cfg = AppConfig::sim_rig();
+        assert_eq!(cfg.devices.len(), 3);
+        assert_eq!(cfg.devices[0].id, "inverter_1");
+        assert_eq!(cfg.devices[0].profile_id, "ruixu_rx12k_saj_h2");
+        assert_eq!(cfg.devices[1].id, "inverter_2");
+        assert_eq!(cfg.devices[1].profile_id, "eg4_12000xp_luxpower");
+        assert_eq!(cfg.devices[2].id, "battery_1");
+        assert_eq!(cfg.devices[2].profile_id, "ruixu_rxlfp48100");
+        for (dev, port) in cfg.devices.iter().zip([15020u16, 15021, 15022]) {
+            match dev.transport {
+                TransportConfig::ModbusTcp {
+                    ref host, port: p, ..
+                } => {
+                    assert_eq!(host, "127.0.0.1");
+                    assert_eq!(p, port);
+                }
+                _ => panic!("sim rig device {} must use ModbusTcp", dev.id),
+            }
+        }
+        // sim_rig() must not be what Default gives you.
+        assert_ne!(AppConfig::default().devices.len(), cfg.devices.len());
+    }
+
+    #[test]
+    fn default_config_round_trips_through_serde_with_empty_devices() {
+        let cfg = AppConfig::default();
+        let json = serde_json::to_string(&cfg).unwrap();
+        let back: AppConfig = serde_json::from_str(&json).unwrap();
+        assert!(back.devices.is_empty());
+        assert!(back.offgrid.ags.relay_target.is_empty());
     }
 }
