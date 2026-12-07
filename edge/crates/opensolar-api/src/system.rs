@@ -1,5 +1,55 @@
 use opensolar_core::{RemoteConfig, RemoteMode, SystemMetrics};
 use std::fs;
+use std::sync::Mutex;
+use std::time::Instant;
+
+/// Previous /proc/stat sample for the CPU-usage delta: (sampled_at,
+/// idle_jiffies, total_jiffies). A single /proc/stat read only gives
+/// cumulative counters since boot, so usage % needs two samples; the
+/// first call seeds the baseline and returns `None`.
+static CPU_PREV_SAMPLE: Mutex<Option<(Instant, u64, u64)>> = Mutex::new(None);
+
+/// Parse the aggregate `cpu` line of /proc/stat into
+/// (idle, total) jiffies. `idle` includes iowait (time the CPU was idle
+/// waiting on I/O); `total` sums every counter on the line.
+fn parse_cpu_times(stat: &str) -> Option<(u64, u64)> {
+    let line = stat.lines().find(|l| l.starts_with("cpu "))?;
+    let fields: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .map(|f| f.parse::<u64>().ok())
+        .collect::<Option<Vec<u64>>>()?;
+    if fields.len() < 4 {
+        return None;
+    }
+    let idle = fields[3] + fields.get(4).copied().unwrap_or(0);
+    let total: u64 = fields.iter().sum();
+    Some((idle, total))
+}
+
+/// CPU utilisation % between two (idle, total) samples: the share of
+/// non-idle jiffies in the interval. `None` when the interval has no
+/// elapsed ticks (e.g. both samples identical).
+fn cpu_usage_between(prev: (u64, u64), cur: (u64, u64)) -> Option<f64> {
+    let idle_delta = cur.0.saturating_sub(prev.0);
+    let total_delta = cur.1.saturating_sub(prev.1);
+    if total_delta == 0 {
+        return None;
+    }
+    let pct = (1.0 - idle_delta as f64 / total_delta as f64) * 100.0;
+    Some((pct.clamp(0.0, 100.0) * 10.0).round() / 10.0)
+}
+
+/// Current overall CPU usage % from /proc/stat. `None` on the first call
+/// (baseline only) and on hosts without /proc/stat.
+pub fn read_cpu_usage_pct() -> Option<f64> {
+    let stat = fs::read_to_string("/proc/stat").ok()?;
+    let sample = parse_cpu_times(&stat)?;
+    let mut prev = CPU_PREV_SAMPLE.lock().unwrap();
+    let out = prev.and_then(|p| cpu_usage_between((p.1, p.2), sample));
+    *prev = Some((Instant::now(), sample.0, sample.1));
+    out
+}
 
 /// Collect Raspberry Pi / Linux host system health and SD-card write metrics.
 pub fn read_system_metrics(
@@ -48,6 +98,7 @@ pub fn read_system_metrics(
         arch: std::env::consts::ARCH.into(),
         version: env!("CARGO_PKG_VERSION").into(),
         cpu_temp_c,
+        cpu_usage_pct: read_cpu_usage_pct(),
         load_avg_1m,
         ram_used_mb,
         ram_total_mb,
@@ -127,4 +178,51 @@ fn read_block_writes_mb() -> f64 {
         }
     }
     0.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_cpu_times_reads_aggregate_cpu_line() {
+        let stat = "cpu  100 20 50 800 30 0 10 0 0 0\ncpu0 50 10 25 400 15 0 5 0 0 0\nintr 0\n";
+        assert_eq!(parse_cpu_times(stat), Some((830, 1010)));
+    }
+
+    #[test]
+    fn parse_cpu_times_rejects_garbage() {
+        assert_eq!(parse_cpu_times(""), None);
+        assert_eq!(parse_cpu_times("cpu0 1 2 3 4\n"), None);
+        assert_eq!(parse_cpu_times("cpu  a b c d\n"), None);
+        // Fewer than the 4 core fields is not a usable line.
+        assert_eq!(parse_cpu_times("cpu  1 2 3\n"), None);
+    }
+
+    #[test]
+    fn cpu_usage_between_is_busy_share_of_interval() {
+        // 200 ticks elapsed, 50 of them idle -> 75% busy.
+        assert_eq!(cpu_usage_between((830, 1010), (880, 1210)), Some(75.0));
+        // Fully idle interval -> 0%.
+        assert_eq!(cpu_usage_between((100, 1000), (200, 1100)), Some(0.0));
+        // Fully busy interval -> 100%.
+        assert_eq!(cpu_usage_between((100, 1000), (100, 1100)), Some(100.0));
+        // No elapsed ticks -> no measurement, not a fake 0%.
+        assert_eq!(cpu_usage_between((100, 1000), (100, 1000)), None);
+    }
+
+    #[test]
+    fn read_cpu_usage_pct_returns_a_percentage_after_baseline() {
+        // First call seeds the baseline; the second call (after a real
+        // interval) must return a percentage in range. /proc/stat is
+        // Linux-only, so skip honestly elsewhere.
+        if !std::path::Path::new("/proc/stat").exists() {
+            return;
+        }
+        let _ = read_cpu_usage_pct();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let pct = read_cpu_usage_pct();
+        let pct = pct.expect("second /proc/stat sample must yield a usage %");
+        assert!((0.0..=100.0).contains(&pct), "usage {pct} out of range");
+    }
 }

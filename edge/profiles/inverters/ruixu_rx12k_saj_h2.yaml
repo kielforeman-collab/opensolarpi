@@ -349,6 +349,15 @@ settings:
     eeprom_cooldown_s: 30
     daily_write_limit: 24
 
+  # NOTE (Phase 3 #18): there is intentionally NO
+  # `generator_dry_contact_enable` setting here. The AGS engine needs a
+  # register that energises the inverter's dry-contact relay itself, and
+  # no address for one is documented in-repo for the SAJ H2 — it must
+  # NOT be guessed. `gen_auto_start_soc` / `gen_auto_stop_soc` below are
+  # SOC thresholds for the inverter's own two-wire start; they do not
+  # enable the dry contact and must not be used as such. Once a live
+  # hardware scan pins the real address down, add the setting here and
+  # the wizard's AGS pre-fill activates automatically.
   - key: gen_auto_start_soc
     label: Generator Auto-Start SOC
     category: generator

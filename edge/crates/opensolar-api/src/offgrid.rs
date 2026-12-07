@@ -40,7 +40,7 @@ pub fn save_ags_stats(storage: &opensolar_storage::Storage, stats: &AgsPersisted
 
 /// Dedicated Modbus setting key required on an inverter profile for `AgsRelayMode::InverterDryContact`.
 /// We intentionally NEVER fall back to `ac_charge_enable` (which enables grid/AC charging, not a generator starter).
-const GENERATOR_DRY_CONTACT_SETTING_KEY: &str = "generator_dry_contact_enable";
+pub(crate) const GENERATOR_DRY_CONTACT_SETTING_KEY: &str = "generator_dry_contact_enable";
 const ACTUATION_ALERT_FAILURE_THRESHOLD: u32 = 3;
 
 /// Validates whether the configured AGS relay mode is supported by the target device's profile.

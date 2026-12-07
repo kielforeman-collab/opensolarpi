@@ -75,17 +75,23 @@ impl WritePipeline {
     }
 
     /// Read live holding register values and EEPROM guard metadata for every writable setting on a device.
+    /// `map_verified_by_scan` is true when the daemon holds a live-scan
+    /// verification for this exact device (Phase 3 #19) — it lifts the
+    /// unverified-map gate exactly like a bench-verified profile.
     pub async fn read_device_settings(
         &self,
         dev: &DeviceConfig,
         profile: &DeviceProfile,
         cfg: &AppConfig,
+        map_verified_by_scan: bool,
     ) -> Vec<DeviceSettingState> {
         let today = Utc::now().format("%Y-%m-%d").to_string();
         let mut out = Vec::with_capacity(profile.settings.len());
         let writable = !cfg.read_only_mode
             && dev.allow_writes
-            && (profile.register_map_verified || cfg.control.allow_unverified_register_writes);
+            && (profile.register_map_verified
+                || map_verified_by_scan
+                || cfg.control.allow_unverified_register_writes);
 
         for s in &profile.settings {
             let reg_count = register_width(s.data_type);
@@ -162,12 +168,18 @@ impl WritePipeline {
     }
 
     /// Execute a full safety-gated, EEPROM-protected, read-verified setting write.
+    /// `map_verified_by_scan` is true when the daemon holds a live-scan
+    /// verification for this exact device (Phase 3 #19) — it lifts the
+    /// unverified-map gate exactly like a bench-verified profile. It does
+    /// NOT lift the other gates: `read_only_mode`, per-device
+    /// `allow_writes`, and the per-interface policy still apply.
     pub async fn execute_write(
         &self,
         req: &WriteRequest,
         cfg: &AppConfig,
         dev: &DeviceConfig,
         profile: &DeviceProfile,
+        map_verified_by_scan: bool,
     ) -> WriteResult {
         let t0 = Instant::now();
         let effective_dry_run = req.dry_run || cfg.control.global_dry_run;
@@ -225,15 +237,18 @@ impl WritePipeline {
                     format!("Writes are disabled for device '{}'", dev.name),
                 );
             }
-            if !profile.register_map_verified && !cfg.control.allow_unverified_register_writes {
+            if !profile.register_map_verified
+                && !map_verified_by_scan
+                && !cfg.control.allow_unverified_register_writes
+            {
                 return make_result(
                     setting.address,
                     None,
                     None,
                     WriteStatus::Rejected,
                     format!(
-                        "Profile '{}' register map is unverified (`register_map_verified: false`). Verify registers with `oscli modbus-scan` and explicitly enable `control.allow_unverified_register_writes` before writing.",
-                        profile.id
+                        "Profile '{}' register map is unverified (`register_map_verified: false`) and no live-scan verification exists for device '{}'. Verify registers with the wizard live scan (POST /api/v1/detection/scan, then confirm) or explicitly enable `control.allow_unverified_register_writes` before writing.",
+                        profile.id, dev.id
                     ),
                 );
             }
@@ -675,7 +690,9 @@ mod tests {
             dry_run: false,
             reason: None,
         };
-        let res = pipeline.execute_write(&req, &cfg, &dev, &profile).await;
+        let res = pipeline
+            .execute_write(&req, &cfg, &dev, &profile, false)
+            .await;
         assert_eq!(res.status, WriteStatus::Rejected);
 
         // 2. Dry-run succeeds even when read_only_mode = true without writing register
@@ -683,16 +700,34 @@ mod tests {
             dry_run: true,
             ..req.clone()
         };
-        let res_dry = pipeline.execute_write(&dry_req, &cfg, &dev, &profile).await;
+        let res_dry = pipeline
+            .execute_write(&dry_req, &cfg, &dev, &profile, false)
+            .await;
         assert_eq!(res_dry.status, WriteStatus::DryRun);
         assert_eq!(res_dry.previous_value, Some(0.0));
         assert_eq!(bank.read().await.holding.get(&13824), Some(&0));
 
         // 3. Opt in to bidirectional control — still rejected because profile register map is unverified
         cfg.read_only_mode = false;
-        let res_unverified = pipeline.execute_write(&req, &cfg, &dev, &profile).await;
+        let res_unverified = pipeline
+            .execute_write(&req, &cfg, &dev, &profile, false)
+            .await;
         assert_eq!(res_unverified.status, WriteStatus::Rejected);
         assert!(res_unverified.message.contains("unverified"));
+
+        // 3a. A live-scan verification for this device lifts the gate
+        // WITHOUT the global opt-in (Phase 3 #19). A different setting
+        // from step 5 so the work_mode expectations below stay intact.
+        let verified_req = WriteRequest {
+            setting_key: "max_grid_charge_current_a".into(),
+            value: 10.0,
+            ..req.clone()
+        };
+        let res_verified = pipeline
+            .execute_write(&verified_req, &cfg, &dev, &profile, true)
+            .await;
+        assert_eq!(res_verified.status, WriteStatus::Applied);
+        assert!(!res_verified.message.contains("unverified"));
 
         // 3b. Explicitly acknowledge unverified register map after bench/modbus-scan check
         cfg.control.allow_unverified_register_writes = true;
@@ -704,19 +739,26 @@ mod tests {
             ..req.clone()
         };
         assert_eq!(
-            pipeline.execute_write(&bad_req, &cfg, &dev, &profile).await.status,
+            pipeline
+                .execute_write(&bad_req, &cfg, &dev, &profile, false)
+                .await
+                .status,
             WriteStatus::Rejected
         );
 
         // 5. Verified write applies and reads back cleanly
-        let res_ok = pipeline.execute_write(&req, &cfg, &dev, &profile).await;
+        let res_ok = pipeline
+            .execute_write(&req, &cfg, &dev, &profile, false)
+            .await;
         assert_eq!(res_ok.status, WriteStatus::Applied);
         assert_eq!(res_ok.previous_value, Some(0.0));
         assert_eq!(res_ok.verified_value, Some(1.0));
         assert_eq!(bank.read().await.holding.get(&13824), Some(&1));
 
         // 6. Writing same value again skips EEPROM (Unchanged)
-        let res_same = pipeline.execute_write(&req, &cfg, &dev, &profile).await;
+        let res_same = pipeline
+            .execute_write(&req, &cfg, &dev, &profile, false)
+            .await;
         assert_eq!(res_same.status, WriteStatus::Unchanged);
 
         // 7. Writing different value immediately hits EEPROM cooldown
@@ -724,7 +766,9 @@ mod tests {
             value: 2.0,
             ..req.clone()
         };
-        let res_cool = pipeline.execute_write(&req_flip, &cfg, &dev, &profile).await;
+        let res_cool = pipeline
+            .execute_write(&req_flip, &cfg, &dev, &profile, false)
+            .await;
         assert_eq!(res_cool.status, WriteStatus::CooldownBlocked);
         assert_eq!(bank.read().await.holding.get(&13824), Some(&1));
     }
@@ -779,9 +823,8 @@ mod tests {
 
         let p2 = pipeline.clone();
         let dev2 = dev.clone();
-        let write_task = tokio::spawn(async move {
-            p2.execute_write(&req, &cfg, &dev2, &profile).await
-        });
+        let write_task =
+            tokio::spawn(async move { p2.execute_write(&req, &cfg, &dev2, &profile, false).await });
 
         // Wait 40ms so the write transaction completes and enters the 300ms settle delay
         tokio::time::sleep(Duration::from_millis(40)).await;
@@ -859,10 +902,10 @@ mod tests {
         let (p1, c1, d1, pr1) = (pipeline.clone(), cfg.clone(), dev.clone(), profile.clone());
         let (p2, c2, d2, pr2) = (pipeline.clone(), cfg, dev, profile);
 
-        let h1 = tokio::spawn(async move { p1.execute_write(&req1, &c1, &d1, &pr1).await });
+        let h1 = tokio::spawn(async move { p1.execute_write(&req1, &c1, &d1, &pr1, false).await });
         // Slight stagger so h1 enters settle sleep while h2 attempts to write the same register
         tokio::time::sleep(Duration::from_millis(25)).await;
-        let h2 = tokio::spawn(async move { p2.execute_write(&req2, &c2, &d2, &pr2).await });
+        let h2 = tokio::spawn(async move { p2.execute_write(&req2, &c2, &d2, &pr2, false).await });
 
         let (r1, r2) = tokio::join!(h1, h2);
         let r1 = r1.unwrap();

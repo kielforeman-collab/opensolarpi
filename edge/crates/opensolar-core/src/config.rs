@@ -311,6 +311,18 @@ pub enum TransportConfig {
     },
 }
 
+impl TransportConfig {
+    /// Canonical fingerprint of this transport (host/port/unit or serial
+    /// port/baud/unit). A live-scan verification is recorded against it
+    /// (Phase 3 #19), so a later transport or profile change invalidates
+    /// the verification instead of silently carrying it over to different
+    /// hardware. Deterministic: serde_json serialises the enum fields in
+    /// declaration order.
+    pub fn fingerprint(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| format!("{self:?}"))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MqttConfig {
     pub enabled: bool,

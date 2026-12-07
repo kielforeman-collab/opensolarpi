@@ -22,9 +22,10 @@ strictly and rejects bad documents with named issues.
   STANDBY" with no binding, so the renderer draws them as authored.
   The Studio needs to bind the title bar (or drop the numbers) for
   the live values to show there.
-- **CPU usage has no telemetry path** in the daemon API
-  (`system.cpu_temp_c` exists; CPU usage does not), so no layout
-  binds it. The settings "CPU Temp / Load" row is static demo text.
+- **CPU usage** binds as `system.cpu_usage_pct` (Phase 3: /proc/stat
+  delta; `None` on the first sample, so a fresh daemon shows `—`
+  until the second poll). The settings "CPU Temp / Load" row is static
+  demo text.
 - **Layout controls do not write (yet).** Buttons, toggles and
   sliders in the layouts carry no config-path binding (the settings
   layouts say DESIGN ONLY / STATIC), so they render at their

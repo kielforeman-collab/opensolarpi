@@ -212,6 +212,12 @@ pub struct SystemMetrics {
     pub version: String,
     pub cpu_temp_c: Option<f64>,
     pub load_avg_1m: f64,
+    /// Overall CPU utilisation %, sampled from /proc/stat as the delta
+    /// since the previous sample. `None` on the first sample (no delta
+    /// yet) and on hosts where /proc/stat is unavailable; load average
+    /// is not usage %, so this is the number the footer wants.
+    #[serde(default)]
+    pub cpu_usage_pct: Option<f64>,
     pub ram_used_mb: f64,
     pub ram_total_mb: f64,
     pub disk_used_pct: f64,

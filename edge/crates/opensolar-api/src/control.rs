@@ -57,9 +57,20 @@ pub async fn execute_audited_write(state: &SharedState, req: WriteRequest) -> Wr
         return res;
     };
 
+    // Phase 3 #19: a live-scan verification for this exact device lifts
+    // the unverified-map gate. The lookup is a blocking SQLite read, so
+    // it runs off the async runtime like the audit write below.
+    let map_verified_by_scan = {
+        let storage = Arc::clone(&state.storage);
+        let dev_clone = dev.clone();
+        tokio::task::spawn_blocking(move || storage.device_map_verified(&dev_clone))
+            .await
+            .unwrap_or(false)
+    };
+
     let res = state
         .write_pipeline
-        .execute_write(&req, &cfg, dev, profile)
+        .execute_write(&req, &cfg, dev, profile, map_verified_by_scan)
         .await;
 
     {
