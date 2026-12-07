@@ -1,14 +1,15 @@
-//! The voice pipeline (plan §2, §8 Phase B1).
+//! The voice pipeline (plan §2, §8 Phase B2).
 //!
 //! ```text
-//! mic → wake word → capture utterance → Whisper tiny → classifier
+//! mic → wake word → capture utterance → Whisper tiny → hybrid brain
+//!     (classifier first, Needle for novel phrasing)
 //!     → read-only MCP tools → one-sentence answer → Piper reply
 //! ```
 //!
-//! Only the wake-word detector stays resident. STT and TTS are
-//! subprocesses that run per utterance and exit. Every command is
-//! logged locally (transcript + intent + tool + reply + timestamp,
-//! plan §7); no audio is stored by default.
+//! Only the wake-word detector stays resident. STT, the brain and TTS
+//! are subprocesses that run per utterance and exit. Every command is
+//! logged locally (transcript + intent + brain + tool + reply +
+//! timestamp, plan §7); no audio is stored by default.
 
 use anyhow::{anyhow, Result};
 use serde_json::json;
@@ -16,8 +17,9 @@ use std::io::Write;
 
 use crate::answer::{answer, ToolData, REFUSAL};
 use crate::audio::{frame_rms, AudioSource, FRAME_SAMPLES};
+use crate::brain::{ensure_needle_tools, Brain, BrainDecision, NeedleBrain};
 use crate::config::VoiceConfig;
-use crate::intent::{classify, Intent};
+use crate::intent::Intent;
 use crate::mcp::McpClient;
 use crate::stt::SttEngine;
 use crate::tts::TtsEngine;
@@ -31,12 +33,18 @@ pub struct Outcome {
     pub reply: String,
     /// View the GUI should switch to, if the command was a "show".
     pub view: Option<String>,
+    /// Which brain decided ("classifier" / "needle" / "needle-error").
+    pub brain: String,
+    /// Needle's confidence when Needle decided, else `None`.
+    pub confidence: Option<f64>,
 }
 
-/// The voice service: owns the config, the MCP client, and the engines.
+/// The voice service: owns the config, the brain, the MCP client, and
+/// the engines.
 pub struct VoiceService<'a> {
     pub config: &'a VoiceConfig,
     pub mcp: McpClient,
+    pub brain: &'a dyn Brain,
     pub stt: &'a dyn SttEngine,
     pub tts: &'a dyn TtsEngine,
 }
@@ -45,24 +53,54 @@ impl<'a> VoiceService<'a> {
     pub fn new(
         config: &'a VoiceConfig,
         mcp: McpClient,
+        brain: &'a dyn Brain,
         stt: &'a dyn SttEngine,
         tts: &'a dyn TtsEngine,
     ) -> Self {
         Self {
             config,
             mcp,
+            brain,
             stt,
             tts,
         }
     }
 
-    /// Handle one transcript end to end: classify → call the read-only
+    /// Handle one transcript end to end: brain → call the read-only
     /// tool(s) → format the answer → speak it → audit-log it.
     /// No audio is involved here, so this is the unit/integration-test
     /// path as well as what `listen` calls after STT.
     pub async fn handle_text(&mut self, transcript: &str) -> Result<Outcome> {
         let transcript = transcript.trim().to_string();
-        let intent = classify(&transcript);
+        // A brain infrastructure failure (e.g. the Needle subprocess
+        // crashed) is a refusal, not a crash of the service: the
+        // classifier already said what it could, and the audit log
+        // records brain="needle-error" so it is visible.
+        let decided = match self.brain.decide(&transcript) {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("voice: brain failed ({e}); refusing");
+                let reply = REFUSAL.to_string();
+                if let Err(e) = self.tts.speak(&reply) {
+                    eprintln!("voice: TTS failed ({e}); reply kept as text");
+                }
+                self.audit(&transcript, &Intent::Unknown, "needle-error", None, &reply)?;
+                return Ok(Outcome {
+                    transcript,
+                    intent: Intent::Unknown,
+                    reply,
+                    view: None,
+                    brain: "needle-error".to_string(),
+                    confidence: None,
+                });
+            }
+        };
+        let brain_name = decided.brain;
+        let confidence = decided.confidence;
+        let intent = match decided.decision {
+            BrainDecision::Call(intent) => intent,
+            BrainDecision::Refuse => Intent::Unknown,
+        };
         let (reply, view) = match &intent {
             Intent::Unknown => (REFUSAL.to_string(), None),
             Intent::ShowView(view) => {
@@ -97,21 +135,32 @@ impl<'a> VoiceService<'a> {
         if let Err(e) = self.tts.speak(&reply) {
             eprintln!("voice: TTS failed ({e}); reply kept as text");
         }
-        self.audit(&transcript, &intent, &reply)?;
+        self.audit(&transcript, &intent, brain_name, confidence, &reply)?;
         Ok(Outcome {
             transcript,
             intent,
             reply,
             view,
+            brain: brain_name.to_string(),
+            confidence,
         })
     }
 
     /// One JSON line per command in the audit log (plan §7).
-    fn audit(&self, transcript: &str, intent: &Intent, reply: &str) -> Result<()> {
+    fn audit(
+        &self,
+        transcript: &str,
+        intent: &Intent,
+        brain: &str,
+        confidence: Option<f64>,
+        reply: &str,
+    ) -> Result<()> {
         let entry = json!({
             "ts": chrono::Utc::now().to_rfc3339(),
             "transcript": transcript,
             "intent": format!("{intent:?}"),
+            "brain": brain,
+            "needle_confidence": confidence,
             "reply": reply,
         });
         let path = &self.config.audit_log;
@@ -282,6 +331,56 @@ impl CheckReport {
                     "`{}` not on PATH — build it (`cargo build -p opensolar-mcp-server`)",
                     config.mcp_server_binary
                 )
+            },
+        ));
+        // Brain (Phase B2): the hybrid falls back to the classifier
+        // when Needle is absent, so a missing binary is a warning
+        // here, not a failure — except in pure-needle mode.
+        let needle = NeedleBrain::new(
+            &config.brain_binary,
+            &config.resolved_brain_tools_path(),
+            Some(config.resolved_brain_tool_index()),
+            config.brain_confidence_threshold,
+        );
+        let needle_needed = config.brain_engine == "needle";
+        lines.push((
+            "brain engine".to_string(),
+            true,
+            format!(
+                "`{}` ({}; confidence threshold {})",
+                config.brain_engine,
+                needle.describe(),
+                config.brain_confidence_threshold
+            ),
+        ));
+        lines.push((
+            "needle binary".to_string(),
+            needle.binary_present() || !needle_needed,
+            if needle.binary_present() {
+                format!("`{}` found", config.brain_binary)
+            } else if needle_needed {
+                format!(
+                    "`{}` not found — pure-needle mode cannot run (install the `needle` CLI binary)",
+                    config.brain_binary
+                )
+            } else {
+                format!(
+                    "`{}` not found — hybrid runs classifier-only until it is installed (see README)",
+                    config.brain_binary
+                )
+            },
+        ));
+        // The tools file is (re)written at startup from the embedded
+        // constant; --check just confirms it landed.
+        let tools_path = config.resolved_brain_tools_path();
+        let tools_ok = ensure_needle_tools(&tools_path).is_ok() && tools_path.exists();
+        lines.push((
+            "needle tools file".to_string(),
+            tools_ok,
+            if tools_ok {
+                format!("tools {}", tools_path.display())
+            } else {
+                format!("could not write tools file {}", tools_path.display())
             },
         ));
         Self { lines }

@@ -1,10 +1,13 @@
 //! `opensolar-voice` — on-device voice service for OpenSolarPi.
 //!
-//! Voice AI plan (`docs/voice-ai-plan.md`), Phase B1: wake word
+//! Voice AI plan (`docs/voice-ai-plan.md`), Phase B2: wake word
 //! ("hey jarvis", configurable — openWakeWord's built-in hey_jarvis
-//! model) → Whisper Tiny STT → the zero-LLM
-//! intent classifier over the plan's §10 command list → a spoken Piper
-//! reply. No LLM in this phase; B2 swaps the classifier for Needle.
+//! model) → Whisper Tiny STT → the hybrid brain (B1's deterministic
+//! classifier first, Needle only for what the classifier can't match)
+//! → a spoken Piper reply. The bench in `tests/needle_bench.rs` is
+//! why the brain is a hybrid: raw Needle scores 25/41 (61%) on our
+//! exact tool set, with high-confidence wrong calls, so the classifier
+//! keeps the §10 list exact and Needle handles novel phrasings.
 //!
 //! Read-only by construction, same rule as Phase A: the service's only
 //! data source is the Phase A read-only MCP server (`opensolarpi-mcp-server`
@@ -19,6 +22,7 @@
 
 pub mod answer;
 pub mod audio;
+pub mod brain;
 pub mod config;
 pub mod intent;
 pub mod mcp;

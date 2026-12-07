@@ -3,7 +3,7 @@ name = "opensolar-voice"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "On-device voice service for OpenSolarPi (voice AI Phase B1): wake word + Whisper STT + fixed commands, no LLM, read-only"
+description = "On-device voice service for OpenSolarPi (voice AI Phase B2): wake word + Whisper STT + hybrid brain (classifier + Needle), read-only"
 
 [[bin]]
 name = "opensolarpi-voice"
