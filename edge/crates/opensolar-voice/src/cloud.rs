@@ -33,6 +33,7 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -211,6 +212,25 @@ pub fn base64_decode(input: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Unique temp dir per curl call. The old code shared one dir per
+/// process (`opensolar-cloud-{pid}`) with fixed `curlrc`/`audio.bin`
+/// names, and deleted the whole dir when each call finished — parallel
+/// callers (the cloud_fallback tests run three in one process; a
+/// concurrent brain + TTS call would do the same) overwrote each
+/// other's config and deleted the dir mid-flight, so curl failed with
+/// HTTP 0 and the cloud path fell back to local. No new crates: the
+/// registry is unreachable from the build VM (see module docs).
+static CLOUD_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn cloud_tmp_dir() -> std::path::PathBuf {
+    let n = CLOUD_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "opensolar-cloud-{}-{}",
+        std::process::id(),
+        n
+    ))
+}
+
 /// Run `curl` with a body on stdin and the response on stdout, with
 /// the HTTP status appended as a trailer line. The API key (if any)
 /// travels in a `-K` config file written with mode 0600 and deleted
@@ -229,7 +249,7 @@ pub fn curl_post_json(
     body: &str,
     timeout_secs: u64,
 ) -> Result<(u16, String)> {
-    let dir = std::env::temp_dir().join(format!("opensolar-cloud-{}", std::process::id()));
+    let dir = cloud_tmp_dir();
     std::fs::create_dir_all(&dir)?;
     let cfg_path = dir.join("curlrc");
     {
@@ -309,7 +329,7 @@ pub fn curl_post_bytes(
     body: &str,
     timeout_secs: u64,
 ) -> Result<Vec<u8>> {
-    let dir = std::env::temp_dir().join(format!("opensolar-cloud-{}", std::process::id()));
+    let dir = cloud_tmp_dir();
     std::fs::create_dir_all(&dir)?;
     let cfg_path = dir.join("curlrc");
     let out_path = dir.join("audio.bin");
