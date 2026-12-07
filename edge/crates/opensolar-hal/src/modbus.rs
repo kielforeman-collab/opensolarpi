@@ -124,6 +124,13 @@ async fn modbus_tcp_exchange(
     if resp_tx_id != tx_id {
         bail!("Modbus TCP transaction ID mismatch: expected {tx_id}, got {resp_tx_id}");
     }
+    let resp_unit_id = mbap[6];
+    if resp_unit_id != unit_id {
+        bail!(
+            "Modbus TCP response from wrong unit ID {resp_unit_id} (expected unit {unit_id}) — \
+             check the device unit-ID setting; another device on the bus may be answering"
+        );
+    }
     let length = u16::from_be_bytes([mbap[4], mbap[5]]) as usize;
     if !(2..=260).contains(&length) {
         bail!("Invalid Modbus TCP response length: {length}");
@@ -134,6 +141,103 @@ async fn modbus_tcp_exchange(
     let mut raw = mbap.to_vec();
     raw.extend_from_slice(&resp_pdu);
     Ok((resp_pdu, raw))
+}
+
+/// Standard Modbus exception codes (Modbus Application Protocol Specification §7).
+pub fn modbus_exception_name(code: u8) -> &'static str {
+    match code {
+        0x01 => "Illegal Function",
+        0x02 => "Illegal Data Address",
+        0x03 => "Illegal Data Value",
+        0x04 => "Server Device Failure",
+        0x05 => "Acknowledge",
+        0x06 => "Server Device Busy",
+        0x07 => "Negative Acknowledge",
+        0x08 => "Memory Parity Error",
+        0x0A => "Gateway Path Unavailable",
+        0x0B => "Gateway Target Device Failed to Respond",
+        _ => "Unknown exception",
+    }
+}
+
+/// Human-readable error for a Modbus exception response (function code + 0x80, exception code).
+/// Names the cause so a miswired or wrong-unit-ID device fails with an actionable message
+/// during detection instead of a bare hex code or a read timeout.
+pub fn modbus_exception_error(request_fc: u8, code: u8) -> anyhow::Error {
+    let hint = match code {
+        0x01 => "the device does not support this function code",
+        0x02 => {
+            "the register address is not supported by this device — check the profile/register map"
+        }
+        0x03 => "a value in the request is not allowed for this device",
+        0x04 => "the device failed while performing the request",
+        0x05 | 0x06 => "the device is busy — retry later",
+        0x0A | 0x0B => {
+            "the gateway could not reach the target device — check the unit ID and wiring"
+        }
+        _ => "see the Modbus specification for this exception code",
+    };
+    anyhow!(
+        "Modbus device returned exception for function 0x{request_fc:02X}: code 0x{code:02X} ({}); {hint}",
+        modbus_exception_name(code)
+    )
+}
+
+/// Read one complete Modbus RTU frame (unit ID + PDU + CRC) from any async byte stream,
+/// reading the 2-byte header first so a short exception frame is recognised instead of
+/// blocking until the full normal-response length times out.
+///
+/// Returns the response PDU (function code + data, without unit ID / CRC) and the raw
+/// frame bytes. Rejects a response from the wrong unit ID and surfaces exception frames
+/// as a named [`modbus_exception_error`].
+async fn read_rtu_frame<R>(
+    stream: &mut R,
+    expected_unit_id: u8,
+    expected_resp_pdu_len: usize,
+    io_timeout: Duration,
+    port_label: &str,
+) -> Result<(Vec<u8>, Vec<u8>)>
+where
+    R: AsyncReadExt + Unpin,
+{
+    let mut header = [0u8; 2];
+    timeout(io_timeout, stream.read_exact(&mut header)).await??;
+    let resp_unit_id = header[0];
+    if resp_unit_id != expected_unit_id {
+        bail!(
+            "Modbus RTU response from wrong unit ID {resp_unit_id} (expected unit {expected_unit_id}) on {port_label} — \
+             check the device unit-ID setting; another device on the RS485 bus may be answering"
+        );
+    }
+    let resp_fc = header[1];
+    if resp_fc & 0x80 != 0 {
+        // Exception frame: [unit, fc|0x80, exception code, CRC lo, CRC hi] (5 bytes total).
+        let mut tail = [0u8; 3];
+        timeout(io_timeout, stream.read_exact(&mut tail)).await??;
+        let mut frame = Vec::with_capacity(5);
+        frame.extend_from_slice(&header);
+        frame.extend_from_slice(&tail);
+        if !verify_crc16(&frame) {
+            bail!("Modbus RTU exception frame CRC mismatch on {port_label}");
+        }
+        return Err(modbus_exception_error(resp_fc & 0x7F, tail[0]));
+    }
+
+    // Normal frame: the rest of the PDU (expected length minus the FC byte already read)
+    // followed by the 2-byte CRC.
+    let rest_len = expected_resp_pdu_len.saturating_sub(1) + 2;
+    let mut rest = vec![0u8; rest_len];
+    timeout(io_timeout, stream.read_exact(&mut rest)).await??;
+    let mut raw = Vec::with_capacity(2 + rest_len);
+    raw.extend_from_slice(&header);
+    raw.extend_from_slice(&rest);
+    if !verify_crc16(&raw) {
+        bail!("Modbus RTU CRC mismatch on {port_label}");
+    }
+    let mut pdu = Vec::with_capacity(expected_resp_pdu_len);
+    pdu.push(resp_fc);
+    pdu.extend_from_slice(&rest[..expected_resp_pdu_len.saturating_sub(1)]);
+    Ok((pdu, raw))
 }
 
 async fn rtu_over_tcp_exchange(
@@ -154,13 +258,14 @@ async fn rtu_over_tcp_exchange(
     }
     timeout(io_timeout, stream.write_all(&req)).await??;
 
-    let expected_len = 1 + expected_resp_pdu_len + 2;
-    let mut resp = vec![0u8; expected_len];
-    timeout(io_timeout, stream.read_exact(&mut resp)).await??;
-    if !verify_crc16(&resp) {
-        bail!("Modbus RTU-over-TCP CRC mismatch");
-    }
-    Ok((resp[1..resp.len() - 2].to_vec(), resp))
+    read_rtu_frame(
+        stream,
+        unit_id,
+        expected_resp_pdu_len,
+        io_timeout,
+        "RTU-over-TCP",
+    )
+    .await
 }
 
 async fn serial_rtu_exchange(
@@ -182,13 +287,7 @@ async fn serial_rtu_exchange(
     }
     timeout(io_timeout, serial.write_all(&req)).await??;
 
-    let expected_len = 1 + expected_resp_pdu_len + 2;
-    let mut resp = vec![0u8; expected_len];
-    timeout(io_timeout, serial.read_exact(&mut resp)).await??;
-    if !verify_crc16(&resp) {
-        bail!("Modbus RTU CRC mismatch on {port}");
-    }
-    Ok((resp[1..resp.len() - 2].to_vec(), resp))
+    read_rtu_frame(serial, unit_id, expected_resp_pdu_len, io_timeout, port).await
 }
 
 /// Execute a Modbus TCP transaction over a persistent pooled socket.
@@ -576,7 +675,13 @@ fn validate_write_response(
     }
     let resp_fc = pdu[0];
     if resp_fc == (expected_fc | 0x80) {
-        bail!("Modbus write exception response: code 0x{:02X}", pdu[1]);
+        if pdu.len() < 2 {
+            bail!(
+                "Truncated Modbus write exception response PDU ({} bytes)",
+                pdu.len()
+            );
+        }
+        return Err(modbus_exception_error(expected_fc, pdu[1]));
     }
     if resp_fc != expected_fc || pdu.len() < 5 {
         bail!(
@@ -631,7 +736,13 @@ fn parse_read_pdu(expected_fc: u8, count: u16, pdu: &[u8]) -> Result<Vec<u16>> {
     }
     let resp_fc = pdu[0];
     if resp_fc == (expected_fc | 0x80) {
-        bail!("Modbus exception response: code 0x{:02X}", pdu[1]);
+        if pdu.len() < 2 {
+            bail!(
+                "Truncated Modbus exception response PDU ({} bytes)",
+                pdu.len()
+            );
+        }
+        return Err(modbus_exception_error(expected_fc, pdu[1]));
     }
     if resp_fc != expected_fc {
         bail!(
@@ -991,6 +1102,256 @@ mod tests {
             writes_received.load(Ordering::SeqCst),
             1,
             "Modbus write must NOT be replayed after socket drop/timeout"
+        );
+    }
+
+    // ---- Item #23: RTU exception frames + unit-ID validation ----
+
+    #[test]
+    fn modbus_exception_names_cover_common_codes() {
+        assert_eq!(modbus_exception_name(0x01), "Illegal Function");
+        assert_eq!(modbus_exception_name(0x02), "Illegal Data Address");
+        assert_eq!(modbus_exception_name(0x03), "Illegal Data Value");
+        assert_eq!(modbus_exception_name(0x04), "Server Device Failure");
+        assert_eq!(
+            modbus_exception_name(0x0B),
+            "Gateway Target Device Failed to Respond"
+        );
+        assert_eq!(modbus_exception_name(0x7F), "Unknown exception");
+
+        let err = modbus_exception_error(0x03, 0x02).to_string();
+        assert!(
+            err.contains("0x02"),
+            "error names the exception code: {err}"
+        );
+        assert!(
+            err.contains("Illegal Data Address"),
+            "error names the cause: {err}"
+        );
+        assert!(
+            err.contains("0x03"),
+            "error names the requested function: {err}"
+        );
+        assert!(
+            err.contains("register map"),
+            "error hints at the likely fix: {err}"
+        );
+    }
+
+    fn rtu_frame(unit: u8, pdu: &[u8]) -> Vec<u8> {
+        let mut frame = vec![unit];
+        frame.extend_from_slice(pdu);
+        append_crc16(&mut frame);
+        frame
+    }
+
+    #[tokio::test]
+    async fn rtu_frame_valid_response_passes_through() {
+        let (mut client, mut device) = tokio::io::duplex(1024);
+        let frame = rtu_frame(1, &[0x03, 0x02, 0x09, 0x65]); // 2405 = 240.5 V
+        device.write_all(&frame).await.unwrap();
+        let (pdu, raw) = read_rtu_frame(&mut client, 1, 4, Duration::from_millis(500), "test")
+            .await
+            .unwrap();
+        assert_eq!(pdu, vec![0x03, 0x02, 0x09, 0x65]);
+        assert_eq!(raw, frame);
+    }
+
+    #[tokio::test]
+    async fn rtu_frame_exception_surfaces_named_error() {
+        let (mut client, mut device) = tokio::io::duplex(1024);
+        let frame = rtu_frame(1, &[0x83, 0x02]); // FC 0x03 + 0x80, Illegal Data Address
+        device.write_all(&frame).await.unwrap();
+        let err = read_rtu_frame(&mut client, 1, 4, Duration::from_millis(500), "test")
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("Illegal Data Address"), "named cause: {msg}");
+        assert!(msg.contains("0x02"), "exception code: {msg}");
+    }
+
+    #[tokio::test]
+    async fn rtu_frame_exception_with_bad_crc_is_rejected() {
+        let (mut client, mut device) = tokio::io::duplex(1024);
+        let mut frame = rtu_frame(1, &[0x83, 0x02]);
+        let last = frame.len() - 1;
+        frame[last] ^= 0xFF; // corrupt CRC
+        device.write_all(&frame).await.unwrap();
+        let err = read_rtu_frame(&mut client, 1, 4, Duration::from_millis(500), "test")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("CRC mismatch"), "{}", err);
+    }
+
+    #[tokio::test]
+    async fn rtu_frame_wrong_unit_id_is_rejected() {
+        let (mut client, mut device) = tokio::io::duplex(1024);
+        // Valid frame, but from unit 7 while unit 1 was requested.
+        let frame = rtu_frame(7, &[0x03, 0x02, 0x09, 0x65]);
+        device.write_all(&frame).await.unwrap();
+        let err = read_rtu_frame(&mut client, 1, 4, Duration::from_millis(500), "test")
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("wrong unit ID 7"),
+            "names the responder: {msg}"
+        );
+        assert!(
+            msg.contains("expected unit 1"),
+            "names the expectation: {msg}"
+        );
+    }
+
+    /// Fake RTU-over-TCP device: reads each 8-byte request and replies with `respond(req)`.
+    async fn spawn_rtu_over_tcp_server<F>(respond: F) -> u16
+    where
+        F: Fn(&[u8]) -> Vec<u8> + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let respond = Arc::new(respond);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let respond = Arc::clone(&respond);
+                tokio::spawn(async move {
+                    let mut req = [0u8; 8];
+                    while socket.read_exact(&mut req).await.is_ok() {
+                        let resp = respond(&req);
+                        if socket.write_all(&resp).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    fn rtu_transport(port: u16) -> TransportConfig {
+        TransportConfig::RtuOverTcp {
+            host: "127.0.0.1".into(),
+            port,
+            unit_id: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn rtu_over_tcp_exception_frame_returns_named_error_not_timeout() {
+        let port = spawn_rtu_over_tcp_server(|_req| rtu_frame(1, &[0x83, 0x02])).await;
+        let t0 = Instant::now();
+        let err = read_registers(&rtu_transport(port), RegisterSpace::Input, 100, 1, 1000, 0)
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("Illegal Data Address"), "named cause: {msg}");
+        assert!(
+            t0.elapsed() < Duration::from_millis(900),
+            "exception frame must fail fast, not wait out the 1000 ms read timeout (took {:?})",
+            t0.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn rtu_over_tcp_wrong_unit_id_is_rejected() {
+        let port = spawn_rtu_over_tcp_server(|_req| rtu_frame(7, &[0x03, 0x02, 0x09, 0x65])).await;
+        let err = read_registers(&rtu_transport(port), RegisterSpace::Input, 100, 1, 1000, 0)
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("wrong unit ID 7"),
+            "names the responder: {msg}"
+        );
+        assert!(
+            msg.contains("expected unit 1"),
+            "names the expectation: {msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rtu_over_tcp_valid_frame_passes_through() {
+        let port =
+            spawn_rtu_over_tcp_server(|_req| rtu_frame(1, &[0x03, 0x04, 0x09, 0x65, 0x17, 0x70]))
+                .await;
+        let (regs, _) = read_registers(
+            &rtu_transport(port),
+            RegisterSpace::Holding,
+            100,
+            2,
+            1000,
+            0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(regs, vec![2405, 6000]);
+    }
+
+    #[tokio::test]
+    async fn rtu_over_tcp_write_exception_returns_named_error() {
+        let port = spawn_rtu_over_tcp_server(|_req| rtu_frame(1, &[0x86, 0x03])).await;
+        let err = write_holding_register(&rtu_transport(port), 200, 95, 1000, 0)
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("Illegal Data Value"), "named cause: {msg}");
+        assert!(msg.contains("0x03"), "exception code: {msg}");
+    }
+
+    #[tokio::test]
+    async fn modbus_tcp_wrong_unit_id_is_rejected() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut mbap = [0u8; 7];
+                    while socket.read_exact(&mut mbap).await.is_ok() {
+                        let tx_id = u16::from_be_bytes([mbap[0], mbap[1]]);
+                        let length = u16::from_be_bytes([mbap[4], mbap[5]]) as usize;
+                        let mut pdu = vec![0u8; length - 1];
+                        if socket.read_exact(&mut pdu).await.is_err() {
+                            break;
+                        }
+                        // Valid PDU, but the MBAP unit ID (9) is not the requested unit (1).
+                        let resp_pdu = vec![0x03, 0x02, 0x09, 0x65];
+                        let resp_len = (resp_pdu.len() + 1) as u16;
+                        let mut frame = Vec::with_capacity(7 + resp_pdu.len());
+                        frame.extend_from_slice(&tx_id.to_be_bytes());
+                        frame.extend_from_slice(&0u16.to_be_bytes());
+                        frame.extend_from_slice(&resp_len.to_be_bytes());
+                        frame.push(9);
+                        frame.extend_from_slice(&resp_pdu);
+                        if socket.write_all(&frame).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let transport = TransportConfig::ModbusTcp {
+            host: "127.0.0.1".into(),
+            port,
+            unit_id: 1,
+        };
+        let err = read_registers(&transport, RegisterSpace::Input, 100, 1, 1000, 0)
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("wrong unit ID 9"),
+            "names the responder: {msg}"
+        );
+        assert!(
+            msg.contains("expected unit 1"),
+            "names the expectation: {msg}"
         );
     }
 }

@@ -217,7 +217,8 @@
       "active": false,
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "action": "save"
     },
     {
       "id": "ls-bottom-elbow",
@@ -328,7 +329,8 @@
       "sublabelSize": 14,
       "active": true,
       "onLabel": "ARMED",
-      "offLabel": "OFF"
+      "offLabel": "OFF",
+      "configPath": "offgrid.load_shedding.enabled"
     },
     {
       "id": "ls-add-tier",
@@ -364,7 +366,8 @@
       "value": 2000,
       "min": 0,
       "max": 6000,
-      "unit": "W"
+      "unit": "W",
+      "configPath": "offgrid.load_shedding.split_phase_max_imbalance_w"
     },
     {
       "id": "ls-leg-overload",
@@ -382,7 +385,8 @@
       "value": 3000,
       "min": 0,
       "max": 6000,
-      "unit": "W"
+      "unit": "W",
+      "configPath": "offgrid.load_shedding.leg_overload_w"
     },
     {
       "id": "ls-shed-tiers",

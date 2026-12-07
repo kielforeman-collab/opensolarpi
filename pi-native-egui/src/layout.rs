@@ -20,6 +20,14 @@
 //! `system.cpu_usage_pct` (Phase 3: /proc/stat delta, `None` on the
 //! first sample, so a fresh daemon shows `—` until the second poll).
 //!
+//! Control wiring (Phase 4 #25, see `layout_controls`): a toggle /
+//! slider may carry `configPath` (`offgrid.*` | `app.*` |
+//! `plugins.*` → the matching config endpoint, fetch-modify-save)
+//! and a button may carry `action` (`ags:start` | `ags:stop` |
+//! `ags:exercise` | `save` | `ota:rollback`). Both are validated
+//! strictly — an unknown path or action is a parse issue, never a
+//! button that looks live and writes nowhere.
+//!
 //! Theme palettes are the Studio's exact token hexes
 //! (`src/data/themes.ts`, extracted from the LCARS-26 SDK CSS), so a
 //! layout renders in the Studio's colours, not the egui app's own
@@ -599,6 +607,14 @@ pub struct Widget {
     pub notch_position: Option<NotchPosition>,
     // interactive
     pub active: Option<bool>,
+    /// Config path this control writes, e.g. `offgrid.ags.enabled`
+    /// (see `layout_controls` for the section → endpoint map).
+    /// Toggles flip booleans, sliders write numbers; edits stage
+    /// locally and flush on the page SAVE button.
+    pub config_path: Option<String>,
+    /// Button action: `ags:start` | `ags:stop` | `ags:exercise` |
+    /// `save` | `ota:rollback` (see `layout_controls::KNOWN_ACTIONS`).
+    pub action: Option<String>,
     pub value: Option<f64>,
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -887,6 +903,42 @@ pub fn validate(doc: &LayoutDoc) -> Vec<String> {
         }
         if let Some(b) = &w.binding {
             validate_binding(&mut issues, &here, b);
+        }
+        // Phase 4 #25: a control's wiring must name a real config
+        // path / action — a typo must fail validation, never render
+        // a button that looks live and writes nowhere.
+        if let Some(p) = &w.config_path {
+            check(
+                &mut issues,
+                crate::layout_controls::config_path_is_valid(p),
+                format!("{here}: configPath `{p}` is unknown (want offgrid.* | app.* | plugins.*)"),
+            );
+            check(
+                &mut issues,
+                matches!(w.widget_type, WidgetType::Toggle | WidgetType::Slider),
+                format!(
+                    "{here}: configPath is only meaningful on toggle/slider, not {:?}",
+                    w.widget_type
+                ),
+            );
+        }
+        if let Some(a) = &w.action {
+            check(
+                &mut issues,
+                crate::layout_controls::action_is_valid(a),
+                format!("{here}: action `{a}` is unknown"),
+            );
+            check(
+                &mut issues,
+                matches!(
+                    w.widget_type,
+                    WidgetType::Button | WidgetType::FlatsideButton
+                ),
+                format!(
+                    "{here}: action is only meaningful on button/flatside-button, not {:?}",
+                    w.widget_type
+                ),
+            );
         }
         if let Some(f) = w.font_size {
             check_range(&mut issues, &format!("{here}.fontSize"), f, 0.0, 500.0);

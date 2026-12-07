@@ -217,7 +217,8 @@
       "active": false,
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "action": "save"
     },
     {
       "id": "mq-bottom-elbow",
@@ -283,7 +284,8 @@
       "offLabel": "OFF",
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "configPath": "app.mqtt.enabled"
     },
     {
       "id": "mq-ha-discovery",
@@ -300,7 +302,8 @@
       "offLabel": "OFF",
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "configPath": "app.mqtt.ha_discovery"
     },
     {
       "id": "mq-writes",
@@ -317,7 +320,8 @@
       "offLabel": "OFF",
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "configPath": "app.mqtt.allow_setting_writes"
     },
     {
       "id": "mq-clear-pw",

@@ -10,10 +10,14 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use base64::engine::general_purpose::STANDARD as B64;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
 use base64::Engine;
+use chacha20poly1305::aead::Aead;
+use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use chrono::{Duration as ChronoDuration, Utc};
 use hmac::{Hmac, Mac};
+use opensolar_core::DeviceIdentity;
 use opensolar_storage::Storage;
 use qrcode::render::svg;
 use qrcode::QrCode;
@@ -38,12 +42,29 @@ const TOKEN_EPOCH_KV_KEY: &str = "edge_token_epoch";
 const REVOKED_JTIS_KV_KEY: &str = "edge_revoked_jtis_json";
 const BOOTSTRAP_CREATED_AT_KV_KEY: &str = "edge_bootstrap_created_at_ts";
 /// Persisted TOTP (RFC 6238) second factor for the single Edge admin.
-/// The secret is stored in the same SQLite KV as the password hash; see the
-/// task note — same plaintext-at-rest trade-off as the Relay's `totp_secret`
-/// column. The pending (not-yet-verified) enrolment secret is kept only in
-/// memory so an abandoned enrolment never lands on disk.
+///
+/// The secret is stored **encrypted** in the SQLite KV
+/// (`edge_totp_secret_enc`, XChaCha20-Poly1305, see
+/// [`encrypt_totp_secret`]): the wrapping key is derived from the
+/// on-device Ed25519 identity key (`DeviceIdentity::derive_wrapping_key`),
+/// so a bare database leak no longer hands out the secret. The legacy
+/// plaintext key (`edge_totp_secret`) is only ever *read* — on startup an
+/// existing plaintext secret is migrated to the encrypted form and the
+/// plaintext KV entry is cleared (see `load_or_init`); nothing ever writes
+/// plaintext again. The pending (not-yet-verified) enrolment secret is kept
+/// only in memory so an abandoned enrolment never lands on disk.
 const TOTP_SECRET_KV_KEY: &str = "edge_totp_secret";
+const TOTP_SECRET_ENC_KV_KEY: &str = "edge_totp_secret_enc";
 const TOTP_ENABLED_KV_KEY: &str = "edge_totp_enabled";
+/// Domain-separation label for the TOTP wrapping key derived from the
+/// device Ed25519 private key.
+const TOTP_WRAP_LABEL: &str = "opensolarpi/totp-secret-wrap/v1";
+/// Single-use TOTP recovery codes for the Edge admin (Phase 4 #22): JSON
+/// list of [`RecoveryCodeRecord`]s. Only SHA-256 hashes are stored — the
+/// raw codes are shown to the admin exactly once, when generated.
+const TOTP_RECOVERY_CODES_KV_KEY: &str = "edge_totp_recovery_codes_json";
+/// How many recovery codes a fresh set contains.
+pub const RECOVERY_CODE_COUNT: usize = 10;
 /// Paired phones from the first-boot QR claim flow (Phase 1 #5): JSON list
 /// of [`PairedDevice`] records. Only SHA-256 hashes of the device tokens
 /// are stored — the token itself is shown once, to the phone that claimed.
@@ -228,6 +249,13 @@ pub struct EdgeAuthManager {
     /// Highest 30-second TOTP time step already consumed, preventing code replay
     /// within the ±1 step (90s) acceptance window.
     last_totp_step: Mutex<Option<u64>>,
+    /// Wrapping key for the TOTP secret at rest, derived from the device
+    /// Ed25519 private key (see `DeviceIdentity::derive_wrapping_key`).
+    /// Held in memory only; never persisted.
+    totp_wrap_key: [u8; 32],
+    /// Single-use recovery codes (Phase 4 #22): hashes only, kept in
+    /// memory so login can check them without storage access.
+    recovery_codes: RwLock<Vec<RecoveryCodeRecord>>,
     /// Paired phones (Phase 1 #5): device-bound long-lived tokens minted by
     /// the claim handshake, stored hashed, revocable in Settings. Loaded
     /// from SQLite at startup and kept in memory so the sync session
@@ -285,6 +313,70 @@ fn hash_device_token(token: &str) -> String {
     use sha2::Digest;
     let mut hasher = Sha256::new();
     hasher.update(token.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+/// One single-use TOTP recovery code (Phase 4 #22).
+///
+/// The raw code (`XXXX-XXXX-XXXX`, 12 Crockford-alphabet chars) is shown
+/// to the admin exactly once, when the set is generated; only its SHA-256
+/// hash is persisted, so a database leak does not hand out the codes. The
+/// `suffix` (last 4 chars) is stored alongside so Settings can tell codes
+/// apart without revealing enough to guess one (4 chars of a 12-char code
+/// from a 32-char alphabet leaves 40 bits of entropy).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RecoveryCodeRecord {
+    id: String,
+    /// SHA-256 hex of the normalized code (dashes stripped, uppercased).
+    hash: String,
+    /// Last 4 chars of the raw code, for display only.
+    suffix: String,
+    created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    used_at: Option<i64>,
+}
+
+/// Public view of a recovery code (no hash) for Settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoveryCodeInfo {
+    pub id: String,
+    pub suffix: String,
+    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_at: Option<i64>,
+}
+
+impl RecoveryCodeRecord {
+    fn info(&self) -> RecoveryCodeInfo {
+        RecoveryCodeInfo {
+            id: self.id.clone(),
+            suffix: self.suffix.clone(),
+            created_at: self.created_at,
+            used_at: self.used_at,
+        }
+    }
+}
+
+/// Normalizes a recovery code for comparison: strips dashes/spaces and
+/// uppercases. Returns `None` when the result is not 12 Crockford-alphabet
+/// characters.
+fn normalize_recovery_code(code: &str) -> Option<String> {
+    const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    let normalized: String = code
+        .chars()
+        .filter(|c| *c != '-' && *c != ' ')
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if normalized.len() != 12 || !normalized.bytes().all(|b| ALPHABET.contains(&b)) {
+        return None;
+    }
+    Some(normalized)
+}
+
+fn hash_recovery_code(normalized: &str) -> String {
+    use sha2::Digest;
+    let mut hasher = Sha256::new();
+    hasher.update(normalized.as_bytes());
     format!("{:x}", hasher.finalize())
 }
 
@@ -361,10 +453,69 @@ impl EdgeAuthManager {
 
         let trusted_proxies = parse_trusted_proxies("OPENSOLAR_TRUSTED_PROXIES");
 
-        // TOTP second factor: restored from SQLite KV (secret + enabled flag).
-        let totp_secret = storage
+        // TOTP second factor: the secret lives ENCRYPTED in the SQLite KV
+        // (Phase 4 #22). The wrapping key is derived from the on-device
+        // Ed25519 identity key — the same `<data_dir>/keys/device.key`
+        // main.rs already loaded — so no new key file is introduced.
+        let identity = DeviceIdentity::load_or_generate(&keys_dir.join("device.key"))?;
+        let totp_wrap_key = identity.derive_wrapping_key(TOTP_WRAP_LABEL);
+        // Preferred source: the encrypted KV entry.
+        let mut totp_secret = storage
+            .load_kv(TOTP_SECRET_ENC_KV_KEY)?
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|enc| match decrypt_totp_secret(&totp_wrap_key, &enc) {
+                Ok(secret) => Some(secret),
+                Err(e) => {
+                    tracing::warn!("Stored encrypted TOTP secret failed to decrypt: {e}");
+                    None
+                }
+            });
+        // Legacy migration: a plaintext secret written by an older build is
+        // re-wrapped into the encrypted entry and the plaintext entry is
+        // cleared — never lose a working TOTP setup over the migration.
+        // The plaintext is only cleared AFTER the encrypted value has been
+        // persisted successfully; if encryption fails we keep using the
+        // plaintext in memory for this run and retry next startup.
+        let legacy_secret = storage
             .load_kv(TOTP_SECRET_KV_KEY)?
             .filter(|s| !s.trim().is_empty());
+        if totp_secret.is_none() {
+            if let Some(plain) = legacy_secret {
+                match encrypt_totp_secret(&totp_wrap_key, &plain) {
+                    Ok(enc) => match storage.save_kv(TOTP_SECRET_ENC_KV_KEY, &enc) {
+                        Ok(()) => {
+                            if let Err(e) = storage.save_kv(TOTP_SECRET_KV_KEY, "") {
+                                tracing::warn!(
+                                    "Migrated TOTP secret to encrypted storage but failed clearing the legacy plaintext entry: {e}"
+                                );
+                            } else {
+                                tracing::info!(
+                                    "Migrated legacy plaintext TOTP secret to encrypted storage"
+                                );
+                            }
+                            totp_secret = Some(plain);
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "Failed persisting migrated encrypted TOTP secret, keeping plaintext in memory for this run: {e}"
+                            );
+                            totp_secret = Some(plain);
+                        }
+                    },
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed encrypting legacy TOTP secret, keeping plaintext in memory for this run: {e}"
+                        );
+                        totp_secret = Some(plain);
+                    }
+                }
+            }
+        } else if legacy_secret.is_some() {
+            // Encrypted value already wins; drop any stale plaintext copy.
+            if let Err(e) = storage.save_kv(TOTP_SECRET_KV_KEY, "") {
+                tracing::warn!("Failed clearing stale plaintext TOTP secret: {e}");
+            }
+        }
         let totp_enabled = storage
             .load_kv(TOTP_ENABLED_KV_KEY)?
             .map(|v| v.trim() == "1")
@@ -373,6 +524,12 @@ impl EdgeAuthManager {
         if totp_enabled {
             tracing::info!("Edge API TOTP second factor is enabled for the admin");
         }
+
+        // Single-use recovery codes (Phase 4 #22): hashes only.
+        let recovery_codes: Vec<RecoveryCodeRecord> = storage
+            .load_kv(TOTP_RECOVERY_CODES_KV_KEY)?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
 
         // GUI-only first-boot setup from the local network (default on).
         // OPENSOLAR_ALLOW_LAN_SETUP=0 disables it: setup then always needs
@@ -414,6 +571,8 @@ impl EdgeAuthManager {
             totp_enabled: RwLock::new(totp_enabled),
             totp_pending_secret: RwLock::new(None),
             last_totp_step: Mutex::new(None),
+            totp_wrap_key,
+            recovery_codes: RwLock::new(recovery_codes),
             paired_devices: RwLock::new(paired_devices),
         })
     }
@@ -699,13 +858,19 @@ impl EdgeAuthManager {
     }
 
     /// Verifies a code against the pending enrolment secret. On success the
-    /// secret is persisted, TOTP is enabled, the pending secret is cleared,
-    /// the matched step is recorded to block replay, and sessions are rotated.
+    /// secret is persisted (encrypted — see [`encrypt_totp_secret`]), TOTP
+    /// is enabled, the pending secret is cleared, the matched step is
+    /// recorded to block replay, a fresh set of single-use recovery codes
+    /// is generated, and sessions are rotated.
+    ///
+    /// Returns `Ok(Some(codes))` with the raw recovery codes (shown to the
+    /// admin exactly once) on success, `Ok(None)` when the code is wrong,
+    /// and `Err` when no enrolment is in progress or TOTP is already on.
     pub async fn confirm_totp_enrolment(
         &self,
         storage: &Storage,
         code: &str,
-    ) -> Result<bool> {
+    ) -> Result<Option<Vec<String>>> {
         if self.totp_enabled().await {
             return Err(anyhow!(
                 "TOTP 2FA is already enabled — disable it with your admin password before re-enrolling"
@@ -717,33 +882,133 @@ impl EdgeAuthManager {
             ));
         };
         let Some(matched_step) = verify_totp_step(&secret, code) else {
-            return Ok(false);
+            return Ok(None);
         };
-        storage.save_kv(TOTP_SECRET_KV_KEY, &secret)?;
+        let enc = encrypt_totp_secret(&self.totp_wrap_key, &secret)?;
+        storage.save_kv(TOTP_SECRET_ENC_KV_KEY, &enc)?;
+        storage.save_kv(TOTP_SECRET_KV_KEY, "")?;
         storage.save_kv(TOTP_ENABLED_KV_KEY, "1")?;
         *self.totp_secret.write().await = Some(secret);
         *self.totp_enabled.write().await = true;
         *self.totp_pending_secret.write().await = None;
         *self.last_totp_step.lock().unwrap() = Some(matched_step);
+        let codes = self.generate_recovery_codes(storage).await?;
         self.rotate_epoch(storage).await?;
-        Ok(true)
+        Ok(Some(codes))
     }
 
     /// Disables TOTP. Requires the current admin password (an authenticated
     /// session alone is not enough to drop the second factor, and the
     /// bootstrap token does not count here either) and rotates sessions
-    /// afterwards.
+    /// afterwards. The encrypted secret, any legacy plaintext copy, and
+    /// all recovery codes are wiped.
     pub async fn disable_totp(&self, storage: &Storage, password: &str) -> Result<()> {
         if !self.verify_admin_password(password).await {
             return Err(anyhow!("Invalid admin password"));
         }
+        storage.save_kv(TOTP_SECRET_ENC_KV_KEY, "")?;
         storage.save_kv(TOTP_SECRET_KV_KEY, "")?;
         storage.save_kv(TOTP_ENABLED_KV_KEY, "0")?;
+        storage.save_kv(TOTP_RECOVERY_CODES_KV_KEY, "[]")?;
         *self.totp_secret.write().await = None;
         *self.totp_enabled.write().await = false;
         *self.totp_pending_secret.write().await = None;
         *self.last_totp_step.lock().unwrap() = None;
+        *self.recovery_codes.write().await = Vec::new();
         self.rotate_epoch(storage).await?;
+        Ok(())
+    }
+
+    // --- TOTP recovery codes (Phase 4 #22, single-use) ---
+
+    /// Generates a fresh set of [`RECOVERY_CODE_COUNT`] single-use recovery
+    /// codes, replacing any previous set (used or not), and returns the raw
+    /// codes — the caller must show them to the admin exactly once, as only
+    /// their hashes are persisted. Called when TOTP is enabled and on
+    /// explicit regenerate (password-gated at the HTTP layer).
+    pub async fn generate_recovery_codes(&self, storage: &Storage) -> Result<Vec<String>> {
+        let (raw_codes, records) = generate_recovery_code_set();
+        {
+            let mut guard = self.recovery_codes.write().await;
+            *guard = records;
+            let json = serde_json::to_string(&*guard)?;
+            storage.save_kv(TOTP_RECOVERY_CODES_KV_KEY, &json)?;
+        }
+        Ok(raw_codes)
+    }
+
+    /// Public list of recovery codes for Settings: id, suffix, and whether
+    /// each has been used — never a hash or a raw code.
+    pub async fn list_recovery_codes(&self) -> Vec<RecoveryCodeInfo> {
+        self.recovery_codes
+            .read()
+            .await
+            .iter()
+            .map(RecoveryCodeRecord::info)
+            .collect()
+    }
+
+    /// How many recovery codes are still unused.
+    pub async fn recovery_codes_remaining(&self) -> usize {
+        self.recovery_codes
+            .read()
+            .await
+            .iter()
+            .filter(|c| c.used_at.is_none())
+            .count()
+    }
+
+    /// Tries a recovery code as the second factor. On a match against an
+    /// unused code the code is immediately marked used (persisted) and this
+    /// returns true; the same code can never satisfy 2FA twice. Returns
+    /// false for anything that is not an unused recovery code — including
+    /// when TOTP is not enabled, so a code cannot be burned probing a
+    /// disabled second factor.
+    pub async fn try_recovery_code(&self, storage: &Storage, code: &str) -> bool {
+        if !self.totp_enabled().await {
+            return false;
+        }
+        let Some(normalized) = normalize_recovery_code(code) else {
+            return false;
+        };
+        let hash = hash_recovery_code(&normalized);
+        let mut guard = self.recovery_codes.write().await;
+        let Some(record) = guard
+            .iter_mut()
+            .find(|r| r.used_at.is_none() && constant_time_str_eq(&r.hash, &hash))
+        else {
+            return false;
+        };
+        record.used_at = Some(Utc::now().timestamp());
+        let persisted = serde_json::to_string(&*guard)
+            .map_err(|e| anyhow!("{e}"))
+            .and_then(|json| storage.save_kv(TOTP_RECOVERY_CODES_KV_KEY, &json));
+        if let Err(e) = persisted {
+            // The code is already consumed in memory; a persist failure only
+            // risks it surviving a restart — log loudly, do not re-arm it.
+            tracing::error!("Failed persisting consumed TOTP recovery code: {e}");
+        }
+        true
+    }
+
+    /// Revokes one recovery code by id. Returns true when one was removed.
+    pub async fn revoke_recovery_code(&self, storage: &Storage, id: &str) -> Result<bool> {
+        let mut guard = self.recovery_codes.write().await;
+        let before = guard.len();
+        guard.retain(|c| c.id != id);
+        if guard.len() == before {
+            return Ok(false);
+        }
+        let json = serde_json::to_string(&*guard)?;
+        storage.save_kv(TOTP_RECOVERY_CODES_KV_KEY, &json)?;
+        Ok(true)
+    }
+
+    /// Revokes every recovery code. TOTP itself keeps working — the admin
+    /// simply has no recovery path until a fresh set is generated.
+    pub async fn revoke_all_recovery_codes(&self, storage: &Storage) -> Result<()> {
+        *self.recovery_codes.write().await = Vec::new();
+        storage.save_kv(TOTP_RECOVERY_CODES_KV_KEY, "[]")?;
         Ok(())
     }
 
@@ -908,6 +1173,77 @@ pub(crate) fn generate_totp_secret() -> String {
     let mut raw = [0u8; 20];
     rand::thread_rng().fill_bytes(&mut raw);
     base32_encode(&raw)
+}
+
+/// Encrypt a TOTP secret for storage at rest (Phase 4 #22):
+/// XChaCha20-Poly1305 (AEAD) under the device-derived wrapping key, with a
+/// fresh random 24-byte nonce per encryption. Stored as
+/// `v1.<base64(nonce || ciphertext)>`; the `v1.` prefix versions the
+/// envelope so a future cipher/KDF change can be told apart on read.
+fn encrypt_totp_secret(wrap_key: &[u8; 32], secret: &str) -> Result<String> {
+    // `KeyInit::new` is called fully-qualified: importing the trait would
+    // collide with `hmac::Mac::new_from_slice` (E0034) elsewhere in this file.
+    let cipher =
+        <XChaCha20Poly1305 as chacha20poly1305::aead::KeyInit>::new(Key::from_slice(wrap_key));
+    let mut nonce_bytes = [0u8; 24];
+    rand::thread_rng().fill_bytes(&mut nonce_bytes);
+    let nonce = XNonce::from_slice(&nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(nonce, secret.as_bytes())
+        .map_err(|_| anyhow!("TOTP secret encryption failed"))?;
+    let mut blob = nonce_bytes.to_vec();
+    blob.extend_from_slice(&ciphertext);
+    Ok(format!("v1.{}", B64.encode(blob)))
+}
+
+fn decrypt_totp_secret(wrap_key: &[u8; 32], stored: &str) -> Result<String> {
+    let b64 = stored
+        .strip_prefix("v1.")
+        .ok_or_else(|| anyhow!("Unknown encrypted TOTP secret format"))?;
+    let blob = B64
+        .decode(b64)
+        .context("Invalid base64 in encrypted TOTP secret")?;
+    if blob.len() < 24 + 16 {
+        return Err(anyhow!("Encrypted TOTP secret too short"));
+    }
+    let (nonce_bytes, ciphertext) = blob.split_at(24);
+    let cipher =
+        <XChaCha20Poly1305 as chacha20poly1305::aead::KeyInit>::new(Key::from_slice(wrap_key));
+    let plaintext = cipher
+        .decrypt(XNonce::from_slice(nonce_bytes), ciphertext)
+        .map_err(|_| {
+            anyhow!("TOTP secret decryption failed — wrong wrapping key or corrupted value")
+        })?;
+    String::from_utf8(plaintext).context("Decrypted TOTP secret is not valid UTF-8")
+}
+
+/// Generate one fresh set of recovery codes: 12 random Crockford-alphabet
+/// characters each (60 bits of entropy), returned both as the display form
+/// (`XXXX-XXXX-XXXX`) and as hash-only records for persistence.
+fn generate_recovery_code_set() -> (Vec<String>, Vec<RecoveryCodeRecord>) {
+    const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    let mut rng = rand::thread_rng();
+    let now = Utc::now().timestamp();
+    let mut raw_codes = Vec::with_capacity(RECOVERY_CODE_COUNT);
+    let mut records = Vec::with_capacity(RECOVERY_CODE_COUNT);
+    for _ in 0..RECOVERY_CODE_COUNT {
+        let chars: String = (0..12)
+            .map(|_| {
+                let idx = (rng.next_u32() as usize) % ALPHABET.len();
+                ALPHABET[idx] as char
+            })
+            .collect();
+        let display = format!("{}-{}-{}", &chars[0..4], &chars[4..8], &chars[8..12]);
+        records.push(RecoveryCodeRecord {
+            id: Uuid::new_v4().to_string(),
+            hash: hash_recovery_code(&chars),
+            suffix: chars[8..12].to_string(),
+            created_at: now,
+            used_at: None,
+        });
+        raw_codes.push(display);
+    }
+    (raw_codes, records)
 }
 
 fn totp_otpauth_uri(secret_b32: &str) -> String {
@@ -1243,6 +1579,10 @@ pub async fn get_auth_status(
     // authenticated caller; the login panel shows its code field on demand.
     if authenticated {
         body["totp_enabled"] = serde_json::json!(state.auth.totp_enabled().await);
+        if state.auth.totp_enabled().await {
+            body["recovery_codes_remaining"] =
+                serde_json::json!(state.auth.recovery_codes_remaining().await);
+        }
     }
     Json(body)
 }
@@ -1387,14 +1727,21 @@ pub async fn post_auth_login(
 
     // Second factor: when TOTP is enabled, a password (or bootstrap token)
     // alone is not enough — the 6-digit authenticator code is required too.
+    // A single-use recovery code satisfies 2FA the same way (Phase 4 #22):
+    // it is consumed on use, and the response says so plus how many codes
+    // remain, so the UI can prompt the admin to generate a fresh set.
+    let mut used_recovery_code = false;
     if state.auth.totp_enabled().await {
         match req.totp_code.as_deref() {
             Some(code) if state.auth.verify_totp_code(code).await => {}
+            Some(code) if state.auth.try_recovery_code(&state.storage, code).await => {
+                used_recovery_code = true;
+            }
             Some(_) => {
                 state.auth.rate_limiter.record_failure(&keys);
                 return (
                     StatusCode::UNAUTHORIZED,
-                    Json(serde_json::json!({"error": "Invalid 2FA TOTP code"})),
+                    Json(serde_json::json!({"error": "Invalid 2FA code"})),
                 )
                     .into_response();
             }
@@ -1412,7 +1759,18 @@ pub async fn post_auth_login(
     }
 
     state.auth.rate_limiter.record_success(&keys);
-    build_session_response(&state.auth)
+    if used_recovery_code {
+        let remaining = state.auth.recovery_codes_remaining().await;
+        build_session_response_extra(
+            &state.auth,
+            serde_json::json!({
+                "used_recovery_code": true,
+                "recovery_codes_remaining": remaining,
+            }),
+        )
+    } else {
+        build_session_response(&state.auth)
+    }
 }
 
 /// Rotates an active session token (persists revocation of the previous `jti` and issues a fresh 1h session).
@@ -1522,13 +1880,20 @@ pub async fn post_auth_totp_enable(
         )
             .into_response();
     }
-    match state.auth.confirm_totp_enrolment(&state.storage, &req.code).await {
-        Ok(true) => {
+    match state
+        .auth
+        .confirm_totp_enrolment(&state.storage, &req.code)
+        .await
+    {
+        Ok(Some(recovery_codes)) => {
             state.auth.rate_limiter.record_success(&keys);
             // Enabling TOTP rotates the session epoch, which invalidates the
             // session used for this call — issue a fresh session token AND
             // update the __Host-osp_session cookie so both Bearer and cookie
             // clients stay authenticated seamlessly.
+            // The recovery codes are returned here exactly once: the UI must
+            // show them and make the admin save them before moving on —
+            // there is no other way to see them again.
             match state.auth.issue_session_token() {
                 Ok((token, expires_at)) => (
                     StatusCode::OK,
@@ -1538,6 +1903,7 @@ pub async fn post_auth_totp_enable(
                         "totp_enabled": true,
                         "token": token,
                         "expires_at": expires_at,
+                        "recovery_codes": recovery_codes,
                     })),
                 )
                     .into_response(),
@@ -1548,7 +1914,7 @@ pub async fn post_auth_totp_enable(
                     .into_response(),
             }
         }
-        Ok(false) => {
+        Ok(None) => {
             state.auth.rate_limiter.record_failure(&keys);
             (
                 StatusCode::BAD_REQUEST,
@@ -1622,25 +1988,153 @@ pub async fn post_auth_totp_disable(
     }
 }
 
+/// Recovery codes, list: which codes exist and which have been used (by
+/// suffix only — never a hash or a raw code). Authenticated-only; 404-style
+/// empty when TOTP is off rather than an error, so Settings can render one
+/// panel for both states.
+pub async fn get_totp_recovery_codes(State(state): State<Arc<SharedState>>) -> Response {
+    let totp_enabled = state.auth.totp_enabled().await;
+    let codes = if totp_enabled {
+        state.auth.list_recovery_codes().await
+    } else {
+        Vec::new()
+    };
+    let remaining = codes.iter().filter(|c| c.used_at.is_none()).count();
+    Json(serde_json::json!({
+        "totp_enabled": totp_enabled,
+        "total": codes.len(),
+        "remaining": remaining,
+        "codes": codes,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct TotpRecoveryRegenerateRequest {
+    pub password: String,
+}
+
+/// Recovery codes, regenerate: replaces the whole set with a fresh one and
+/// returns the raw codes exactly once. Requires the current admin password
+/// — a stolen session alone must not be able to burn the owner's only
+/// recovery path — and TOTP to be enabled.
+pub async fn post_totp_recovery_codes_regenerate(
+    State(state): State<Arc<SharedState>>,
+    Json(req): Json<TotpRecoveryRegenerateRequest>,
+) -> Response {
+    if !state.auth.totp_enabled().await {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"error": "TOTP 2FA is not enabled"})),
+        )
+            .into_response();
+    }
+    if !state.auth.verify_admin_password(&req.password).await {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "Invalid admin password"})),
+        )
+            .into_response();
+    }
+    match state.auth.generate_recovery_codes(&state.storage).await {
+        Ok(codes) => Json(serde_json::json!({
+            "ok": true,
+            "codes": codes,
+            "remaining": codes.len(),
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct TotpRecoveryRevokeRequest {
+    pub password: String,
+    /// Revoke one code by id; omit to revoke the whole set.
+    #[serde(default)]
+    pub code_id: Option<String>,
+}
+
+/// Recovery codes, revoke: one code by id, or the whole set when `code_id`
+/// is omitted. Requires the current admin password, same reasoning as
+/// regenerate.
+pub async fn post_totp_recovery_codes_revoke(
+    State(state): State<Arc<SharedState>>,
+    Json(req): Json<TotpRecoveryRevokeRequest>,
+) -> Response {
+    if !state.auth.totp_enabled().await {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"error": "TOTP 2FA is not enabled"})),
+        )
+            .into_response();
+    }
+    if !state.auth.verify_admin_password(&req.password).await {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "Invalid admin password"})),
+        )
+            .into_response();
+    }
+    let result = match req.code_id.as_deref() {
+        Some(id) => state
+            .auth
+            .revoke_recovery_code(&state.storage, id)
+            .await
+            .map(|removed| (removed, "code")),
+        None => state
+            .auth
+            .revoke_all_recovery_codes(&state.storage)
+            .await
+            .map(|()| (true, "all")),
+    };
+    match result {
+        Ok((true, _)) => {
+            let remaining = state.auth.recovery_codes_remaining().await;
+            Json(serde_json::json!({"ok": true, "remaining": remaining})).into_response()
+        }
+        Ok((false, _)) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "Recovery code not found"})),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
 fn build_session_response(auth: &EdgeAuthManager) -> Response {
+    build_session_response_extra(auth, serde_json::json!({}))
+}
+
+/// `build_session_response` with extra top-level JSON fields merged in
+/// (e.g. `used_recovery_code` on a recovery-code login).
+fn build_session_response_extra(auth: &EdgeAuthManager, extra: serde_json::Value) -> Response {
     match auth.issue_session_token() {
         Ok((token, expires_at)) => {
             let cookie = format!(
                 "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={SESSION_TTL_SECS}"
             );
-            (
-                StatusCode::OK,
-                [(header::SET_COOKIE, cookie)],
-                Json(serde_json::json!({
-                    "ok": true,
-                    "authenticated": true,
-                    "username": "admin",
-                    "token": token,
-                    "expires_at": expires_at,
-                    "ttl_seconds": SESSION_TTL_SECS,
-                })),
-            )
-                .into_response()
+            let mut body = serde_json::json!({
+                "ok": true,
+                "authenticated": true,
+                "username": "admin",
+                "token": token,
+                "expires_at": expires_at,
+                "ttl_seconds": SESSION_TTL_SECS,
+            });
+            if let (Some(obj), serde_json::Value::Object(extra_obj)) = (body.as_object_mut(), extra)
+            {
+                obj.extend(extra_obj);
+            }
+            (StatusCode::OK, [(header::SET_COOKIE, cookie)], Json(body)).into_response()
         }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1745,6 +2239,19 @@ mod tests {
         assert!(!is_public_route(&Method::POST, "/api/v1/auth/totp/setup"));
         assert!(!is_public_route(&Method::POST, "/api/v1/auth/totp/enable"));
         assert!(!is_public_route(&Method::POST, "/api/v1/auth/totp/disable"));
+        // Recovery-code management is authenticated-only, never public.
+        assert!(!is_public_route(
+            &Method::GET,
+            "/api/v1/auth/totp/recovery-codes"
+        ));
+        assert!(!is_public_route(
+            &Method::POST,
+            "/api/v1/auth/totp/recovery-codes/regenerate"
+        ));
+        assert!(!is_public_route(
+            &Method::POST,
+            "/api/v1/auth/totp/recovery-codes/revoke"
+        ));
 
         // Verify strict CORS defaults
         assert!(is_allowed_default_origin("http://localhost:5173"));
@@ -1850,19 +2357,22 @@ mod tests {
         let mut wrong = enrol_code.as_bytes().to_vec();
         wrong[5] = if wrong[5] == b'0' { b'1' } else { b'0' };
         let wrong_code = String::from_utf8(wrong).unwrap();
-        assert!(!mgr
+        assert!(mgr
             .confirm_totp_enrolment(&storage, &wrong_code)
             .await
-            .unwrap());
+            .unwrap()
+            .is_none());
         assert!(!mgr.totp_enabled().await);
 
         // Correct code enables and rotates session epoch; replaying the exact same step fails,
         // while the next step verifies cleanly.
         let (tok_before, _) = mgr.issue_session_token().unwrap();
-        assert!(mgr
+        let recovery_codes = mgr
             .confirm_totp_enrolment(&storage, &enrol_code)
             .await
-            .unwrap());
+            .unwrap()
+            .expect("Enabling TOTP must return the fresh recovery codes");
+        assert_eq!(recovery_codes.len(), RECOVERY_CODE_COUNT);
         assert!(mgr.totp_enabled().await);
         assert!(!mgr.verify_session_token(&tok_before));
         assert!(
@@ -1895,7 +2405,29 @@ mod tests {
         let (secret3, _, _) = mgr.start_totp_enrolment().await.unwrap();
         let step3 = (Utc::now().timestamp().max(0) as u64) / 30;
         let code3 = totp_code_for_step(&secret3, step3).unwrap();
-        assert!(mgr.confirm_totp_enrolment(&storage, &code3).await.unwrap());
+        let codes3 = mgr
+            .confirm_totp_enrolment(&storage, &code3)
+            .await
+            .unwrap()
+            .expect("Re-enabling TOTP must return recovery codes");
+        assert_eq!(codes3.len(), RECOVERY_CODE_COUNT);
+        // The encrypted secret (not plaintext) is what is stored now.
+        let enc_kv = storage.load_kv(TOTP_SECRET_ENC_KV_KEY).unwrap().unwrap();
+        assert!(enc_kv.starts_with("v1."));
+        assert!(!enc_kv.contains(&secret3));
+        assert_eq!(
+            storage.load_kv(TOTP_SECRET_KV_KEY).unwrap().unwrap_or_default(),
+            "",
+            "No plaintext TOTP secret may remain in the KV store"
+        );
+        // A recovery code from the fresh set satisfies 2FA once, then dies.
+        assert_eq!(mgr.recovery_codes_remaining().await, RECOVERY_CODE_COUNT);
+        assert!(mgr.try_recovery_code(&storage, &codes3[0]).await);
+        assert_eq!(
+            mgr.recovery_codes_remaining().await,
+            RECOVERY_CODE_COUNT - 1
+        );
+        assert!(!mgr.try_recovery_code(&storage, &codes3[0]).await);
         let mgr_restarted = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
         assert!(mgr_restarted.totp_enabled().await);
         assert!(mgr_restarted.verify_totp_code(&code3).await);
@@ -1925,6 +2457,190 @@ mod tests {
         assert!(
             !reloaded.matches_bootstrap_token(&tok),
             "Bootstrap token must remain expired based on persisted SQLite timestamp even with a fresh file mtime"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 4 #22: recovery codes — generation, verification, single-use
+    /// invalidation, wrong-code rejection, revoke, and regenerate.
+    #[tokio::test]
+    async fn totp_recovery_codes_generate_verify_single_use_and_reject_wrong() {
+        let dir = std::env::temp_dir().join(format!("osp_recovery_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Storage::open(&dir.join("test.db")).unwrap();
+        let mgr = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
+        mgr.set_password(&storage, "RecoveryAdmin2026!").await.unwrap();
+
+        // No recovery path before TOTP is on: codes cannot be used or listed.
+        assert!(!mgr.try_recovery_code(&storage, "AAAA-BBBB-CCCC").await);
+        assert_eq!(mgr.recovery_codes_remaining().await, 0);
+        assert!(mgr.list_recovery_codes().await.is_empty());
+
+        // Enable TOTP: a fresh set of 10 codes is minted with it.
+        let (secret, _, _) = mgr.start_totp_enrolment().await.unwrap();
+        let step = (Utc::now().timestamp().max(0) as u64) / 30;
+        let code = totp_code_for_step(&secret, step).unwrap();
+        let codes = mgr
+            .confirm_totp_enrolment(&storage, &code)
+            .await
+            .unwrap()
+            .expect("Enabling TOTP must return recovery codes");
+        assert_eq!(codes.len(), RECOVERY_CODE_COUNT);
+        let mut unique: Vec<&String> = codes.iter().collect();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), RECOVERY_CODE_COUNT, "Codes must be unique");
+        for c in &codes {
+            assert_eq!(c.len(), 14, "Displayed as XXXX-XXXX-XXXX: {c}");
+            assert_eq!(&c[4..5], "-");
+            assert_eq!(&c[9..10], "-");
+        }
+        assert_eq!(mgr.recovery_codes_remaining().await, RECOVERY_CODE_COUNT);
+
+        // Only hashes are stored: the raw KV must not contain any raw code.
+        let raw_kv = storage
+            .load_kv(TOTP_RECOVERY_CODES_KV_KEY)
+            .unwrap()
+            .unwrap();
+        for c in &codes {
+            assert!(!raw_kv.contains(c.as_str()), "Raw code must never be stored");
+            assert!(!raw_kv.contains(&c.replace('-', "")), "Raw code must never be stored");
+        }
+        // The list view exposes suffixes + used state, never hashes.
+        let listed = mgr.list_recovery_codes().await;
+        assert_eq!(listed.len(), RECOVERY_CODE_COUNT);
+        assert!(listed.iter().all(|c| c.used_at.is_none()));
+        assert_eq!(listed[0].suffix, codes[0][10..14].to_string());
+
+        // Wrong / malformed codes are rejected and burn nothing.
+        assert!(!mgr.try_recovery_code(&storage, "AAAA-BBBB-CCCC").await);
+        assert!(!mgr.try_recovery_code(&storage, "123456").await);
+        assert!(!mgr.try_recovery_code(&storage, "").await);
+        assert!(!mgr.try_recovery_code(&storage, "XXXX-XXXX-XXXX").await);
+        assert_eq!(mgr.recovery_codes_remaining().await, RECOVERY_CODE_COUNT);
+
+        // A code verifies once — also in lowercase and without dashes —
+        // and is then dead, even in its original display form.
+        let first = codes[0].clone();
+        assert!(mgr
+            .try_recovery_code(&storage, &first.to_ascii_lowercase())
+            .await);
+        assert_eq!(
+            mgr.recovery_codes_remaining().await,
+            RECOVERY_CODE_COUNT - 1
+        );
+        assert!(!mgr.try_recovery_code(&storage, &first).await);
+        assert!(!mgr
+            .try_recovery_code(&storage, &first.replace('-', ""))
+            .await);
+        // Single-use survives a restart (persisted used_at).
+        let reloaded = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
+        assert!(!reloaded.try_recovery_code(&storage, &first).await);
+        assert_eq!(
+            reloaded.recovery_codes_remaining().await,
+            RECOVERY_CODE_COUNT - 1
+        );
+        // A second, still-unused code works on the reloaded manager.
+        assert!(reloaded.try_recovery_code(&storage, &codes[1]).await);
+
+        // Revoke one code by id: it dies, the rest survive. Records are
+        // stored in generation order, so list index i is codes[i].
+        let listed = reloaded.list_recovery_codes().await;
+        let victim_idx = listed
+            .iter()
+            .position(|c| c.used_at.is_none())
+            .expect("an unused code must remain");
+        let victim = listed[victim_idx].clone();
+        let victim_code = codes[victim_idx].clone();
+        assert!(reloaded
+            .revoke_recovery_code(&storage, &victim.id)
+            .await
+            .unwrap());
+        assert!(!reloaded
+            .revoke_recovery_code(&storage, &victim.id)
+            .await
+            .unwrap());
+        assert!(!reloaded.try_recovery_code(&storage, &victim_code).await);
+
+        // Regenerate replaces the whole set: every old code dies, the new
+        // set is fresh, and disabling TOTP wipes the codes entirely.
+        let fresh = reloaded.generate_recovery_codes(&storage).await.unwrap();
+        assert_eq!(fresh.len(), RECOVERY_CODE_COUNT);
+        assert_eq!(
+            reloaded.recovery_codes_remaining().await,
+            RECOVERY_CODE_COUNT
+        );
+        for c in &codes {
+            assert!(!reloaded.try_recovery_code(&storage, c).await);
+        }
+        assert!(reloaded.try_recovery_code(&storage, &fresh[0]).await);
+        reloaded
+            .disable_totp(&storage, "RecoveryAdmin2026!")
+            .await
+            .unwrap();
+        assert_eq!(reloaded.recovery_codes_remaining().await, 0);
+        assert!(reloaded.list_recovery_codes().await.is_empty());
+        assert!(!reloaded.try_recovery_code(&storage, &fresh[1]).await);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 4 #22: the TOTP secret is encrypted at rest (round-trip,
+    /// tamper/wrong-key rejection) and a legacy plaintext secret stored by
+    /// an older build is migrated on startup without breaking the setup.
+    #[tokio::test]
+    async fn totp_secret_encrypted_at_rest_and_legacy_plaintext_migrates() {
+        // Round-trip + tamper resistance of the envelope itself.
+        let wrap_key = [7u8; 32];
+        let enc = encrypt_totp_secret(&wrap_key, "JBSWY3DPEHPK3PXP").unwrap();
+        assert!(enc.starts_with("v1."));
+        assert!(!enc.contains("JBSWY3DPEHPK3PXP"));
+        assert_eq!(decrypt_totp_secret(&wrap_key, &enc).unwrap(), "JBSWY3DPEHPK3PXP");
+        // A fresh encryption of the same secret differs (random nonce).
+        assert_ne!(enc, encrypt_totp_secret(&wrap_key, "JBSWY3DPEHPK3PXP").unwrap());
+        // Wrong key, tampered ciphertext, and unknown format all fail.
+        assert!(decrypt_totp_secret(&[8u8; 32], &enc).is_err());
+        let mut tampered = enc.clone();
+        tampered.push('A');
+        assert!(decrypt_totp_secret(&wrap_key, &tampered).is_err());
+        assert!(decrypt_totp_secret(&wrap_key, "JBSWY3DPEHPK3PXP").is_err());
+        assert!(decrypt_totp_secret(&wrap_key, "v1.!!!not-base64!!!").is_err());
+
+        // Legacy migration: simulate an older build that stored the secret
+        // in plaintext by writing the legacy KV entries directly.
+        let dir = std::env::temp_dir().join(format!("osp_totp_migrate_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Storage::open(&dir.join("test.db")).unwrap();
+        let secret = generate_totp_secret();
+        storage.save_kv(TOTP_SECRET_KV_KEY, &secret).unwrap();
+        storage.save_kv(TOTP_ENABLED_KV_KEY, "1").unwrap();
+
+        let mgr = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
+        // The working TOTP setup survives the migration untouched.
+        assert!(mgr.totp_enabled().await);
+        let step = (Utc::now().timestamp().max(0) as u64) / 30;
+        let code = totp_code_for_step(&secret, step).unwrap();
+        assert!(mgr.verify_totp_code(&code).await);
+        // …and the plaintext is gone from the store, replaced by ciphertext.
+        assert_eq!(
+            storage.load_kv(TOTP_SECRET_KV_KEY).unwrap().unwrap_or_default(),
+            "",
+            "Legacy plaintext TOTP secret must be cleared on migration"
+        );
+        let enc_kv = storage.load_kv(TOTP_SECRET_ENC_KV_KEY).unwrap().unwrap();
+        assert!(enc_kv.starts_with("v1."));
+        assert!(!enc_kv.contains(&secret));
+        // A restart decrypts the migrated secret and TOTP keeps working.
+        let mgr_restarted = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
+        assert!(mgr_restarted.totp_enabled().await);
+        let code2 = totp_code_for_step(&secret, (Utc::now().timestamp().max(0) as u64) / 30)
+            .unwrap();
+        assert!(mgr_restarted.verify_totp_code(&code2).await);
+        assert_eq!(
+            storage.load_kv(TOTP_SECRET_KV_KEY).unwrap().unwrap_or_default(),
+            "",
+            "Plaintext must stay gone after a second startup"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

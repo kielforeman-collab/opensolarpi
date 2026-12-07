@@ -499,6 +499,8 @@ mod tests {
     fn snap_with(soc: f64, pv_w: f64, l1_w: f64, l2_w: f64) -> SiteSnapshot {
         SiteSnapshot {
             timestamp: Utc::now(),
+            stale: false,
+            age_seconds: 0.0,
             site_id: "offgrid".into(),
             site_name: "OffGrid".into(),
             totals: TotalsMetrics {

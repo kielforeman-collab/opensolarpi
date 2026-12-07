@@ -217,7 +217,8 @@
       "active": false,
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "action": "save"
     },
     {
       "id": "ws-bottom-elbow",
@@ -278,7 +279,8 @@
       "onLabel": "ON — NO WRITES",
       "offLabel": "OFF",
       "fontSize": 16,
-      "labelSize": 16
+      "labelSize": 16,
+      "configPath": "app.read_only_mode"
     },
     {
       "id": "ws-ui",
@@ -293,7 +295,8 @@
       "onLabel": "ON",
       "offLabel": "OFF",
       "fontSize": 16,
-      "labelSize": 16
+      "labelSize": 16,
+      "configPath": "app.control.allow_ui_writes"
     },
     {
       "id": "ws-rest",
@@ -308,7 +311,8 @@
       "onLabel": "ON",
       "offLabel": "OFF",
       "fontSize": 16,
-      "labelSize": 16
+      "labelSize": 16,
+      "configPath": "app.control.allow_rest_writes"
     },
     {
       "id": "ws-auto",
@@ -323,7 +327,8 @@
       "onLabel": "ON",
       "offLabel": "OFF",
       "fontSize": 16,
-      "labelSize": 16
+      "labelSize": 16,
+      "configPath": "app.control.allow_automation_writes"
     },
     {
       "id": "ws-dryrun",
@@ -338,7 +343,8 @@
       "onLabel": "ON",
       "offLabel": "OFF",
       "fontSize": 16,
-      "labelSize": 16
+      "labelSize": 16,
+      "configPath": "app.control.global_dry_run"
     },
     {
       "id": "ws-cap",
@@ -354,7 +360,8 @@
       "max": 500,
       "unit": "writes",
       "fontSize": 16,
-      "labelSize": 16
+      "labelSize": 16,
+      "configPath": "app.control.default_daily_write_cap"
     },
     {
       "id": "ws-unverified",
@@ -369,7 +376,8 @@
       "onLabel": "ALLOWED",
       "offLabel": "BLOCKED",
       "fontSize": 16,
-      "labelSize": 16
+      "labelSize": 16,
+      "configPath": "app.control.allow_unverified_register_writes"
     },
     {
       "id": "ws-state",

@@ -2,6 +2,15 @@ export interface SiteSnapshot {
   site_id: string;
   site_name: string;
   timestamp: string;
+  /** Phase 4 #24 — daemon-assessed staleness: true when the snapshot is
+   *  older than the 5 s threshold (TELEMETRY_STALE_AFTER). A stale
+   *  snapshot is served with every live reading replaced by unknown —
+   *  never trust the numbers when this is true, even if the frame just
+   *  arrived (a just-received frame can still carry a dead poller's
+   *  frozen values). Absent on payloads from older daemons. */
+  stale?: boolean;
+  /** Age of the snapshot in seconds at serve time. */
+  age_seconds?: number;
   totals: TotalsMetrics;
   inverters: InverterMetrics[];
   battery_bank: BatteryBankMetrics;
@@ -240,12 +249,22 @@ export interface EdgeAuthStatus {
   local_setup_available: boolean;
   /** Only present when authenticated: whether the admin has TOTP enabled. */
   totp_enabled?: boolean;
+  /** Only present when authenticated and TOTP is enabled: unused recovery codes. */
+  recovery_codes_remaining?: number;
 }
 
 export interface TotpSetupData {
   secret: string;
   otpauth_uri: string;
   qr_svg: string;
+}
+
+export interface TotpRecoveryCodeInfo {
+  id: string;
+  /** Last 4 chars of the code, for telling codes apart — never a full code. */
+  suffix: string;
+  created_at: number;
+  used_at?: number | null;
 }
 
 export interface TouPeriod {
@@ -760,6 +779,8 @@ export interface SpotTariffSchedule {
   currency: string;
   fetched_at: string;
   source: string;
+  /** True when no live market feed could be reached — prices are the offline duck-curve model. */
+  fallback_active: boolean;
   current_price_per_kwh: number;
   min_price_per_kwh: number;
   max_price_per_kwh: number;
@@ -938,6 +959,9 @@ export interface OffGridDashboardResponse {
     relay_energized: boolean;
     relay_mode: string;
     active_reason: string;
+    /** Phase 4 #24 — true when the telemetry the AGS decision was based
+     *  on is stale/absent; a stale input never satisfies a start condition. */
+    telemetry_stale?: boolean;
     quiet_hours_active: boolean;
     manual_override: string | null;
     current_run_minutes: number;
@@ -1099,7 +1123,9 @@ export interface OffGridDashboardResponse {
     battery_room_source: string;
     battery_room_freeze_alert: boolean;
     barometric_hpa: number;
+    barometric_source: string;
     outdoor_temp_c: number;
+    outdoor_source: string;
   };
   local_alerts: {
     meshtastic_enabled: boolean;
@@ -1110,6 +1136,7 @@ export interface OffGridDashboardResponse {
     sms_recipient_e164: string | null;
     cabin_beacon_mode: string;
     cabin_beacon_gpio_pin: number;
+    cabin_beacon_gpio_ok: boolean;
     recent_dispatches: Array<{
       timestamp: string;
       channel: string;

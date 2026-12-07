@@ -9,6 +9,8 @@
 // Live-data rules (schema §5): a binding that is stale (> 5 s),
 // errored or unresolvable shows `—`, never a frozen number.
 
+import { isValidConfigPath, isValidLayoutAction } from './layoutConfig';
+
 export type ColorToken =
   | 'primary'
   | 'secondary'
@@ -219,6 +221,14 @@ export interface Widget {
   capStyle?: string; orientation?: string; align?: string; notchPosition?: string;
   active?: boolean; value?: number; min?: number; max?: number; unit?: string;
   onLabel?: string; offLabel?: string;
+  /** Config path this control writes, e.g. `offgrid.ags.enabled` (Phase 4 #25).
+   * First segment selects the config document / daemon endpoint:
+   * `offgrid.*` → PUT /api/v1/offgrid/config, `app.*` → PUT /api/v1/config,
+   * `plugins.*` → PUT /api/v1/plugins/config. Only on toggle/slider. */
+  configPath?: string;
+  /** Button action: `ags:start` | `ags:stop` | `ags:exercise` | `save` |
+   * `ota:rollback` (Phase 4 #25). Only on button/flatside-button. */
+  action?: string;
   items?: ButtonItem[]; accordionItems?: AccordionItem[];
   keypadFooterLabels?: string[]; keypadBuffer?: string;
   bars?: BarItem[]; statusItems?: StatusItem[]; bulletItems?: BulletItem[];
@@ -332,6 +342,17 @@ export function validateLayout(doc: unknown): string[] {
     if (w.stripItems !== undefined && Array.isArray(w.stripItems) && w.stripItems.length > 4) issues.push(`${where}.stripItems must have at most 4 items`);
     if (w.dpadSegments !== undefined) range(issues, `${where}.dpadSegments`, w.dpadSegments as number, 1, 9);
     checkBinding(issues, `${where}.binding`, w.binding);
+    // Phase 4 #25: control wiring must name a real config path /
+    // action — a typo fails validation, never a button that looks
+    // live and writes nowhere.
+    if (w.configPath !== undefined) {
+      if (!isValidConfigPath(w.configPath as string)) issues.push(`${where}.configPath unknown: ${w.configPath} (want offgrid.* | app.* | plugins.*)`);
+      if (w.type !== 'toggle' && w.type !== 'slider') issues.push(`${where}.configPath is only meaningful on toggle/slider, not ${w.type}`);
+    }
+    if (w.action !== undefined) {
+      if (!isValidLayoutAction(w.action as string)) issues.push(`${where}.action unknown: ${w.action}`);
+      if (w.type !== 'button' && w.type !== 'flatside-button') issues.push(`${where}.action is only meaningful on button/flatside-button, not ${w.type}`);
+    }
     if (Array.isArray(w.chartSeries)) {
       if (w.chartSeries.length > 4) issues.push(`${where}.chartSeries must have at most 4 series`);
       for (const sr of w.chartSeries as Record<string, unknown>[]) {

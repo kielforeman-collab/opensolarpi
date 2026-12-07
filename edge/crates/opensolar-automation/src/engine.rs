@@ -568,6 +568,8 @@ mod tests {
             site_id: "home".into(),
             site_name: "Home".into(),
             timestamp: ts,
+            stale: false,
+            age_seconds: 0.0,
             totals: TotalsMetrics {
                 battery_soc_pct: soc,
                 pv_power_w: 3200.0,

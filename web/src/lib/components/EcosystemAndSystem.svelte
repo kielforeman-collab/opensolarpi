@@ -216,7 +216,11 @@
     busy = true;
     try {
       spotSchedule = await refreshSpotTariffs();
-      showBanner(`Refreshed ${spotSchedule.provider} (${spotSchedule.zone}) from ${spotSchedule.source}.`);
+      showBanner(
+        spotSchedule.fallback_active
+          ? `Spot refresh: live ${spotSchedule.provider} feed unreachable — showing the offline duck-curve estimate.`
+          : `Refreshed ${spotSchedule.provider} (${spotSchedule.zone}) from ${spotSchedule.source}.`
+      );
     } catch (e: any) {
       showBanner(`Spot refresh failed: ${e?.message}`);
     } finally {
@@ -478,11 +482,32 @@
   </div>
 
   {#if spotSchedule}
+    {#if spotSchedule.fallback_active}
+      <div
+        class="kpi-card"
+        style="margin-bottom:14px; border-color:var(--danger);"
+        role="alert"
+      >
+        <div class="mono" style="font-size:12px;">
+          <strong>OFFLINE ESTIMATE — not live market prices.</strong>
+          The {spotSchedule.provider} feed ({spotSchedule.zone}) could not be reached, so these
+          rates come from the built-in offline duck-curve model. Automations using them are
+          running on estimates. Check the connection and press Refresh Spot Rates to retry the
+          live feed.
+        </div>
+      </div>
+    {/if}
     <div class="grid-4" style="gap:10px; margin-bottom:14px;">
       <div class="kpi-card">
         <div class="kpi-label">Current Spot Rate</div>
         <div class="kpi-value mono">{spotSchedule.current_price_per_kwh.toFixed(3)} {spotSchedule.currency}</div>
-        <div class="kpi-meta">{spotSchedule.source}</div>
+        <div class="kpi-meta">
+          {#if spotSchedule.fallback_active}
+            Estimated (offline model) · {spotSchedule.source}
+          {:else}
+            Live · {spotSchedule.source}
+          {/if}
+        </div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">24h Min / Max</div>

@@ -4,9 +4,13 @@
   Mirrors pi-native-egui/src/layout_render.rs: same geometry (1-based
   grid), same Studio token hexes (layout.ts), same live-data rules
   (stale > 5 s or unresolvable → `—`, never a frozen number).
-  Buttons / toggles / sliders render at their authored values (the
-  layouts carry no config-path binding — DESIGN ONLY / STATIC); nav
-  button-groups navigate, settings section lists open subpages.
+  Buttons / toggles / sliders with a `configPath` / `action` are
+  wired (Phase 4 #25): toggles flip the staged value, sliders stage
+  a number on click/drag, SAVE flushes staged edits, GEN buttons
+  fire the AGS command through the app's two-tap arm. A control
+  with no wiring renders at its authored value and says so in its
+  title — never silently presented as working. Nav button-groups
+  navigate, settings section lists open subpages.
 -->
 <script lang="ts">
   import {
@@ -40,6 +44,7 @@
     wrapSpecLines,
     SETTING_SECTIONS
   } from '../layout';
+  import { coerceConfigNumber, resolveConfigValue } from '../layoutConfig';
   import type { AlertEventRecord, HistoryPoint, SiteSnapshot } from '../types';
 
   let {
@@ -50,9 +55,19 @@
     alertMode = 'green',
     alertEvents = null,
     activeView = 'overview',
+    appConfig = null,
+    offgridConfig = null,
+    pluginsConfig = null,
+    pending = {},
+    armedAction = null,
+    notice = null,
     onNavigate,
     onSettingsSubpage,
-    onSettingsMenu
+    onSettingsMenu,
+    onStage = () => {},
+    onSave = () => {},
+    onAgsCommand = () => {},
+    onOtaRollback = () => {}
   }: {
     doc: LayoutDoc;
     snap: SiteSnapshot | null;
@@ -61,10 +76,59 @@
     alertMode?: 'green' | 'yellow' | 'red';
     alertEvents?: AlertEventRecord[] | null;
     activeView?: ViewKey;
+    /** Config documents for control wiring (Phase 4 #25); null = not loaded yet. */
+    appConfig?: Record<string, unknown> | null;
+    offgridConfig?: Record<string, unknown> | null;
+    pluginsConfig?: Record<string, unknown> | null;
+    /** Staged (not yet saved) edits, keyed by `configPath`. */
+    pending?: Record<string, unknown>;
+    /** Action armed for its confirming second tap (`ags:start`, `ota:rollback`, …). */
+    armedAction?: string | null;
+    /** Transient notice to overlay at the bottom of the screen. */
+    notice?: string | null;
     onNavigate: (view: ViewKey) => void;
     onSettingsSubpage: (stem: string) => void;
     onSettingsMenu: () => void;
+    onStage?: (path: string, value: unknown) => void;
+    onSave?: () => void;
+    onAgsCommand?: (command: string) => void;
+    onOtaRollback?: () => void;
   } = $props();
+
+  // --- Control wiring (Phase 4 #25) ---
+  /** Value a wired control should display: staged edit, then live config, else undefined. */
+  function configValue(w: Widget): unknown {
+    if (!w.configPath) return undefined;
+    return resolveConfigValue({ app: appConfig, offgrid: offgridConfig, plugins: pluginsConfig }, pending, w.configPath);
+  }
+  function controlBool(w: Widget): boolean | undefined {
+    const v = configValue(w);
+    return typeof v === 'boolean' ? v : undefined;
+  }
+  function controlNum(w: Widget): number | undefined {
+    const v = configValue(w);
+    return typeof v === 'number' ? v : undefined;
+  }
+  function fireAction(w: Widget): void {
+    if (!w.action) return;
+    if (w.action === 'save') onSave();
+    else if (w.action === 'ota:rollback') onOtaRollback();
+    else if (w.action.startsWith('ags:')) onAgsCommand(w.action.slice(4));
+  }
+  /** Slider drag state: widget id currently being dragged, if any. */
+  let sliderDrag: string | null = $state(null);
+  function sliderValueFromEvent(e: PointerEvent, w: Widget): number | null {
+    if (!w.configPath) return null;
+    const el = e.currentTarget as HTMLElement | null;
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0) return null;
+    const min = w.min ?? 0;
+    const max = w.max ?? 100;
+    const frac = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    const raw = min + frac * (max - min);
+    return coerceConfigNumber(raw, configValue(w));
+  }
 
   const pal: ThemePalette = $derived(themePalette(doc.config.themeId, doc.config.customTheme));
   const geom = $derived(gridGeom(doc));
@@ -78,7 +142,10 @@
     const t = setInterval(() => { now = Date.now(); }, 1000);
     return () => clearInterval(t);
   });
-  const fresh = $derived(snap !== null && snapshotAt !== null && now - snapshotAt <= 5000);
+  // The daemon's explicit `stale` flag wins over the arrival clock: a
+  // frame that only just arrived can still carry a dead poller's frozen
+  // values (Phase 4 #24).
+  const fresh = $derived(snap !== null && snap.stale !== true && snapshotAt !== null && now - snapshotAt <= 5000);
   const clock = $derived(new Date(now).toLocaleTimeString('en-GB', { hour12: false }));
 
   // Stage scaling: the 1024×600 design space scales to the wrapper width.
@@ -573,19 +640,34 @@
 
 {#snippet buttonWidget(w: Widget)}
   {@const [, labelSize, subSize] = sizes(w)}
+  {@const armed = w.action !== undefined && w.action === armedAction}
   <button
     class="lcars-button"
+    class:wired={!!w.action}
     style="background:{w.active ? pal.secondary : token(w.color ?? 'primary')}; color:{pal.textOnBlock}; font-size:{labelSize}px; border-radius:{w.capStyle === 'pill' ? '999px' : '6px'};"
+    title={w.action ? `Action: ${w.action}` : 'Not wired to a setting yet — static'}
+    onclick={() => fireAction(w)}
   >
     <span class="btn-code" style="font-size:{subSize}px;">{w.code ?? ''}</span>
-    <span>{w.label ?? ''}</span>
+    <span>{armed ? `CONFIRM ${w.label ?? ''}?` : (w.label ?? '')}</span>
   </button>
 {/snippet}
 
 {#snippet toggleWidget(w: Widget)}
   {@const [, labelSize, subSize] = sizes(w)}
-  {@const on = w.active ?? false}
-  <div class="toggle-widget" style="border:2px solid {on ? pal.secondary : pal.primary}; border-radius:10px;">
+  {@const on = controlBool(w) ?? w.active ?? false}
+  {@const wired = !!w.configPath}
+  <div
+    class="toggle-widget"
+    class:wired
+    role={wired ? 'switch' : undefined}
+    aria-checked={wired ? on : undefined}
+    tabindex={wired ? 0 : undefined}
+    title={wired ? `Writes ${w.configPath} on SAVE` : 'Not wired to a setting yet — static'}
+    style="border:2px solid {on ? pal.secondary : pal.primary}; border-radius:10px;"
+    onclick={() => { if (wired && w.configPath) onStage(w.configPath, !on); }}
+    onkeydown={(e) => { if (wired && w.configPath && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onStage(w.configPath, !on); } }}
+  >
     <span class="toggle-label" style="font-size:{labelSize}px;">{w.label ?? ''}</span>
     <span class="toggle-pill" style="background:{on ? pal.secondary : pal.muted}; color:{pal.textOnBlock}; font-size:{subSize}px;">{on ? (w.onLabel ?? 'ONLINE') : (w.offLabel ?? 'STANDBY')}</span>
   </div>
@@ -595,10 +677,33 @@
   {@const [, labelSize, subSize] = sizes(w)}
   {@const min = w.min ?? 0}
   {@const max = w.max ?? 100}
-  {@const value = w.value ?? min}
+  {@const value = controlNum(w) ?? w.value ?? min}
   {@const frac = max > min ? (value - min) / (max - min) : 0}
   {@const filled = Math.round(frac * 20)}
-  <div class="slider-widget">
+  {@const wired = !!w.configPath}
+  <div
+    class="slider-widget"
+    class:wired
+    role={wired ? 'slider' : undefined}
+    aria-valuemin={wired ? min : undefined}
+    aria-valuemax={wired ? max : undefined}
+    aria-valuenow={wired ? Math.round(value * 10) / 10 : undefined}
+    title={wired ? `Writes ${w.configPath} on SAVE — click or drag to set` : 'Not wired to a setting yet — static'}
+    onpointerdown={(e) => {
+      if (!wired) return;
+      sliderDrag = w.id;
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      const v = sliderValueFromEvent(e, w);
+      if (v !== null && w.configPath) onStage(w.configPath, v);
+    }}
+    onpointermove={(e) => {
+      if (!wired || sliderDrag !== w.id) return;
+      const v = sliderValueFromEvent(e, w);
+      if (v !== null && w.configPath) onStage(w.configPath, v);
+    }}
+    onpointerup={() => { if (sliderDrag === w.id) sliderDrag = null; }}
+    onpointercancel={() => { if (sliderDrag === w.id) sliderDrag = null; }}
+  >
     <div class="slider-label" style="font-size:{labelSize}px;">{w.label ?? ''}</div>
     <div class="slider-segments">
       {#each Array.from({ length: 20 }, (_, i) => i) as i}
@@ -878,6 +983,9 @@
         {/if}
       {/each}
     </svg>
+    {#if notice}
+      <div class="layout-notice">{notice}</div>
+    {/if}
   </div>
 </div>
 
@@ -926,6 +1034,10 @@
   .bargraph-col-track { flex: 1 1 auto; width: 100%; background: #13151b; border-radius: 4px 4px 0 0; display: flex; align-items: flex-end; overflow: hidden; padding: 2px; box-sizing: border-box; min-height: 0; }
   .bargraph-col-fill { display: block; width: 100%; border-radius: 2px 2px 0 0; }
   .lcars-button { width: 100%; height: 100%; border: none; cursor: default; font-weight: 700; letter-spacing: 0.5px; display: flex; align-items: flex-end; justify-content: space-between; padding: 8px 12px; }
+  .lcars-button.wired { cursor: pointer; }
+  .toggle-widget.wired { cursor: pointer; }
+  .slider-widget.wired { cursor: pointer; touch-action: none; }
+  .layout-notice { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); background: #1a1a1a; border: 1px solid #888; border-radius: 8px; color: #e5e5e5; font-size: 13px; font-weight: 700; padding: 6px 14px; white-space: nowrap; max-width: 90%; overflow: hidden; text-overflow: ellipsis; z-index: 5; }
   .toggle-widget { display: flex; align-items: center; justify-content: space-between; height: 100%; background: #060608; padding: 0 12px; box-sizing: border-box; }
   .toggle-label { font-weight: 700; }
   .toggle-pill { border-radius: 999px; padding: 4px 14px; font-weight: 700; }

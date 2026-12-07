@@ -19,6 +19,11 @@ pub struct SpotTariffSchedule {
     pub currency: String,
     pub fetched_at: DateTime<Utc>,
     pub source: String,
+    /// True when no live market feed could be reached and the prices
+    /// below are the offline duck-curve model, not market prices.
+    /// The UI must show this honestly (never present the model as a
+    /// live NordPool / EPEX / Octopus / Amber feed).
+    pub fallback_active: bool,
     pub current_price_per_kwh: f64,
     pub min_price_per_kwh: f64,
     pub max_price_per_kwh: f64,
@@ -359,7 +364,11 @@ fn summarize_schedule(
         zone: cfg.zone.clone(),
         currency,
         fetched_at: now,
-        source,
+        source: source.clone(),
+        // Only a `live:*` source is a real market feed; the
+        // `offline-model` duck curve (and any other non-live source)
+        // is a fallback estimate.
+        fallback_active: !source.starts_with("live:"),
         current_price_per_kwh: (current * 10000.0).round() / 10000.0,
         min_price_per_kwh: (min_p * 10000.0).round() / 10000.0,
         max_price_per_kwh: (max_p * 10000.0).round() / 10000.0,
@@ -389,5 +398,36 @@ mod tests {
         assert_eq!(sched.cheapest_hours.len(), 4);
         // Midday solar dip should be among cheapest hours
         assert!(sched.cheapest_hours.iter().any(|h| h == "12:00" || h == "13:00"));
+        // The synthetic schedule IS the offline fallback — it must say so.
+        assert_eq!(sched.source, "offline-model");
+        assert!(sched.fallback_active);
+    }
+
+    #[test]
+    fn live_source_is_not_a_fallback_but_anything_else_is() {
+        let cfg = SpotTariffPluginConfig {
+            enabled: true,
+            provider: SpotTariffProvider::NordPool,
+            zone: "SE3".into(),
+            currency: "EUR".into(),
+            api_token: None,
+            surcharge_per_kwh: 0.0,
+        };
+        let slots = vec![SpotPriceSlot {
+            start_utc: Utc::now(),
+            end_utc: Utc::now() + Duration::hours(1),
+            hour_label: "00:00".into(),
+            wholesale_per_kwh: 0.1,
+            all_in_per_kwh: 0.1,
+        }];
+        let live = summarize_schedule(
+            &cfg,
+            "live:octopus-agile-api".into(),
+            "GBP".into(),
+            slots.clone(),
+        );
+        assert!(!live.fallback_active);
+        let model = summarize_schedule(&cfg, "offline-model".into(), "EUR".into(), slots);
+        assert!(model.fallback_active);
     }
 }

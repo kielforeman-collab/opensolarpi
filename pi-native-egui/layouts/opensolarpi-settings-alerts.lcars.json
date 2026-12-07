@@ -217,7 +217,8 @@
       "active": false,
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "action": "save"
     },
     {
       "id": "al-bottom-elbow",
@@ -348,7 +349,8 @@
       "offLabel": "OFF",
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "configPath": "offgrid.local_alerts.meshtastic_enabled"
     },
     {
       "id": "al-sms",
@@ -365,7 +367,8 @@
       "offLabel": "OFF",
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "configPath": "offgrid.local_alerts.sms_modem_enabled"
     },
     {
       "id": "al-beacon",
@@ -382,7 +385,8 @@
       "offLabel": "OFF",
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "configPath": "offgrid.local_alerts.cabin_beacon_enabled"
     },
     {
       "id": "al-test",

@@ -1,9 +1,10 @@
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use opensolar_core::{DcShuntConfig, SiteSnapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VeDirectShuntReading {
@@ -106,14 +107,38 @@ pub fn decode_vedirect_shunt(port: &str, fields: &HashMap<String, String>) -> Ve
     }
 }
 
+/// Read one live VE.Direct shunt reading from a serial port.
+///
+/// Opens the configured port (19200 baud 8N1), captures one complete block
+/// with the existing [`parse_vedirect_block`] / [`decode_vedirect_shunt`]
+/// parser, and returns the typed reading. Any failure (port missing,
+/// unreadable, garbled block, bad checksum) is an error — callers keep the
+/// fused inverter/BMS telemetry fallback instead of surfacing stale data.
+pub async fn read_live_shunt(port: &str, timeout: Duration) -> Result<VeDirectShuntReading> {
+    let raw = opensolar_hal::read_vedirect_block(port, timeout)
+        .await
+        .with_context(|| format!("VE.Direct shunt read failed on {port}"))?;
+    let fields = parse_vedirect_block(&raw)
+        .with_context(|| format!("VE.Direct shunt on {port} sent an unparseable block"))?;
+    Ok(decode_vedirect_shunt(port, &fields))
+}
+
 /// Evaluates parallel inverter load-sharing balance (2+ units) and checks DC SmartShunt fusion status.
+///
+/// `live_shunt` is a reading captured from the VE.Direct serial port by
+/// [`read_live_shunt`]; when present it is the shunt telemetry. When `None`
+/// (no port configured, port unreadable, or shunt disabled) the report falls
+/// back to fused inverter/BMS telemetry — never to a fake "live" reading.
 pub fn evaluate_parallel_stack(
     cfg: &DcShuntConfig,
     snap: Option<&SiteSnapshot>,
     now: DateTime<Utc>,
+    live_shunt: Option<VeDirectShuntReading>,
 ) -> ParallelStackReport {
     let port_exists = cfg.enabled && Path::new(&cfg.vedirect_port).exists();
-    let shunt = if let Some(s) = snap {
+    let shunt = if let Some(live) = live_shunt {
+        live
+    } else if let Some(s) = snap {
         VeDirectShuntReading {
             online: port_exists,
             port: cfg.vedirect_port.clone(),
@@ -236,6 +261,8 @@ mod tests {
         let cfg = DcShuntConfig::default();
         let snap = SiteSnapshot {
             timestamp: Utc::now(),
+            stale: false,
+            age_seconds: 0.0,
             site_id: "offgrid".into(),
             site_name: "Homestead".into(),
             totals: TotalsMetrics::default(),
@@ -248,9 +275,110 @@ mod tests {
             active_tou_tier: None,
             active_tou_rate_usd: None,
         };
-        let report = evaluate_parallel_stack(&cfg, Some(&snap), Utc::now());
+        let report = evaluate_parallel_stack(&cfg, Some(&snap), Utc::now(), None);
         assert_eq!(report.parallel_units, 2);
         assert!(report.divergence_warning);
         assert!((report.max_divergence_pct - 22.0).abs() < 0.2);
+    }
+
+    fn golden_vedirect_frame() -> Vec<u8> {
+        let mut frame = b"\r\nPID\t0xA389\r\nV\t53240\r\nI\t-45200\r\nP\t-2406\r\nCE\t-38400\r\nSOC\t842\r\nTTG\t420\r\nAlarm\tOFF\r\nChecksum\t".to_vec();
+        let sum: u8 = frame.iter().fold(0u8, |acc, b| acc.wrapping_add(*b));
+        frame.push(0u8.wrapping_sub(sum));
+        frame
+    }
+
+    fn fused_snapshot() -> SiteSnapshot {
+        SiteSnapshot {
+            timestamp: Utc::now(),
+            stale: false,
+            age_seconds: 0.0,
+            site_id: "offgrid".into(),
+            site_name: "Homestead".into(),
+            totals: TotalsMetrics {
+                battery_voltage_v: 48.0,
+                battery_current_a: -10.0,
+                battery_power_w: -480.0,
+                battery_soc_pct: 50.0,
+                ..Default::default()
+            },
+            inverters: vec![],
+            battery_bank: BatteryBankMetrics::default(),
+            system: SystemMetrics::default(),
+            active_tou_tier: None,
+            active_tou_rate_usd: None,
+        }
+    }
+
+    #[test]
+    fn live_shunt_reading_is_used_over_fused_telemetry() {
+        let fields = parse_vedirect_block(&golden_vedirect_frame()).unwrap();
+        let live = decode_vedirect_shunt("/dev/ttyUSB0", &fields);
+        let cfg = DcShuntConfig {
+            enabled: true,
+            vedirect_port: "/dev/ttyUSB0".into(),
+            ..Default::default()
+        };
+        let snap = fused_snapshot();
+        let report = evaluate_parallel_stack(&cfg, Some(&snap), Utc::now(), Some(live));
+        // Shunt values come from the VE.Direct block, NOT the fused snapshot.
+        assert_eq!(report.shunt.voltage_v, 53.24);
+        assert_eq!(report.shunt.current_a, -45.2);
+        assert_eq!(report.shunt.soc_pct, 84.2);
+        assert_eq!(report.shunt.consumed_ah, -38.4);
+        assert!(report.shunt.online);
+        assert_eq!(report.shunt.port, "/dev/ttyUSB0");
+        assert!(report.shunt.note.contains("Live Victron VE.Direct"));
+    }
+
+    #[test]
+    fn fallback_to_fused_telemetry_when_no_live_shunt() {
+        let cfg = DcShuntConfig {
+            enabled: true,
+            vedirect_port: "/dev/ttyUSB0".into(),
+            ..Default::default()
+        };
+        let snap = fused_snapshot();
+        let report = evaluate_parallel_stack(&cfg, Some(&snap), Utc::now(), None);
+        // No live shunt: fused inverter/BMS values, clearly labelled as such.
+        assert_eq!(report.shunt.voltage_v, 48.0);
+        assert_eq!(report.shunt.current_a, -10.0);
+        assert_eq!(report.shunt.soc_pct, 50.0);
+        assert!(report.shunt.note.contains("fused bank telemetry"));
+    }
+
+    #[tokio::test]
+    async fn read_live_shunt_fails_cleanly_on_missing_port() {
+        let err = read_live_shunt(
+            "/dev/ttyNOPE-vedirect-test",
+            std::time::Duration::from_secs(2),
+        )
+        .await
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("/dev/ttyNOPE-vedirect-test"), "{}", msg);
+    }
+
+    #[test]
+    fn dc_shunt_config_parses_vedirect_port() {
+        // Explicit config: enabled shunt on a USB serial port.
+        let cfg: DcShuntConfig =
+            serde_json::from_str(r#"{"enabled": true, "vedirect_port": "/dev/ttyUSB1"}"#).unwrap();
+        assert!(cfg.enabled);
+        assert_eq!(cfg.vedirect_port, "/dev/ttyUSB1");
+
+        // Defaults: disabled, standard SmartShunt by-id path.
+        let default = DcShuntConfig::default();
+        assert!(!default.enabled);
+        assert_eq!(
+            default.vedirect_port,
+            "/dev/serial/by-id/usb-Victron_SmartShunt-if00-port0"
+        );
+
+        // Missing fields still parse (serde defaults), so an older config file
+        // without the shunt section keeps working.
+        let bare: DcShuntConfig = serde_json::from_str("{}").unwrap();
+        assert!(!bare.enabled);
+        assert_eq!(bare.vedirect_port, default.vedirect_port);
     }
 }

@@ -292,7 +292,8 @@
       "secondaryColor": "ice",
       "sound": "beep2",
       "sublabelSize": 14,
-      "type": "button"
+      "type": "button",
+      "action": "ags:start"
     },
     {
       "active": false,
@@ -307,7 +308,8 @@
       "secondaryColor": "ice",
       "sound": "beep2",
       "sublabelSize": 14,
-      "type": "button"
+      "type": "button",
+      "action": "ags:stop"
     },
     {
       "code": "02-93",

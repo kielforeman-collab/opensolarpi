@@ -152,6 +152,8 @@
   let authPasswordConfirm = $state('');
   let authError = $state<string | null>(null);
   let authBusy = $state(false);
+  /** Shown after a sign-in that spent a recovery code, until dismissed. */
+  let recoveryNotice = $state<string | null>(null);
   // Second factor on sign-in: shown when the server says a code is required
   // (or the admin is known to have TOTP on). First boot offers an optional
   // enrolment step right after the password is created.
@@ -335,6 +337,15 @@
       authPasswordConfirm = '';
       authTotpCode = '';
       authTotpRequired = false;
+      if (
+        'used_recovery_code' in res &&
+        'recovery_codes_remaining' in res &&
+        res.used_recovery_code
+      ) {
+        // A single-use recovery code was just spent — say so plainly, with
+        // the count, so the admin regenerates a set before running out.
+        recoveryNotice = `Signed in with a recovery code — ${res.recovery_codes_remaining ?? 0} unused left. Generate a fresh set in Settings → Security & 2FA.`;
+      }
       if (edgeAuth?.setup_required) {
         // First boot done — offer the optional authenticator step in the
         // same panel instead of closing it; Skip finishes setup.
@@ -346,7 +357,7 @@
     } catch (e: any) {
       if (e?.totpRequired) {
         authTotpRequired = true;
-        authError = 'Two-factor sign-in is on — enter the 6-digit code from your authenticator app.';
+        authError = 'Two-factor sign-in is on — enter the 6-digit code from your authenticator app, or a recovery code (XXXX-XXXX-XXXX) if the app is lost.';
       } else {
         authError = e?.message ?? 'Authentication failed';
       }
@@ -862,14 +873,14 @@
                 </div>
               {:else}
                 <div class="field" style="flex:1; min-width:180px;">
-                  <label for="edge-admin-totp">Authenticator Code (if 2FA is on)</label>
+                  <label for="edge-admin-totp">Authenticator Code — or a recovery code</label>
                   <input
                     id="edge-admin-totp"
                     class="input mono"
                     type="text"
-                    placeholder="123456"
-                    inputmode="numeric"
-                    maxlength="6"
+                    placeholder="123456 or XXXX-XXXX-XXXX"
+                    inputmode="text"
+                    maxlength="14"
                     bind:value={authTotpCode}
                     onkeydown={(e) => e.key === 'Enter' && handleEdgeAuthSubmit()}
                   />
@@ -883,6 +894,15 @@
           {#if authError}
             <div class="kpi-meta" style="margin-top:8px; color:var(--danger);">{authError}</div>
           {/if}
+        </section>
+      {/if}
+
+      {#if recoveryNotice}
+        <section class="panel" style="margin-bottom:6px; border-color:var(--danger);">
+          <div style="display:flex; gap:10px; align-items:center; justify-content:space-between;">
+            <div class="kpi-meta" style="margin:0;">{recoveryNotice}</div>
+            <button class="btn sm" onclick={() => (recoveryNotice = null)}>Dismiss</button>
+          </div>
         </section>
       {/if}
 

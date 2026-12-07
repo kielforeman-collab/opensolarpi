@@ -14,6 +14,11 @@
     verifyEncryptedBackupFile
   } from '../api';
   import type { OffGridConfig, OffGridDashboardResponse } from '../types';
+  import {
+    isSimulatedSensorSource,
+    sensorSourceBadge,
+    sensorSourceKind
+  } from '../homestead';
 
   let data = $state<OffGridDashboardResponse | null>(null);
   let draft = $state<OffGridConfig | null>(null);
@@ -582,30 +587,80 @@ metrics:
 
       <div class="grid-2" style="gap:10px;">
         <div class="kpi-card">
-          <div class="kpi-label">Water Cistern ({data.homestead.cistern_source})</div>
+          <div class="kpi-label">
+            Water Cistern
+            <span
+              class="mono"
+              style="color:{sensorSourceKind(data.homestead.cistern_source) === 'live' || sensorSourceKind(data.homestead.cistern_source) === 'manual' ? 'var(--battery)' : 'var(--danger)'};"
+              title="Source: {data.homestead.cistern_source}"
+            >
+              · {sensorSourceBadge(data.homestead.cistern_source)}
+            </span>
+          </div>
           <div class="kpi-value mono">{data.homestead.cistern_level_pct.toFixed(0)}% · {data.homestead.cistern_gallons} gal</div>
           <div class="kpi-meta mono">
             Well-Pump Dump Gate: {data.homestead.well_pump_allowed_by_cistern ? 'ALLOWED (< 90%)' : 'FULL (PAUSED)'}
+            {#if isSimulatedSensorSource(data.homestead.cistern_source)}
+              · Simulated level — no live cistern sensor configured
+            {/if}
           </div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Generator Fuel ({data.homestead.fuel_tank_type})</div>
+          <div class="kpi-label">
+            Generator Fuel ({data.homestead.fuel_tank_type})
+            <span
+              class="mono"
+              style="color:{sensorSourceKind(data.homestead.fuel_tank_source) === 'live' || sensorSourceKind(data.homestead.fuel_tank_source) === 'manual' ? 'var(--battery)' : 'var(--danger)'};"
+              title="Source: {data.homestead.fuel_tank_source}"
+            >
+              · {sensorSourceBadge(data.homestead.fuel_tank_source)}
+            </span>
+          </div>
           <div class="kpi-value mono">{data.homestead.fuel_tank_pct.toFixed(0)}% · {data.homestead.fuel_tank_remaining_units} gal</div>
           <div class="kpi-meta mono">
             Est. Gen Runtime Left: {data.homestead.estimated_gen_hours_remaining.toFixed(0)} hrs
+            {#if isSimulatedSensorSource(data.homestead.fuel_tank_source)}
+              · Simulated level — AGS low-fuel cutoff cannot verify the tank
+            {/if}
           </div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Battery Room (1-Wire DS18B20)</div>
+          <div class="kpi-label">
+            Battery Room (1-Wire DS18B20)
+            <span
+              class="mono"
+              style="color:{sensorSourceKind(data.homestead.battery_room_source) === 'live' || sensorSourceKind(data.homestead.battery_room_source) === 'manual' ? 'var(--battery)' : 'var(--danger)'};"
+              title="Source: {data.homestead.battery_room_source}"
+            >
+              · {sensorSourceBadge(data.homestead.battery_room_source)}
+            </span>
+          </div>
           <div class="kpi-value mono">{data.homestead.battery_room_temp_c.toFixed(1)} °C</div>
           <div class="kpi-meta mono">
-            {data.homestead.battery_room_freeze_alert ? 'FREEZE RISK — CHECK HEATER' : data.homestead.battery_room_source}
+            {data.homestead.battery_room_freeze_alert ? 'FREEZE RISK — CHECK HEATER' : 'No freeze risk'}
+            {#if isSimulatedSensorSource(data.homestead.battery_room_source)}
+              · Simulated temperature — no 1-Wire sensor found
+            {/if}
           </div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Local Barometer / Weather</div>
+          <div class="kpi-label">
+            Local Barometer / Weather
+            <span
+              class="mono"
+              style="color:{sensorSourceKind(data.homestead.barometric_source) === 'live' || sensorSourceKind(data.homestead.barometric_source) === 'manual' ? 'var(--battery)' : 'var(--danger)'};"
+              title="Source: {data.homestead.barometric_source}"
+            >
+              · {sensorSourceBadge(data.homestead.barometric_source)}
+            </span>
+          </div>
           <div class="kpi-value mono">{data.homestead.barometric_hpa.toFixed(1)} hPa</div>
-          <div class="kpi-meta mono">Outdoor: {data.homestead.outdoor_temp_c.toFixed(1)} °C</div>
+          <div class="kpi-meta mono">
+            Outdoor: {data.homestead.outdoor_temp_c.toFixed(1)} °C · {sensorSourceBadge(data.homestead.outdoor_source)}
+            {#if isSimulatedSensorSource(data.homestead.outdoor_source)}
+              (simulated — no outdoor sensor wired)
+            {/if}
+          </div>
         </div>
       </div>
     </section>
@@ -667,6 +722,15 @@ metrics:
         <button class="btn sm" onclick={handleSilenceBeacon} disabled={busy}>
           Silence Beacon ({data.local_alerts.cabin_beacon_mode.toUpperCase()})
         </button>
+      </div>
+
+      <div class="kpi-meta mono" style="margin-bottom:10px;">
+        Cabin beacon GPIO {data.local_alerts.cabin_beacon_gpio_pin} ·
+        {#if data.local_alerts.cabin_beacon_gpio_ok}
+          last GPIO drive OK
+        {:else}
+          GPIO drive not confirmed — no beacon hardware detected on this host yet
+        {/if}
       </div>
 
       <div class="grid-2" style="gap:8px; margin-bottom:10px;">

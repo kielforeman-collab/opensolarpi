@@ -56,6 +56,12 @@ pub struct AgsStatus {
     pub actuation_failures: u32,
     #[serde(default)]
     pub interlock_warnings: Vec<String>,
+    /// True when the telemetry the AGS decision was based on is stale
+    /// (older than [`TELEMETRY_STALE_AFTER`](opensolar_core::TELEMETRY_STALE_AFTER)
+    /// or absent entirely). A stale input never satisfies a start
+    /// condition — see `evaluate_with_interlocks`.
+    #[serde(default)]
+    pub telemetry_stale: bool,
     pub stats: AgsPersistedStats,
     pub updated_at: DateTime<Utc>,
 }
@@ -238,6 +244,22 @@ impl AgsController {
         let dt_secs = (now - self.last_tick_at).num_milliseconds().clamp(0, 60_000) as f64 / 1000.0;
         self.last_tick_at = now;
 
+        // Phase 4 #24 — telemetry staleness is a hard fail-safe gate: a
+        // stale (or absent) snapshot satisfies NO start or stop condition.
+        // The poller writes a fresh snapshot every ~2 s; anything older
+        // than TELEMETRY_STALE_AFTER (5 s, the GUI convention) means the
+        // poller is dead or the bus is down, and the last good SOC /
+        // voltage / load numbers must not drive a generator decision.
+        // Time-based behaviour is unaffected: warm-up / cool-down /
+        // exercise completion and the max-runtime interlock still run on
+        // the clock, and fuel / temperature interlocks still run on their
+        // own live sensor inputs. An explicit manual start command is
+        // also unaffected — it is an operator decision, not a telemetry
+        // input satisfying a condition — and it still has to pass the
+        // fuel / temperature / max-runtime interlocks below.
+        let telemetry_stale = snap.map(|s| s.is_stale_at(now)).unwrap_or(true);
+        let stale_age_s = snap.map(|s| s.age_at(now).as_secs_f64());
+
         let (soc, batt_v, load_w, gen_w) = snap
             .map(|s| {
                 (
@@ -248,6 +270,10 @@ impl AgsController {
                 )
             })
             .unwrap_or((50.0, 52.5, 0.0, 0.0));
+        // Runtime/fuel accrual below must not run on a frozen generator
+        // reading either: with stale telemetry the estimate path (rated
+        // kW × 0.65) is used, the same as when there is no live gen CT.
+        let gen_w = if telemetry_stale { 0.0 } else { gen_w };
 
         let quiet = Self::is_quiet_hours(now, tz_offset_hours, cfg);
 
@@ -269,21 +295,25 @@ impl AgsController {
             self.stats.total_kwh_generated += (eff_gen_w / 1000.0) * dt_hrs;
         }
 
-        // Track sustained overload dwell
-        if load_w >= cfg.overload_assist_w {
+        // Track sustained overload dwell — never accumulate it on stale
+        // telemetry: a frozen load reading must not arm a start later.
+        if !telemetry_stale && load_w >= cfg.overload_assist_w {
             if self.overload_since.is_none() {
                 self.overload_since = Some(now);
             }
         } else {
             self.overload_since = None;
         }
-        let overload_triggered = self
-            .overload_since
-            .map(|t| (now - t).num_seconds() >= cfg.overload_dwell_s as i64)
-            .unwrap_or(false);
+        let overload_triggered = !telemetry_stale
+            && self
+                .overload_since
+                .map(|t| (now - t).num_seconds() >= cfg.overload_dwell_s as i64)
+                .unwrap_or(false);
 
-        let emergency_low = soc <= cfg.emergency_soc_pct && soc > 0.1;
-        let low_soc_or_v = (soc <= cfg.start_soc_pct && soc > 0.1) || (batt_v > 20.0 && batt_v <= cfg.start_voltage_v);
+        let emergency_low = !telemetry_stale && soc <= cfg.emergency_soc_pct && soc > 0.1;
+        let low_soc_or_v = !telemetry_stale
+            && ((soc <= cfg.start_soc_pct && soc > 0.1)
+                || (batt_v > 20.0 && batt_v <= cfg.start_voltage_v));
         let exercise_due = cfg.exercise_enabled
             && !quiet
             && self
@@ -365,7 +395,11 @@ impl AgsController {
                 }
             }
             AgsRunState::Running => {
-                if self.manual_override.as_deref() != Some("force_start") {
+                // Stop decisions need live telemetry too: a stale "battery
+                // full" must not stop a generator the house still needs,
+                // and a stale "battery low" must not keep it running on a
+                // reading that no longer reflects the bank.
+                if !telemetry_stale && self.manual_override.as_deref() != Some("force_start") {
                     if soc >= cfg.stop_soc_pct && !overload_triggered {
                         self.transition(
                             AgsRunState::CoolingDown,
@@ -382,6 +416,22 @@ impl AgsController {
                 }
             }
             AgsRunState::Stopped | AgsRunState::QuietHoursDeferred => {
+                // Fail safe: no start of any kind — low SOC, emergency
+                // SOC, sustained overload, or scheduled exercise — on
+                // stale or absent telemetry. The generator stays stopped
+                // and the reason says why, until live data resumes.
+                if telemetry_stale {
+                    if cfg.enabled {
+                        self.active_reason = match stale_age_s {
+                            Some(age) => format!(
+                                "Telemetry stale (last update {age:.0}s ago) — AGS start blocked until live data resumes"
+                            ),
+                            None => "No telemetry yet — AGS start blocked until live data resumes"
+                                .to_string(),
+                        };
+                    }
+                    return self.status(cfg, snap, tz_offset_hours, now);
+                }
                 let start_blocked = fuel_interlock.is_some() || temp_interlock.is_some();
                 if cfg.enabled
                     && !start_blocked
@@ -439,7 +489,14 @@ impl AgsController {
         now: DateTime<Utc>,
     ) -> AgsStatus {
         let quiet = Self::is_quiet_hours(now, tz_offset_hours, cfg);
-        let gen_w = snap.map(|s| s.totals.generator_power_w).unwrap_or(0.0);
+        // A stale snapshot's generator power is a frozen reading, never a
+        // live one — report 0 so no consumer treats it as output.
+        let telemetry_stale = snap.map(|s| s.is_stale_at(now)).unwrap_or(true);
+        let gen_w = if telemetry_stale {
+            0.0
+        } else {
+            snap.map(|s| s.totals.generator_power_w).unwrap_or(0.0)
+        };
         let relay_energized = matches!(
             self.state,
             AgsRunState::WarmingUp | AgsRunState::Running | AgsRunState::ExerciseRun | AgsRunState::CoolingDown
@@ -475,6 +532,7 @@ impl AgsController {
             fault_reason: self.fault_reason.clone(),
             actuation_failures: self.actuation_failures,
             interlock_warnings: self.interlock_warnings.clone(),
+            telemetry_stale,
             stats: self.stats.clone(),
             updated_at: now,
         }
@@ -525,9 +583,11 @@ mod tests {
     use chrono::TimeZone;
     use opensolar_core::{BatteryBankMetrics, SystemMetrics, TotalsMetrics};
 
-    fn mock_snap(soc: f64, voltage: f64, load_w: f64) -> SiteSnapshot {
+    fn mock_snap(soc: f64, voltage: f64, load_w: f64, ts: DateTime<Utc>) -> SiteSnapshot {
         SiteSnapshot {
-            timestamp: Utc::now(),
+            timestamp: ts,
+            stale: false,
+            age_seconds: 0.0,
             site_id: "cabin".into(),
             site_name: "Off-Grid Cabin".into(),
             totals: TotalsMetrics {
@@ -572,28 +632,118 @@ mod tests {
         let night = Utc.with_ymd_and_hms(2026, 12, 2, 23, 0, 0).unwrap();
 
         // Low SOC (18%) during quiet hours -> deferred
-        let st1 = ags.evaluate(&cfg, Some(&mock_snap(18.0, 51.0, 900.0)), 0, night);
+        let st1 = ags.evaluate(&cfg, Some(&mock_snap(18.0, 51.0, 900.0, night)), 0, night);
         assert_eq!(st1.state, AgsRunState::QuietHoursDeferred);
         assert!(!st1.relay_energized);
 
         // Critical Emergency SOC (11%) overrides quiet hours -> WarmingUp
-        let st2 = ags.evaluate(&cfg, Some(&mock_snap(11.0, 49.5, 900.0)), 0, night + Duration::seconds(10));
+        let st2 = ags.evaluate(&cfg, Some(&mock_snap(11.0, 49.5, 900.0, night + Duration::seconds(10))), 0, night + Duration::seconds(10));
         assert_eq!(st2.state, AgsRunState::WarmingUp);
         assert!(st2.relay_energized);
 
         // After 35s warm-up -> Running
-        let st3 = ags.evaluate(&cfg, Some(&mock_snap(35.0, 52.8, 900.0)), 0, night + Duration::seconds(45));
+        let st3 = ags.evaluate(&cfg, Some(&mock_snap(35.0, 52.8, 900.0, night + Duration::seconds(45))), 0, night + Duration::seconds(45));
         assert_eq!(st3.state, AgsRunState::Running);
 
         // Daytime Bulk-Only Fuel Saver reached (86% >= 85%) -> CoolingDown
         let morning = Utc.with_ymd_and_hms(2026, 12, 3, 9, 0, 0).unwrap();
-        let st4 = ags.evaluate(&cfg, Some(&mock_snap(86.0, 54.4, 900.0)), 0, morning);
+        let st4 = ags.evaluate(&cfg, Some(&mock_snap(86.0, 54.4, 900.0, morning)), 0, morning);
         assert_eq!(st4.state, AgsRunState::CoolingDown);
 
         // After cool-down -> Stopped
-        let st5 = ags.evaluate(&cfg, Some(&mock_snap(86.0, 54.0, 900.0)), 0, morning + Duration::seconds(65));
+        let st5 = ags.evaluate(&cfg, Some(&mock_snap(86.0, 54.0, 900.0, morning + Duration::seconds(65))), 0, morning + Duration::seconds(65));
         assert_eq!(st5.state, AgsRunState::Stopped);
         assert!(!st5.relay_energized);
+    }
+
+    #[test]
+    fn ags_never_starts_on_stale_telemetry() {
+        // Phase 4 #24: a dead poller leaves a frozen low-SOC snapshot
+        // behind. That frozen reading must NEVER satisfy a start
+        // condition — not low SOC, not emergency SOC, not overload.
+        let mut cfg = GeneratorAgsConfig::default();
+        cfg.enabled = true;
+        cfg.start_soc_pct = 20.0;
+        cfg.stop_soc_pct = 85.0;
+        cfg.emergency_soc_pct = 12.0;
+        cfg.quiet_hours_start = 22;
+        cfg.quiet_hours_end = 7;
+        cfg.warmup_seconds = 30;
+        cfg.cooldown_seconds = 60;
+
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap();
+        let mut ags = AgsController::new(AgsPersistedStats::default());
+
+        // 1. Stale emergency-low SOC (10%) — the strongest start trigger — stays stopped.
+        let stale_low = mock_snap(10.0, 48.0, 900.0, t0 - Duration::seconds(30));
+        let st1 = ags.evaluate(&cfg, Some(&stale_low), 0, t0);
+        assert_eq!(st1.state, AgsRunState::Stopped);
+        assert!(!st1.relay_energized);
+        assert!(st1.telemetry_stale);
+        assert!(st1.active_reason.contains("Telemetry stale"));
+        assert_eq!(ags.stats.total_starts, 0, "stale input must not count a start");
+
+        // 2. No snapshot at all is equally stale — same fail-safe.
+        let st2 = ags.evaluate(&cfg, None, 0, t0 + Duration::seconds(5));
+        assert_eq!(st2.state, AgsRunState::Stopped);
+        assert!(!st2.relay_energized);
+        assert!(st2.telemetry_stale);
+        assert!(st2.active_reason.contains("No telemetry yet"));
+
+        // 3. Fresh emergency-low SOC starts normally (control case).
+        let fresh_low = mock_snap(10.0, 48.0, 900.0, t0 + Duration::seconds(10));
+        let st3 = ags.evaluate(&cfg, Some(&fresh_low), 0, t0 + Duration::seconds(10));
+        assert_eq!(st3.state, AgsRunState::WarmingUp);
+        assert!(st3.relay_energized);
+        assert!(!st3.telemetry_stale);
+    }
+
+    #[test]
+    fn ags_stale_telemetry_blocks_stop_decisions_and_exercise() {
+        let mut cfg = GeneratorAgsConfig::default();
+        cfg.enabled = true;
+        cfg.start_soc_pct = 20.0;
+        cfg.stop_soc_pct = 85.0;
+        cfg.emergency_soc_pct = 12.0;
+        cfg.exercise_enabled = true;
+        cfg.exercise_interval_days = 7;
+        cfg.warmup_seconds = 10;
+        cfg.cooldown_seconds = 30;
+
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap();
+
+        // 1. Stale telemetry never starts a scheduled exercise either.
+        let mut ags = AgsController::new(AgsPersistedStats::default());
+        ags.stats.last_exercise_utc = Some(t0 - Duration::days(10));
+        let stale_ok = mock_snap(60.0, 52.5, 500.0, t0 - Duration::seconds(30));
+        let st = ags.evaluate(&cfg, Some(&stale_ok), 0, t0);
+        assert_eq!(st.state, AgsRunState::Stopped);
+        assert!(!st.relay_energized);
+
+        // 2. A running generator does NOT stop on a stale "battery full"
+        // reading: the stop condition needs live telemetry.
+        let mut ags2 = AgsController::new(AgsPersistedStats::default());
+        ags2.apply_manual_command("start", None, t0);
+        let fresh = mock_snap(50.0, 52.0, 1000.0, t0 + Duration::seconds(15));
+        let st_run = ags2.evaluate(&cfg, Some(&fresh), 0, t0 + Duration::seconds(15));
+        assert_eq!(st_run.state, AgsRunState::Running);
+        assert_eq!(st_run.estimated_gen_power_w, 0.0);
+
+        let stale_full = mock_snap(96.0, 54.4, 1000.0, t0 + Duration::seconds(15));
+        let st_stale = ags2.evaluate(&cfg, Some(&stale_full), 0, t0 + Duration::seconds(45));
+        assert_eq!(
+            st_stale.state,
+            AgsRunState::Running,
+            "stale SOC 96% must not satisfy the bulk-only stop"
+        );
+        assert!(st_stale.telemetry_stale);
+        assert_eq!(st_stale.estimated_gen_power_w, 0.0, "stale gen power is never reported");
+
+        // 3. …but the time-based max-runtime interlock still fires on stale
+        // telemetry: it runs on the clock, not on the frozen snapshot.
+        cfg.max_run_minutes = 1;
+        let st_max = ags2.evaluate(&cfg, Some(&stale_full), 0, t0 + Duration::seconds(90));
+        assert_eq!(st_max.state, AgsRunState::CoolingDown);
     }
 
     #[test]
@@ -613,7 +763,7 @@ mod tests {
         ags1.apply_manual_command("start", None, t0);
         let st_run = ags1.evaluate_with_interlocks(
             &cfg,
-            Some(&mock_snap(50.0, 52.0, 1000.0)),
+            Some(&mock_snap(50.0, 52.0, 1000.0, t0 + Duration::seconds(20))),
             0,
             t0 + Duration::seconds(20),
             Some(80.0),
@@ -624,7 +774,7 @@ mod tests {
 
         let st_max = ags1.evaluate_with_interlocks(
             &cfg,
-            Some(&mock_snap(50.0, 52.0, 1000.0)),
+            Some(&mock_snap(50.0, 52.0, 1000.0, t0 + Duration::seconds(20))),
             0,
             t0 + Duration::minutes(61),
             Some(80.0),
@@ -637,10 +787,10 @@ mod tests {
         // 2. Low fuel interlock forces CoolingDown even under force_start
         let mut ags2 = AgsController::new(AgsPersistedStats::default());
         ags2.apply_manual_command("start", None, t0);
-        let _ = ags2.evaluate_with_interlocks(&cfg, Some(&mock_snap(50.0, 52.0, 1000.0)), 0, t0 + Duration::seconds(20), Some(80.0), Some(55.0));
+        let _ = ags2.evaluate_with_interlocks(&cfg, Some(&mock_snap(50.0, 52.0, 1000.0, t0 + Duration::seconds(20))), 0, t0 + Duration::seconds(20), Some(80.0), Some(55.0));
         let st_fuel = ags2.evaluate_with_interlocks(
             &cfg,
-            Some(&mock_snap(50.0, 52.0, 1000.0)),
+            Some(&mock_snap(50.0, 52.0, 1000.0, t0 + Duration::seconds(20))),
             0,
             t0 + Duration::minutes(5),
             Some(8.0),
@@ -653,10 +803,10 @@ mod tests {
         // 3. Over-temperature interlock forces CoolingDown even under force_start
         let mut ags3 = AgsController::new(AgsPersistedStats::default());
         ags3.apply_manual_command("start", None, t0);
-        let _ = ags3.evaluate_with_interlocks(&cfg, Some(&mock_snap(50.0, 52.0, 1000.0)), 0, t0 + Duration::seconds(20), Some(80.0), Some(55.0));
+        let _ = ags3.evaluate_with_interlocks(&cfg, Some(&mock_snap(50.0, 52.0, 1000.0, t0 + Duration::seconds(20))), 0, t0 + Duration::seconds(20), Some(80.0), Some(55.0));
         let st_temp = ags3.evaluate_with_interlocks(
             &cfg,
-            Some(&mock_snap(50.0, 52.0, 1000.0)),
+            Some(&mock_snap(50.0, 52.0, 1000.0, t0 + Duration::seconds(20))),
             0,
             t0 + Duration::minutes(5),
             Some(80.0),

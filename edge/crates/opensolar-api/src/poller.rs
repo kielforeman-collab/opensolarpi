@@ -353,6 +353,8 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
                 site_id: cfg.site_id.clone(),
                 site_name: cfg.site_name.clone(),
                 timestamp: ts,
+                stale: false,
+                age_seconds: 0.0,
                 totals,
                 inverters,
                 battery_bank,
@@ -371,6 +373,18 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
                 }
             }
             let _ = state.tx.send(snap.clone());
+
+            // Cabin beacon announce (Phase 4 #31): keep the GPIO pattern
+            // alive — critical steady on, warning blinking, normal /
+            // silenced off. The tick only writes the pin when the target
+            // level changed, so a steady state costs no GPIO traffic.
+            // A host with no GPIO hardware records the failed drive in
+            // the alert log instead of pretending the beacon sounded.
+            {
+                let beacon_cfg = cfg.offgrid.local_alerts.clone();
+                let mut alerts = state.offgrid_local_alerts.write().await;
+                alerts.tick_beacon(&beacon_cfg, Instant::now());
+            }
 
             // SD-safe batched persistence on blocking worker pool
             pending_flush.push(snap);
