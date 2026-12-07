@@ -63,6 +63,11 @@ impl SttEngine for WhisperCppEngine {
                     self.binary
                 )
             })?;
+        // --output-txt writes utterance.wav.txt next to the wav; -np
+        // suppresses the transcript on stdout, so the .txt file is the
+        // only copy — read it BEFORE the temp dir is removed.
+        let txt_path = dir.join("utterance.wav.txt");
+        let txt = std::fs::read_to_string(&txt_path).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&dir);
         if !out.status.success() {
             return Err(anyhow!(
@@ -74,10 +79,11 @@ impl SttEngine for WhisperCppEngine {
                     .collect::<String>()
             ));
         }
-        // --output-txt writes <wav>.txt next to the wav file; the temp dir
-        // is already removed, so read the text from stdout instead when
-        // the CLI prints it, else fall back to the .txt path re-created
-        // below. whisper.cpp prints the transcript on stdout by default.
+        // Prefer the .txt file (always written with --output-txt);
+        // fall back to stdout lines (e.g. older whisper.cpp builds).
+        if !txt.trim().is_empty() {
+            return Ok(txt.trim().to_string());
+        }
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         let text = stdout
             .lines()
