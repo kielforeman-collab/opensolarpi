@@ -101,6 +101,10 @@ pub struct BrainOutcome {
     pub needle_call: Option<Intent>,
     /// Wall time of the brain step, milliseconds.
     pub latency_ms: u128,
+    /// `true` when a cloud model decided (Phase B3) — drives the
+    /// LOCAL/CLOUD chip on the on-screen transcript. Local brains
+    /// leave this `false`.
+    pub cloud: bool,
 }
 
 /// What the brain decided to do with a transcript.
@@ -114,7 +118,8 @@ pub enum BrainDecision {
 }
 
 impl BrainOutcome {
-    fn call(intent: Intent, brain: &'static str, latency_ms: u128) -> Self {
+    /// Build a "call this intent" outcome.
+    pub fn call(intent: Intent, brain: &'static str, latency_ms: u128) -> Self {
         Self {
             decision: BrainDecision::Call(intent),
             brain,
@@ -122,10 +127,11 @@ impl BrainOutcome {
             peak_ram_mb: None,
             needle_call: None,
             latency_ms,
+            cloud: false,
         }
     }
 
-    fn refuse(brain: &'static str, latency_ms: u128) -> Self {
+    pub fn refuse(brain: &'static str, latency_ms: u128) -> Self {
         Self {
             decision: BrainDecision::Refuse,
             brain,
@@ -133,6 +139,7 @@ impl BrainOutcome {
             peak_ram_mb: None,
             needle_call: None,
             latency_ms,
+            cloud: false,
         }
     }
 }
@@ -350,20 +357,49 @@ impl Brain for NeedleBrain {
 /// absent — the service still works, classifier-only, and says so
 /// at startup (and in `--check`). Boxed as a trait so tests can
 /// inject a stub Needle.
+///
+/// Phase B3: `cloud` slots in where Needle sits — the LLM step.
+/// When the cloud brain is present *and* the monitor says the
+/// provider is reachable, novel phrasing goes to the cloud model;
+/// when offline, or when the cloud call fails, it falls back to
+/// local Needle (plan §11, per-request, no restart). The classifier
+/// still answers the §10 list itself in both modes — instant, exact,
+/// free — so the cloud only ever sees what the deterministic rules
+/// can't match.
 pub struct HybridBrain {
     pub needle: Option<Box<dyn Brain>>,
+    pub cloud: Option<Box<dyn Brain>>,
+    pub monitor: Option<crate::cloud::ConnectivityMonitor>,
 }
 
 impl HybridBrain {
     pub fn new(needle: Option<Box<dyn Brain>>) -> Self {
-        Self { needle }
+        Self {
+            needle,
+            cloud: None,
+            monitor: None,
+        }
+    }
+
+    pub fn with_cloud(
+        needle: Option<Box<dyn Brain>>,
+        cloud: Box<dyn Brain>,
+        monitor: crate::cloud::ConnectivityMonitor,
+    ) -> Self {
+        Self {
+            needle,
+            cloud: Some(cloud),
+            monitor: Some(monitor),
+        }
     }
 }
 
 impl Brain for HybridBrain {
     fn decide(&self, transcript: &str) -> Result<BrainOutcome> {
         // The write-verb guard is final: write-like speech never
-        // reaches Needle, which would map it to a status tool.
+        // reaches Needle, which would map it to a status tool — and
+        // never reaches a cloud model either, which could be talked
+        // into more than the tool list allows.
         if is_write_like(transcript) {
             return Ok(BrainOutcome::refuse("classifier", 0));
         }
@@ -373,8 +409,21 @@ impl Brain for HybridBrain {
             return Ok(via_classifier);
         }
         // Classifier can't match it — novel phrasing, or out of list.
-        // Let Needle try; a missing/broken Needle is a refusal, not
-        // a crash: the classifier already said "I can't do that."
+        // The LLM step: cloud when online, local Needle when not.
+        if let Some(cloud) = &self.cloud {
+            let online = self.monitor.as_ref().map(|m| m.is_online()).unwrap_or(true);
+            if online {
+                match cloud.decide(transcript) {
+                    Ok(outcome) => return Ok(outcome),
+                    Err(e) => {
+                        eprintln!("voice: cloud brain failed ({e}); falling back to local");
+                    }
+                }
+            }
+        }
+        // Local Needle, or the classifier's refusal when it is absent.
+        // A missing/broken Needle is a refusal, not a crash: the
+        // classifier already said "I can't do that."
         let Some(needle) = &self.needle else {
             return Ok(via_classifier);
         };
@@ -391,9 +440,13 @@ impl Brain for HybridBrain {
     }
 
     fn describe(&self) -> String {
-        match &self.needle {
+        let local = match &self.needle {
             Some(n) => format!("hybrid (classifier + {})", n.describe()),
             None => "hybrid (classifier only — needle not installed)".to_string(),
+        };
+        match &self.cloud {
+            Some(c) => format!("{local} + cloud {}", c.describe()),
+            None => local,
         }
     }
 }
@@ -616,6 +669,79 @@ mod tests {
             assert_eq!(out.decision, BrainDecision::Refuse, "phrase: {phrase:?}");
             assert_eq!(out.brain, "classifier");
         }
+    }
+
+    #[test]
+    fn hybrid_cloud_answers_novel_phrasing_and_falls_back() {
+        use crate::cloud::ConnectivityMonitor;
+        struct CloudStub {
+            fail: bool,
+        }
+        impl Brain for CloudStub {
+            fn decide(&self, _t: &str) -> Result<BrainOutcome> {
+                if self.fail {
+                    return Err(anyhow!("cloud down"));
+                }
+                let mut out = BrainOutcome::call(Intent::Battery, "cloud-test", 3);
+                out.cloud = true;
+                Ok(out)
+            }
+            fn describe(&self) -> String {
+                "cloud stub".to_string()
+            }
+        }
+        struct LocalStub;
+        impl Brain for LocalStub {
+            fn decide(&self, _t: &str) -> Result<BrainOutcome> {
+                Ok(BrainOutcome::call(Intent::Battery, "needle", 4))
+            }
+            fn describe(&self) -> String {
+                "local stub".to_string()
+            }
+        }
+        // Online: cloud answers the novel phrase.
+        let monitor = ConnectivityMonitor::new("http://127.0.0.1:1/".to_string(), 3600);
+        monitor.set_for_test(true);
+        let b = HybridBrain::with_cloud(
+            Some(Box::new(LocalStub)),
+            Box::new(CloudStub { fail: false }),
+            monitor.clone(),
+        );
+        let out = b.decide("how full is the power wall").unwrap();
+        assert_eq!(out.decision, BrainDecision::Call(Intent::Battery));
+        assert!(out.cloud);
+        assert_eq!(out.brain, "cloud-test");
+        // Cloud failing falls back to local Needle, same phrase.
+        let b = HybridBrain::with_cloud(
+            Some(Box::new(LocalStub)),
+            Box::new(CloudStub { fail: true }),
+            monitor.clone(),
+        );
+        let out = b.decide("how full is the power wall").unwrap();
+        assert_eq!(out.decision, BrainDecision::Call(Intent::Battery));
+        assert!(!out.cloud);
+        assert_eq!(out.brain, "needle");
+        // Offline: cloud is never consulted, local answers.
+        monitor.set_for_test(false);
+        let b = HybridBrain::with_cloud(
+            Some(Box::new(LocalStub)),
+            Box::new(CloudStub { fail: false }),
+            monitor,
+        );
+        let out = b.decide("how full is the power wall").unwrap();
+        assert_eq!(out.brain, "needle");
+        assert!(!out.cloud);
+        // Write-like speech never reaches the cloud either.
+        let monitor = ConnectivityMonitor::new("http://127.0.0.1:1/".to_string(), 3600);
+        monitor.set_for_test(true);
+        let b = HybridBrain::with_cloud(
+            Some(Box::new(LocalStub)),
+            Box::new(CloudStub { fail: false }),
+            monitor,
+        );
+        let out = b.decide("turn the generator on").unwrap();
+        assert_eq!(out.decision, BrainDecision::Refuse);
+        assert!(!out.cloud);
     }
 
     #[test]

@@ -15,6 +15,37 @@ use std::path::{Path, PathBuf};
 
 use crate::brain::DEFAULT_CONFIDENCE_THRESHOLD;
 
+/// An API key that never prints its value: `Debug` shows only
+/// `[redacted]` (or `(unset)`), so `--print-config` and log lines can
+/// never leak a key. The key is only ever handed to `curl` via a
+/// 0600 config file (see `cloud.rs`), never on a command line.
+#[derive(Clone, Default)]
+pub struct SecretString(String);
+
+impl SecretString {
+    pub fn new(s: String) -> Self {
+        Self(s)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Debug for SecretString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.is_empty() {
+            write!(f, "(unset)")
+        } else {
+            write!(f, "[redacted]")
+        }
+    }
+}
+
 /// Default wake word (plan §9, decided Dec 7, 2026): "hey jarvis" —
 /// openWakeWord's built-in hey_jarvis model, so no custom training is
 /// needed. Still a setting, not hardcoded: change it in voice.toml /
@@ -87,6 +118,47 @@ pub struct VoiceConfig {
     pub brain_tool_index: Option<PathBuf>,
     /// Below this confidence a Needle call is a refusal, not a guess.
     pub brain_confidence_threshold: f64,
+    /// Cloud brain (Phase B3, plan §11): off by default. When enabled,
+    /// novel phrasing the classifier can't match goes to a cloud LLM
+    /// (OpenAI-compatible chat API) instead of local Needle, and falls
+    /// back to Needle automatically when offline or the call fails.
+    /// Wake word and STT stay local in both modes; only the
+    /// transcript + the read-only snapshot the local model would have
+    /// seen leave the Pi. No audio leaves the Pi.
+    pub cloud_enabled: bool,
+    /// Cloud provider preset name (see `cloud::cloud_provider`):
+    /// "openai", "grok", "gemini", "mistral", "deepseek",
+    /// "openrouter" (Claude lives here — its native API is not
+    /// OpenAI-compatible), or "ollama" (LAN, no key, no cloud).
+    pub cloud_provider: String,
+    /// Cloud model override. Unset → the preset's default model.
+    pub cloud_model: Option<String>,
+    /// Cloud base URL override. Unset → the preset's base URL.
+    /// Points at a mock server in tests.
+    pub cloud_base_url: Option<String>,
+    /// Bring-your-own API key for the cloud provider. Env
+    /// `OPENSOLAR_VOICE_CLOUD_API_KEY` wins over the file; the key is
+    /// never logged or printed (see `SecretString`).
+    pub cloud_api_key: Option<SecretString>,
+    /// Seconds before a cloud LLM call times out (then one retry,
+    /// then local fallback).
+    pub cloud_llm_timeout_secs: u64,
+    /// Seconds between connectivity re-checks (plan §11: DNS + HTTPS
+    /// HEAD to the provider; two consecutive failures = offline).
+    pub cloud_check_interval_secs: u64,
+    /// Cloud TTS provider (plan §12): "elevenlabs", "openai",
+    /// "google", "speechify", or "grok". Unset → local Piper only.
+    /// When set and online, replies use the cloud voice; when offline
+    /// or the call fails, Piper speaks instead. Only the reply *text*
+    /// leaves the Pi — never audio of Kiel.
+    pub cloud_tts_provider: Option<String>,
+    /// Cloud TTS voice id/name (provider-specific; see README).
+    pub cloud_tts_voice: Option<String>,
+    /// Cloud TTS base URL override (tests point at a mock server).
+    pub cloud_tts_base_url: Option<String>,
+    /// Bring-your-own API key for the cloud TTS provider. Defaults
+    /// to `cloud_api_key` when unset (same provider, same key).
+    pub cloud_tts_api_key: Option<SecretString>,
 }
 
 impl Default for VoiceConfig {
@@ -117,6 +189,17 @@ impl Default for VoiceConfig {
             brain_tools_path: None,
             brain_tool_index: None,
             brain_confidence_threshold: DEFAULT_CONFIDENCE_THRESHOLD,
+            cloud_enabled: false,
+            cloud_provider: "openai".to_string(),
+            cloud_model: None,
+            cloud_base_url: None,
+            cloud_api_key: None,
+            cloud_llm_timeout_secs: 10,
+            cloud_check_interval_secs: 30,
+            cloud_tts_provider: None,
+            cloud_tts_voice: None,
+            cloud_tts_base_url: None,
+            cloud_tts_api_key: None,
         }
     }
 }
@@ -208,6 +291,30 @@ impl VoiceConfig {
                     .parse()
                     .map_err(|_| anyhow!("brain.confidence_threshold is not a number: {value}"))?
             }
+            "cloud.enabled" => {
+                self.cloud_enabled = parse_bool(value)
+                    .ok_or_else(|| anyhow!("cloud.enabled is not true/false: {value}"))?
+            }
+            "cloud.provider" => self.cloud_provider = value.to_string(),
+            "cloud.model" => self.cloud_model = Some(value.to_string()),
+            "cloud.base_url" => self.cloud_base_url = Some(value.to_string()),
+            "cloud.api_key" => self.cloud_api_key = Some(SecretString::new(value.to_string())),
+            "cloud.llm_timeout_secs" => {
+                self.cloud_llm_timeout_secs = value
+                    .parse()
+                    .map_err(|_| anyhow!("cloud.llm_timeout_secs is not a number: {value}"))?
+            }
+            "cloud.check_interval_secs" => {
+                self.cloud_check_interval_secs = value
+                    .parse()
+                    .map_err(|_| anyhow!("cloud.check_interval_secs is not a number: {value}"))?
+            }
+            "cloud.tts_provider" => self.cloud_tts_provider = Some(value.to_string()),
+            "cloud.tts_voice" => self.cloud_tts_voice = Some(value.to_string()),
+            "cloud.tts_base_url" => self.cloud_tts_base_url = Some(value.to_string()),
+            "cloud.tts_api_key" => {
+                self.cloud_tts_api_key = Some(SecretString::new(value.to_string()))
+            }
             "audio.source_command" => self.audio_source_command = value.to_string(),
             "service.audit_log" => self.audit_log = PathBuf::from(value),
             "service.silence_timeout_secs" => {
@@ -254,6 +361,51 @@ impl VoiceConfig {
         if let Ok(v) = std::env::var("OPENSOLAR_VOICE_NEEDLE_BIN") {
             if !v.is_empty() {
                 self.brain_binary = v;
+            }
+        }
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_CLOUD_ENABLED") {
+            if let Some(b) = parse_bool(&v) {
+                self.cloud_enabled = b;
+            }
+        }
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_CLOUD_PROVIDER") {
+            if !v.is_empty() {
+                self.cloud_provider = v;
+            }
+        }
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_CLOUD_MODEL") {
+            if !v.is_empty() {
+                self.cloud_model = Some(v);
+            }
+        }
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_CLOUD_BASE_URL") {
+            if !v.is_empty() {
+                self.cloud_base_url = Some(v);
+            }
+        }
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_CLOUD_API_KEY") {
+            if !v.is_empty() {
+                self.cloud_api_key = Some(SecretString::new(v));
+            }
+        }
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_CLOUD_TTS_PROVIDER") {
+            if !v.is_empty() {
+                self.cloud_tts_provider = Some(v);
+            }
+        }
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_CLOUD_TTS_VOICE") {
+            if !v.is_empty() {
+                self.cloud_tts_voice = Some(v);
+            }
+        }
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_CLOUD_TTS_BASE_URL") {
+            if !v.is_empty() {
+                self.cloud_tts_base_url = Some(v);
+            }
+        }
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_CLOUD_TTS_API_KEY") {
+            if !v.is_empty() {
+                self.cloud_tts_api_key = Some(SecretString::new(v));
             }
         }
         if let Ok(v) = std::env::var("OPENSOLAR_VOICE_CONFIG") {
@@ -308,6 +460,26 @@ fn unquote(s: &str) -> String {
         s[1..s.len() - 1].to_string()
     } else {
         s.to_string()
+    }
+}
+
+/// Parse "true"/"false" (also "1"/"0", "yes"/"no", "on"/"off").
+/// `None` when the value is none of those.
+fn parse_bool(s: &str) -> Option<bool> {
+    match s.trim().to_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+impl VoiceConfig {
+    /// The API key the cloud TTS step uses: its own key when set,
+    /// otherwise the cloud LLM key (same provider, same key).
+    pub fn resolved_cloud_tts_api_key(&self) -> Option<&SecretString> {
+        self.cloud_tts_api_key
+            .as_ref()
+            .or(self.cloud_api_key.as_ref())
     }
 }
 
@@ -379,6 +551,51 @@ mod tests {
             ..VoiceConfig::default()
         };
         assert_eq!(cfg.resolved_stt_model(), PathBuf::from("/custom/model.bin"));
+    }
+
+    #[test]
+    fn cloud_defaults_are_off_and_key_is_redacted() {
+        let cfg = VoiceConfig::default();
+        assert!(!cfg.cloud_enabled);
+        assert_eq!(cfg.cloud_provider, "openai");
+        assert_eq!(cfg.cloud_llm_timeout_secs, 10);
+        assert_eq!(cfg.cloud_check_interval_secs, 30);
+        assert!(cfg.cloud_tts_provider.is_none());
+        // A key never prints, even via the derived Debug of the config.
+        let keyed = VoiceConfig {
+            cloud_api_key: Some(SecretString::new("sk-very-secret".to_string())),
+            ..VoiceConfig::default()
+        };
+        let dbg = format!("{keyed:?}");
+        assert!(!dbg.contains("sk-very-secret"), "{dbg}");
+        assert!(dbg.contains("[redacted]"), "{dbg}");
+    }
+
+    #[test]
+    fn cloud_file_parsing() {
+        let mut cfg = VoiceConfig::default();
+        cfg.apply_file(
+            "[cloud]\nenabled = true\nprovider = \"grok\"\nmodel = \"grok-4\"\napi_key = \"xai-test\"\nllm_timeout_secs = 5\ntts_provider = \"elevenlabs\"\ntts_voice = \"rachel\"\n",
+        )
+        .unwrap();
+        assert!(cfg.cloud_enabled);
+        assert_eq!(cfg.cloud_provider, "grok");
+        assert_eq!(cfg.cloud_model.as_deref(), Some("grok-4"));
+        assert_eq!(
+            cfg.cloud_api_key.as_ref().map(|k| k.as_str()),
+            Some("xai-test")
+        );
+        assert_eq!(cfg.cloud_llm_timeout_secs, 5);
+        assert_eq!(cfg.cloud_tts_provider.as_deref(), Some("elevenlabs"));
+        assert_eq!(cfg.cloud_tts_voice.as_deref(), Some("rachel"));
+        // TTS key falls back to the LLM key when unset.
+        assert_eq!(
+            cfg.resolved_cloud_tts_api_key().map(|k| k.as_str()),
+            Some("xai-test")
+        );
+        // Bad booleans are an error, not a silent default.
+        let mut cfg2 = VoiceConfig::default();
+        assert!(cfg2.apply_file("[cloud]\nenabled = maybe\n").is_err());
     }
 
     #[test]
