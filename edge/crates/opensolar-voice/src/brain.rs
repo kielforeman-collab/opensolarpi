@@ -481,7 +481,25 @@ pub fn ensure_needle_tools(path: &Path) -> Result<bool> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, NEEDLE_TOOLS_JSON)?;
+    // Write temp + rename (F5 race fix): a direct write lets a second
+    // voice process starting at the same moment hand Needle a partial
+    // `needle-tools.json`. The rename is atomic on the same filesystem.
+    // The tmp name is unique per call (pid + nanos) so concurrent
+    // writers in one process cannot share it either.
+    let tmp = path.with_extension(format!(
+        "json.tmp-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    if let Err(e) =
+        std::fs::write(&tmp, NEEDLE_TOOLS_JSON).and_then(|_| std::fs::rename(&tmp, path))
+    {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(true)
 }
 
@@ -751,6 +769,34 @@ mod tests {
         assert!(ensure_needle_tools(&path).unwrap());
         assert!(!ensure_needle_tools(&path).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), NEEDLE_TOOLS_JSON);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_tools_concurrent_writers_never_leave_partial_file() {
+        // F5: two voice processes starting together used to hand Needle
+        // a partial `needle-tools.json` via a direct write. Concurrent
+        // writers must always leave either the old or the new complete
+        // file — never a torn one.
+        let dir = std::env::temp_dir().join(format!(
+            "needle-tools-concurrent-test-{}",
+            std::process::id()
+        ));
+        let path = dir.join("needle-tools.json");
+        let path = std::sync::Arc::new(path);
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let p = std::sync::Arc::clone(&path);
+                std::thread::spawn(move || ensure_needle_tools(&p))
+            })
+            .collect();
+        for h in handles {
+            assert!(h.join().unwrap().is_ok());
+        }
+        assert_eq!(
+            std::fs::read_to_string(path.as_ref()).unwrap(),
+            NEEDLE_TOOLS_JSON
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

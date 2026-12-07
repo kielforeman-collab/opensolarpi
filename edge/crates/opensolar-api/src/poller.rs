@@ -56,6 +56,11 @@ pub struct SharedState {
     pub detection_scans: RwLock<HashMap<String, crate::detection::DetectionScanRecord>>,
     /// Phase 1b #2: owns the one interactive `tailscale up` login at a time.
     pub tailscale_login: Arc<TailscaleLoginManager>,
+    /// F3 race fix: serializes OTA apply vs rollback. Only one OTA
+    /// operation runs at a time, so two concurrent applies (or an
+    /// apply racing a rollback) cannot clobber the shared `current`
+    /// symlink or `ota-state.json`.
+    pub ota_lock: tokio::sync::Mutex<()>,
 }
 
 /// Group enabled devices by physical bus key and poll distinct buses concurrently.
@@ -735,6 +740,7 @@ mod tests {
             data_dir: dir.clone(),
             detection_scans: RwLock::new(HashMap::new()),
             tailscale_login: Arc::new(TailscaleLoginManager::new()),
+            ota_lock: tokio::sync::Mutex::new(()),
         };
 
         let refreshed = refresh_settings_cache(&state).await;

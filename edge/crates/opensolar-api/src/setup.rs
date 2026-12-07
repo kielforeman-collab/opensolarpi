@@ -168,8 +168,20 @@ pub async fn post_setup_claim(
     }
 
     let presented = normalize_claim_code(&req.claim_code).unwrap_or_default();
-    let current = state.config.read().await.remote.claim_code.clone();
-    if presented.is_empty() || !ct_eq(&presented, &current) {
+
+    // Single-use claim, made atomic (F2 race fix): the compare, the
+    // device mint, and the code rotation all happen under one config
+    // write lock. Previously the check ran under a read lock and the
+    // rotate under a separate write lock, so two concurrent requests
+    // presenting the same valid code both passed the check before
+    // either rotated it, and both minted a paired device. Holding the
+    // guard across the mint also preserves the old failure behaviour:
+    // if minting fails, the code is NOT rotated and stays valid for a
+    // retry. The guard is held across one short storage await only;
+    // the mint touches `state.storage`, never the config lock.
+    let mut cfg = state.config.write().await;
+    if presented.is_empty() || !ct_eq(&presented, &cfg.remote.claim_code) {
+        drop(cfg);
         state.auth.rate_limiter.record_failure(&keys);
         // Generic error: do not reveal whether the code or the site state
         // was wrong.
@@ -182,11 +194,10 @@ pub async fn post_setup_claim(
             .into_response();
     }
 
-    // Success: single-use — rotate the code so this QR/code can never be
-    // presented again, mark the site claimed, and mint the phone's
-    // device-bound credential behind the scenes (Phase 1 #5). The
-    // bootstrap-token + invented-password flow is untouched as the
-    // headless fallback.
+    // Success: rotate the code so this QR/code can never be presented
+    // again, mark the site claimed, and mint the phone's device-bound
+    // credential behind the scenes (Phase 1 #5). The bootstrap-token +
+    // invented-password flow is untouched as the headless fallback.
     let (device_info, device_token) = match state
         .auth
         .mint_paired_device(
@@ -198,6 +209,7 @@ pub async fn post_setup_claim(
     {
         Ok(pair) => pair,
         Err(e) => {
+            drop(cfg);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({"error": e.to_string()})),
@@ -206,18 +218,15 @@ pub async fn post_setup_claim(
         }
     };
     let new_code = generate_claim_code();
-    let (was_claimed, hdmi_mode, kiosk_on_first_boot) = {
-        let mut cfg = state.config.write().await;
-        let was_claimed = cfg.remote.claimed;
-        cfg.remote.claim_code = new_code;
-        cfg.remote.claimed = true;
-        let hdmi_mode = cfg.appliance.hdmi_mode;
-        let kiosk_on_first_boot = cfg.appliance.kiosk_on_first_boot;
-        if let Err(e) = state.storage.save_config(&cfg) {
-            tracing::error!("Failed persisting config after claim: {e}");
-        }
-        (was_claimed, hdmi_mode, kiosk_on_first_boot)
-    };
+    let was_claimed = cfg.remote.claimed;
+    cfg.remote.claim_code = new_code;
+    cfg.remote.claimed = true;
+    let hdmi_mode = cfg.appliance.hdmi_mode;
+    let kiosk_on_first_boot = cfg.appliance.kiosk_on_first_boot;
+    if let Err(e) = state.storage.save_config(&cfg) {
+        tracing::error!("Failed persisting config after claim: {e}");
+    }
+    drop(cfg);
     state.auth.rate_limiter.record_success(&keys);
     tracing::info!(
         "Site claimed by paired device {} ({}){}",

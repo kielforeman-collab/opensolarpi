@@ -323,6 +323,12 @@ pub async fn post_sys_ota_apply(
     State(state): State<Arc<SharedState>>,
     Json(body): Json<ApplyOtaBody>,
 ) -> impl IntoResponse {
+    // F3: serialize OTA apply vs rollback — only one OTA operation at
+    // a time, so a concurrent apply/rollback pair cannot clobber the
+    // shared `current` symlink or `ota-state.json`. Held for the whole
+    // apply (including the download): an OTA install is rare and
+    // must never overlap another one.
+    let _ota_guard = state.ota_lock.lock().await;
     // Strictly verify ONLY against the configured appliance OTA key; fail closed if unset.
     let cfg_key = state.config.read().await.appliance.ota_mldsa87_public_key_hex.clone();
     let allow_offline_file = std::env::var("OPENSOLAR_OTA_ALLOW_OFFLINE_FILE")
@@ -350,6 +356,8 @@ pub async fn post_sys_ota_apply(
 }
 
 pub async fn post_sys_ota_rollback(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    // F3: same serialization as apply — see `post_sys_ota_apply`.
+    let _ota_guard = state.ota_lock.lock().await;
     let cfg_key = state.config.read().await.appliance.ota_mldsa87_public_key_hex.clone();
     match rollback_ota_version(&state.data_dir, cfg_key.as_deref()) {
         Ok(res) => Json(res).into_response(),
