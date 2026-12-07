@@ -5,7 +5,7 @@
    * first-run screen: big onboarding QR, claim code in large type, live
    * state waiting → connected → done, and a typed-claim-code fallback.
    *
-   * The QR is rendered by the DAEMON (GET /api/v1/remote/pairing-qr.svg,
+   * The QR is rendered by the DAEMON (GET /api/v1/setup/onboarding-qr.svg,
    * EcLevel H + emblem variant) — this screen never re-implements QR
    * rendering for the onboarding payload. The Tailscale login URL is the
    * one exception: the plan (Phase 1b #3) calls for a QR rendered in the
@@ -402,7 +402,7 @@
 
   <p class="fine">
     No phone at all? The bootstrap-token path remains for headless / SSH
-    setup. The claim happens over LAN / SoftAP only, never via the relay,
+    setup. The claim happens over LAN / SoftAP only, never over remote access,
     and the code is single-use.
   </p>
 </div>

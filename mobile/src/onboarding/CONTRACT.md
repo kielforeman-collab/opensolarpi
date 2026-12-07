@@ -11,7 +11,7 @@ success. Update this file when the daemon lands them.
 Phone presents the claim code (+ its own device id) → daemon verifies,
 marks the site claimed, mints the owner credential.
 
-Request (LAN / SoftAP only, never via the relay):
+Request (LAN / SoftAP only, never over remote access):
 
 ```json
 {
@@ -32,8 +32,8 @@ Response `200`:
 ```
 
 Errors: `404` claim unknown · `410` claim expired / already used (single-use)
-· `429` too many attempts (per-IP backoff; rotate after repeated failures,
-same pattern as the relay claim) · `5xx` server error.
+· `429` too many attempts (per-IP backoff; rotate after repeated failures)
+· `5xx` server error.
 
 Daemon behaviour (plan Phase 1 security notes): claim code single-use +
 expiry, rotates/invalidates after use, owner claim over LAN/SoftAP only,

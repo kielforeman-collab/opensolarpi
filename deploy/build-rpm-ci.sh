@@ -22,7 +22,7 @@ npm ci || npm install
 npm run build
 cd ..
 
-cargo build --release --locked --bin opensolarpi --bin oscli --bin opensolar-sim --bin opensolar-relay
+cargo build --release --locked --bin opensolarpi --bin oscli --bin opensolar-sim
 
 chmod +x deploy/build-rpm.sh
 ./deploy/build-rpm.sh "${VERSION}" x86_64 target/release

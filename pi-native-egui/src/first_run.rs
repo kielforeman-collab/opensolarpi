@@ -12,7 +12,7 @@
 //! Daemon contract (landed in `edge/` on this branch —
 //! `edge/crates/opensolar-api/src/setup.rs`,
 //! `edge/crates/opensolar-core/src/onboarding.rs`,
-//! `edge/crates/opensolar-tunnel/src/providers.rs`):
+//! `edge/crates/opensolar-core/src/providers.rs`):
 //! - `GET /api/v1/setup/state` ->
 //!   `{claimed, owner_exists, setup_required, site_id, site_name,
 //!     claim_code?, onboarding_uri?}` — the URI is the canonical

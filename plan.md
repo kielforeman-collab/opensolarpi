@@ -17,12 +17,12 @@
 | **Minimum Pi Spec** | **Raspberry Pi Zero 2 W (512 MB RAM)** up to Pi 5 | Strict <100 MB total runtime RAM budget; no InfluxDB/Grafana/Postgres on the Pi |
 | **Hardware Transports** | USB-RS485, RS485-to-Ethernet (Waveshare / Modbus TCP), CAN, BLE, LAN dongles | Unified transport abstraction supporting serial, TCP-bridged serial, and passive bus sniffing |
 | **Backend Stack** | **Rust** (`tokio` + `axum`) + **Declarative YAML** register profiles | 15–30 MB daemon RAM, zero GC pauses on RS485 timing, low-friction community device PRs |
-| **Remote Access** | **Hybrid** — Self-hostable open **mTLS Reverse-Tunnel Relay** + 1-click **Tailscale / Cloudflare Tunnel** | Zero port forwarding; zero solar telemetry stored in cloud; flexible self-hosting |
+| **Remote Access** | **Tailscale / Headscale** (primary) + Local LAN only | Zero port forwarding; direct WireGuard P2P; zero solar telemetry stored in cloud |
 | **Web & Mobile App** | **SvelteKit + Tailwind + uPlot** PWA (Phase 1–3) + **Capacitor** iOS/Android app (Phase 4) | Single UI codebase; instant PWA install + native push, mDNS discovery & BLE provisioning later |
 | **Control Rollout** | **Phase 1 Read-Only** (+ register scanner/dumper) → **Phase 2 Verified Writes & Automations** | Safely validate community-mapped registers before enabling EEPROM writes |
 | **Priority Integrations** | Embedded MQTT + HA Auto-Discovery, US TOU/Net-Metering + PV Forecast, Self-hosted Alerts (`ntfy`/Gotify/Telegram/Discord/SMTP/Webhook) | Immediately useful for US split-phase homes; EU/AU spot tariffs & EV chargers modularized for Phase 4 |
 | **Pi Deployment** | **Docker Compose + `.deb`** in Phase 1 → **64-bit `pi-gen` SD Image** in Phase 4 | Fast developer iteration first; plug-and-play appliance image (SoftAP/BLE, HDMI kiosk, OTA rollback) once core stabilizes |
-| **Open-Source License** | **Apache-2.0** (Edge, Drivers, YAML Profiles, CLI) + **AGPL-3.0** (Relay & Portal) | Frictionless hardware contributions; protects open relay ecosystem |
+| **Open-Source License** | **Apache-2.0** (Edge, Drivers, YAML Profiles, CLI) | Frictionless hardware contributions |
 
 ---
 
@@ -35,8 +35,8 @@
 | **Local-First Operation** | Runs 100% offline on a Raspberry Pi Zero 2 W–Pi 5; all historical telemetry stays on the device. |
 | **Real-Time Telemetry** | 1–2 second polling & live streaming over WebSocket/MQTT for L1/L2 Split-Phase Grid/Load, Multi-MPPT PV, Battery Bank & Cells, Generator/Smart Load, and Pi System Health. |
 | **Remote Inverter Control** | Opt-in, serialized, read-verified setting changes (work modes, TOU schedules, charge/discharge limits, grid charge toggle, generator control) with EEPROM wear protection (Phase 2). |
-| **Remote App Support** | Installable PWA (iOS/Android/Desktop) + Capacitor native app with automatic LAN ↔ Cloud Relay failover, multi-site switcher, and push notifications—zero router port forwarding. |
-| **Hybrid Remote Connectivity** | Self-hostable open-source mTLS Reverse-Tunnel Relay **plus** built-in 1-click **Tailscale / Headscale** and **Cloudflare Tunnel** modes. |
+| **Remote App Support** | Installable PWA (iOS/Android/Desktop) + Capacitor native app with automatic LAN ↔ tailnet failover—zero router port forwarding. |
+| **Tailscale Remote Connectivity** | Built-in 1-click **Tailscale / Headscale** join (interactive QR login) + LAN-only mode. |
 | **Local Automation Engine** | On-device rule-table automations combining Time, US Utility TOU periods, Battery SOC, PV Forecast, and Grid/Generator status. |
 | **Ecosystem Integrations** | Embedded Mosquitto MQTT broker with Home Assistant Auto-Discovery (+ bridge config generator), REST API, WebSocket API, CLI (`oscli`), and multi-channel alerting (`ntfy`, Gotify, Telegram, Discord, SMTP, Webhooks, Push). |
 | **Community Extensibility** | Declarative YAML register maps + built-in Modbus scanner/dumper CLI so contributors can add and verify new inverters/BMS models without writing Rust. |
@@ -60,7 +60,7 @@ flowchart LR
         TSDB["SD-Safe Local Storage\nSQLite WAL + Gorilla TSDB"]
         MQTT["Embedded MQTT Broker\n(Mosquitto + HA Discovery)"]
         WEBUI["Bundled SvelteKit PWA\n(100% Offline Static Assets)"]
-        TUNNEL["Remote Connectivity\n(mTLS Relay / Tailscale / cloudflared)"]
+        TUNNEL["Remote Connectivity\n(Tailscale / LAN only)"]
     end
 
     subgraph LocalNet["Home LAN (Works Offline)"]
@@ -69,8 +69,8 @@ flowchart LR
         KIOSK["HDMI Touchscreen Kiosk (Phase 4)"]
     end
 
-    subgraph Remote["Remote Access Layer (Self-Hostable)"]
-        RELAY["OpenSolarPi Relay & Auth Server\n(Zero-Storage Proxy + Push)"]
+    subgraph Remote["Remote Access Layer (Tailnet)"]
+        TAILNET["Tailscale Tailnet\n(Direct WireGuard P2P / DERP)"]
     end
 
     subgraph Clients["Remote Clients (Anywhere)"]
@@ -156,22 +156,18 @@ flowchart TD
 sequenceDiagram
     participant App as Mobile App / PWA
     participant Pi as Raspberry Pi (LAN)
-    participant Relay as OpenSolarPi Relay
 
     App->>App: Open site "Home Solar"
     par Fast Local Probe (400ms timeout)
         App->>Pi: GET /api/v1/health (mDNS opensolar.local or cached LAN IP)
-    and Relay Readiness Check
-        App->>Relay: Verify JWT & site tunnel status
+    and Tailnet Check
+        App->>Pi: GET /api/v1/health (MagicDNS / 100.x tailnet address)
     end
 
     alt Local Pi responds within 400ms
         App->>Pi: Direct WSS /api/v1/ws/stream (LAN latency, works offline)
     else Away from home / LAN unreachable
-        App->>Relay: WSS /proxy/{site_id}/api/v1/ws/stream (Bearer JWT)
-        Relay->>Pi: Forward over persistent outbound mTLS tunnel
-        Pi-->>Relay: Stream 1-2s telemetry frames (never stored on relay)
-        Relay-->>App: Forward live frames
+        App->>Pi: Direct WSS /api/v1/ws/stream over the tailnet (WireGuard, no relay hop)
     end
 ```
 
@@ -215,7 +211,7 @@ sequenceDiagram
 | **Storage Engine** | **SQLite (WAL)** + embedded **Gorilla-compressed TSDB** | ~10–15 MB | Zero external DB daemon; fast chart queries (<50 ms) and minimal SD writes |
 | **MQTT Broker** | **Eclipse Mosquitto** (MQTT v5) | ~5–10 MB | Industry standard for Home Assistant Discovery & Mosquitto bridge mode |
 | **Web UI / PWA** | **SvelteKit + TypeScript + Tailwind + uPlot** (static embedded bundle) | 0 MB idle (served by Axum) | Offline-bundled fonts/icons; 60 FPS canvas charts on mobile without Grafana |
-| **Remote Tunnel** | Built-in Rust mTLS QUIC/WSS client (or optional `tailscaled`/`cloudflared`) | ~5–10 MB (embedded) | Outbound-only; works behind Starlink, CGNAT, and cellular routers |
+| **Remote Access** | Built-in `tailscaled` client (interactive QR login) | ~5–10 MB (embedded) | Outbound-only; works behind Starlink, CGNAT, and cellular routers |
 | **Linux OS Overhead** | 64-bit Raspberry Pi OS Lite + volatile `journald` | ~80–110 MB | Leaves >300 MB headroom on a 512 MB Pi Zero 2 W |
 
 ### 4.2 Declarative YAML Device Profiles (Community Extensibility)
@@ -283,11 +279,11 @@ To ensure community members can add or tune inverters without learning Rust, Mod
 3. **Energy Totals & Savings:** Day / Week / Month / Year stacked charts, rolling totals, Month-to-Date & Year-to-Date period comparisons, self-sufficiency %, and US TOU bill savings breakdown.
 4. **Battery & Cell Inspector:** Bank summary + per-pack expandable rows + real-time 16S cell voltage bar chart highlighting min/max cell, imbalance ($\Delta\text{mV}$), balancing state, and BMS alarms.
 5. **Power Management & Automation (Phase 2):** Inverter settings editor, TOU work-mode schedule tables, quick-charge / generator controls, and visual **Automation Rule Table** builder with live active-rule badges and dry-run preview.
-6. **Configuration & Hardware Diagnostics:** USB & LAN network scanner, live **Modbus Register Scanner / Frame Dumper**, persistent Device Order manager, MQTT/HA bridge generator, Remote Access config (Relay / Tailscale / Cloudflare), Alert Channels, Backups, and Updates.
+6. **Configuration & Hardware Diagnostics:** USB & LAN network scanner, live **Modbus Register Scanner / Frame Dumper**, persistent Device Order manager, MQTT/HA bridge generator, Remote Access config (Tailscale / LAN only), Alert Channels, Backups, and Updates.
 7. **Multi-Site Switcher (Phase 3):** Single login across multiple Pis (e.g., Home RX-12K + Cabin EG4 12000XP) with live SOC/status pills and per-site RBAC (`Owner`, `Admin`, `Viewer`, `SSH`).
 
 ### 7.2 Mobile App Progression
-- **Phase 1–3 (Unified PWA):** Instant "Add to Home Screen" on iOS Safari and Android Chrome with Service Worker offline shell, automatic LAN ↔ Relay endpoint switching, and Web Push / self-hosted alerts.
+- **Phase 1–3 (Unified PWA):** Instant "Add to Home Screen" on iOS Safari and Android Chrome with Service Worker offline shell, automatic LAN ↔ tailnet endpoint switching, and self-hosted alerts.
 - **Phase 4 (Capacitor Native iOS & Android App):** Wraps the exact same SvelteKit UI with native plugins for:
   - Native **APNs / FCM Push Notifications** (critical battery low, grid outage, inverter fault, Pi offline).
   - **Local mDNS Discovery** (`_opensolar._tcp.local`) for instant LAN detection without remembering IPs.
@@ -306,31 +302,40 @@ Evaluated locally every 5 seconds with zero internet requirement:
 
 ### 8.2 Multi-Channel Alerting (Zero Cloud Required)
 - **Self-Hosted / Direct from Pi (Phase 1–2):** Built-in native dispatchers for **ntfy**, **Gotify**, **Telegram Bot**, **Discord Webhook**, **SMTP Email**, and **Generic JSON Webhooks**.
-- **Mobile Push via Relay (Phase 3–4):** Web Push (PWA) and native FCM/APNs push notifications (Capacitor app), including **Pi Heartbeat Offline Alerts** (detected by the Relay when a Pi's tunnel drops for >N minutes).
+- **Mobile Push (Phase 3–4, unbuilt):** Web Push (PWA) and native FCM/APNs push notifications (Capacitor app) need a delivery path now that the relay is gone — no push endpoint exists today.
 
 ### 8.3 MQTT, Home Assistant, REST, WebSocket & CLI
 - **MQTT & Home Assistant:** Embedded Mosquitto broker with Home Assistant MQTT Auto-Discovery (`device_class`, `state_class`, units, LWT availability, grouped devices) plus 1-click generated Mosquitto bridge config for users with an existing HA broker.
-- **REST & WebSocket API (OpenAPI 3.1):** `/api/v1/metrics`, `/api/v1/history`, `/api/v1/totals`, `/api/v1/settings`, `/api/v1/automations`, `/api/v1/forecast`, `/api/v1/tariffs`, and `/api/v1/ws/stream` — identical paths locally and through the Remote Relay.
+- **REST & WebSocket API (OpenAPI 3.1):** `/api/v1/metrics`, `/api/v1/history`, `/api/v1/totals`, `/api/v1/settings`, `/api/v1/automations`, `/api/v1/forecast`, `/api/v1/tariffs`, and `/api/v1/ws/stream` — identical paths locally and over the tailnet.
 - **CLI Tool (`oscli`):** Single static binary supporting `oscli sites`, `oscli site home metrics --watch`, `oscli modbus-scan`, verified `oscli site home set ...`, and E2EE Remote SSH (`ProxyCommand oscli ssh proxy %h`).
 
 ---
 
 ## 9. Remote Access, Security & Self-Hosting
 
-### 9.1 Hybrid Remote Access Architecture
-Users pick the remote access mode that matches their preference directly from the Pi UI:
-1. **OpenSolarPi Reverse-Tunnel Relay (Recommended for App & Multi-Site):**
-   - Pi initiates a persistent outbound **mTLS QUIC/WSS** tunnel to either a self-hosted Relay (`docker-compose` on any \$4–\$6/mo VPS with automatic Caddy TLS) or a future community Relay instance.
-   - **Zero Telemetry Storage:** Relay only proxies live HTTPS/WSS requests between authenticated clients and the Pi; Postgres stores only accounts, site metadata, RBAC, push tokens, and Ed25519 device public keys.
-   - **Device Pairing:** First boot generates an on-device Ed25519 keypair (`/data/keys/device.key`); user claims the Pi via QR code / short claim code on the local UI.
-2. **1-Click Tailscale / Headscale Mode:** Built-in Pi UI workflow to join a private Tailnet for zero-VPS peer-to-peer remote access.
-3. **1-Click Cloudflare Tunnel (`cloudflared`) Mode:** Paste a Cloudflare Tunnel token in the Pi UI to expose the local dashboard on a personal domain behind Cloudflare Access.
-4. **Pure Offline / LAN Mode:** All remote agents disabled; 100% air-gapped operation on `http://opensolar.local`.
+### 9.1 Remote Access Architecture (Tailscale primary; relay removed Phase 1c)
+Remote access is Tailscale-first. The self-hosted reverse-tunnel relay, the
+Cloudflare Tunnel mode, and the multi-site portal were removed in Phase 1c
+(Dec 6, 2026) once the Tailscale path landed — there is no hosted fallback
+and no relay to self-host. Users pick one of two modes in the Pi UI:
+1. **Tailscale / Headscale Mode (primary):** Built-in Pi UI workflow to join
+   a private Tailnet for zero-VPS peer-to-peer remote access — scan the QR,
+   sign in with Google, and the Pi joins that user's tailnet. The phone
+   joins the same tailnet and reaches the Pi at its MagicDNS name / 100.x
+   address. The PWA fails over LAN → tailnet (400 ms probe) with no relay leg.
+   - **Device Pairing:** First boot generates an on-device Ed25519 keypair
+     (`/data/keys/device.key`); user claims the Pi via QR code / short claim
+     code on the local UI. Claims are LAN/SoftAP-only, never over remote access.
+2. **Pure Offline / LAN Mode:** All remote access disabled; 100% air-gapped
+   operation on `http://opensolar.local`.
 
-### 9.2 Security & RBAC
+### 9.2 Security
 - **Local Auth:** Configurable open-LAN mode (opt-in) or local password / Passkey / API tokens.
-- **Remote Auth:** Argon2id password + optional **Passkeys (WebAuthn)** & **TOTP 2FA**, short-lived JWTs, per-site RBAC (`Owner`, `Admin`, `Viewer`, independent `SSH` toggle).
-- **E2EE Remote SSH:** Disabled by default, enforces **SSH key-only** on the Pi, and uses the Relay strictly as a raw TCP forwarder—the Relay never sees SSH keys or session contents.
+- **Remote Auth:** The tailnet itself is the authentication boundary
+  (WireGuard); the Pi's local admin auth (password / device-bound phone
+  tokens / TOTP) still gates the dashboard and settings on every transport.
+  There is no relay RBAC, no relay JWT, and no E2EE remote SSH via relay —
+  remote SSH is whatever the tailnet provides (Tailscale SSH), not this repo.
 
 ---
 
@@ -361,14 +366,13 @@ opensolarpi/
 │   │   ├── opensolar-automation/  # Local rule-table engine, Open-Meteo/Solcast forecast & TOU schedules
 │   │   ├── opensolar-mqtt/        # Mosquitto integration, HA Auto-Discovery & /set handler
 │   │   ├── opensolar-api/         # Axum REST + WebSocket server + embedded SvelteKit static UI
-│   │   ├── opensolar-tunnel/      # Outbound mTLS relay client, E2EE SSH forwarder, Tailscale/cf helpers
+│   │   ├── identity.rs + providers.rs (in opensolar-core/)  # Ed25519 device identity, QR rendering, Tailscale helpers
 │   │   └── opensolar-sys/         # Pi Wi-Fi/SoftAP/BLE/HDMI/OTA rollback manager (Phase 4)
 │   └── profiles/                  # Community YAML register maps (Apache-2.0)
 │       ├── inverters/             # ruixu_rx12k_saj_h2.yaml, eg4_12000xp_luxpower.yaml ...
 │       └── batteries/             # ruixu_lithi2_16.yaml, eg4_lls.yaml, jk_bms_modbus.yaml ...
 ├── web/                           # Unified SvelteKit + TypeScript + Tailwind + uPlot PWA
 ├── mobile/                        # Capacitor iOS & Android wrapper + native plugins (Phase 4)
-├── relay/                         # Self-hostable Rust Relay, Auth, RBAC & Push server (AGPL-3.0)
 ├── cli/                           # `oscli` CLI tool + Modbus register scanner/dumper (Apache-2.0)
 ├── simulators/                    # Virtual RUiXU RX-12K, EG4 12000XP & 16S BMS simulators
 ├── deploy/                        # Docker Compose (Pi + x86), .deb packaging & systemd units
@@ -401,11 +405,11 @@ opensolarpi/
 - [x] Add **US Utility TOU & Net-Metering** tariff engine, **Open-Meteo / Solcast** per-MPPT PV forecasting, full Totals/Comparison analytics, Resample Totals, and CSV export.
 - [x] Enable opt-in MQTT `/set` and REST/WebSocket control endpoints.
 
-### Phase 3: Hybrid Remote Access, Multi-Site Portal & PWA Remote App (Weeks 11–14)
-- [x] Build self-hostable **OpenSolarPi Relay Server** (outbound mTLS tunnel, zero-storage HTTP/WS/SSH proxy, Postgres Auth/Passkeys/2FA/RBAC, multi-site directory, Pi offline heartbeat alerts, Web Push).
-- [x] Implement Pi QR/claim-code pairing and **1-click Tailscale & Cloudflare Tunnel** UI integration.
-- [x] Implement automatic **LAN ↔ Relay failover** in the SvelteKit PWA and Multi-Site Switcher (`Owner` / `Admin` / `Viewer` / `SSH`).
-- [x] Ship `oscli` remote commands (`sites`, `metrics --watch`, `set`, and E2EE `ssh` `ProxyCommand`).
+### Phase 3: Tailscale Remote Access & PWA Remote App (Weeks 11–14)
+- [x] ~~Build self-hostable **OpenSolarPi Relay Server**~~ — **removed in Phase 1c (Dec 6, 2026): Tailscale is the primary remote method; the relay crate, tunnel client, and portal are deleted.**
+- [x] Implement Pi QR/claim-code pairing and **1-click Tailscale** UI integration.
+- [x] ~~Implement automatic **LAN ↔ Relay failover** in the SvelteKit PWA and Multi-Site Switcher~~ — **removed in Phase 1c: failover is now LAN → tailnet only; the multi-site switcher is gone.**
+- [x] ~~Ship `oscli` remote commands (`sites`, `metrics --watch`, `set`, and E2EE `ssh` `ProxyCommand`)~~ — **removed in Phase 1c: `oscli` is local-Pi only (LAN / tailnet URL).**
 
 ### Phase 4: Native Mobile App, Flashable Pi OS Image & Ecosystem Expansion (Weeks 15–20)
 - [x] Package **Capacitor iOS & Android App** with native APNs/FCM push, local mDNS Pi discovery, BLE Wi-Fi provisioning, and home-screen widgets.
@@ -455,7 +459,7 @@ opensolarpi/
 
 ### 13.1 Automated Testing Layers
 - **Protocol Golden Tests:** Unit tests against captured real-world Modbus RTU/TCP, Luxpower LAN, and BMS byte frames (CRC validation, signed/unsigned scaling, split-phase power sign conventions).
-- **End-to-End Simulator CI:** Docker Compose stack running Edge Daemon + Virtual RX-12K & 12000XP + Mosquitto + Relay, testing 2s streaming, energy integration across simulated DST midnight, verified writes, automation triggers, and LAN ↔ Relay failover.
+- **End-to-End Simulator CI:** Docker Compose stack running Edge Daemon + Virtual RX-12K & 12000XP + Mosquitto, testing 2s streaming, energy integration across simulated DST midnight, verified writes, automation triggers, and LAN ↔ tailnet failover.
 - **Pi Zero 2 W Endurance Soak:** 72-hour test verifying RSS memory stays <100 MB, SD writes remain minimal, and graceful recovery from USB unplugs, corrupted RS485 frames, and abrupt power loss.
 
 ### 13.2 Key Risks & Mitigations
@@ -473,4 +477,3 @@ opensolarpi/
 ## 14. Licensing & Open-Source Governance
 
 - **Edge Daemon, HAL, Drivers, YAML Profiles, Simulators & `oscli` CLI:** **Apache-2.0** — permissive licensing to encourage community contributors, DIYers, and hardware vendors to contribute and maintain inverter/BMS profiles.
-- **Remote Relay Server & Multi-Site Portal (`relay/`):** **AGPL-3.0** — 100% free to self-host and modify, while ensuring commercial hosted derivatives contribute improvements back to the open-source community.

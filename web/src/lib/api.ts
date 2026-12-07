@@ -1,8 +1,7 @@
 import {
   apiFetch,
   buildStreamWsProtocols,
-  buildStreamWsUrl,
-  type RelaySession
+  buildStreamWsUrl
 } from './connection';
 import type {
   AlertEventRecord,
@@ -17,15 +16,11 @@ import type {
   ForecastReport,
   HistoryPoint,
   ModbusScanResult,
-  RelayAlert,
-  RelayMember,
-  RelaySiteItem,
   RemoteStatusResponse,
   RuleEvalPreview,
   RuleRuntimeState,
   SettingsResponse,
   SetupStateResponse,
-  SiteRole,
   SiteSnapshot,
   TailscaleLoginStatus,
   TariffConfig,
@@ -311,7 +306,22 @@ export async function connectTailscale(params: {
 
 export async function fetchSetupState(): Promise<SetupStateResponse> {
   const res = await apiFetch('/api/v1/setup/state');
-  if (res.ok) return res.json();
+  if (res.ok) {
+    const state: SetupStateResponse = await res.json();
+    // The setup-state endpoint carries the claim code + onboarding URI
+    // but no QR SVG; the first-run screen renders `pairing_qr_svg`, so
+    // fetch the daemon-rendered onboarding QR (public while unclaimed)
+    // and attach it. A failure here leaves the placeholder, not a crash.
+    if (!state.claimed) {
+      try {
+        const qr = await apiFetch('/api/v1/setup/onboarding-qr.svg');
+        if (qr.ok) state.pairing_qr_svg = await qr.text();
+      } catch {
+        // leave pairing_qr_svg as-is (null)
+      }
+    }
+    return state;
+  }
   // Daemon predates the endpoint: derive the same shape from remote status.
   // `claimed` is unknown there, so treat "remote status answers" as the
   // fallback signal and let the caller decide (setup screen shows the QR +
@@ -320,7 +330,7 @@ export async function fetchSetupState(): Promise<SetupStateResponse> {
   const remote = await fetchRemoteStatus();
   return {
     claimed: false,
-    site_id: remote.tunnel.assigned_site_id ?? '',
+    site_id: '',
     site_name: '',
     claim_code: remote.claim_code || null,
     claim_expires_at_unix: null,
@@ -332,15 +342,6 @@ export async function fetchSetupState(): Promise<SetupStateResponse> {
   };
 }
 
-/** Raw pairing-QR SVG from the daemon (EcLevel H + emblem variant — the
- *  daemon renders it; the web never re-implements QR rendering). */
-export async function fetchPairingQrSvg(): Promise<string> {
-  const res = await apiFetch('/api/v1/remote/pairing-qr.svg');
-  if (!res.ok) throw new Error(`Pairing QR HTTP ${res.status}`);
-  return res.text();
-}
-
-/** Claim this Pi as its owner with the 8-char code from the QR / typed in. */
 export async function claimOnboard(req: ClaimRequest): Promise<ClaimResponse> {
   const res = await apiFetch('/api/v1/setup/claim', {
     method: 'POST',
@@ -432,164 +433,7 @@ export async function runSetupDetection(
   }
 }
 
-export async function connectCloudflare(
-  tunnel_token: string
-): Promise<{ ok: boolean; message: string; command_hint?: string }> {
-  const res = await apiFetch('/api/v1/remote/cloudflare/connect', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ tunnel_token })
-  });
-  return res.json();
-}
-
-// --- Phase 3 Self-Hosted Relay Portal & Multi-Site RBAC APIs ---
-
-function relayBase(url: string): string {
-  return url.trim().replace(/\/+$/, '');
-}
-
-export async function relayAuthenticate(params: {
-  relayUrl: string;
-  email: string;
-  password: string;
-  totpCode?: string;
-  register?: boolean;
-}): Promise<RelaySession> {
-  const path = params.register ? '/api/v1/auth/register' : '/api/v1/auth/login';
-  const res = await fetch(`${relayBase(params.relayUrl)}${path}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      email: params.email,
-      password: params.password,
-      totp_code: params.totpCode || null
-    })
-  });
-  const body = await res.json();
-  if (!res.ok) {
-    throw new Error(body.error || `Relay auth HTTP ${res.status}`);
-  }
-  return {
-    relayUrl: relayBase(params.relayUrl),
-    token: body.token,
-    email: body.user?.email ?? params.email
-  };
-}
-
-export async function relayFetchSites(session: RelaySession): Promise<RelaySiteItem[]> {
-  const res = await fetch(`${relayBase(session.relayUrl)}/api/v1/sites`, {
-    headers: { Authorization: `Bearer ${session.token}` }
-  });
-  if (!res.ok) throw new Error(`Relay sites HTTP ${res.status}`);
-  const data = await res.json();
-  return data.sites ?? [];
-}
-
-export async function relayClaimSite(
-  session: RelaySession,
-  claimCode: string,
-  siteName?: string
-): Promise<{ ok: boolean; site: any }> {
-  const res = await fetch(`${relayBase(session.relayUrl)}/api/v1/sites/claim`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${session.token}`
-    },
-    body: JSON.stringify({
-      claim_code: claimCode,
-      site_name: siteName || null
-    })
-  });
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.error || `Claim HTTP ${res.status}`);
-  return body;
-}
-
-export async function relayFetchMembers(
-  session: RelaySession,
-  siteId: string
-): Promise<{ caller_role: SiteRole; members: RelayMember[] }> {
-  const res = await fetch(
-    `${relayBase(session.relayUrl)}/api/v1/sites/${encodeURIComponent(siteId)}/members`,
-    { headers: { Authorization: `Bearer ${session.token}` } }
-  );
-  if (!res.ok) throw new Error(`Members HTTP ${res.status}`);
-  return res.json();
-}
-
-export async function relayUpsertMember(
-  session: RelaySession,
-  siteId: string,
-  email: string,
-  role: SiteRole,
-  ssh_enabled: boolean
-): Promise<RelayMember[]> {
-  const res = await fetch(
-    `${relayBase(session.relayUrl)}/api/v1/sites/${encodeURIComponent(siteId)}/members`,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.token}`
-      },
-      body: JSON.stringify({ email, role, ssh_enabled })
-    }
-  );
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.error || `Upsert member HTTP ${res.status}`);
-  return body.members ?? [];
-}
-
-export async function relayRemoveMember(
-  session: RelaySession,
-  siteId: string,
-  email: string
-): Promise<void> {
-  const res = await fetch(
-    `${relayBase(session.relayUrl)}/api/v1/sites/${encodeURIComponent(siteId)}/members/${encodeURIComponent(email)}`,
-    {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${session.token}` }
-    }
-  );
-  if (!res.ok) throw new Error(`Remove member HTTP ${res.status}`);
-}
-
-export async function relaySetupTotp(
-  session: RelaySession
-): Promise<{ secret: string; otpauth_uri: string; qr_svg?: string }> {
-  const res = await fetch(`${relayBase(session.relayUrl)}/api/v1/auth/totp/setup`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${session.token}` }
-  });
-  if (!res.ok) throw new Error(`TOTP setup HTTP ${res.status}`);
-  return res.json();
-}
-
-export async function relayEnableTotp(session: RelaySession, code: string): Promise<void> {
-  const res = await fetch(`${relayBase(session.relayUrl)}/api/v1/auth/totp/enable`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${session.token}`
-    },
-    body: JSON.stringify({ code })
-  });
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.error || `Enable TOTP HTTP ${res.status}`);
-}
-
-export async function relayFetchAlerts(session: RelaySession): Promise<RelayAlert[]> {
-  const res = await fetch(`${relayBase(session.relayUrl)}/api/v1/alerts`, {
-    headers: { Authorization: `Bearer ${session.token}` }
-  });
-  if (!res.ok) return [];
-  return res.json();
-}
-
-/** Connect to the live 1-2s WebSocket telemetry stream (automatically uses LAN or Relay proxy). */
+/** Connect to the live 1-2s WebSocket telemetry stream (uses the active LAN or tailnet connection). */
 export function connectLiveStream(
   onSnapshot: (snap: SiteSnapshot) => void,
   onStatus: (connected: boolean) => void

@@ -8,12 +8,10 @@ members = [
     "edge/crates/opensolar-automation",
     "edge/crates/opensolar-mqtt",
     "edge/crates/opensolar-alerts",
-    "edge/crates/opensolar-tunnel",
     "edge/crates/opensolar-sys",
     "edge/crates/opensolar-plugins",
     "edge/crates/opensolar-offgrid",
     "edge/crates/opensolar-api",
-    "relay/opensolar-relay",
     "simulators/opensolar-sim",
     "cli/oscli",
 ]

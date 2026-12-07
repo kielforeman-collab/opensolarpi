@@ -3,8 +3,7 @@
 This workspace packages the exact same ultra-light Svelte 5 PWA (`../web/build`) into native iOS and Android binaries via **Capacitor 6** — zero duplicated UI code.
 
 ## Native Capabilities Included (`src/native-bridge.ts`)
-- **APNs & FCM Push Notifications**: Registers device tokens directly with your self-hosted `opensolar-relay` (`/api/v1/push/subscriptions`) for Pi offline and low-SOC alerts.
-- **Automatic LAN ↔ Relay Failover**: Probes local mDNS (`_opensolar._tcp.local`, `opensolar.local:8080`) on Wi-Fi and seamlessly falls back to your OpenSolar Relay over cellular.
+- **Local discovery**: Probes local mDNS (`_opensolar._tcp.local`, `opensolar.local:8080`) on Wi-Fi; away from home the phone reaches the Pi over its Tailscale tailnet instead. (The old relay push/failover path was removed in Phase 1c — there is no hosted relay to fall back to, and no push endpoint to register with.)
 - **BLE Wi-Fi Provisioning**: Discovers headless `OpenSolarPi-XXXX` Raspberry Pis via Bluetooth LE (`0000os01-736f-6c61-7270-696f70656e00`) and transmits Wi-Fi credentials without SSH.
 - **Biometric Guard**: Prompts Face ID / Touch ID / Android BiometricPrompt before writing inverter settings.
 - **Home-Screen Widgets**: Native templates in `widgets/ios/OpenSolarWidget.swift` (WidgetKit) and `widgets/android/OpenSolarWidgetProvider.kt` (AppWidget).

@@ -74,7 +74,7 @@ jobs:
         run: cargo test --workspace --locked
 
       - name: Build Binaries (amd64)
-        run: cargo build --profile ${{ steps.profile.outputs.name }} --locked --bin opensolarpi --bin oscli --bin opensolar-sim --bin opensolar-relay
+        run: cargo build --profile ${{ steps.profile.outputs.name }} --locked --bin opensolarpi --bin oscli --bin opensolar-sim
 
   arm64-pi-image:
     name: Raspberry Pi ARM64 Native Build, OTA Tarball & pi-gen SD Image
@@ -272,7 +272,7 @@ jobs:
 
       - name: Build Release Binaries (Windows x64)
         shell: pwsh
-        run: cargo build --release --locked --bin opensolarpi --bin oscli --bin opensolar-sim --bin opensolar-relay
+        run: cargo build --release --locked --bin opensolarpi --bin oscli --bin opensolar-sim
 
       - name: Package Portable Zip
         # TODO(msi): no Windows installer exists yet — no cargo-wix config,
@@ -287,7 +287,7 @@ jobs:
           if ($version -eq "${{ github.ref_name }}") { $version = "0.1.0-dev" }
           $stage = "dist\opensolarpi-$version-windows-x64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item target\release\opensolarpi.exe, target\release\oscli.exe, target\release\opensolar-sim.exe, target\release\opensolar-relay.exe $stage
+          Copy-Item target\release\opensolarpi.exe, target\release\oscli.exe, target\release\opensolar-sim.exe $stage
           Copy-Item -Recurse web\build "$stage\web-build"
           Copy-Item -Recurse edge\profiles "$stage\profiles"
           Compress-Archive -Path $stage -DestinationPath "dist\opensolarpi-$version-windows-x64.zip"

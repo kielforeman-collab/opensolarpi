@@ -419,14 +419,7 @@ impl Api {
         )
     }
 
-    pub fn cloudflare_connect(&self, tunnel_token: &str) -> Result<Value, String> {
-        self.post(
-            "/api/v1/remote/cloudflare/connect",
-            &serde_json::json!({ "tunnel_token": tunnel_token }),
-        )
-    }
-
-    // --- Edge admin auth (same as web api.ts loginEdgeAdmin etc.) ---
+        // --- Edge admin auth (same as web api.ts loginEdgeAdmin etc.) ---
     pub fn auth_status(&self) -> Result<Value, String> {
         self.get("/api/v1/auth/status")
     }

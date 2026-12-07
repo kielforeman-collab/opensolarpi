@@ -2,11 +2,15 @@
  * OpenSolarPi Native Mobile Bridge (Capacitor iOS & Android)
  *
  * Exposes native device capabilities to the Svelte 5 PWA bundle (`web/build`):
- * 1. APNs (iOS) & FCM (Android) Push Notification registration -> OpenSolar Relay
- * 2. Local mDNS (`_opensolar._tcp.local`) Raspberry Pi discovery helper
- * 3. BLE GATT Wi-Fi onboarding for headless `OpenSolarPi-XXXX` Raspberry Pi appliances
- * 4. Native Biometric Lock (Face ID / Touch ID / Android BiometricPrompt) before inverter writes
- * 5. Shared Widget Snapshot storage for iOS WidgetKit (`OpenSolarWidget.swift`) & Android AppWidget
+ * 1. Local mDNS (`_opensolar._tcp.local`) Raspberry Pi discovery helper
+ * 2. BLE GATT Wi-Fi onboarding for headless `OpenSolarPi-XXXX` Raspberry Pi appliances
+ * 3. Native Biometric Lock (Face ID / Touch ID / Android BiometricPrompt) before inverter writes
+ * 4. Shared Widget Snapshot storage for iOS WidgetKit (`OpenSolarWidget.swift`) & Android AppWidget
+ *
+ * Note: native APNs/FCM push registration used to post device tokens to
+ * the self-hosted relay (`/api/v1/push/subscriptions`); the relay was
+ * removed in Phase 1c, so there is no push endpoint to register with.
+ * Push returns only if a new delivery path is defined.
  */
 
 export const OPENSOLAR_BLE_SERVICE_UUID = '0000os01-736f-6c61-7270-696f70656e00';
@@ -34,43 +38,6 @@ export interface WidgetSnapshot {
 function isCapacitorNative(): boolean {
   const cap = (globalThis as any).Capacitor;
   return Boolean(cap?.isNativePlatform?.());
-}
-
-/**
- * Registers native APNs / FCM push notifications and forwards the device token
- * to the user's self-hosted `opensolar-relay` `/api/v1/push/subscriptions` endpoint.
- */
-export async function registerNativePush(relayUrl: string, bearerToken: string): Promise<string | null> {
-  if (!isCapacitorNative()) return null;
-
-  const { PushNotifications } = await import('@capacitor/push-notifications');
-  const perm = await PushNotifications.requestPermissions();
-  if (perm.receive !== 'granted') return null;
-
-  return new Promise((resolve) => {
-    PushNotifications.addListener('registration', async (token) => {
-      try {
-        await fetch(`${relayUrl.replace(/\/+$/, '')}/api/v1/push/subscriptions`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${bearerToken}`
-          },
-          body: JSON.stringify({
-            endpoint: `native://${token.value}`,
-            p256dh: 'native-apns-fcm',
-            auth: 'native'
-          })
-        });
-      } catch {
-        // Retry on next app resume
-      }
-      resolve(token.value);
-    });
-
-    PushNotifications.addListener('registrationError', () => resolve(null));
-    PushNotifications.register();
-  });
 }
 
 /**

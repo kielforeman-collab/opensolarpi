@@ -320,19 +320,13 @@ impl Default for MqttConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteConfig {
     pub mode: RemoteMode,
-    pub relay_url: String,
     pub device_public_key: String,
     pub claim_code: String,
     #[serde(default)]
     pub lan_hint: Option<String>,
-    #[serde(default)]
-    pub ssh_enabled: bool,
-    #[serde(default = "default_ssh_port")]
-    pub ssh_port: u16,
     pub tailscale_enabled: bool,
     #[serde(default)]
     pub tailscale_login_server: Option<String>,
-    pub cloudflare_tunnel_configured: bool,
     /// Phase 1: true once a phone has completed the first-boot claim
     /// handshake (`POST /api/v1/setup/claim`). The first-run QR screen
     /// disappears once this is set; re-pair goes through the authenticated
@@ -341,32 +335,22 @@ pub struct RemoteConfig {
     pub claimed: bool,
 }
 
-fn default_ssh_port() -> u16 {
-    22
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteMode {
     LocalOnly,
-    OpenRelay,
     Tailscale,
-    CloudflareTunnel,
 }
 
 impl Default for RemoteConfig {
     fn default() -> Self {
         Self {
             mode: RemoteMode::LocalOnly,
-            relay_url: "wss://relay.opensolarpi.org".into(),
             device_public_key: "ed25519:uninitialized".into(),
             claim_code: String::new(),
             lan_hint: Some("http://opensolar.local:8080".into()),
-            ssh_enabled: false, // Disabled by default per Section 9.2 security policy
-            ssh_port: 22,
             tailscale_enabled: false,
             tailscale_login_server: None,
-            cloudflare_tunnel_configured: false,
             claimed: false,
         }
     }

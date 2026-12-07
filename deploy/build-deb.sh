@@ -71,7 +71,7 @@ Depends: ca-certificates, avahi-daemon, udev
 Maintainer: OpenSolarPi Maintainers <maintainers@opensolarpi.org>
 Description: Local-first Raspberry Pi solar inverter & BMS monitoring and control daemon
  Ultra-light Rust daemon with declarative YAML Modbus drivers, SQLite WAL storage,
- bidirectional inverter control, automation engine, hybrid remote relay, and Svelte 5 PWA.
+ bidirectional inverter control, automation engine, Tailscale remote access, and Svelte 5 PWA.
 EOF
 
 cat <<EOF > "${PKG_ROOT}/DEBIAN/postinst"

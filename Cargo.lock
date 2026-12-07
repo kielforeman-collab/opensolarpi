@@ -1298,7 +1298,6 @@ dependencies = [
  "opensolar-plugins",
  "opensolar-storage",
  "opensolar-sys",
- "opensolar-tunnel",
  "qrcode",
  "rand 0.8.8",
  "reqwest",
@@ -1332,12 +1331,18 @@ dependencies = [
 name = "opensolar-core"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "base64 0.22.1",
  "chrono",
+ "ed25519-dalek",
+ "qrcode",
+ "rand 0.8.8",
  "serde",
  "serde_json",
  "serde_yaml",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -1418,35 +1423,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "opensolar-relay"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "argon2",
- "axum",
- "base64 0.22.1",
- "chrono",
- "clap",
- "futures-util",
- "hmac",
- "opensolar-core",
- "opensolar-tunnel",
- "qrcode",
- "rand 0.8.8",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "tokio",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
 name = "opensolar-sim"
 version = "0.1.0"
 dependencies = [
@@ -1493,26 +1469,6 @@ dependencies = [
  "sha2",
  "tar",
  "tokio",
-]
-
-[[package]]
-name = "opensolar-tunnel"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "chrono",
- "ed25519-dalek",
- "futures-util",
- "opensolar-core",
- "qrcode",
- "rand 0.8.8",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite",
- "tracing",
 ]
 
 [[package]]
