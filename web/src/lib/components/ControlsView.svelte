@@ -189,14 +189,14 @@
           </div>
         {/if}
         <label class="toggle-row">
-          <span class="tx"><b>Remote (relay) access</b><span>Allow viewing away from the home network</span></span>
+          <span class="tx"><b>Remote (Tailscale) access</b><span>Allow viewing away from the home network</span></span>
           <span class="switch">
             <input
               type="checkbox"
               disabled={toggleBusy}
               checked={config.remote.mode !== 'local_only'}
               onchange={(e) =>
-                toggleConfig((c) => (c.remote.mode = e.currentTarget.checked ? 'open_relay' : 'local_only'), 'Remote (relay) access')}
+                toggleConfig((c) => (c.remote.mode = e.currentTarget.checked ? 'tailscale' : 'local_only'), 'Remote (Tailscale) access')}
             />
           </span>
         </label>

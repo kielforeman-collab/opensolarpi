@@ -1,8 +1,8 @@
+use crate::OnboardingPayload;
 use anyhow::{anyhow, Context, Result};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use opensolar_core::PairingPayload;
 use qrcode::render::svg;
 use qrcode::{EcLevel, QrCode};
 use rand::rngs::OsRng;
@@ -124,17 +124,9 @@ pub fn render_qr_svg(payload: &str) -> Result<String> {
     Ok(svg_str)
 }
 
-/// Render an offline self-contained SVG QR code encoding the Pi pairing payload JSON.
-/// Uses error correction level H (see [`render_qr_svg`]) so the first-run
-/// screen can overlay a centred emblem on the pairing QR.
-pub fn render_pairing_qr_svg(payload: &PairingPayload) -> Result<String> {
-    let json = serde_json::to_string(payload)?;
-    render_qr_svg(&json)
-}
-
 /// Render the versioned onboarding payload URI (`osp://onboard?...`) as an
 /// SVG QR code at error correction level H.
-pub fn render_onboarding_qr_svg(payload: &opensolar_core::OnboardingPayload) -> Result<String> {
+pub fn render_onboarding_qr_svg(payload: &OnboardingPayload) -> Result<String> {
     render_qr_svg(&payload.to_uri())
 }
 
@@ -160,15 +152,16 @@ mod tests {
         assert!(code.starts_with("OSP-"));
         assert_eq!(code.len(), 13);
 
-        let svg = render_pairing_qr_svg(&PairingPayload {
-            relay_url: "https://relay.opensolarpi.org".into(),
-            claim_code: code,
-            site_id: "home-solar".into(),
-            site_name: "Home".into(),
-            device_public_key: id1.public_key_str,
-            lan_hint: Some("http://opensolar.local:8080".into()),
-        })
-        .unwrap();
+        let payload = OnboardingPayload::new(
+            "opensolar.local".to_string(),
+            Some("192.168.1.42".to_string()),
+            "home-solar".to_string(),
+            Some("Home".to_string()),
+            id1.public_key_str.clone(),
+            code,
+            None,
+        );
+        let svg = render_onboarding_qr_svg(&payload).unwrap();
         assert!(svg.contains("<svg"));
 
         let _ = std::fs::remove_file(&tmp);

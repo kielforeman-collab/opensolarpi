@@ -1,38 +1,28 @@
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Result};
 use clap::{Parser, Subcommand, ValueEnum};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use opensolar_core::{
-    DeviceSettingState, ForecastReport, RegisterSpace, SiteLivePill, SiteRole, TransportConfig,
-    WriteRequest, WriteResult, WriteSource,
+    DeviceSettingState, ForecastReport, RegisterSpace, TransportConfig, WriteRequest, WriteResult,
+    WriteSource,
 };
 use opensolar_hal::scan_registers;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::path::PathBuf;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::connect_async;
-use tokio_tungstenite::tungstenite::Message as WsMsg;
 
 #[derive(Parser, Debug)]
 #[command(
     name = "oscli",
-    about = "OpenSolarPi CLI — Live metrics, verified control, multi-site Relay remote access, E2EE SSH proxy & Modbus scanner"
+    about = "OpenSolarPi CLI — Live metrics, verified control, backup restore & Modbus scanner (local Pi over LAN / tailnet)"
 )]
 struct Cli {
-    /// Local OpenSolarPi Pi URL (used for direct LAN commands)
+    /// Local OpenSolarPi Pi URL (used for direct LAN / tailnet commands)
     #[arg(long, global = true, default_value = "http://127.0.0.1:8080")]
     url: String,
 
     /// Local Edge API Bearer token (defaults to reading ./data/keys/admin.token or /var/lib/opensolarpi/keys/admin.token)
     #[arg(long, global = true, env = "OPENSOLAR_API_TOKEN")]
     api_token: Option<String>,
-
-    /// Remote OpenSolarPi Relay URL (overrides saved ~/.config/opensolarpi/oscli.json)
-    #[arg(long, global = true, env = "OPENSOLAR_RELAY_URL")]
-    relay: Option<String>,
-
-    /// Relay Bearer JWT token (overrides saved ~/.config/opensolarpi/oscli.json)
-    #[arg(long, global = true, env = "OPENSOLAR_RELAY_TOKEN")]
-    token: Option<String>,
 
     #[command(subcommand)]
     command: Commands,
@@ -46,37 +36,6 @@ enum SpaceArg {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Authenticate (or register) with a self-hosted OpenSolarPi Relay and save credentials
-    Login {
-        #[arg(long)]
-        email: String,
-        #[arg(long)]
-        password: String,
-        #[arg(long)]
-        totp: Option<String>,
-        /// Register a brand-new account instead of logging in
-        #[arg(long, default_value_t = false)]
-        register: bool,
-    },
-    /// List all sites registered to your OpenSolarPi Relay account
-    Sites,
-    /// Claim a Raspberry Pi on the Relay using its claim code
-    Claim {
-        claim_code: String,
-        #[arg(long)]
-        name: Option<String>,
-    },
-    /// Operate on a specific remote site through the Relay (e.g. `oscli site home-solar metrics --watch`)
-    Site {
-        site_id: String,
-        #[command(subcommand)]
-        action: SiteAction,
-    },
-    /// E2EE Remote SSH helpers (`ProxyCommand oscli ssh proxy %h`)
-    Ssh {
-        #[command(subcommand)]
-        action: SshAction,
-    },
     /// Fetch current metric snapshot over REST (local Pi)
     Metrics {
         #[arg(short = 't', long, default_value = "*")]
@@ -153,111 +112,10 @@ enum ProfileAction {
     },
 }
 
-#[derive(Subcommand, Debug)]
-enum SiteAction {
-    /// Fetch or continuously watch live telemetry from a remote site via Relay
-    Metrics {
-        #[arg(short = 't', long, default_value = "total/*")]
-        filter: String,
-        #[arg(long, default_value_t = false)]
-        watch: bool,
-    },
-    /// List writable settings on a remote site via Relay
-    Settings,
-    /// Write a verified setting on a remote site via Relay
-    Set {
-        device_id: String,
-        key: String,
-        value: f64,
-        #[arg(long, default_value_t = false)]
-        dry_run: bool,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-enum SshAction {
-    /// Raw stdin/stdout TCP tunnel for OpenSSH ProxyCommand (`ProxyCommand oscli ssh proxy %h`)
-    Proxy {
-        site_id: String,
-        #[arg(long, default_value_t = 0)]
-        port: u16,
-    },
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct CliSavedAuth {
-    relay_url: String,
-    token: String,
-    email: String,
-}
-
 #[derive(Deserialize)]
 struct SettingsApiResponse {
     read_only_mode: bool,
     settings: Vec<DeviceSettingState>,
-}
-
-#[derive(Deserialize)]
-struct RelaySitesResponse {
-    sites: Vec<RelaySiteItem>,
-}
-
-#[derive(Deserialize)]
-struct RelaySiteItem {
-    site_id: String,
-    site_name: String,
-    online: bool,
-    role: SiteRole,
-    ssh_enabled: bool,
-    pi_ssh_enabled: bool,
-    live_pill: Option<SiteLivePill>,
-}
-
-fn auth_config_path() -> PathBuf {
-    let base = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-            PathBuf::from(home).join(".config")
-        });
-    base.join("opensolarpi").join("oscli.json")
-}
-
-fn load_saved_auth() -> Option<CliSavedAuth> {
-    let path = auth_config_path();
-    let txt = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&txt).ok()
-}
-
-fn save_auth(auth: &CliSavedAuth) -> Result<()> {
-    let path = auth_config_path();
-    if let Some(p) = path.parent() {
-        std::fs::create_dir_all(p)?;
-    }
-    std::fs::write(&path, serde_json::to_string_pretty(auth)?)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
-}
-
-fn resolve_relay_creds(cli: &Cli) -> Result<(String, String)> {
-    let saved = load_saved_auth();
-    let relay = cli
-        .relay
-        .clone()
-        .or_else(|| saved.as_ref().map(|s| s.relay_url.clone()))
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow!("No Relay URL configured. Pass --relay <URL> or run `oscli login`."))?;
-    let token = cli
-        .token
-        .clone()
-        .or_else(|| saved.as_ref().map(|s| s.token.clone()))
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow!("No Relay JWT token configured. Run `oscli login` first."))?;
-    Ok((relay.trim_end_matches('/').to_string(), token))
 }
 
 fn resolve_local_api_token(cli: &Cli) -> Option<String> {
@@ -281,154 +139,6 @@ async fn main() -> Result<()> {
     let local_base = cli.url.trim_end_matches('/').to_string();
 
     match &cli.command {
-        Commands::Login {
-            email,
-            password,
-            totp,
-            register,
-        } => {
-            let relay_url = cli
-                .relay
-                .clone()
-                .or_else(|| load_saved_auth().map(|s| s.relay_url))
-                .unwrap_or_else(|| "http://127.0.0.1:8443".into())
-                .trim_end_matches('/')
-                .to_string();
-            let path = if *register {
-                "/api/v1/auth/register"
-            } else {
-                "/api/v1/auth/login"
-            };
-            let client = reqwest::Client::new();
-            let resp = client
-                .post(format!("{relay_url}{path}"))
-                .json(&serde_json::json!({
-                    "email": email,
-                    "password": password,
-                    "totp_code": totp,
-                }))
-                .send()
-                .await?;
-            let status = resp.status();
-            let body: serde_json::Value = resp.json().await?;
-            if !status.is_success() {
-                bail!("Auth failed (HTTP {status}): {}", body["error"]);
-            }
-            let token = body["token"]
-                .as_str()
-                .ok_or_else(|| anyhow!("Missing token in auth response"))?
-                .to_string();
-            save_auth(&CliSavedAuth {
-                relay_url: relay_url.clone(),
-                token,
-                email: email.clone(),
-            })?;
-            println!("Authenticated as {email} on {relay_url} (saved to {})", auth_config_path().display());
-        }
-        Commands::Sites => {
-            let (relay, token) = resolve_relay_creds(&cli)?;
-            let client = reqwest::Client::new();
-            let resp: RelaySitesResponse = client
-                .get(format!("{relay}/api/v1/sites"))
-                .bearer_auth(&token)
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
-            println!(
-                "{:<16} {:<24} {:<9} {:<8} {:<8} {:<10} {:<10}",
-                "SITE ID", "NAME", "STATUS", "ROLE", "SSH", "SOC", "PV / LOAD"
-            );
-            for s in resp.sites {
-                let status = if s.online { "ONLINE" } else { "OFFLINE" };
-                let ssh = if s.ssh_enabled && s.pi_ssh_enabled {
-                    "ready"
-                } else {
-                    "off"
-                };
-                let (soc, pwr) = if let Some(p) = s.live_pill {
-                    let soc_s = p
-                        .soc_pct
-                        .map(|v| format!("{v:.1}%"))
-                        .unwrap_or_else(|| "—".into());
-                    let pv_s = p
-                        .pv_power_w
-                        .map(|v| format!("{:.0}W", v))
-                        .unwrap_or_else(|| "—".into());
-                    let ld_s = p
-                        .load_power_w
-                        .map(|v| format!("{:.0}W", v))
-                        .unwrap_or_else(|| "—".into());
-                    (soc_s, format!("{pv_s} / {ld_s}"))
-                } else {
-                    ("—".into(), "—".into())
-                };
-                println!(
-                    "{:<16} {:<24} {:<9} {:<8} {:<8} {:<10} {:<10}",
-                    s.site_id,
-                    s.site_name,
-                    status,
-                    s.role.as_str(),
-                    ssh,
-                    soc,
-                    pwr
-                );
-            }
-        }
-        Commands::Claim { claim_code, name } => {
-            let (relay, token) = resolve_relay_creds(&cli)?;
-            let client = reqwest::Client::new();
-            let resp = client
-                .post(format!("{relay}/api/v1/sites/claim"))
-                .bearer_auth(&token)
-                .json(&serde_json::json!({
-                    "claim_code": claim_code,
-                    "site_name": name,
-                }))
-                .send()
-                .await?;
-            let status = resp.status();
-            let body: serde_json::Value = resp.json().await?;
-            if !status.is_success() {
-                bail!("Claim failed: {}", body["error"]);
-            }
-            println!(
-                "Claimed site '{}' ({})",
-                body["site"]["site_id"].as_str().unwrap_or(""),
-                body["site"]["site_name"].as_str().unwrap_or("")
-            );
-        }
-        Commands::Site { site_id, action } => {
-            let (relay, token) = resolve_relay_creds(&cli)?;
-            let proxy_base = format!("{relay}/proxy/{site_id}");
-            match action {
-                SiteAction::Metrics { filter, watch } => {
-                    if *watch {
-                        run_watch(&proxy_base, filter, Some(&token), true).await?;
-                    } else {
-                        run_metrics(&proxy_base, filter, Some(&token)).await?;
-                    }
-                }
-                SiteAction::Settings => {
-                    run_settings(&proxy_base, Some(&token)).await?;
-                }
-                SiteAction::Set {
-                    device_id,
-                    key,
-                    value,
-                    dry_run,
-                } => {
-                    run_set(&proxy_base, device_id, key, *value, *dry_run, Some(&token)).await?;
-                }
-            }
-        }
-        Commands::Ssh { action } => match action {
-            SshAction::Proxy { site_id, port } => {
-                let (relay, token) = resolve_relay_creds(&cli)?;
-                run_ssh_proxy(&relay, site_id, *port, &token).await?;
-            }
-        },
         Commands::Metrics { filter } => {
             run_metrics(&local_base, filter, None).await?;
         }
@@ -680,53 +390,6 @@ async fn run_set(
         );
     } else {
         bail!("HTTP {status}: {}", raw);
-    }
-    Ok(())
-}
-
-/// Bridges raw OpenSSH stdin/stdout bytes over `WSS {relay}/proxy/{site_id}/ssh?token={jwt}`.
-async fn run_ssh_proxy(relay: &str, site_id: &str, port: u16, token: &str) -> Result<()> {
-    let ws_base = relay
-        .replacen("https://", "wss://", 1)
-        .replacen("http://", "ws://", 1);
-    let url = format!("{ws_base}/proxy/{site_id}/ssh?token={token}&port={port}");
-    let (ws, _) = connect_async(&url)
-        .await
-        .with_context(|| format!("Failed opening E2EE SSH tunnel to site '{site_id}'"))?;
-    let (mut sink, mut source) = ws.split();
-
-    let mut stdin = tokio::io::stdin();
-    let mut stdout = tokio::io::stdout();
-    let mut buf = vec![0u8; 16384];
-    let mut stdin_open = true;
-
-    loop {
-        tokio::select! {
-            n = stdin.read(&mut buf), if stdin_open => {
-                match n {
-                    Ok(0) | Err(_) => {
-                        stdin_open = false;
-                    }
-                    Ok(len) => {
-                        if sink.send(WsMsg::Binary(buf[..len].to_vec())).await.is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-            msg = source.next() => {
-                match msg {
-                    Some(Ok(WsMsg::Binary(data))) => {
-                        if stdout.write_all(&data).await.is_err() {
-                            break;
-                        }
-                        let _ = stdout.flush().await;
-                    }
-                    Some(Ok(WsMsg::Close(_))) | None => break,
-                    _ => {}
-                }
-            }
-        }
     }
     Ok(())
 }

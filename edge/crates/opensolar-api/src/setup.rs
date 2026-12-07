@@ -6,8 +6,8 @@
 //!   while unclaimed.
 //! - `GET /api/v1/setup/onboarding-qr.svg` — public while unclaimed;
 //!   renders the versioned `osp://onboard` QR at error-correction H.
-//! - `POST /api/v1/setup/claim` — public, LAN/SoftAP only, never via the
-//!   relay. The phone presents the 8-char claim code (scanned or typed)
+//! - `POST /api/v1/setup/claim` — public, LAN/SoftAP only, never via
+//!   remote access. The phone presents the 8-char claim code (scanned or typed)
 //!   plus its device public key; the daemon verifies it, marks the site
 //!   claimed, rotates the code (single-use), and mints the owner's
 //!   device-bound credential behind the scenes.
@@ -20,8 +20,10 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use opensolar_core::{detect_lan_ip, normalize_claim_code, OnboardingPayload};
-use opensolar_tunnel::{generate_claim_code, render_onboarding_qr_svg};
+use opensolar_core::{
+    detect_lan_ip, generate_claim_code, normalize_claim_code, render_onboarding_qr_svg,
+    OnboardingPayload,
+};
 use serde::Deserialize;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -134,18 +136,13 @@ pub async fn post_setup_claim(
     headers: HeaderMap,
     Json(req): Json<ClaimRequest>,
 ) -> Response {
-    // Never accept claims via the relay: a relay-forwarded request arrives
-    // on loopback carrying the tunnel internal token, which would otherwise
-    // pass the LAN check below.
-    if state.auth.is_tunnel_request(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": "Owner claims are accepted over the local network / SoftAP only, never via the relay.",
-            })),
-        )
-            .into_response();
-    }
+    // Claims are accepted only from the local network (loopback, RFC1918
+    // private, or link-local — see `is_local_request`). There is no relay
+    // or remote proxy anymore that could forward a claim: the old
+    // tunnel-token guard is gone with the relay, and this LAN check is
+    // now the only gate. Note it also rejects tailnet (100.64/10) peers —
+    // CGNAT space is not RFC1918 — so a claim over Tailscale is refused
+    // exactly like any other non-LAN source.
     if !state.auth.is_local_request(peer, &headers) {
         return (
             StatusCode::FORBIDDEN,

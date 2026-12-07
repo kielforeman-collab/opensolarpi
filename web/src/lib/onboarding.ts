@@ -192,11 +192,12 @@ export function keyExpiryInfo(
 // ---------------------------------------------------------------------------
 // Connection failover ordering (Phase 1b #5).
 // Order is deliberate: LAN first (zero-latency, works offline), then the
-// tailnet candidate (direct WireGuard when away from home), then the relay.
+// tailnet candidate (direct WireGuard when away from home). The relay leg
+// is gone (Phase 1c) — there is no third fallback.
 // The tailnet candidate must never outrank a reachable LAN.
 // ---------------------------------------------------------------------------
 
-export type CandidateKind = 'lan' | 'tailscale' | 'relay';
+export type CandidateKind = 'lan' | 'tailscale';
 
 export interface ConnectionCandidate {
   kind: CandidateKind;
@@ -208,8 +209,6 @@ export function orderConnectionCandidates(opts: {
   lanHints: string[];
   origin?: string | null;
   tailscale?: TailnetInfo | null;
-  relayBase?: string | null;
-  siteId?: string | null;
 }): ConnectionCandidate[] {
   const out: ConnectionCandidate[] = [];
   const seen = new Set<string>();
@@ -229,10 +228,6 @@ export function orderConnectionCandidates(opts: {
     if (url) push('tailscale', url, 'Tailscale (MagicDNS)');
     const ip = (opts.tailscale.ipAddresses ?? []).find((a) => a.startsWith('100.'));
     if (ip) push('tailscale', `http://${ip}:18081`, 'Tailscale (100.x IP)');
-  }
-
-  if (opts.relayBase && opts.siteId) {
-    push('relay', `${opts.relayBase.replace(/\/+$/, '')}/proxy/${encodeURIComponent(opts.siteId)}`, 'Relay');
   }
   return out;
 }

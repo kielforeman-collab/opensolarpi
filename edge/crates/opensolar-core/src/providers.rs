@@ -1,6 +1,10 @@
+//! Tailscale / Headscale mesh-VPN provider helpers (moved from the deleted
+//! `opensolar-tunnel` crate, Phase 1c). Tailscale is the primary remote
+//! method; the Cloudflare half of the old `providers.rs` was deleted with
+//! the relay.
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -52,14 +56,6 @@ pub struct TailscaleStatus {
     /// present only while connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disable_key_expiry_url: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CloudflareStatus {
-    pub installed: bool,
-    pub token_configured: bool,
-    pub running: bool,
-    pub detail: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -762,85 +758,6 @@ impl TailscaleLoginManager {
                 command_hint: None,
             },
         }
-    }
-}
-
-/// Inspect Cloudflare Tunnel (`cloudflared`) availability & saved token status.
-pub fn detect_cloudflare_status(token_path: &Path) -> CloudflareStatus {
-    let installed = Command::new("cloudflared")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    let token_configured = token_path.exists();
-    let running = Command::new("pgrep")
-        .args(["-x", "cloudflared"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    let detail = if running {
-        "cloudflared tunnel daemon running".into()
-    } else if installed && token_configured {
-        "cloudflared installed & token saved (ready to start service)".into()
-    } else if installed {
-        "cloudflared installed; paste tunnel token to connect".into()
-    } else {
-        "cloudflared not installed on this host (install via Cloudflare APT repo or Docker sidecar)".into()
-    };
-    CloudflareStatus {
-        installed,
-        token_configured,
-        running,
-        detail,
-    }
-}
-
-/// 1-click Cloudflare Tunnel setup: persists tunnel token (0600) and attempts to spawn or return systemd install hint.
-pub fn configure_cloudflare_tunnel(token: &str, token_path: &Path) -> ProviderActionResult {
-    let trimmed = token.trim();
-    if trimmed.len() < 16 {
-        return ProviderActionResult {
-            ok: false,
-            message: "Cloudflare Tunnel token looks too short.".into(),
-            command_hint: None,
-        };
-    }
-
-    if let Some(parent) = token_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Err(e) = std::fs::write(token_path, trimmed) {
-        return ProviderActionResult {
-            ok: false,
-            message: format!("Failed saving Cloudflare tunnel token: {e}"),
-            command_hint: None,
-        };
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(token_path, std::fs::Permissions::from_mode(0o600));
-    }
-
-    let hint = "sudo cloudflared service install <YOUR_TUNNEL_TOKEN>".to_string();
-
-    // Try launching cloudflared if installed locally
-    match Command::new("cloudflared")
-        .args(["tunnel", "--no-autoupdate", "run", "--token", trimmed])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
-        Ok(_child) => ProviderActionResult {
-            ok: true,
-            message: "Cloudflare Tunnel token saved and cloudflared started.".into(),
-            command_hint: Some(hint),
-        },
-        Err(_) => ProviderActionResult {
-            ok: true,
-            message: "Cloudflare Tunnel token saved locally. Install cloudflared on the Pi or enable the cloudflared Docker service to activate.".into(),
-            command_hint: Some(hint),
-        },
     }
 }
 

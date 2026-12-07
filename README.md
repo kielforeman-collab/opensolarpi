@@ -70,15 +70,14 @@ Logs: `journalctl -u opensolarpi.service -f`. Full install detail:
 - **Smart Meters & Excess Solar EV Charging (`opensolar-plugins`):**
   - Local HTTP/ESPHome adapters for **Shelly Pro 3EM**, **Shelly EM**, and **Emporia Vue**.
   - **OpenEVSE**, **OCPP 1.6J**, and **V2C Trydan** EV charger control with automatic 6A–32A **Excess Solar EV Charging** current modulation protecting battery reserve SOC.
-- **Hybrid Remote Access & Multi-Site Relay (`opensolar-tunnel` & `relay/opensolar-relay`):**
-  - Self-hostable zero-storage **OpenSolarPi Relay Server** (`AGPL-3.0`) with persistent Ed25519-authenticated outbound reverse tunnel, Argon2id + TOTP 2FA + Passkey auth, per-site RBAC (`Owner` / `Admin` / `Viewer` + independent `SSH`), Pi offline heartbeat alerts, and Web Push subscriptions.
-  - Offline **Pairing QR Code** + Claim Code, **1-click Tailscale / Headscale** & **Cloudflare Tunnel** helpers, and **automatic 400ms LAN ↔ Relay failover** + Multi-Site Switcher in the PWA.
+- **Remote Access — Tailscale primary (`opensolar-core` identity + providers):**
+  - Offline **Pairing QR Code** + Claim Code (first-boot onboarding, LAN/SoftAP only), **1-click Tailscale / Headscale** join (interactive QR login, no auth key to paste), and **automatic 400ms LAN ↔ tailnet failover** in the PWA. The old self-hosted relay, Cloudflare Tunnel mode, and multi-site portal were removed in Phase 1c — there is no hosted fallback.
 - **Native Web, iOS & Android Apps (`web/` & `mobile/`):**
   - Offline-bundled Svelte 5 + uPlot canvas dashboard (~83 kB gzipped) with Live Power Flow SVG, drag-to-inspect kWh charts, 16S cell chart, Power & Control, Automations, Forecast & TOU, Remote Portal, **Ecosystem & Pi** appliance control, and Modbus Scanner.
   - **Capacitor iOS & Android wrapper (`mobile/`)** with APNs/FCM push, mDNS LAN discovery, BLE GATT Wi-Fi provisioning, biometric write lock, and native home-screen widgets (iOS WidgetKit + Android AppWidget).
 - **Flashable 64-bit Pi OS Appliance Image, `.deb` & Signed OTA (`opensolar-sys`, `os-image/`, `.github/workflows/`):**
   - CI-automated 64-bit `pi-gen` Raspberry Pi OS Lite image (`os-image/`) with volatile RAM `journald` (32 MB), Avahi `_opensolar._tcp` mDNS, zero-SSH `OpenSolarPi-XXXX` Wi-Fi SoftAP onboarding, HDMI output switcher (`disabled` / `console` / touchscreen `kiosk`), and Ed25519-signed atomic OTA updates with a 60s auto-rollback watchdog & 1-click UI restore.
-- **Home Assistant, Self-Hosted Alerts & CLI (`oscli`):** Embedded Mosquitto MQTT with Home Assistant Auto-Discovery (+ opt-in `/set`), **ntfy/Gotify/Telegram/Discord/Webhook** alerting, and `oscli` local & remote Relay/E2EE-SSH commands.
+- **Home Assistant, Self-Hosted Alerts & CLI (`oscli`):** Embedded Mosquitto MQTT with Home Assistant Auto-Discovery (+ opt-in `/set`), **ntfy/Gotify/Telegram/Discord/Webhook** alerting, and `oscli` local-Pi commands (LAN / tailnet URL).
 
 ## Quick Start (With Virtual RUiXU RX-12K + EG4 12000XP + 16S BMS Simulators)
 
@@ -86,7 +85,7 @@ Logs: `journalctl -u opensolarpi.service -f`. Full install detail:
 # 1. Build web PWA bundle
 cd web && npm install && npm run build && cd ..
 
-# 2. Build Rust binaries (opensolarpi, opensolar-relay, opensolar-sim, oscli)
+# 2. Build Rust binaries (opensolarpi, opensolar-sim, oscli)
 cargo build --workspace
 
 # 3. Terminal 1: Start virtual Modbus TCP hardware simulators
@@ -95,31 +94,21 @@ cargo build --workspace
 # 4. Terminal 2: Start OpenSolarPi daemon (with demo diurnal history & starter rules)
 ./target/debug/opensolarpi --seed-demo-history
 
-# 5. Terminal 3 (Optional): Start self-hosted Zero-Storage Relay Server
-./target/debug/opensolar-relay --bind 127.0.0.1:8443
-
-# 6. Terminal 4: Inspect & control via CLI or open http://localhost:8080
+# 5. Terminal 3: Inspect & control via CLI or open http://localhost:8080
 ./target/debug/oscli metrics -t "total/*"
 ./target/debug/oscli settings
 ./target/debug/oscli set inverter_1 work_mode 1 --dry-run
 ./target/debug/oscli forecast
 ./target/debug/oscli modbus-scan --host 127.0.0.1 --port 15020 --space holding --start 16384 --count 48
 
-# Remote Relay + E2EE SSH ProxyCommand:
-./target/debug/oscli --relay http://127.0.0.1:8443 login --register --email you@example.com --password yourpass
-./target/debug/oscli sites
-./target/debug/oscli site home-solar metrics --watch
-# ssh -o "ProxyCommand=oscli ssh proxy %h" pi@home-solar
 ```
 
-## Raspberry Pi & Relay Self-Hosting (Docker Compose)
+## Raspberry Pi Self-Hosting (Docker Compose)
 
 ```bash
 # Raspberry Pi Edge Appliance
 cd deploy && docker compose up -d --build
 
-# Self-Hosted OpenSolarPi Relay Server (Automatic HTTPS via Caddy)
-cd deploy/relay && RELAY_DOMAIN=relay.example.com RELAY_JWT_SECRET=$(openssl rand -hex 32) docker compose up -d --build
 ```
 
 For native systemd installation on Raspberry Pi OS Lite (`arm64`), use the
@@ -131,5 +120,4 @@ the `opensolar` service user. Manual install: `./deploy/build-deb.sh` then
 
 ## Licensing
 
-- **Edge Daemon, HAL, Drivers, Tunnel Client, YAML Profiles, Simulators & `oscli`:** Apache-2.0
-- **Remote Relay Server & Multi-Site Portal (`relay/`):** AGPL-3.0
+- **Edge Daemon, HAL, Drivers, YAML Profiles, Simulators & `oscli`:** Apache-2.0

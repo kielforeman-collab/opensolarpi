@@ -330,16 +330,12 @@ export interface AppConfig {
     allow_setting_writes: boolean;
   };
   remote: {
-    mode: 'local_only' | 'open_relay' | 'tailscale' | 'cloudflare_tunnel';
-    relay_url: string;
+    mode: 'local_only' | 'tailscale';
     device_public_key: string;
     claim_code: string;
     lan_hint: string | null;
-    ssh_enabled: boolean;
-    ssh_port: number;
     tailscale_enabled: boolean;
     tailscale_login_server: string | null;
-    cloudflare_tunnel_configured: boolean;
   };
   tariff: TariffConfig;
   forecast: ForecastConfig;
@@ -349,49 +345,9 @@ export interface AppConfig {
   plugins?: PluginsConfig;
 }
 
-// --- Phase 3 Hybrid Remote Access, Multi-Site & RBAC Types ---
+// --- Remote access types (Phase 1b Tailscale; the relay is gone, Phase 1c) ---
 
 export type SiteRole = 'viewer' | 'admin' | 'owner';
-
-export interface SiteLivePill {
-  soc_pct: number | null;
-  pv_power_w: number | null;
-  load_power_w: number | null;
-  grid_power_w: number | null;
-  online_inverters: number;
-  read_only_mode: boolean;
-}
-
-export interface RelaySiteItem {
-  site_id: string;
-  site_name: string;
-  online: boolean;
-  role: SiteRole;
-  ssh_enabled: boolean;
-  pi_ssh_enabled: boolean;
-  lan_hint: string | null;
-  version: string;
-  last_seen_at: string | null;
-  connected_since: string | null;
-  live_pill: SiteLivePill | null;
-}
-
-export interface RelayMember {
-  site_id: string;
-  user_id: string;
-  email: string;
-  role: SiteRole;
-  ssh_enabled: boolean;
-}
-
-export interface RelayAlert {
-  id: number;
-  timestamp: string;
-  site_id: string;
-  severity: string;
-  title: string;
-  message: string;
-}
 
 /** One row of GET /api/v1/alerts/events — the daemon's persisted alert log
  *  (alert_events table). `resolved` is stored but no backend endpoint sets
@@ -406,20 +362,11 @@ export interface AlertEventRecord {
 }
 
 export interface RemoteStatusResponse {
-  mode: 'local_only' | 'open_relay' | 'tailscale' | 'cloudflare_tunnel';
-  relay_url: string;
+  mode: 'local_only' | 'tailscale';
   device_public_key: string;
   claim_code: string;
   lan_hint: string | null;
-  ssh_enabled: boolean;
-  ssh_port: number;
-  tunnel: {
-    connected: boolean;
-    claimed: boolean;
-    rtt_ms: number | null;
-    assigned_site_id: string | null;
-    last_error: string | null;
-  };
+  /** Re-pair QR (the versioned onboarding QR for the current claim code). */
   pairing_qr_svg: string;
   tailscale: {
     installed: boolean;
@@ -432,16 +379,10 @@ export interface RemoteStatusResponse {
     /** Tailnet the Pi joined, when known (e.g. `user@gmail.com`). */
     tailnet?: string | null;
   };
-  cloudflare: {
-    installed: boolean;
-    token_configured: boolean;
-    running: boolean;
-    detail: string;
-  };
 }
 
 export interface ActiveConnectionInfo {
-  transport: 'lan' | 'relay' | 'tailscale';
+  transport: 'lan' | 'tailscale';
   baseUrl: string;
   siteId: string | null;
   siteName: string;
@@ -452,11 +393,9 @@ export interface ActiveConnectionInfo {
 
 // --- Phase 1 first-boot QR pairing + Phase 1b Tailscale interactive login ---
 //
-// Contract note: the daemon-side agent owns these endpoints. They do not
-// exist on main yet (checked Dec 6, 2026 — only the pairing-QR SVG and
-// rotate endpoints exist); the web client is written against the exact
-// contract in the Phase 1 plan and tolerates 404s until the daemon lands
-// them (fetchSetupState falls back to the remote-status endpoint).
+// Contract note: the setup endpoints landed with Phase 1 (PR #40).
+// fetchSetupState still falls back to the remote-status endpoint for
+// older daemons that predate them.
 
 /** GET /api/v1/setup/state — is this Pi claimed yet, and what should the
  *  first-run screen show? Served unauthenticated on the LAN / SoftAP only. */

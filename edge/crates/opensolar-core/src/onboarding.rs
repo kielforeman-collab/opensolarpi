@@ -17,8 +17,8 @@
 //! so a photographed QR stops working shortly after it leaves the screen.
 //!
 //! This module is deliberately dependency-light (std + chrono + serde) so
-//! every crate can use it. QR rendering lives in `opensolar-tunnel`
-//! (`render_qr_svg`), which encodes the URI from [`OnboardingPayload::to_uri`].
+//! every crate can use it. QR rendering lives in `opensolar-core`
+//! (`identity::render_qr_svg`), which encodes the URI from [`OnboardingPayload::to_uri`].
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};

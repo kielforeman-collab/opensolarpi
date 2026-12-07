@@ -99,34 +99,29 @@ test('keyExpiryInfo: levels at the 7/30-day boundaries', () => {
   assert.equal(keyExpiryInfo(null, now).daysLeft, null);
 });
 
-test('orderConnectionCandidates: LAN first, tailnet second, relay last', () => {
+test('orderConnectionCandidates: LAN first, tailnet second, no relay fallback', () => {
   const out = orderConnectionCandidates({
     lanHints: ['http://opensolar.local:8080'],
     origin: 'http://192.168.1.42:8080',
-    tailscale: { dnsName: 'pi.tail.ts.net', ipAddresses: ['100.64.1.2'] },
-    relayBase: 'https://relay.example.com',
-    siteId: 'site-1'
+    tailscale: { dnsName: 'pi.tail.ts.net', ipAddresses: ['100.64.1.2'] }
   });
   assert.deepEqual(
     out.map((c) => c.kind),
-    ['lan', 'lan', 'tailscale', 'tailscale', 'relay']
+    ['lan', 'lan', 'tailscale', 'tailscale']
   );
   assert.equal(out[2].baseUrl, 'http://pi.tail.ts.net:18081');
   assert.equal(out[3].baseUrl, 'http://100.64.1.2:18081');
-  assert.equal(out[4].baseUrl, 'https://relay.example.com/proxy/site-1');
 });
 
-test('orderConnectionCandidates: no tailnet known keeps LAN-first behaviour', () => {
+test('orderConnectionCandidates: no tailnet known keeps LAN-only behaviour', () => {
   const out = orderConnectionCandidates({
     lanHints: ['http://opensolar.local:8080'],
     origin: null,
-    tailscale: null,
-    relayBase: 'https://relay.example.com',
-    siteId: 'site-1'
+    tailscale: null
   });
   assert.deepEqual(
     out.map((c) => c.kind),
-    ['lan', 'relay']
+    ['lan']
   );
 });
 
@@ -134,9 +129,7 @@ test('orderConnectionCandidates: dedupes origin == lan hint', () => {
   const out = orderConnectionCandidates({
     lanHints: ['http://opensolar.local:8080'],
     origin: 'http://opensolar.local:8080',
-    tailscale: null,
-    relayBase: null,
-    siteId: null
+    tailscale: null
   });
   assert.equal(out.length, 1);
 });

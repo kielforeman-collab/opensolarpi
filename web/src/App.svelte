@@ -289,7 +289,7 @@
       if (tRes.status === 'fulfilled') totals = tRes.value;
       if (pRes.status === 'fulfilled') profiles = pRes.value;
 
-      if (edgeAuth?.authenticated || activeConn.transport === 'relay') {
+      if (edgeAuth?.authenticated) {
         const [cRes, ogRes, sysRes, evRes] = await Promise.allSettled([
           fetchConfig(),
           fetchOffGridStatus(),
@@ -693,11 +693,11 @@
         <button
           class="conn"
           onclick={() => goView('settings', 'remote')}
-          title="Click to switch sites or configure LAN ↔ Relay failover"
+          title="Click to open Remote settings"
         >
           <span class="dot" class:live={wsConnected}></span>
-          <span class="txt">{activeConn.transport === 'relay' ? `Relay · ${activeConn.role}` : activeConn.transport === 'tailscale' ? 'Tailscale' : 'LAN connected'}</span>
-          {#if activeConn.transport !== 'relay'}<span class="mono" style="color:var(--text-muted); font-weight:500;">{lanHost}</span>{/if}
+          <span class="txt">{activeConn.transport === 'tailscale' ? 'Tailscale' : 'LAN connected'}</span>
+          <span class="mono" style="color:var(--text-muted); font-weight:500;">{lanHost}</span>
         </button>
         {#if activeConn.transport === 'lan' && edgeAuth}
           <button
@@ -745,11 +745,11 @@
         <div class="topbar-meta">
           <button
             class="status-chip mono"
-            style="cursor:pointer; border-color:{activeConn.transport === 'relay' ? 'var(--grid)' : 'var(--border)'};"
+            style="cursor:pointer;"
             onclick={() => goView('settings', 'remote')}
-            title="Click to switch sites or configure LAN ↔ Relay failover"
+            title="Click to open Remote settings"
           >
-            {activeConn.transport === 'relay' ? `Relay · ${activeConn.role}` : activeConn.transport === 'tailscale' ? 'Tailscale' : 'Direct LAN'}
+            {activeConn.transport === 'tailscale' ? 'Tailscale' : 'Direct LAN'}
           </button>
           {#if snap?.active_tou_tier}
             <span class="status-chip mono">
@@ -925,7 +925,7 @@
               {/if}
               Energy charts &amp; totals work without signing in.
             {:else}
-              Waiting for live 2-second telemetry over WebSocket. Ensure your inverters or virtual Modbus simulators are running, or open <strong>Settings → Remote &amp; Sites</strong> to connect via your Relay.
+              Waiting for live 2-second telemetry over WebSocket. Ensure your inverters or virtual Modbus simulators are running, or open <strong>Settings → Remote &amp; Sites</strong> to set up Tailscale remote access.
             {/if}
           </p>
           {#if edgeAuth && !edgeAuth.authenticated}

@@ -18,8 +18,7 @@ use opensolar_offgrid::{
 };
 use opensolar_plugins::SpotTariffSchedule;
 use opensolar_storage::Storage;
-use opensolar_tunnel::TunnelTelemetry;
-use opensolar_tunnel::TailscaleLoginManager;
+use opensolar_core::TailscaleLoginManager;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,7 +46,6 @@ pub struct SharedState {
     pub offgrid_local_alerts: RwLock<LocalAlertManager>,
     pub offgrid_hw_guard: Arc<StdMutex<HardwareGuardEngine>>,
     pub mqtt_pub_tx: mpsc::Sender<MqttPublishCommand>,
-    pub tunnel_telemetry: Arc<TunnelTelemetry>,
     pub http_client: Arc<reqwest::Client>,
     pub auth: Arc<EdgeAuthManager>,
     pub data_dir: PathBuf,
@@ -323,18 +321,11 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
                 estimated_savings_today_usd: today.estimated_savings_usd,
             };
 
-            let tunnel_snap = state.tunnel_telemetry.snapshot().await;
             let data_dir = state.data_dir.clone();
             let mqtt_ok = state.mqtt_connected.load(Ordering::Relaxed);
             let remote_cfg = cfg.remote.clone();
             let system = tokio::task::spawn_blocking(move || {
-                read_system_metrics(
-                    &data_dir,
-                    mqtt_ok,
-                    &remote_cfg,
-                    tunnel_snap.connected,
-                    tunnel_snap.rtt_ms,
-                )
+                read_system_metrics(&data_dir, mqtt_ok, &remote_cfg)
             })
             .await
             .unwrap_or_default();
@@ -706,7 +697,6 @@ mod tests {
             offgrid_local_alerts: RwLock::new(LocalAlertManager::default()),
             offgrid_hw_guard: Arc::new(StdMutex::new(HardwareGuardEngine::default())),
             mqtt_pub_tx,
-            tunnel_telemetry: Arc::new(TunnelTelemetry::default()),
             http_client: Arc::new(reqwest::Client::new()),
             auth,
             data_dir: dir.clone(),

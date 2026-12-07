@@ -10,7 +10,6 @@ FROM rust:1-bookworm AS rust-builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock* ./
 COPY edge/ edge/
-COPY relay/ relay/
 COPY simulators/ simulators/
 COPY cli/ cli/
 RUN cargo build --release --bin opensolarpi --bin oscli --bin opensolar-sim

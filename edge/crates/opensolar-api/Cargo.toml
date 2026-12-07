@@ -27,7 +27,6 @@ opensolar-offgrid = { path = "../opensolar-offgrid" }
 opensolar-plugins = { path = "../opensolar-plugins" }
 opensolar-storage = { path = "../opensolar-storage" }
 opensolar-sys = { path = "../opensolar-sys" }
-opensolar-tunnel = { path = "../opensolar-tunnel" }
 qrcode.workspace = true
 rand.workspace = true
 reqwest.workspace = true

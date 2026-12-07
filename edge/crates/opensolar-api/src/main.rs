@@ -57,16 +57,17 @@ use opensolar_mqtt::{
     MqttSettingMeta,
 };
 use opensolar_storage::{HistoryPoint, Storage};
-use opensolar_tunnel::{generate_claim_code, DeviceIdentity, TailscaleLoginManager, TunnelTelemetry};
+use opensolar_core::{
+    generate_claim_code, DeviceIdentity, TailscaleLoginManager,
+};
 use poller::{
     refresh_settings_cache, spawn_poller, spawn_settings_cache_refresher,
     spawn_telemetry_retention_loop, SharedState,
 };
 use remote::{
-    get_pairing_qr_svg, get_remote_status, get_tailscale_login_status,
-    post_cloudflare_connect, post_rotate_claim_code, post_tailscale_connect,
-    post_tailscale_login_cancel, post_tailscale_login_start, post_tailscale_logout,
-    spawn_edge_tunnel,
+    get_remote_status, get_tailscale_login_status, post_rotate_claim_code,
+    post_tailscale_connect, post_tailscale_login_cancel, post_tailscale_login_start,
+    post_tailscale_logout,
 };
 use setup::{
     delete_paired_device, get_onboarding_qr_svg, get_paired_devices, get_setup_state,
@@ -198,7 +199,6 @@ async fn main() -> Result<()> {
     let mqtt_connected = Arc::new(AtomicBool::new(false));
     let (mqtt_set_tx, mqtt_set_rx) = mpsc::channel::<MqttSetCommand>(64);
     let (mqtt_pub_tx, mqtt_pub_rx) = mpsc::channel::<MqttPublishCommand>(128);
-    let tunnel_telemetry = Arc::new(TunnelTelemetry::default());
 
     let writable_settings: Vec<MqttSettingMeta> = config
         .devices
@@ -261,7 +261,6 @@ async fn main() -> Result<()> {
         offgrid_local_alerts: RwLock::new(LocalAlertManager::default()),
         offgrid_hw_guard: Arc::new(StdMutex::new(HardwareGuardEngine::default())),
         mqtt_pub_tx,
-        tunnel_telemetry,
         http_client,
         auth,
         data_dir,
@@ -287,14 +286,6 @@ async fn main() -> Result<()> {
     }
 
     // Derive local loopback URL for reverse-tunnel HTTP/WS forwarding
-    let local_port = args
-        .bind
-        .rsplit(':')
-        .next()
-        .and_then(|p| p.parse::<u16>().ok())
-        .unwrap_or(8080);
-    let local_api_base = format!("http://127.0.0.1:{local_port}");
-
     // Clean up any leftover plaintext backup temp files from a prior crash
     let cleaned_temps =
         opensolar_offgrid::cleanup_stale_backup_temps(&state.data_dir, &config.offgrid.backup);
@@ -345,7 +336,6 @@ async fn main() -> Result<()> {
     spawn_mqtt_set_handler(Arc::clone(&state), mqtt_set_rx);
     spawn_automation_loop(Arc::clone(&state));
     spawn_forecast_loop(Arc::clone(&state));
-    spawn_edge_tunnel(Arc::clone(&state), identity, local_api_base);
     spawn_offgrid_supervisor(Arc::clone(&state));
 
     let api_router = build_api_router(Arc::clone(&state));
@@ -429,7 +419,6 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         .route("/api/v1/automations/evaluate", post(post_evaluate_automations))
         .route("/api/v1/automations/audit", get(get_automations_audit))
         .route("/api/v1/remote/status", get(get_remote_status))
-        .route("/api/v1/remote/pairing-qr.svg", get(get_pairing_qr_svg))
         .route("/api/v1/remote/pairing/rotate", post(post_rotate_claim_code))
         .route("/api/v1/remote/tailscale/connect", post(post_tailscale_connect))
         .route(
@@ -445,7 +434,6 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
             post(post_tailscale_login_cancel),
         )
         .route("/api/v1/remote/tailscale/logout", post(post_tailscale_logout))
-        .route("/api/v1/remote/cloudflare/connect", post(post_cloudflare_connect))
         .route("/api/v1/setup/state", get(get_setup_state))
         .route("/api/v1/setup/onboarding-qr.svg", get(get_onboarding_qr_svg))
         .route("/api/v1/setup/claim", post(post_setup_claim))
@@ -1434,7 +1422,6 @@ mod tests {
             offgrid_local_alerts: RwLock::new(LocalAlertManager::default()),
             offgrid_hw_guard: Arc::new(StdMutex::new(HardwareGuardEngine::default())),
             mqtt_pub_tx,
-            tunnel_telemetry: Arc::new(TunnelTelemetry::default()),
             http_client: Arc::new(reqwest::Client::new()),
             auth,
             data_dir: dir.to_path_buf(),
@@ -2972,30 +2959,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Phase 1 #4: a claim arriving through the reverse-tunnel loopback
-    /// proxy (carrying the tunnel internal token) is refused — claims are
-    /// LAN/SoftAP only, never via the relay.
-    #[tokio::test]
-    async fn setup_claim_rejects_relay_tunnel_token() {
-        let dir = std::env::temp_dir().join(format!("osp_claim_relay_{}", Uuid::new_v4()));
+    /// Phase 1c: the relay and its tunnel internal token are gone, so the
+    /// claim guard is the LAN/loopback check alone — and it must still
+    /// refuse non-LAN sources. The old relay-token test is replaced by a
+    /// direct check of that gate: loopback and RFC1918 peers pass, a
+    /// public (and a tailnet 100.64/10 CGNAT) peer does not. The
+    /// end-to-end loopback claim is covered by
+    /// `setup_claim_flow_single_use_and_device_token`.
+    #[test]
+    fn setup_claim_guard_rejects_non_lan_peers() {
+        use std::net::{IpAddr, SocketAddr};
+        let dir = std::env::temp_dir().join(format!("osp_claim_lan_{}", Uuid::new_v4()));
         let state = make_test_state(&dir);
-        {
-            let mut cfg = state.config.write().await;
-            cfg.remote.claim_code = "OSP-2345-6789".into();
-            state.storage.save_config(&cfg).unwrap();
-        }
-        let addr = spawn_test_server(Arc::clone(&state)).await;
-        let client = reqwest::Client::new();
-        let tun_tok = state.auth.tunnel_internal_token().to_string();
-        let resp = client
-            .post(format!("http://{addr}/api/v1/setup/claim"))
-            .header("x-opensolar-token", tun_tok)
-            .json(&serde_json::json!({"claim_code": "OSP-2345-6789"}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-        assert!(!state.config.read().await.remote.claimed);
+        let headers = axum::http::HeaderMap::new();
+        let peer = |ip: &str| SocketAddr::new(ip.parse::<IpAddr>().unwrap(), 12345);
+        assert!(state.auth.is_local_request(peer("127.0.0.1"), &headers));
+        assert!(state.auth.is_local_request(peer("192.168.1.42"), &headers));
+        assert!(state.auth.is_local_request(peer("10.0.0.5"), &headers));
+        assert!(!state.auth.is_local_request(peer("203.0.113.5"), &headers));
+        // Tailnet CGNAT space is not RFC1918: claims over Tailscale are
+        // refused exactly like any other non-LAN source.
+        assert!(!state.auth.is_local_request(peer("100.64.0.7"), &headers));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

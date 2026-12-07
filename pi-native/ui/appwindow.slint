@@ -464,7 +464,6 @@ export component AppWindow inherits Window {
     in-out property <string> dev-gen-text: "";
     in-out property <string> dev-remote-text: "";
     in-out property <string> rem-ts-key: "";
-    in-out property <string> rem-cf-token: "";
 
     // Controls
     in-out property <string> ctl-ags-text: "";
@@ -518,7 +517,6 @@ export component AppWindow inherits Window {
     callback dev-refresh();
     callback dev-rotate-claim();
     callback dev-tailscale();
-    callback dev-cloudflare();
     callback ctl-ags(string);
     callback ctl-row-action(int, string);
     callback ctl-auto-toggle(int);
@@ -1142,12 +1140,6 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 10px * root.s;
                     ActionButton { s: root.s;  label: "Connect Tailscale"; fg: c-text; accent: c-grid; btn-w: 190px; clicked => { root.dev-tailscale(); } }
-                }
-                Text { text: "Cloudflare tunnel token:"; font-size: 13px * root.s; color: c-text; }
-                FieldInput { s: root.s;  text: rem-cf-token; fg: c-text; muted: c-muted; border: c-border; is-password: true; edited(t) => { root.rem-cf-token = t; } }
-                HorizontalLayout {
-                    spacing: 10px * root.s;
-                    ActionButton { s: root.s;  label: "Connect Cloudflare"; fg: c-text; accent: c-grid; btn-w: 190px; clicked => { root.dev-cloudflare(); } }
                 }
             }
         }

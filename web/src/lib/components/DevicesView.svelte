@@ -16,7 +16,7 @@
   /**
    * Devices view — the mockup's device-card grid, built from live data:
    * inverters, battery bank (packs), SmartShunt, generator, this Pi, and
-   * the remote relay. The Modbus Scanner (old diagnostics tab) lives here
+   * remote access (Tailscale). The Modbus Scanner (old diagnostics tab) lives here
    * as a second section. "+ Add device" is intentionally disabled: adding
    * a device needs the identification wizard, which does not exist yet.
    *
@@ -355,27 +355,27 @@
       </div>
     </article>
 
-    <!-- Remote relay -->
+    <!-- Remote access (Tailscale) -->
     <article class="panel dev">
       <div class="dev-top">
         <div class="dev-ic" aria-hidden="true">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19a4.5 4.5 0 0 0 0-9 6 6 0 0 0-11.5 1.5A4 4 0 0 0 7 19h10.5z" /></svg>
         </div>
         <div style="flex:1; min-width:0;">
-          <h3>Remote relay</h3>
-          <div class="dev-model">Optional tunnel for viewing away from home</div>
+          <h3>Remote access</h3>
+          <div class="dev-model">Tailscale tailnet for viewing away from home</div>
         </div>
-        <span class="chip {activeConn.transport === 'relay' || snap.system.remote_connected ? 'ok' : 'off'}">
-          {activeConn.transport === 'relay' ? 'Connected' : 'Local only'}
+        <span class="chip {activeConn.transport === 'tailscale' || snap.system.remote_connected ? 'ok' : 'off'}">
+          {activeConn.transport === 'tailscale' ? 'Connected' : 'Local only'}
         </span>
       </div>
       <div class="specs">
-        <div><div class="l">Session</div><div class="v mono">{activeConn.transport === 'relay' ? 'Relay tunnel' : 'Direct LAN'}</div></div>
+        <div><div class="l">Session</div><div class="v mono">{activeConn.transport === 'tailscale' ? 'Tailscale' : 'Direct LAN'}</div></div>
         <div><div class="l">Your role</div><div class="v mono">{activeConn.role}</div></div>
         <div><div class="l">Site</div><div class="v mono">{activeConn.siteName}</div></div>
       </div>
       <div class="dev-foot">
-        <span>{activeConn.transport === 'relay' ? "Viewers can't read settings, config or diagnostics" : 'Local network only — no relay tunnel in use'}</span>
+        <span>{activeConn.transport === 'tailscale' ? 'On your private tailnet — direct WireGuard, no relay hop' : 'Local network only — no remote access in use'}</span>
         <span style="margin-left:auto"></span>
         <button class="btn sm" onclick={() => onNavigate('settings', 'remote')}>Manage access</button>
       </div>

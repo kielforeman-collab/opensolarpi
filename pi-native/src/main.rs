@@ -1434,13 +1434,9 @@ fn spawn_refresh_devices(shared: &std::sync::Arc<Shared>, weak: slint::Weak<AppW
                 Some(r) => {
                     ui.set_dev_remote_text(
                         format!(
-                            "Mode: {} · relay: {} · claim code: {} · Tailscale: {} · Cloudflare: {} · SSH: {}",
+                            "Mode: {} · Tailscale: {}",
                             js(r, "mode"),
-                            js(r, "relay_url"),
-                            js(r, "claim_code"),
                             if jb(r, "tailscale_enabled") { "on" } else { "off" },
-                            if jb(r, "cloudflare_tunnel_configured") { "configured" } else { "not configured" },
-                            if jb(r, "ssh_enabled") { "enabled" } else { "disabled" },
                         )
                         .into(),
                     );
@@ -2324,32 +2320,6 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         }
     });
-    ui.on_dev_cloudflare({
-        let shared = std::sync::Arc::clone(&shared);
-        let ui_weak = ui.as_weak();
-        move || {
-            let token = ui_weak
-                .upgrade()
-                .map(|u| u.get_rem_cf_token().to_string())
-                .unwrap_or_default();
-            if token.trim().is_empty() {
-                if let Some(u) = ui_weak.upgrade() {
-                    set_msg_ui(&u, "Enter a Cloudflare tunnel token first.");
-                }
-                return;
-            }
-            let shared2 = std::sync::Arc::clone(&shared);
-            let weak2 = ui_weak.clone();
-            std::thread::spawn(move || {
-                let api = shared2.api();
-                match api.cloudflare_connect(&token) {
-                    Ok(v) => set_msg(&weak2, format!("Cloudflare: {}", js(&v, "message"))),
-                    Err(e) => set_msg(&weak2, format!("Cloudflare connect failed: {e}")),
-                }
-            });
-        }
-    });
-
     // --- controls ---
     ui.on_ctl_refresh({
         let shared = std::sync::Arc::clone(&shared);

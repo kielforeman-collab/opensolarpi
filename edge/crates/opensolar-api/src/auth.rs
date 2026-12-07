@@ -201,8 +201,6 @@ pub(crate) fn is_loopback_or_private_ip(ip: IpAddr) -> bool {
 ///   client IP comes from `X-Forwarded-For` only when the proxy is listed in
 ///   `OPENSOLAR_TRUSTED_PROXIES`; otherwise the proxy's own (loopback) address is what
 ///   is checked, so the LAN check is only as strong as the proxy's own reachability.
-/// - Dedicated in-memory ephemeral `tunnel_internal_token` used solely by the local loopback
-///   reverse-tunnel client after Ed25519 + Relay RBAC authentication.
 /// - Device-bound long-lived tokens for phones paired by the first-boot QR
 ///   claim flow (Phase 1 #5): random `osp_dev_…` tokens, stored SHA-256
 ///   hashed in SQLite, revocable per device in Settings. They authenticate
@@ -214,7 +212,6 @@ pub struct EdgeAuthManager {
     bootstrap_pinned_by_env: bool,
     bootstrap_created_at_ts: i64,
     allow_lan_setup: bool,
-    tunnel_internal_token: String,
     session_secret: Vec<u8>,
     token_file_path: PathBuf,
     password_hash: RwLock<Option<String>>,
@@ -332,12 +329,6 @@ impl EdgeAuthManager {
         let session_secret_hex = load_or_create_secret_file(&session_secret_path, None, "")?;
         let session_secret = session_secret_hex.into_bytes();
 
-        // Ephemeral per-process loopback token for authenticated reverse-tunnel HTTP/WS bridge
-        let mut t_raw = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut t_raw);
-        let tunnel_hex: String = t_raw.iter().map(|b| format!("{b:02x}")).collect();
-        let tunnel_internal_token = format!("osp_tun_{tunnel_hex}");
-
         let initial_epoch = storage
             .load_kv(TOKEN_EPOCH_KV_KEY)?
             .and_then(|s| s.parse::<u64>().ok())
@@ -412,7 +403,6 @@ impl EdgeAuthManager {
             bootstrap_pinned_by_env,
             bootstrap_created_at_ts,
             allow_lan_setup,
-            tunnel_internal_token,
             session_secret,
             token_file_path,
             password_hash: RwLock::new(password_hash),
@@ -431,11 +421,6 @@ impl EdgeAuthManager {
     #[cfg(test)]
     pub fn bootstrap_token(&self) -> &str {
         &self.bootstrap_token
-    }
-
-    /// Ephemeral per-process token attached solely by the local reverse-tunnel loopback proxy.
-    pub fn tunnel_internal_token(&self) -> &str {
-        &self.tunnel_internal_token
     }
 
     pub fn token_file_path(&self) -> &Path {
@@ -468,17 +453,6 @@ impl EdgeAuthManager {
             .parse::<IpAddr>()
             .map(is_loopback_or_private_ip)
             .unwrap_or(false)
-    }
-
-    /// True when the request arrived through the reverse-tunnel loopback
-    /// proxy (it carries the ephemeral `x-opensolar-token`). The claim
-    /// handshake must never accept such requests — owner claims happen
-    /// over LAN / SoftAP only, never via the relay.
-    pub fn is_tunnel_request(&self, headers: &HeaderMap) -> bool {
-        match extract_token_from_headers(headers) {
-            Some(tok) => self.matches_tunnel_internal_token(&tok),
-            None => false,
-        }
     }
 
     /// True when an owner exists: an admin password is set, or at least one
@@ -631,18 +605,6 @@ impl EdgeAuthManager {
             &self.session_secret,
             trimmed.as_bytes(),
             self.bootstrap_token.as_bytes(),
-        )
-    }
-
-    fn matches_tunnel_internal_token(&self, candidate: &str) -> bool {
-        let trimmed = candidate.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-        constant_time_eq(
-            &self.session_secret,
-            trimmed.as_bytes(),
-            self.tunnel_internal_token.as_bytes(),
         )
     }
 
@@ -838,10 +800,7 @@ impl EdgeAuthManager {
 
     pub fn verify_session_token(&self, token: &str) -> bool {
         let trimmed = token.trim();
-        if self.matches_tunnel_internal_token(trimmed)
-            || self.matches_bootstrap_token(trimmed)
-            || self.verify_device_token(trimmed)
-        {
+        if self.matches_bootstrap_token(trimmed) || self.verify_device_token(trimmed) {
             return true;
         }
         self.decode_and_verify_session(trimmed).is_some()
@@ -956,7 +915,7 @@ fn totp_otpauth_uri(secret_b32: &str) -> String {
 }
 
 /// Render the otpauth URI as a self-contained SVG QR code (same rendering as
-/// the Pi pairing QR in `opensolar-tunnel`), for scanning with Google
+/// the Pi onboarding QR in `opensolar-core`), for scanning with Google
 /// Authenticator or any TOTP app.
 fn render_totp_qr_svg(uri: &str) -> Result<String> {
     let code = QrCode::new(uri.as_bytes()).context("Failed generating TOTP QR matrix")?;
