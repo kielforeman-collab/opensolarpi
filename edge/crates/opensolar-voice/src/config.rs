@@ -1,0 +1,317 @@
+//! Voice service configuration (plan §4, §9).
+//!
+//! The wake word is a *setting*, not a hardcoded string: it lives in
+//! `voice.toml` (or env / CLI flags) and changing it needs no rebuild.
+//! Same for the STT model, TTS voice, and the MCP server location.
+//!
+//! Precedence: CLI flags > environment > config file > built-in defaults.
+//!
+//! Config file format is deliberately flat `key = "value"` lines in
+//! `[section]` blocks — no new TOML dependency (the registry is not
+//! reachable from the build VM, so this crate adds zero dependencies).
+
+use anyhow::{anyhow, Result};
+use std::path::{Path, PathBuf};
+
+/// Default wake word (plan §9: provisional, configurable).
+pub const DEFAULT_WAKE_WORD: &str = "Hey Open Solar";
+
+/// RAM boundary for the STT model pick (plan §6): below this the 4 GB
+/// stack applies (Whisper tiny); at or above it, the 8 GB stack (Whisper
+/// base). The brain stays the same in both tiers in this phase — the
+/// classifier — so only the ears swap.
+pub const STT_RAM_BOUNDARY_BYTES: u64 = 6 * 1024 * 1024 * 1024;
+
+/// Whisper.cpp model file names (plan §3, V1/V2).
+pub const STT_MODEL_TINY: &str = "ggml-tiny.en.bin";
+pub const STT_MODEL_BASE: &str = "ggml-base.en.bin";
+
+#[derive(Debug, Clone)]
+pub struct VoiceConfig {
+    /// Wake phrase, e.g. "Hey Open Solar".
+    pub wake_word: String,
+    /// openWakeWord model file for the wake word, if one is installed.
+    pub wake_model: Option<PathBuf>,
+    /// Command that runs the wake-word detector (default: `openwakeword`).
+    pub wake_command: String,
+    /// Extra args for the wake command.
+    pub wake_args: Vec<String>,
+    /// STT engine: "whisper-cpp" (only engine in B1).
+    pub stt_engine: String,
+    /// whisper.cpp binary (default: `whisper-cli`).
+    pub stt_binary: String,
+    /// Explicit STT model file. If unset, picked from detected RAM.
+    pub stt_model: Option<PathBuf>,
+    /// Directory the RAM-picked model is looked for in.
+    pub stt_model_dir: PathBuf,
+    /// TTS engine: "piper" (only engine in B1).
+    pub tts_engine: String,
+    /// Piper binary (default: `piper`).
+    pub tts_binary: String,
+    /// Piper voice model (.onnx). If unset, TTS falls back to logging.
+    pub tts_voice_model: Option<PathBuf>,
+    /// Command that plays a .wav file (default: `aplay`).
+    pub tts_player: String,
+    /// MCP server binary (default: `opensolarpi-mcp-server` on PATH).
+    pub mcp_server_binary: String,
+    /// Daemon base URL passed to the MCP server.
+    pub daemon_url: String,
+    /// Edge admin token passed to the MCP server, if set.
+    pub daemon_token: Option<String>,
+    /// Command producing raw s16le 16 kHz mono PCM on stdout (mic).
+    /// Default captures the ALSA default device via ffmpeg.
+    pub audio_source_command: String,
+    /// Where voice audit entries go (plan §7): one JSON line per command.
+    pub audit_log: PathBuf,
+    /// Seconds of silence ending an utterance after the wake word.
+    pub silence_timeout_secs: f64,
+    /// Max seconds of speech captured per command.
+    pub max_utterance_secs: f64,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            wake_word: DEFAULT_WAKE_WORD.to_string(),
+            wake_model: None,
+            wake_command: "openwakeword".to_string(),
+            wake_args: Vec::new(),
+            stt_engine: "whisper-cpp".to_string(),
+            stt_binary: "whisper-cli".to_string(),
+            stt_model: None,
+            stt_model_dir: PathBuf::from("/usr/share/opensolarpi/voice/models"),
+            tts_engine: "piper".to_string(),
+            tts_binary: "piper".to_string(),
+            tts_voice_model: None,
+            tts_player: "aplay".to_string(),
+            mcp_server_binary: "opensolarpi-mcp-server".to_string(),
+            daemon_url: "http://127.0.0.1:18081".to_string(),
+            daemon_token: None,
+            audio_source_command: "ffmpeg -v error -f alsa -i default -ac 1 -ar 16000 -f s16le -"
+                .to_string(),
+            audit_log: PathBuf::from("/var/log/opensolarpi/voice-audit.jsonl"),
+            silence_timeout_secs: 1.5,
+            max_utterance_secs: 10.0,
+        }
+    }
+}
+
+impl VoiceConfig {
+    /// Load from a file, then apply environment overrides.
+    /// A missing file is not an error — defaults apply.
+    pub fn load(path: Option<&Path>) -> Result<Self> {
+        let mut cfg = Self::default();
+        if let Some(p) = path {
+            if p.exists() {
+                let text = std::fs::read_to_string(p)
+                    .map_err(|e| anyhow!("read voice config {}: {e}", p.display()))?;
+                cfg.apply_file(&text)?;
+            }
+        }
+        cfg.apply_env();
+        Ok(cfg)
+    }
+
+    /// Flat `key = "value"` parser. Sections in `[brackets]` prefix keys.
+    /// Unknown keys are ignored (forward-compatible).
+    pub fn apply_file(&mut self, text: &str) -> Result<()> {
+        let mut section = String::new();
+        for (lineno, raw) in text.lines().enumerate() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                section = line[1..line.len() - 1].trim().to_string();
+                continue;
+            }
+            let (key, value) = raw
+                .split_once('=')
+                .ok_or_else(|| anyhow!("voice config line {}: no '='", lineno + 1))?;
+            let key = format!("{}.{}", section, key.trim());
+            let value = unquote(value.trim());
+            self.set(&key, &value)?;
+        }
+        Ok(())
+    }
+
+    fn set(&mut self, key: &str, value: &str) -> Result<()> {
+        match key {
+            "wake.word" => self.wake_word = value.to_string(),
+            "wake.model" => self.wake_model = Some(PathBuf::from(value)),
+            "wake.command" => self.wake_command = value.to_string(),
+            "wake.args" => self.wake_args = value.split_whitespace().map(str::to_string).collect(),
+            "stt.engine" => self.stt_engine = value.to_string(),
+            "stt.binary" => self.stt_binary = value.to_string(),
+            "stt.model" => self.stt_model = Some(PathBuf::from(value)),
+            "stt.model_dir" => self.stt_model_dir = PathBuf::from(value),
+            "tts.engine" => self.tts_engine = value.to_string(),
+            "tts.binary" => self.tts_binary = value.to_string(),
+            "tts.voice_model" => self.tts_voice_model = Some(PathBuf::from(value)),
+            "tts.player" => self.tts_player = value.to_string(),
+            "mcp.server_binary" => self.mcp_server_binary = value.to_string(),
+            "mcp.daemon_url" => self.daemon_url = value.to_string(),
+            "mcp.daemon_token" => self.daemon_token = Some(value.to_string()),
+            "audio.source_command" => self.audio_source_command = value.to_string(),
+            "service.audit_log" => self.audit_log = PathBuf::from(value),
+            "service.silence_timeout_secs" => {
+                self.silence_timeout_secs = value
+                    .parse()
+                    .map_err(|_| anyhow!("service.silence_timeout_secs is not a number: {value}"))?
+            }
+            "service.max_utterance_secs" => {
+                self.max_utterance_secs = value
+                    .parse()
+                    .map_err(|_| anyhow!("service.max_utterance_secs is not a number: {value}"))?
+            }
+            _ => {} // unknown keys ignored
+        }
+        Ok(())
+    }
+
+    fn apply_env(&mut self) {
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_WAKE_WORD") {
+            if !v.is_empty() {
+                self.wake_word = v;
+            }
+        }
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_STT_MODEL") {
+            if !v.is_empty() {
+                self.stt_model = Some(PathBuf::from(v));
+            }
+        }
+        if let Ok(v) = std::env::var("OPENSOLAR_DAEMON_URL") {
+            if !v.is_empty() {
+                self.daemon_url = v;
+            }
+        }
+        if let Ok(v) = std::env::var("OPENSOLAR_DAEMON_TOKEN") {
+            if !v.is_empty() {
+                self.daemon_token = Some(v);
+            }
+        }
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_CONFIG") {
+            if !v.is_empty() {
+                if let Ok(cfg) = Self::load(Some(Path::new(&v))) {
+                    *self = cfg;
+                }
+            }
+        }
+    }
+
+    /// STT model file name for a given total RAM (plan §6).
+    pub fn stt_model_for_ram(total_ram_bytes: u64) -> &'static str {
+        if total_ram_bytes >= STT_RAM_BOUNDARY_BYTES {
+            STT_MODEL_BASE
+        } else {
+            STT_MODEL_TINY
+        }
+    }
+
+    /// Total RAM in bytes from /proc/meminfo (Linux). `None` off-Linux.
+    pub fn detect_total_ram_bytes() -> Option<u64> {
+        let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("MemTotal:") {
+                let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+                return Some(kb * 1024);
+            }
+        }
+        None
+    }
+
+    /// Resolved STT model path: explicit model wins, otherwise the
+    /// RAM-picked model inside `stt_model_dir`.
+    pub fn resolved_stt_model(&self) -> PathBuf {
+        if let Some(m) = &self.stt_model {
+            return m.clone();
+        }
+        let name = match Self::detect_total_ram_bytes() {
+            Some(total) => Self::stt_model_for_ram(total),
+            None => STT_MODEL_TINY, // unknown RAM: take the small model
+        };
+        self.stt_model_dir.join(name)
+    }
+}
+
+fn unquote(s: &str) -> String {
+    let s = s.trim();
+    if (s.starts_with('"') && s.ends_with('"') && s.len() >= 2)
+        || (s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2)
+    {
+        s[1..s.len() - 1].to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_the_plan() {
+        let cfg = VoiceConfig::default();
+        assert_eq!(cfg.wake_word, "Hey Open Solar");
+        assert_eq!(cfg.stt_engine, "whisper-cpp");
+        assert_eq!(cfg.tts_engine, "piper");
+        assert_eq!(cfg.daemon_url, "http://127.0.0.1:18081");
+    }
+
+    #[test]
+    fn stt_model_swaps_by_ram() {
+        // 4 GB Pi -> tiny, 8 GB Pi -> base (plan §6).
+        assert_eq!(
+            VoiceConfig::stt_model_for_ram(4 * 1024 * 1024 * 1024),
+            "ggml-tiny.en.bin"
+        );
+        assert_eq!(
+            VoiceConfig::stt_model_for_ram(8 * 1024 * 1024 * 1024),
+            "ggml-base.en.bin"
+        );
+        // Just under the boundary stays tiny.
+        assert_eq!(
+            VoiceConfig::stt_model_for_ram(STT_RAM_BOUNDARY_BYTES - 1),
+            "ggml-tiny.en.bin"
+        );
+    }
+
+    #[test]
+    fn file_parsing_sets_wake_word_and_models() {
+        let mut cfg = VoiceConfig::default();
+        cfg.apply_file(
+            "# voice.toml\n[wake]\nword = \"Hey Solar\"\nmodel = \"/models/hey_solar.onnx\"\n[stt]\nmodel = \"/models/ggml-tiny.en.bin\"\n[service]\nsilence_timeout_secs = 2.0\nunknown_key = \"ignored\"\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.wake_word, "Hey Solar");
+        assert_eq!(
+            cfg.wake_model,
+            Some(PathBuf::from("/models/hey_solar.onnx"))
+        );
+        assert_eq!(
+            cfg.stt_model,
+            Some(PathBuf::from("/models/ggml-tiny.en.bin"))
+        );
+        assert_eq!(cfg.silence_timeout_secs, 2.0);
+    }
+
+    #[test]
+    fn explicit_model_beats_ram_pick() {
+        let cfg = VoiceConfig {
+            stt_model: Some(PathBuf::from("/custom/model.bin")),
+            ..VoiceConfig::default()
+        };
+        assert_eq!(cfg.resolved_stt_model(), PathBuf::from("/custom/model.bin"));
+    }
+
+    #[test]
+    fn ram_pick_uses_model_dir() {
+        let cfg = VoiceConfig::default();
+        let resolved = cfg.resolved_stt_model();
+        assert!(resolved.starts_with(&cfg.stt_model_dir));
+        assert!(matches!(
+            resolved.file_name().unwrap().to_str().unwrap(),
+            "ggml-tiny.en.bin" | "ggml-base.en.bin"
+        ));
+    }
+}

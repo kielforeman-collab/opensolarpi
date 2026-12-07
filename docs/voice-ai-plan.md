@@ -1,6 +1,6 @@
 # OpenSolarPi Voice AI — Plan (read-only, on-device)
 
-**Status:** Phase A done (Dec 7, 2026 — read-only MCP server, `edge/crates/opensolar-mcp-server`, 8 tools, no write tools exist). Phases B1–D not started. Written Dec 5, 2026, at Kiel's request.
+**Status:** Phase A done (Dec 7, 2026 — read-only MCP server, `edge/crates/opensolar-mcp-server`, 8 tools, no write tools exist). Phase B1 done (Dec 7, 2026 — `edge/crates/opensolar-voice`: wake word + Whisper Tiny adapter + zero-LLM classifier over the §10 list + Piper adapter; proof is `--text` mode + integration test against the real MCP server, since no whisper/openWakeWord/Piper install or model exists in the build VM and no mic on a Pi yet). Phases B2–D not started. Written Dec 5, 2026, at Kiel's request.
 **Goal:** Talk directly to the Raspberry Pi — mic on the Pi, voice activates the AI — and ask it about the solar system. Basic commands only: report status, answer questions, switch views. Never change anything.
 
 ## 1. The rules that shape everything
