@@ -982,6 +982,8 @@ mod tests {
             site_id: "home".into(),
             site_name: "Test".into(),
             timestamp: now,
+            stale: false,
+            age_seconds: 0.0,
             totals: TotalsMetrics {
                 pv_power_w: 6420.0,
                 grid_power_w: -1200.0,
@@ -1084,6 +1086,8 @@ mod tests {
             site_id: "home".into(),
             site_name: "Test".into(),
             timestamp: DateTime::<Utc>::from_timestamp(ts, 0).unwrap(),
+            stale: false,
+            age_seconds: 0.0,
             totals: TotalsMetrics {
                 pv_power_w: pv_w,
                 load_power_w: 1000.0,

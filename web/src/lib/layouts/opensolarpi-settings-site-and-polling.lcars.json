@@ -217,7 +217,8 @@
       "active": false,
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "action": "save"
     },
     {
       "id": "sp-bottom-elbow",
@@ -320,7 +321,8 @@
       "max": 30000,
       "unit": "ms",
       "fontSize": 16,
-      "labelSize": 16
+      "labelSize": 16,
+      "configPath": "app.poll_interval_ms"
     },
     {
       "id": "sp-flush",
@@ -336,7 +338,8 @@
       "max": 300,
       "unit": "s",
       "fontSize": 16,
-      "labelSize": 16
+      "labelSize": 16,
+      "configPath": "app.storage_flush_interval_s"
     },
     {
       "id": "sp-system",

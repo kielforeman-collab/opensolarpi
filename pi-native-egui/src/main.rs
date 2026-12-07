@@ -20,6 +20,7 @@ mod auth;
 mod daemon;
 mod first_run;
 mod layout;
+mod layout_controls;
 mod layout_render;
 mod lcars;
 mod settings;
@@ -229,7 +230,15 @@ fn sample_from_snapshot(snap: &Value) -> Option<Sample> {
             .and_then(|v| v.as_array())
             .map(|a| !a.is_empty())
             .unwrap_or(false),
-        live: true,
+        // Phase 4 #24: `live` was hardcoded `true` for any parsed
+        // snapshot — a dead poller's frozen frame read as "● Live".
+        // The daemon now marks staleness explicitly; honour it. No flag
+        // (older daemon) keeps the previous behaviour.
+        live: snap
+            .get("stale")
+            .and_then(|v| v.as_bool())
+            .map(|stale| !stale)
+            .unwrap_or(true),
         site_name: snap
             .get("site_name")
             .and_then(|v| v.as_str())
@@ -386,6 +395,18 @@ struct App {
     snapshot_at: Option<Instant>,
     /// Render notes already logged once (dedupes the per-frame notes).
     layout_notes_seen: std::collections::HashSet<String>,
+    /// Staged layout-control edits (Phase 4 #25), keyed by
+    /// `configPath`. Flushed to the daemon by the page SAVE button.
+    layout_pending: HashMap<String, Value>,
+    /// When the layout configs were last (re)loaded.
+    layout_cfg_loaded_at: Option<Instant>,
+    /// Transient layout notice ("Saved.", arming prompts) + when set.
+    layout_notice: String,
+    layout_notice_at: Option<Instant>,
+    /// AGS / OTA action armed by its first tap in a layout view,
+    /// awaiting the confirming second tap. Never shared with the
+    /// hand-coded Controls view's own `ags_armed`.
+    layout_armed: Option<String>,
     /// First-run onboarding screen (Phase 1 #2 + 1b #3): shown on
     /// first boot while the site is unclaimed, never again once
     /// claimed. The boot screen when active.
@@ -564,6 +585,11 @@ impl App {
             layout_chart: HashMap::new(),
             snapshot_at: None,
             layout_notes_seen: Default::default(),
+            layout_pending: HashMap::new(),
+            layout_cfg_loaded_at: None,
+            layout_notice: String::new(),
+            layout_notice_at: None,
+            layout_armed: None,
             first_run,
         };
         setup_fonts(&cc.egui_ctx);
@@ -598,6 +624,153 @@ impl App {
             self.settings_msg = "Could not load settings — sign in as Edge Admin first.".to_string();
         } else {
             self.settings_msg = String::new();
+        }
+    }
+
+    fn set_layout_notice(&mut self, msg: impl Into<String>) {
+        self.layout_notice = msg.into();
+        self.layout_notice_at = Some(Instant::now());
+    }
+
+    /// Read-only state for layout GEN gating, read from the loaded
+    /// app config (top-level `read_only_mode`; defaults to locked
+    /// when nothing is loaded). NOTE: the hand-coded Controls view's
+    /// `load_control_state` reads `control.read_only_mode`, which
+    /// does not exist — that path always yields `None`/locked. This
+    /// helper reads the real field; fixing the other path is a
+    /// separate (one-line) job.
+    fn layout_read_only(&self) -> bool {
+        self.config
+            .as_ref()
+            .and_then(|c| c.get("read_only_mode"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+    }
+
+    /// Flush staged layout-control edits to the daemon, grouped by
+    /// config document (fetch-modify-save on the already-loaded
+    /// docs). Clears only the edits that saved; failures keep their
+    /// edits staged and say so in the notice.
+    fn flush_layout_pending(&mut self) {
+        if self.layout_pending.is_empty() {
+            self.set_layout_notice("Nothing to save.");
+            return;
+        }
+        if !self.authed {
+            self.set_layout_notice("Sign in as Edge Admin first — writes need a sign-in.");
+            return;
+        }
+        let (app, offgrid, plugins) = layout_controls::apply_pending(
+            &self.layout_pending,
+            self.config.as_ref(),
+            self.offgrid_cfg.as_ref(),
+            self.plugins_cfg.as_ref(),
+        );
+        let mut saved = 0;
+        let mut errors: Vec<String> = Vec::new();
+        if let Some(doc) = app {
+            match self.api.save_config(&doc) {
+                Ok(_) => saved += 1,
+                Err(e) => errors.push(format!("app config: {e}")),
+            }
+        }
+        if let Some(doc) = offgrid {
+            match self.api.save_offgrid_config(&doc) {
+                Ok(_) => saved += 1,
+                Err(e) => errors.push(format!("off-grid config: {e}")),
+            }
+        }
+        if let Some(doc) = plugins {
+            match self.api.save_plugins(&doc) {
+                Ok(_) => saved += 1,
+                Err(e) => errors.push(format!("plugins config: {e}")),
+            }
+        }
+        if errors.is_empty() {
+            self.layout_pending.clear();
+            self.refresh_settings();
+            self.layout_cfg_loaded_at = Some(Instant::now());
+            self.set_layout_notice(format!("Saved {saved} section(s)."));
+        } else {
+            self.set_layout_notice(format!("Save failed: {}", errors.join("; ")));
+        }
+    }
+
+    /// Apply one frame's layout control actions (Phase 4 #25).
+    fn apply_layout_controls(&mut self, controls: Vec<layout_controls::ControlAction>) {
+        use layout_controls::ControlAction;
+        for ctl in controls {
+            match ctl {
+                ControlAction::Stage { path, value } => {
+                    if !self.authed {
+                        self.set_layout_notice(
+                            "Sign in as Edge Admin first — writes need a sign-in.",
+                        );
+                        continue;
+                    }
+                    self.layout_pending.insert(path, value);
+                }
+                ControlAction::Save => self.flush_layout_pending(),
+                ControlAction::Ags { command } => {
+                    // GEN stays safety-gated: two taps, and the daemon
+                    // itself evaluates the AGS interlocks on the
+                    // command — never a bare tap.
+                    if !self.authed {
+                        self.set_layout_notice(
+                            "Sign in as Edge Admin first — generator commands need a sign-in.",
+                        );
+                        continue;
+                    }
+                    if self.layout_read_only() {
+                        self.set_layout_notice(
+                            "Read-only mode is ON — writes are blocked by the daemon.",
+                        );
+                        continue;
+                    }
+                    if self.layout_armed.as_deref() == Some(command.as_str()) {
+                        match self.api.ags_command(&command, None) {
+                            Ok(v) => self.set_layout_notice(
+                                v.get("message")
+                                    .and_then(|m| m.as_str())
+                                    .unwrap_or("OK"),
+                            ),
+                            Err(e) => {
+                                self.set_layout_notice(format!("AGS {command} failed: {e}"))
+                            }
+                        }
+                        self.layout_armed = None;
+                    } else {
+                        self.layout_armed = Some(command.clone());
+                        self.set_layout_notice(format!(
+                            "{command} is armed — press again to confirm. Generator commands always ask twice."
+                        ));
+                    }
+                }
+                ControlAction::OtaRollback => {
+                    if !self.authed {
+                        self.set_layout_notice(
+                            "Sign in as Edge Admin first — rollback needs a sign-in.",
+                        );
+                        continue;
+                    }
+                    if self.layout_armed.as_deref() == Some("ota:rollback") {
+                        match self.api.rollback_ota() {
+                            Ok(_) => {
+                                self.set_layout_notice("Rolling back to the previous image.")
+                            }
+                            Err(e) => {
+                                self.set_layout_notice(format!("OTA rollback failed: {e}"))
+                            }
+                        }
+                        self.layout_armed = None;
+                    } else {
+                        self.layout_armed = Some("ota:rollback".to_string());
+                        self.set_layout_notice(
+                            "Rollback is armed — press again to confirm. The Pi will reboot to the previous image.",
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -897,21 +1070,64 @@ impl eframe::App for App {
         // A screen whose doc failed to load falls through to the
         // hand-coded view instead.
         if layout_active {
+            // Keep the config docs fresh enough for wired controls:
+            // reload on first layout view and at most every 60 s
+            // (skipped while hand-coded settings drafts are open, so
+            // a background refresh never wipes an in-progress edit).
+            let stale = self
+                .layout_cfg_loaded_at
+                .map(|t| t.elapsed() > Duration::from_secs(60))
+                .unwrap_or(true);
+            if stale && self.drafts.is_empty() {
+                self.refresh_settings();
+                self.layout_cfg_loaded_at = Some(Instant::now());
+            }
+            if let Some(t) = self.layout_notice_at {
+                if t.elapsed() > Duration::from_secs(5) {
+                    self.layout_notice.clear();
+                    self.layout_notice_at = None;
+                }
+            }
             let mut nav = layout_render::LayoutNav::None;
+            let mut controls: Vec<layout_controls::ControlAction> = Vec::new();
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(Color32::BLACK).inner_margin(0.0))
                 .show(ui, |ui| {
                     if let Some(doc) = self.layout_doc_for_view() {
-                        let fresh = self
-                            .snapshot_at
-                            .map(|t| t.elapsed() <= Duration::from_secs(5))
+                        // Phase 4 #24: the daemon marks a dead poller's
+                        // snapshot stale explicitly — trust that flag over
+                        // the arrival clock, which only proves the frame
+                        // is new, not that the data in it is live.
+                        let daemon_stale = self
+                            .snapshot
+                            .as_ref()
+                            .and_then(|s| s.get("stale"))
+                            .and_then(|v| v.as_bool())
                             .unwrap_or(false);
+                        let fresh = !daemon_stale
+                            && self
+                                .snapshot_at
+                                .map(|t| t.elapsed() <= Duration::from_secs(5))
+                                .unwrap_or(false);
                         let data = layout_render::RenderData {
                             snapshot: self.snapshot.as_ref(),
                             fresh,
                             chart_rolling: &self.layout_chart,
                             alert_mode: self.alert_mode,
                             alerts: self.alerts.as_ref(),
+                            app_config: self.config.as_ref(),
+                            offgrid_config: self.offgrid_cfg.as_ref(),
+                            plugins_config: self.plugins_cfg.as_ref(),
+                            pending: &self.layout_pending,
+                            armed_ags: self
+                                .layout_armed
+                                .as_deref()
+                                .and_then(|a| a.strip_prefix("ags:")),
+                            notice: if self.layout_notice.is_empty() {
+                                None
+                            } else {
+                                Some(self.layout_notice.as_str())
+                            },
                             time: ui.input(|i| i.time) as f32,
                             clock: clock_hms(),
                         };
@@ -922,8 +1138,10 @@ impl eframe::App for App {
                             }
                         }
                         nav = outcome.nav;
+                        controls = outcome.controls;
                     }
                 });
+            self.apply_layout_controls(controls);
             match nav {
                 layout_render::LayoutNav::View(v) => self.on_navigate(v),
                 layout_render::LayoutNav::SettingsSubpage(stem) => {

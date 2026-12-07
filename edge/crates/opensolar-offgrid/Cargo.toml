@@ -13,9 +13,13 @@ chrono = { workspace = true }
 hmac = { workspace = true }
 libc = { workspace = true }
 opensolar-core = { path = "../opensolar-core" }
+opensolar-hal = { path = "../opensolar-hal" }
 opensolar-storage = { path = "../opensolar-storage" }
 rand = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+
+[dev-dependencies]
+tokio.workspace = true

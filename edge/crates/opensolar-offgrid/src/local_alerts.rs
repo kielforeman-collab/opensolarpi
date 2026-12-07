@@ -3,6 +3,7 @@ use chrono::{DateTime, Utc};
 use opensolar_core::LocalAlertingConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,6 +34,11 @@ pub struct LocalAlertingStatus {
     pub sms_recipient_e164: Option<String>,
     pub cabin_beacon_mode: BeaconMode,
     pub cabin_beacon_gpio_pin: u8,
+    /// Whether the last GPIO drive of the beacon pin succeeded.
+    /// False on first boot / never driven, and false on any host with
+    /// no GPIO hardware (VM, `gpioset` + sysfs both absent) — the
+    /// announce is then recorded as not delivered, never faked live.
+    pub cabin_beacon_gpio_ok: bool,
     pub recent_dispatches: Vec<LocalAlertLogEntry>,
 }
 
@@ -40,10 +46,25 @@ pub struct LocalAlertingStatus {
 /// 1. Meshtastic / LoRa 915/868MHz mesh broadcast
 /// 2. USB Cellular GSM Modem (`AT+CMGS`) SMS fallback
 /// 3. Local Raspberry Pi GPIO Cabin Beacon (LED / audible buzzer with silence button)
+///
+/// The beacon announce is REAL, not in-memory-only: `dispatch` drives the
+/// configured GPIO pin through the shared `crate::ags::dispatch_gpio_pin`
+/// abstraction (libgpiod `gpioset`, sysfs fallback) and `tick_beacon` —
+/// called once per daemon poll tick — keeps the pattern alive
+/// (critical = steady on, warning = ~2 s blink at the poll cadence,
+/// normal/silenced = off). `delivered_live` on a beacon record is the
+/// actual GPIO drive result, so a host with no GPIO hardware reports
+/// the announce as undelivered instead of pretending it sounded.
 #[derive(Debug, Clone)]
 pub struct LocalAlertManager {
     pub beacon_mode: BeaconMode,
     pub history: VecDeque<LocalAlertLogEntry>,
+    /// Last commanded beacon pin level (what we asked the pin to be).
+    beacon_pin_level: bool,
+    /// When the warning blink last toggled; `None` until the first tick.
+    beacon_last_toggle: Option<Instant>,
+    /// Whether the last GPIO drive succeeded.
+    beacon_gpio_ok: bool,
 }
 
 impl Default for LocalAlertManager {
@@ -51,6 +72,9 @@ impl Default for LocalAlertManager {
         Self {
             beacon_mode: BeaconMode::Normal,
             history: VecDeque::with_capacity(24),
+            beacon_pin_level: false,
+            beacon_last_toggle: None,
+            beacon_gpio_ok: false,
         }
     }
 }
@@ -71,14 +95,76 @@ pub fn build_gsm_sms_at_commands(phone_e164: &str, text: &str) -> Result<Vec<Str
 }
 
 impl LocalAlertManager {
-    pub fn silence_beacon(&mut self) -> String {
+    /// Drive the beacon pin to `level` through the shared GPIO
+    /// abstraction and remember the commanded level + drive result.
+    /// Returns whether the drive actually reached hardware.
+    fn drive_beacon_pin(&mut self, pin: u8, level: bool) -> bool {
+        let ok = crate::ags::dispatch_gpio_pin(&pin.to_string(), level);
+        self.beacon_pin_level = level;
+        self.beacon_gpio_ok = ok;
+        ok
+    }
+
+    /// Current commanded beacon pin level (for tests / status).
+    pub fn beacon_pin_level(&self) -> bool {
+        self.beacon_pin_level
+    }
+
+    /// Keep the beacon pattern alive. Called once per daemon poll tick
+    /// (see `spawn_poller`): critical holds the pin high, warning
+    /// toggles it at most once per second (so ~2 s on/off at the
+    /// default 2 s poll cadence), normal/silenced holds it low, and a
+    /// disabled beacon is never driven. The pin is only written when
+    /// the target level changed, so a steady state costs no GPIO
+    /// traffic. `now` is a parameter (not `Instant::now()`) so tests
+    /// can step the blink clock.
+    pub fn tick_beacon(&mut self, cfg: &LocalAlertingConfig, now: Instant) {
+        if !cfg.cabin_beacon_enabled {
+            if self.beacon_pin_level {
+                self.drive_beacon_pin(cfg.cabin_beacon_gpio_pin, false);
+            }
+            return;
+        }
+        let target = match self.beacon_mode {
+            BeaconMode::Critical => true,
+            BeaconMode::Warning => {
+                let due = self
+                    .beacon_last_toggle
+                    .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1));
+                if due {
+                    self.beacon_last_toggle = Some(now);
+                    !self.beacon_pin_level
+                } else {
+                    self.beacon_pin_level
+                }
+            }
+            BeaconMode::Normal | BeaconMode::Silenced => false,
+        };
+        if target != self.beacon_pin_level {
+            self.drive_beacon_pin(cfg.cabin_beacon_gpio_pin, target);
+        }
+    }
+
+    pub fn silence_beacon(&mut self, pin: u8) -> String {
         self.beacon_mode = BeaconMode::Silenced;
+        // Silence is immediate: drop the pin now, don't wait for the
+        // next poll tick. A failed drive is recorded honestly.
+        let driven = if self.beacon_pin_level {
+            self.drive_beacon_pin(pin, false)
+        } else {
+            true
+        };
+        let detail = if driven {
+            "GPIO buzzer muted until next critical edge".to_string()
+        } else {
+            "GPIO buzzer mute requested but the pin drive failed (no GPIO hardware?) — mode is Silenced, pin state unconfirmed".to_string()
+        };
         self.record(
             "cabin_beacon",
             "info",
             "Cabin audible beacon silenced by operator",
-            true,
-            "GPIO buzzer muted until next critical edge",
+            driven,
+            detail,
         );
         "Cabin beacon silenced.".into()
     }
@@ -125,8 +211,52 @@ impl LocalAlertManager {
             sms_recipient_e164: cfg.sms_recipient_e164.clone(),
             cabin_beacon_mode: self.beacon_mode,
             cabin_beacon_gpio_pin: cfg.cabin_beacon_gpio_pin,
+            cabin_beacon_gpio_ok: self.beacon_gpio_ok,
             recent_dispatches: self.history.iter().cloned().collect(),
         }
+    }
+
+    /// Synchronous cabin-beacon announce (the async `dispatch` wrapper
+    /// delegates here). Drives the GPIO pin now and records the actual
+    /// drive result — never claims the beacon sounded when it didn't.
+    pub fn dispatch_beacon(
+        &mut self,
+        cfg: &LocalAlertingConfig,
+        severity: &str,
+        message: &str,
+    ) -> LocalAlertLogEntry {
+        self.set_beacon_severity(severity);
+        let pin = cfg.cabin_beacon_gpio_pin;
+        let (delivered, detail) = if !cfg.cabin_beacon_enabled {
+            (
+                false,
+                format!("Cabin beacon disabled in config — GPIO {pin} not driven ({severity})"),
+            )
+        } else {
+            // Announce NOW (don't wait for the next poll tick):
+            // critical holds the pin high, warning starts the
+            // blink on, normal drops it. The tick keeps the
+            // pattern alive afterwards.
+            let level = matches!(self.beacon_mode, BeaconMode::Critical | BeaconMode::Warning);
+            if level {
+                self.beacon_last_toggle = Some(Instant::now());
+            }
+            let ok = self.drive_beacon_pin(pin, level);
+            (
+                ok,
+                format!(
+                    "Cabin beacon GPIO {pin} -> {:?} ({severity}) — GPIO drive {}",
+                    self.beacon_mode,
+                    if ok {
+                        "succeeded"
+                    } else {
+                        "FAILED (no GPIO hardware on this host?)"
+                    }
+                ),
+            )
+        };
+        self.record("cabin_beacon", severity, message, delivered, detail);
+        self.history.front().cloned().unwrap()
     }
 
     /// Dispatches a zero-internet alert across Meshtastic LoRa, GSM SMS, and/or Cabin Beacon.
@@ -169,10 +299,7 @@ impl LocalAlertManager {
                 self.record("meshtastic_lora", severity, message, delivered, detail);
             }
             "usb_gsm_sms" => {
-                let phone = cfg
-                    .sms_recipient_e164
-                    .as_deref()
-                    .unwrap_or("+15550001234");
+                let phone = cfg.sms_recipient_e164.as_deref().unwrap_or("+15550001234");
                 let cmds = build_gsm_sms_at_commands(phone, message)?;
                 let port_present = std::path::Path::new(&cfg.sms_modem_port).exists();
                 let detail = if port_present {
@@ -191,12 +318,7 @@ impl LocalAlertManager {
                 self.record("usb_gsm_sms", severity, message, port_present, detail);
             }
             "cabin_beacon" => {
-                self.set_beacon_severity(severity);
-                let detail = format!(
-                    "Cabin beacon GPIO {} -> {:?} ({})",
-                    cfg.cabin_beacon_gpio_pin, self.beacon_mode, severity
-                );
-                self.record("cabin_beacon", severity, message, true, detail);
+                self.dispatch_beacon(cfg, severity, message);
             }
             other => anyhow::bail!("Unsupported local alert channel `{other}`"),
         }
@@ -228,7 +350,82 @@ mod tests {
         let mut mgr = LocalAlertManager::default();
         mgr.set_beacon_severity("critical");
         assert_eq!(mgr.beacon_mode, BeaconMode::Critical);
-        mgr.silence_beacon();
+        mgr.silence_beacon(17);
         assert_eq!(mgr.beacon_mode, BeaconMode::Silenced);
+    }
+
+    fn beacon_cfg(enabled: bool) -> LocalAlertingConfig {
+        let mut cfg = LocalAlertingConfig::default();
+        cfg.cabin_beacon_enabled = enabled;
+        cfg.cabin_beacon_gpio_pin = 17;
+        cfg
+    }
+
+    #[test]
+    fn cabin_beacon_dispatch_drives_gpio_and_reports_honestly_without_hardware() {
+        // This VM / CI host has no gpiochip0 and no /sys/class/gpio, so
+        // the drive must fail — and the record must say so, never claim
+        // the beacon sounded.
+        let cfg = beacon_cfg(true);
+        let mut mgr = LocalAlertManager::default();
+        let entry = mgr.dispatch_beacon(&cfg, "critical", "Battery critical");
+        assert_eq!(mgr.beacon_mode, BeaconMode::Critical);
+        assert!(mgr.beacon_pin_level());
+        assert!(!entry.delivered_live);
+        assert!(entry.detail.contains("FAILED"), "detail: {}", entry.detail);
+        assert!(!mgr.status(&cfg).cabin_beacon_gpio_ok);
+    }
+
+    #[test]
+    fn cabin_beacon_dispatch_when_disabled_drives_nothing() {
+        let cfg = beacon_cfg(false);
+        let mut mgr = LocalAlertManager::default();
+        let entry = mgr.dispatch_beacon(&cfg, "critical", "Battery critical");
+        assert_eq!(mgr.beacon_mode, BeaconMode::Critical);
+        assert!(!mgr.beacon_pin_level());
+        assert!(!entry.delivered_live);
+        assert!(
+            entry.detail.contains("disabled"),
+            "detail: {}",
+            entry.detail
+        );
+    }
+
+    #[test]
+    fn beacon_tick_blinks_warning_holds_critical_and_silence_drops_pin() {
+        let cfg = beacon_cfg(true);
+        let mut mgr = LocalAlertManager::default();
+        let t0 = Instant::now();
+
+        mgr.set_beacon_severity("warning");
+        mgr.tick_beacon(&cfg, t0);
+        assert!(mgr.beacon_pin_level(), "warning starts the blink ON");
+        mgr.tick_beacon(&cfg, t0 + Duration::from_millis(500));
+        assert!(mgr.beacon_pin_level(), "no toggle before 1 s");
+        mgr.tick_beacon(&cfg, t0 + Duration::from_secs(2));
+        assert!(!mgr.beacon_pin_level(), "warning toggles OFF after 1 s");
+        mgr.tick_beacon(&cfg, t0 + Duration::from_secs(4));
+        assert!(mgr.beacon_pin_level(), "warning toggles back ON");
+
+        mgr.set_beacon_severity("critical");
+        mgr.tick_beacon(&cfg, t0 + Duration::from_secs(5));
+        assert!(mgr.beacon_pin_level(), "critical holds the pin high");
+        mgr.tick_beacon(&cfg, t0 + Duration::from_secs(9));
+        assert!(mgr.beacon_pin_level(), "critical never blinks off");
+
+        mgr.silence_beacon(17);
+        assert_eq!(mgr.beacon_mode, BeaconMode::Silenced);
+        assert!(!mgr.beacon_pin_level(), "silence drops the pin immediately");
+        mgr.tick_beacon(&cfg, t0 + Duration::from_secs(10));
+        assert!(!mgr.beacon_pin_level(), "silenced stays off");
+    }
+
+    #[test]
+    fn beacon_tick_never_drives_when_disabled() {
+        let cfg = beacon_cfg(false);
+        let mut mgr = LocalAlertManager::default();
+        mgr.set_beacon_severity("critical");
+        mgr.tick_beacon(&cfg, Instant::now());
+        assert!(!mgr.beacon_pin_level());
     }
 }

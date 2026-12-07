@@ -3,10 +3,12 @@ use anyhow::{anyhow, Context, Result};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use hmac::{Hmac, Mac};
 use qrcode::render::svg;
 use qrcode::{EcLevel, QrCode};
 use rand::rngs::OsRng;
 use rand::Rng;
+use sha2::Sha256;
 use std::path::Path;
 
 /// Persistent Ed25519 device identity stored under `<data_dir>/keys/device.key`.
@@ -62,6 +64,33 @@ impl DeviceIdentity {
     pub fn sign_b64(&self, message: &[u8]) -> String {
         let sig: Signature = self.signing_key.sign(message);
         B64.encode(sig.to_bytes())
+    }
+
+    /// Derive a 32-byte symmetric wrapping key from this device's Ed25519
+    /// private key: `HMAC-SHA256(key = device private key, msg = label)`.
+    ///
+    /// Key-management choice (Phase 4 #22): the TOTP secret is encrypted at
+    /// rest with a key derived from the on-device identity key
+    /// (`<data_dir>/keys/device.key`, mode 0600, generated on first boot) —
+    /// the same key material the Pi already trusts for pairing/identity, so
+    /// no new secret file, passphrase, or TPM is introduced. A distinct
+    /// `label` per use keeps wrapping keys domain-separated (the TOTP
+    /// secret uses `"opensolarpi/totp-secret-wrap/v1"`).
+    ///
+    /// Honest limit: this protects a bare SQLite backup / database leak
+    /// (the secret is no longer plaintext in the KV store), NOT a full
+    /// filesystem compromise — anyone who can read `device.key` can derive
+    /// the same wrapping key. That is the same trust boundary as the
+    /// session secret and bootstrap token, which also live in
+    /// `<data_dir>/keys/`. A passphrase-derived wrapping key would be
+    /// stronger but strands headless first-boot setup; the `.ospbak`
+    /// backup/restore path already carries `device_key_b64`, so a restore
+    /// keeps previously encrypted secrets decryptable.
+    pub fn derive_wrapping_key(&self, label: &str) -> [u8; 32] {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.signing_key.to_bytes())
+            .expect("HMAC-SHA256 accepts any key length");
+        mac.update(label.as_bytes());
+        mac.finalize().into_bytes().into()
     }
 }
 

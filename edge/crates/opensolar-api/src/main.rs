@@ -10,8 +10,9 @@ mod system;
 
 use anyhow::Result;
 use auth::{
-    build_cors_layer, get_auth_status, post_auth_login, post_auth_logout, post_auth_refresh,
-    post_auth_setup, post_auth_totp_disable, post_auth_totp_enable, post_auth_totp_setup,
+    build_cors_layer, get_auth_status, get_totp_recovery_codes, post_auth_login, post_auth_logout,
+    post_auth_refresh, post_auth_setup, post_auth_totp_disable, post_auth_totp_enable,
+    post_auth_totp_setup, post_totp_recovery_codes_regenerate, post_totp_recovery_codes_revoke,
     require_edge_auth, EdgeAuthManager,
 };
 use ecosystem::{
@@ -414,6 +415,18 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         .route("/api/v1/auth/totp/setup", post(post_auth_totp_setup))
         .route("/api/v1/auth/totp/enable", post(post_auth_totp_enable))
         .route("/api/v1/auth/totp/disable", post(post_auth_totp_disable))
+        .route(
+            "/api/v1/auth/totp/recovery-codes",
+            get(get_totp_recovery_codes),
+        )
+        .route(
+            "/api/v1/auth/totp/recovery-codes/regenerate",
+            post(post_totp_recovery_codes_regenerate),
+        )
+        .route(
+            "/api/v1/auth/totp/recovery-codes/revoke",
+            post(post_totp_recovery_codes_revoke),
+        )
         .route("/api/v1/metrics", get(get_metrics))
         .route("/api/v1/metrics/topics", get(get_metric_topics))
         .route("/api/v1/history", get(get_history))
@@ -546,7 +559,14 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
 
 async fn get_health(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
     let cfg = state.config.read().await;
-    let has_snap = state.latest.read().await.is_some();
+    let latest = state.latest.read().await.clone();
+    let has_snap = latest.is_some();
+    // Phase 4 #24: health must not report "telemetry ready" for a frozen
+    // snapshot — a dead poller still has a `latest`, it just never updates.
+    let (telemetry_stale, telemetry_age_seconds) = match &latest {
+        Some(snap) => (snap.is_stale(), Some(snap.age_at(Utc::now()).as_secs_f64())),
+        None => (true, None),
+    };
     Json(serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
@@ -556,13 +576,18 @@ async fn get_health(State(state): State<Arc<SharedState>>) -> impl IntoResponse 
         "global_dry_run": cfg.control.global_dry_run,
         "auth_enforced": true,
         "telemetry_ready": has_snap,
+        "telemetry_stale": telemetry_stale,
+        "telemetry_age_seconds": telemetry_age_seconds,
         "timestamp": Utc::now().to_rfc3339(),
     }))
 }
 
 async fn get_metrics(State(state): State<Arc<SharedState>>) -> Response {
     match state.latest.read().await.clone() {
-        Some(snap) => Json(snap).into_response(),
+        // Phase 4 #24: never serve the last good value as if it were
+        // live — a stale snapshot is served marked stale with every
+        // reading replaced by unknown (see SiteSnapshot::serve_view).
+        Some(snap) => Json(snap.serve_view(Utc::now())).into_response(),
         None => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({"error": "Waiting for first hardware poll"})),
@@ -583,11 +608,28 @@ async fn get_metric_topics(
     let pattern = q.filter.unwrap_or_else(|| "*".into());
     match state.latest.read().await.clone() {
         Some(snap) => {
-            let filtered: serde_json::Map<String, serde_json::Value> = snap
+            // Phase 4 #24: topic values come from the stale-marked serving
+            // projection, never the raw last-good snapshot.
+            let snap = snap.serve_view(Utc::now());
+            let mut filtered: serde_json::Map<String, serde_json::Value> = snap
                 .to_topic_map()
                 .into_iter()
                 .filter(|(k, _)| topic_matches(&pattern, k))
                 .collect();
+            // Staleness itself is a topic so MQTT-style consumers can
+            // gate on it without parsing the snapshot envelope.
+            if topic_matches(&pattern, "telemetry/stale") {
+                filtered.insert(
+                    "telemetry/stale".into(),
+                    serde_json::Value::Bool(snap.stale),
+                );
+            }
+            if topic_matches(&pattern, "telemetry/age_seconds") {
+                filtered.insert(
+                    "telemetry/age_seconds".into(),
+                    serde_json::json!(snap.age_seconds),
+                );
+            }
             Json(serde_json::Value::Object(filtered)).into_response()
         }
         None => (
@@ -1275,6 +1317,11 @@ struct WsEnvelope<'a> {
 }
 
 fn format_ws_snapshot(snap: &SiteSnapshot, filter: &str) -> Option<String> {
+    // Phase 4 #24: the WebSocket serves the same stale-marked projection
+    // as REST — a client that connects while the poller is dead must get
+    // `stale: true` with unknown values, not the frozen last-good frame.
+    let snap = snap.clone().serve_view(Utc::now());
+    let snap = &snap;
     if filter == "*" {
         serde_json::to_string(&WsEnvelope {
             kind: "snapshot",
@@ -1381,6 +1428,8 @@ fn seed_demo_data_if_empty(storage: &Storage) -> Result<()> {
             site_id: "home-solar".into(),
             site_name: "Home Split-Phase Solar".into(),
             timestamp: chrono::DateTime::from_timestamp(ts, 0).unwrap_or(now),
+            stale: false,
+            age_seconds: 0.0,
             totals: opensolar_core::TotalsMetrics {
                 pv_power_w: pv_w,
                 grid_power_w: grid_w,
@@ -1458,6 +1507,8 @@ mod tests {
                 site_id: "test-site".into(),
                 site_name: "Test Site".into(),
                 timestamp: Utc::now(),
+                stale: false,
+                age_seconds: 0.0,
                 totals: opensolar_core::TotalsMetrics {
                     battery_soc_pct: 64.0,
                     battery_voltage_v: 52.8,
@@ -2087,6 +2138,8 @@ mod tests {
                 site_id: "test-site".into(),
                 site_name: "Test Site".into(),
                 timestamp: chrono::DateTime::<Utc>::from_timestamp(now_ts - 6_000 + i, 0).unwrap(),
+                stale: false,
+                age_seconds: 0.0,
                 totals: opensolar_core::TotalsMetrics {
                     pv_power_w: 1500.0,
                     load_power_w: 900.0,
@@ -2681,6 +2734,207 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Poller-death simulation (Phase 4 #24): there is no test harness
+    /// that runs a real poller to death, so the simulation seeds exactly
+    /// the state a dead poller leaves behind — a `latest` snapshot whose
+    /// timestamp stops advancing — and asserts every serving path treats
+    /// it as unknown, never as the last good value.
+    #[tokio::test]
+    async fn metrics_serves_stale_snapshot_as_unknown_after_threshold() {
+        let dir = std::env::temp_dir().join(format!("osp_metrics_stale_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+
+        // Healthy-looking snapshot, timestamped 30 s ago: the poller died
+        // mid-day with the sun up and the battery at 64%.
+        let stale_snap = SiteSnapshot {
+            site_id: "test-site".into(),
+            site_name: "Test Site".into(),
+            timestamp: Utc::now() - chrono::Duration::seconds(30),
+            stale: false,
+            age_seconds: 0.0,
+            totals: opensolar_core::TotalsMetrics {
+                battery_soc_pct: 64.0,
+                battery_voltage_v: 52.8,
+                pv_power_w: 2400.0,
+                load_power_w: 1100.0,
+                ..Default::default()
+            },
+            inverters: vec![opensolar_core::InverterMetrics {
+                id: "inverter_1".into(),
+                name: "RUiXU RX-12K".into(),
+                online: true,
+                device_mode: "Online".into(),
+                pv_total_power_w: 2400.0,
+                grid_frequency_hz: 60.0,
+                battery_soc_pct: 64.0,
+                ..opensolar_core::InverterMetrics::default()
+            }],
+            battery_bank: opensolar_core::BatteryBankMetrics {
+                soc_pct: 64.0,
+                voltage_v: 52.8,
+                ..Default::default()
+            },
+            system: Default::default(),
+            active_tou_tier: None,
+            active_tou_rate_usd: None,
+        };
+        *state.latest.write().await = Some(stale_snap);
+
+        // 1. GET /api/v1/metrics serves stale + unknown, never last-good.
+        let resp = client
+            .get(format!("http://{addr}/api/v1/metrics"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["stale"], true, "daemon must mark the snapshot stale");
+        assert!(
+            body["age_seconds"].as_f64().unwrap() >= 30.0,
+            "age_seconds must reflect the dead poller: {}",
+            body["age_seconds"]
+        );
+        assert_eq!(body["totals"]["pv_power_w"], 0.0);
+        assert_eq!(body["totals"]["load_power_w"], 0.0);
+        assert_eq!(body["totals"]["battery_soc_pct"], 0.0);
+        assert_eq!(body["totals"]["battery_voltage_v"], 0.0);
+        assert_eq!(body["inverters"][0]["online"], false);
+        assert_eq!(body["inverters"][0]["device_mode"], "Unknown");
+        assert_eq!(body["inverters"][0]["pv_total_power_w"], 0.0);
+        assert_eq!(body["battery_bank"]["soc_pct"], 0.0);
+
+        // 2. GET /api/v1/metrics/topics serves zeroed values + staleness topics.
+        let resp = client
+            .get(format!("http://{addr}/api/v1/metrics/topics"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let topics: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(topics["total/pv_power"], 0.0);
+        assert_eq!(topics["total/battery_state_of_charge"], 0.0);
+        assert_eq!(topics["telemetry/stale"], true);
+        assert!(topics["telemetry/age_seconds"].as_f64().unwrap() >= 30.0);
+
+        // 3. GET /api/v1/health reports the staleness instead of a clean "ready".
+        let resp = client
+            .get(format!("http://{addr}/api/v1/health"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        let health: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(health["telemetry_ready"], true);
+        assert_eq!(health["telemetry_stale"], true);
+        assert!(health["telemetry_age_seconds"].as_f64().unwrap() >= 30.0);
+
+        // 4. Fresh snapshot (poller alive) is served normally — control case.
+        *state.latest.write().await = Some(SiteSnapshot {
+            site_id: "test-site".into(),
+            site_name: "Test Site".into(),
+            timestamp: Utc::now(),
+            stale: false,
+            age_seconds: 0.0,
+            totals: opensolar_core::TotalsMetrics {
+                battery_soc_pct: 64.0,
+                battery_voltage_v: 52.8,
+                pv_power_w: 2400.0,
+                load_power_w: 1100.0,
+                ..Default::default()
+            },
+            inverters: vec![],
+            battery_bank: Default::default(),
+            system: Default::default(),
+            active_tou_tier: None,
+            active_tou_rate_usd: None,
+        });
+        let resp = client
+            .get(format!("http://{addr}/api/v1/metrics"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["stale"], false);
+        assert_eq!(body["totals"]["pv_power_w"], 2400.0);
+        assert_eq!(body["totals"]["battery_soc_pct"], 64.0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// AGS at the API level (Phase 4 #24): the supervisor's evaluate +
+    /// actuation tick run against a stale emergency-low snapshot must
+    /// leave the generator stopped and never energize the relay.
+    #[tokio::test]
+    async fn ags_does_not_start_on_stale_snapshot_at_api_level() {
+        let dir = std::env::temp_dir().join(format!("osp_ags_stale_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+
+        let mut cfg = state.config.read().await.clone();
+        cfg.offgrid.ags.enabled = true;
+        cfg.offgrid.ags.relay_mode = opensolar_core::AgsRelayMode::DryRun;
+        cfg.offgrid.ags.start_soc_pct = 20.0;
+        cfg.offgrid.ags.emergency_soc_pct = 12.0;
+        let now = Utc::now();
+
+        // Frozen emergency-low snapshot: poller died with SOC at 10%.
+        *state.latest.write().await = Some(SiteSnapshot {
+            site_id: "test-site".into(),
+            site_name: "Test Site".into(),
+            timestamp: now - chrono::Duration::seconds(30),
+            stale: false,
+            age_seconds: 0.0,
+            totals: opensolar_core::TotalsMetrics {
+                battery_soc_pct: 10.0,
+                battery_voltage_v: 48.0,
+                load_power_w: 900.0,
+                ..Default::default()
+            },
+            inverters: vec![],
+            battery_bank: Default::default(),
+            system: Default::default(),
+            active_tou_tier: None,
+            active_tou_rate_usd: None,
+        });
+        let snap = state.latest.read().await.clone();
+
+        let ags_status = {
+            let mut ags = state.offgrid_ags.write().await;
+            ags.evaluate(&cfg.offgrid.ags, snap.as_ref(), cfg.tz_offset_hours, now)
+        };
+        assert_eq!(ags_status.state, opensolar_offgrid::AgsRunState::Stopped);
+        assert!(!ags_status.relay_energized);
+        assert!(ags_status.telemetry_stale);
+        assert!(ags_status.active_reason.contains("Telemetry stale"));
+
+        // One supervisor actuation tick: the relay must only ever be
+        // established in the OFF state, never energized.
+        let mut last_ags_relay: Option<bool> = None;
+        let mut unsupported_latched: Option<String> = None;
+        offgrid::run_ags_actuation_tick(
+            &state,
+            &cfg,
+            &ags_status,
+            now,
+            &mut last_ags_relay,
+            &mut unsupported_latched,
+        )
+        .await;
+        assert_eq!(
+            last_ags_relay,
+            Some(false),
+            "stale input must never energize the AGS relay"
+        );
+        assert_eq!(state.offgrid_ags.read().await.stats.total_starts, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn ags_interlocks_ignore_offline_fuel_and_inverter_temp_and_fire_on_manual_command() {
         let dir = std::env::temp_dir().join(format!("osp_ags_interlocks_{}", Uuid::new_v4()));
@@ -2760,6 +3014,64 @@ mod tests {
             .as_str()
             .unwrap_or("")
             .contains("SAFETY INTERLOCK: Fuel level"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 4 #31 + #28 (API level): the cabin beacon dispatch drives
+    /// the GPIO pin for real and reports the actual drive result, and
+    /// the off-grid status exposes per-sensor sources so the UI can
+    /// badge simulated values instead of presenting them as live.
+    #[tokio::test]
+    async fn cabin_beacon_dispatch_reports_honest_gpio_and_homestead_sources_are_simulated() {
+        let dir = std::env::temp_dir().join(format!("osp_beacon_api_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+
+        // 1. Critical dispatch: mode goes Critical; this host has no
+        // GPIO hardware, so delivered_live must be false, never faked.
+        let resp = client
+            .post(format!("http://{addr}/api/v1/offgrid/alerts/dispatch"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({"channel": "cabin_beacon", "severity": "critical", "message": "test"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["entry"]["delivered_live"], false);
+        assert_eq!(body["status"]["cabin_beacon_mode"], "critical");
+        assert_eq!(body["status"]["cabin_beacon_gpio_ok"], false);
+
+        // 2. Silence mutes the mode.
+        let sil = client
+            .post(format!("http://{addr}/api/v1/offgrid/alerts/silence"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sil.status(), StatusCode::OK);
+        let sil_body: serde_json::Value = sil.json().await.unwrap();
+        assert_eq!(sil_body["status"]["cabin_beacon_mode"], "silenced");
+
+        // 3. Off-grid status: every homestead sensor is simulated by
+        // default (no endpoints configured) and says so in its source.
+        let st = client
+            .get(format!("http://{addr}/api/v1/offgrid/status"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(st.status(), StatusCode::OK);
+        let st_body: serde_json::Value = st.json().await.unwrap();
+        assert_eq!(st_body["homestead"]["cistern_source"], "simulated-homestead");
+        assert_eq!(st_body["homestead"]["fuel_tank_source"], "simulated-homestead");
+        assert_eq!(st_body["homestead"]["battery_room_source"], "simulated-ds18b20");
+        assert_eq!(st_body["homestead"]["barometric_source"], "simulated-homestead");
+        assert_eq!(st_body["homestead"]["outdoor_source"], "simulated-homestead");
+        assert_eq!(st_body["local_alerts"]["cabin_beacon_gpio_ok"], false);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2973,6 +3285,222 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Phase 4 #22, HTTP level: recovery codes are issued once at enrolment,
+    /// listed (hashes never leave the server), satisfy a login exactly once,
+    /// and regenerate/revoke behave — all behind auth + password gates.
+    #[tokio::test]
+    async fn edge_totp_recovery_codes_http_end_to_end() {
+        use crate::auth::totp_code_for_step;
+
+        let dir = std::env::temp_dir().join(format!("osp_recovery_http_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        state
+            .auth
+            .set_password(&state.storage, "RecoveryHttp2026!")
+            .await
+            .unwrap();
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let client = reqwest::Client::new();
+        let now_step = || (chrono::Utc::now().timestamp().max(0) as u64) / 30;
+
+        let login = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({"password": "RecoveryHttp2026!"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login.status(), StatusCode::OK);
+        let tok = login.json::<serde_json::Value>().await.unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Recovery-code list is authenticated-only and empty while TOTP is off.
+        let unauthed = client
+            .get(format!("http://{addr}/api/v1/auth/totp/recovery-codes"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauthed.status(), StatusCode::UNAUTHORIZED);
+        let empty_list = client
+            .get(format!("http://{addr}/api/v1/auth/totp/recovery-codes"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(empty_list.status(), StatusCode::OK);
+        let empty_json: serde_json::Value = empty_list.json().await.unwrap();
+        assert_eq!(empty_json["totp_enabled"], false);
+        assert_eq!(empty_json["remaining"], 0);
+
+        // Enrol + enable: the enable response carries the raw codes once.
+        let setup = client
+            .post(format!("http://{addr}/api/v1/auth/totp/setup"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(setup.status(), StatusCode::OK);
+        let setup_json: serde_json::Value = setup.json().await.unwrap();
+        let secret = setup_json["secret"].as_str().unwrap().to_string();
+        let enrol_code = totp_code_for_step(&secret, now_step() - 1).unwrap();
+        let enable = client
+            .post(format!("http://{addr}/api/v1/auth/totp/enable"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({"code": enrol_code}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(enable.status(), StatusCode::OK);
+        let enable_json: serde_json::Value = enable.json().await.unwrap();
+        let codes: Vec<String> = enable_json["recovery_codes"]
+            .as_array()
+            .expect("Enable must return the recovery codes once")
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(codes.len(), 10);
+        let fresh_tok = enable_json["token"].as_str().unwrap().to_string();
+
+        // List shows 10 unused codes, suffixes only — no raw code, no hash.
+        let list = client
+            .get(format!("http://{addr}/api/v1/auth/totp/recovery-codes"))
+            .bearer_auth(&fresh_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(list.status(), StatusCode::OK);
+        let list_json: serde_json::Value = list.json().await.unwrap();
+        assert_eq!(list_json["totp_enabled"], true);
+        assert_eq!(list_json["total"], 10);
+        assert_eq!(list_json["remaining"], 10);
+        let listed_codes = list_json["codes"].as_array().unwrap();
+        assert_eq!(listed_codes.len(), 10);
+        for (i, entry) in listed_codes.iter().enumerate() {
+            assert_eq!(entry["suffix"].as_str().unwrap(), &codes[i][10..14]);
+            assert!(entry["used_at"].is_null());
+            assert!(entry.get("hash").is_none());
+        }
+
+        // A recovery code logs in as the second factor, flags it, and the
+        // remaining count drops; the same code is dead on the second try.
+        let with_recovery = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({"password": "RecoveryHttp2026!", "totp_code": codes[0]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(with_recovery.status(), StatusCode::OK);
+        let with_recovery_json: serde_json::Value = with_recovery.json().await.unwrap();
+        assert_eq!(with_recovery_json["used_recovery_code"], true);
+        assert_eq!(with_recovery_json["recovery_codes_remaining"], 9);
+        let reuse = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({"password": "RecoveryHttp2026!", "totp_code": codes[0]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reuse.status(), StatusCode::UNAUTHORIZED);
+        let wrong_recovery = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({"password": "RecoveryHttp2026!", "totp_code": "AAAA-BBBB-CCCC"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_recovery.status(), StatusCode::UNAUTHORIZED);
+
+        // Regenerate needs the password; it kills every old code.
+        let bad_regen = client
+            .post(format!(
+                "http://{addr}/api/v1/auth/totp/recovery-codes/regenerate"
+            ))
+            .bearer_auth(&fresh_tok)
+            .json(&serde_json::json!({"password": "WrongPassword1"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_regen.status(), StatusCode::UNAUTHORIZED);
+        let regen = client
+            .post(format!(
+                "http://{addr}/api/v1/auth/totp/recovery-codes/regenerate"
+            ))
+            .bearer_auth(&fresh_tok)
+            .json(&serde_json::json!({"password": "RecoveryHttp2026!"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(regen.status(), StatusCode::OK);
+        let regen_json: serde_json::Value = regen.json().await.unwrap();
+        let fresh_codes: Vec<String> = regen_json["codes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(fresh_codes.len(), 10);
+        assert_ne!(fresh_codes, codes);
+        let old_code_dead = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({"password": "RecoveryHttp2026!", "totp_code": codes[1]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(old_code_dead.status(), StatusCode::UNAUTHORIZED);
+
+        // Revoke one code by id, then revoke the whole set.
+        let list2: serde_json::Value = client
+            .get(format!("http://{addr}/api/v1/auth/totp/recovery-codes"))
+            .bearer_auth(&fresh_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let victim_id = list2["codes"][2]["id"].as_str().unwrap().to_string();
+        let revoke_one = client
+            .post(format!(
+                "http://{addr}/api/v1/auth/totp/recovery-codes/revoke"
+            ))
+            .bearer_auth(&fresh_tok)
+            .json(&serde_json::json!({"password": "RecoveryHttp2026!", "code_id": victim_id}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(revoke_one.status(), StatusCode::OK);
+        assert_eq!(revoke_one.json::<serde_json::Value>().await.unwrap()["remaining"], 9);
+        let revoked_dead = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({"password": "RecoveryHttp2026!", "totp_code": fresh_codes[2]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(revoked_dead.status(), StatusCode::UNAUTHORIZED);
+        let revoke_all = client
+            .post(format!(
+                "http://{addr}/api/v1/auth/totp/recovery-codes/revoke"
+            ))
+            .bearer_auth(&fresh_tok)
+            .json(&serde_json::json!({"password": "RecoveryHttp2026!"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(revoke_all.status(), StatusCode::OK);
+        assert_eq!(revoke_all.json::<serde_json::Value>().await.unwrap()["remaining"], 0);
+
+        // With no codes left, a normal TOTP code still logs in.
+        let code_now = totp_code_for_step(&secret, now_step()).unwrap();
+        let totp_login = client
+            .post(format!("http://{addr}/api/v1/auth/login"))
+            .json(&serde_json::json!({"password": "RecoveryHttp2026!", "totp_code": code_now}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(totp_login.status(), StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn ota_key_rotation_requires_password_totp_and_rate_limits() {
         use crate::auth::totp_code_for_step;
@@ -3020,7 +3548,8 @@ mod tests {
             .auth
             .confirm_totp_enrolment(&state.storage, &code_enrol)
             .await
-            .unwrap());
+            .unwrap()
+            .is_some());
         let (tok2, _) = state.auth.issue_session_token().unwrap();
 
         let no_totp = client

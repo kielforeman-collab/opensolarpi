@@ -23,6 +23,7 @@ import type {
   SiteSnapshot,
   TailscaleLoginStatus,
   TariffConfig,
+  TotpRecoveryCodeInfo,
   TotalsResponse,
   WriteResult
 } from './types';
@@ -941,7 +942,16 @@ export async function setupEdgeAdmin(
 export async function loginEdgeAdmin(
   passwordOrToken: string,
   totpCode?: string
-): Promise<{ ok: boolean; authenticated: boolean; token: string; expires_at: string }> {
+): Promise<{
+  ok: boolean;
+  authenticated: boolean;
+  token: string;
+  expires_at: string;
+  /** True when the sign-in consumed a single-use recovery code. */
+  used_recovery_code?: boolean;
+  /** Remaining unused recovery codes (present when one was just used). */
+  recovery_codes_remaining?: number;
+}> {
   const res = await apiFetch('/api/v1/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -974,12 +984,15 @@ export async function setupEdgeTotp(): Promise<{
 }
 
 /** TOTP enrolment, step 2: verify a code from the authenticator app. On
- *  success the server rotates sessions and returns a fresh token — save it. */
+ *  success the server rotates sessions and returns a fresh token — save it —
+ *  plus the single-use recovery codes, shown exactly once. The UI must make
+ *  the admin save them before moving on; there is no way to see them again. */
 export async function enableEdgeTotp(code: string): Promise<{
   ok: boolean;
   totp_enabled: boolean;
   token?: string;
   expires_at?: string;
+  recovery_codes?: string[];
 }> {
   const res = await apiFetch('/api/v1/auth/totp/enable', {
     method: 'POST',
@@ -1006,6 +1019,54 @@ export async function disableEdgeTotp(password: string): Promise<{
   });
   const body = await res.json();
   if (!res.ok) throw new Error(body.error || `Disable TOTP HTTP ${res.status}`);
+  return body;
+}
+
+/** List the recovery codes: how many exist, how many are unused, and which
+ *  have been used (by suffix only). Raw codes are never returned here. */
+export async function fetchTotpRecoveryCodes(): Promise<{
+  totp_enabled: boolean;
+  total: number;
+  remaining: number;
+  codes: TotpRecoveryCodeInfo[];
+}> {
+  const res = await apiFetch('/api/v1/auth/totp/recovery-codes');
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Recovery codes HTTP ${res.status}`);
+  return body;
+}
+
+/** Regenerate the recovery codes. Requires the current admin password and
+ *  invalidates the whole previous set. Returns the fresh raw codes once —
+ *  the caller must show them and make the admin save them. */
+export async function regenerateTotpRecoveryCodes(password: string): Promise<{
+  ok: boolean;
+  codes: string[];
+  remaining: number;
+}> {
+  const res = await apiFetch('/api/v1/auth/totp/recovery-codes/regenerate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Regenerate recovery codes HTTP ${res.status}`);
+  return body;
+}
+
+/** Revoke recovery codes. Requires the current admin password. Pass a code
+ *  id to revoke one code, or omit it to revoke the whole set. */
+export async function revokeTotpRecoveryCodes(
+  password: string,
+  codeId?: string
+): Promise<{ ok: boolean; remaining: number }> {
+  const res = await apiFetch('/api/v1/auth/totp/recovery-codes/revoke', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password, code_id: codeId ?? null })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Revoke recovery codes HTTP ${res.status}`);
   return body;
 }
 

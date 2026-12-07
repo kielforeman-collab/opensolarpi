@@ -216,6 +216,18 @@ pub fn spawn_automation_loop(state: Arc<SharedState>) -> tokio::task::JoinHandle
             let Some(snap) = state.latest.read().await.clone() else {
                 continue;
             };
+            // Phase 4 #24: never evaluate rules on stale telemetry — a
+            // frozen snapshot must not trigger (or clear) any rule action.
+            // Skipping the tick just delays evaluation; dwell timers
+            // restart on the next fresh tick, which is the fail-safe
+            // direction.
+            if snap.is_stale() {
+                tracing::debug!(
+                    "Automation tick skipped: telemetry stale (last update {:.1}s ago)",
+                    snap.age_at(Utc::now()).as_secs_f64()
+                );
+                continue;
+            }
             let cfg = state.config.read().await.clone();
             let rules = state.automation_rules.read().await.clone();
             let forecast = state.forecast.read().await.clone();

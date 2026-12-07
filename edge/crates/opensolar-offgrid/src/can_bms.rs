@@ -314,6 +314,8 @@ mod tests {
     fn make_snap(max_cell_mv: u16, temp_c: f64) -> SiteSnapshot {
         SiteSnapshot {
             timestamp: Utc::now(),
+            stale: false,
+            age_seconds: 0.0,
             site_id: "offgrid".into(),
             site_name: "OffGrid".into(),
             totals: TotalsMetrics::default(),

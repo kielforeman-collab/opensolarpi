@@ -26,12 +26,21 @@ strictly and rejects bad documents with named issues.
   delta; `None` on the first sample, so a fresh daemon shows `—`
   until the second poll). The settings "CPU Temp / Load" row is static
   demo text.
-- **Layout controls do not write (yet).** Buttons, toggles and
-  sliders in the layouts carry no config-path binding (the settings
-  layouts say DESIGN ONLY / STATIC), so they render at their
-  authored values. Nav button-groups navigate; settings section
-  lists open their subpage. Wiring controls to real API calls is a
-  separate, safety-gated milestone.
+- **Layout controls write (Phase 4 #25).** Toggles/sliders carry
+  `configPath` (`offgrid.*` → PUT /api/v1/offgrid/config, `app.*` →
+  PUT /api/v1/config, `plugins.*` → PUT /api/v1/plugins/config);
+  edits stage locally and flush on the page SAVE button. Buttons
+  carry `action` (`ags:start` | `ags:stop` | `ags:exercise` |
+  `save` | `ota:rollback`); GEN commands and OTA rollback are
+  two-tap safety-gated, never a bare tap. A control with no
+  `configPath`/`action` stays static and is reported, never
+  presented as working. Still unwired on purpose (no path exists
+  yet or a dedicated flow is needed): TEST CHANNEL (needs a channel
+  pick), ADD CHANNEL / ADD DEVICE / ADD SHED TIER / EDIT DEVICE,
+  CLEAR TOKEN / CLEAR PASSWORD, HDMI MODE group (needs live sys
+  status for honest active state), ROTATE OTA KEY, REFRESH CUSTOM
+  PROFILES, PROFILE STUDIO, VERIFY & ENABLE 2FA, OPEN ECOSYSTEM &
+  PI TAB, REFRESH STATUS.
 - **Edge Admin sign-in** (and the working settings/controls
   editors) still live in the hand-coded views, which are now the
   fallback when a layout fails to load. How to reach them from a

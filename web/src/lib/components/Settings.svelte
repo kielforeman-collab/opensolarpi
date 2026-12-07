@@ -14,6 +14,9 @@
     fetchEdgeAuthStatus,
     fetchMqttBridge,
     fetchSysStatus,
+    fetchTotpRecoveryCodes,
+    regenerateTotpRecoveryCodes,
+    revokeTotpRecoveryCodes,
     rollbackOtaVersion,
     rotateOtaKey,
     saveConfig,
@@ -28,7 +31,8 @@
     CustomProfileEntry,
     DeviceConfig,
     DeviceProfileSummary,
-    SiteSnapshot
+    SiteSnapshot,
+    TotpRecoveryCodeInfo
   } from '../types';
 
   let {
@@ -89,6 +93,16 @@
   let totpEnabled = $state<boolean | null>(null);
   let totpDisablePassword = $state('');
   let totpKey = $state(0); // bump to restart enrolment after a cancel
+
+  // Recovery codes (Phase 4 #22): single-use fallbacks for a lost
+  // authenticator app. The list shows suffixes + used state only; fresh
+  // raw codes are shown exactly once after a regenerate.
+  let recoveryCodes = $state<TotpRecoveryCodeInfo[] | null>(null);
+  let recoveryRemaining = $state(0);
+  let recoveryPassword = $state('');
+  let recoveryNewCodes = $state<string[] | null>(null);
+  let recoveryCopied = $state(false);
+  let recoveryMsg = $state<string | null>(null);
 
   // Device passwords (Phase 2 #15): OS user + setup hotspot, changed
   // from the UI instead of a terminal. Both re-authenticate with the
@@ -168,8 +182,82 @@
     try {
       const st = await fetchEdgeAuthStatus();
       totpEnabled = st.totp_enabled ?? false;
+      if (totpEnabled) await refreshRecoveryCodes();
     } catch {
       totpEnabled = null;
+    }
+  }
+
+  async function refreshRecoveryCodes() {
+    try {
+      const res = await fetchTotpRecoveryCodes();
+      recoveryCodes = res.codes;
+      recoveryRemaining = res.remaining;
+    } catch {
+      recoveryCodes = null;
+    }
+  }
+
+  async function handleRegenerateRecoveryCodes() {
+    if (!recoveryPassword || busy) return;
+    busy = true;
+    recoveryMsg = null;
+    try {
+      const res = await regenerateTotpRecoveryCodes(recoveryPassword);
+      recoveryNewCodes = res.codes;
+      recoveryCopied = false;
+      recoveryPassword = '';
+      await refreshRecoveryCodes();
+      recoveryMsg =
+        'Fresh recovery codes generated — the old set no longer works. Save these now; they are shown once.';
+    } catch (e: any) {
+      recoveryMsg = e?.message ?? 'Could not regenerate recovery codes.';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleRevokeRecoveryCode(id: string) {
+    if (!recoveryPassword || busy) return;
+    busy = true;
+    recoveryMsg = null;
+    try {
+      await revokeTotpRecoveryCodes(recoveryPassword, id);
+      recoveryPassword = '';
+      await refreshRecoveryCodes();
+      recoveryMsg = 'Recovery code revoked.';
+    } catch (e: any) {
+      recoveryMsg = e?.message ?? 'Could not revoke the recovery code.';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleRevokeAllRecoveryCodes() {
+    if (!recoveryPassword || busy) return;
+    busy = true;
+    recoveryMsg = null;
+    try {
+      await revokeTotpRecoveryCodes(recoveryPassword);
+      recoveryNewCodes = null;
+      recoveryPassword = '';
+      await refreshRecoveryCodes();
+      recoveryMsg =
+        'All recovery codes revoked. Generate a fresh set below, or you will have no way back in if the authenticator app is lost.';
+    } catch (e: any) {
+      recoveryMsg = e?.message ?? 'Could not revoke the recovery codes.';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function copyFreshRecoveryCodes() {
+    if (!recoveryNewCodes) return;
+    try {
+      await navigator.clipboard.writeText(recoveryNewCodes.join('\n'));
+      recoveryCopied = true;
+    } catch {
+      recoveryMsg = 'Copy failed — write the codes down by hand.';
     }
   }
 
@@ -181,6 +269,7 @@
     if (freshToken) saveEdgeToken(freshToken);
     totpEnabled = true;
     totpKey += 1;
+    refreshRecoveryCodes();
     flash('Two-factor sign-in enabled for the Edge admin.');
   }
 
@@ -2050,7 +2139,7 @@
           Two-factor sign-in is <strong style="color:var(--battery);">on</strong> for the
           Edge admin. Every sign-in needs a code from your authenticator app.
         </p>
-        <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
+        <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap; margin-bottom:18px;">
           <div class="field" style="flex:1; min-width:220px;">
             <label for="totp-disable-pw">Admin password (to turn 2FA off)</label>
             <input
@@ -2069,6 +2158,92 @@
             Disable Two-Factor Sign-In
           </button>
         </div>
+
+        <h3 style="margin:0 0 8px; font-size:14px;">Recovery Codes</h3>
+        <p class="kpi-meta" style="margin-bottom:10px;">
+          If the authenticator app is lost, a recovery code signs in instead of
+          a 6-digit code — each works once, then it is spent. Keep at least one
+          unused code somewhere safe.
+          {#if recoveryCodes !== null}
+            <strong>{recoveryRemaining} of {recoveryCodes.length} unused.</strong>
+          {/if}
+        </p>
+        {#if recoveryNewCodes}
+          <div
+            style="border:1px solid var(--danger); border-radius:8px; padding:12px; margin-bottom:10px;"
+          >
+            <div style="font-weight:600; margin-bottom:6px;">Your new recovery codes — shown once</div>
+            <div class="mono" style="display:grid; grid-template-columns:1fr 1fr; gap:4px 16px; margin-bottom:10px;">
+              {#each recoveryNewCodes as rc}
+                <div>{rc}</div>
+              {/each}
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button class="btn sm" onclick={copyFreshRecoveryCodes}>
+                {recoveryCopied ? 'Copied ✓' : 'Copy All Codes'}
+              </button>
+              <button class="btn sm" onclick={() => (recoveryNewCodes = null)}>
+                I've Saved Them
+              </button>
+            </div>
+          </div>
+        {/if}
+        {#if recoveryCodes !== null && recoveryCodes.length > 0}
+          <div class="mono" style="display:grid; gap:4px; margin-bottom:10px;">
+            {#each recoveryCodes as rc}
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <span>••••-••••-{rc.suffix}</span>
+                <span style="color:{rc.used_at ? 'var(--danger)' : 'var(--battery)'};">
+                  {rc.used_at ? 'used' : 'unused'}
+                </span>
+                {#if !rc.used_at}
+                  <button
+                    class="btn sm"
+                    onclick={() => handleRevokeRecoveryCode(rc.id)}
+                    disabled={busy || !recoveryPassword}
+                    title="Revoke this code (needs the admin password below)"
+                  >
+                    Revoke
+                  </button>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {:else if recoveryCodes !== null}
+          <p class="kpi-meta" style="margin-bottom:10px;">
+            No recovery codes — generate a set below, or a lost authenticator app
+            locks the admin out.
+          </p>
+        {/if}
+        <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
+          <div class="field" style="flex:1; min-width:220px;">
+            <label for="recovery-pw">Admin password (for recovery-code actions)</label>
+            <input
+              id="recovery-pw"
+              class="input"
+              type="password"
+              placeholder="••••••••••••"
+              bind:value={recoveryPassword}
+            />
+          </div>
+          <button
+            class="btn"
+            onclick={handleRegenerateRecoveryCodes}
+            disabled={busy || !recoveryPassword}
+          >
+            Generate Fresh Codes
+          </button>
+          <button
+            class="btn"
+            onclick={handleRevokeAllRecoveryCodes}
+            disabled={busy || !recoveryPassword || recoveryRemaining === 0}
+          >
+            Revoke All Codes
+          </button>
+        </div>
+        {#if recoveryMsg}
+          <p class="kpi-meta mono" style="margin-top:10px; margin-bottom:0;">{recoveryMsg}</p>
+        {/if}
       {:else}
         <p class="kpi-meta" style="margin-bottom:10px;">
           Two-factor sign-in is <strong>off</strong>. Set it up below — it only turns

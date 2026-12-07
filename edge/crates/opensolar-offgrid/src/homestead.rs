@@ -28,7 +28,51 @@ pub struct HomesteadSensorSnapshot {
     pub battery_room_source: String,
     pub battery_room_freeze_alert: bool,
     pub barometric_hpa: f64,
+    pub barometric_source: String,
     pub outdoor_temp_c: f64,
+    pub outdoor_source: String,
+}
+
+/// How a homestead sensor value should be presented in the UI.
+/// Only `live:*` (real hardware poll) and `manual-override` (an
+/// explicit operator entry) may ever be shown as a live reading;
+/// everything else is an estimate, a placeholder, or an error and
+/// must be badged as such — never presented as live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SensorSourceKind {
+    Live,
+    Manual,
+    Simulated,
+    Unavailable,
+}
+
+pub fn sensor_source_kind(source: &str) -> SensorSourceKind {
+    if source.starts_with("live:") {
+        SensorSourceKind::Live
+    } else if source == "manual-override" {
+        SensorSourceKind::Manual
+    } else if source.starts_with("simulated-") || source == "offline-estimate" {
+        SensorSourceKind::Simulated
+    } else {
+        SensorSourceKind::Unavailable
+    }
+}
+
+/// Short UI badge for a sensor source: `LIVE`, `MANUAL`, `SIMULATED`,
+/// or `NO SENSOR` (read error / no source at all).
+pub fn sensor_source_badge(source: &str) -> &'static str {
+    match sensor_source_kind(source) {
+        SensorSourceKind::Live => "LIVE",
+        SensorSourceKind::Manual => "MANUAL",
+        SensorSourceKind::Simulated => "SIMULATED",
+        SensorSourceKind::Unavailable => "NO SENSOR",
+    }
+}
+
+/// True when a sensor value is a simulated/offline placeholder rather
+/// than a live reading — the UI must badge it, never present it as live.
+pub fn is_simulated_sensor_source(source: &str) -> bool {
+    sensor_source_kind(source) == SensorSourceKind::Simulated
 }
 
 /// Parses a Linux 1-Wire `DS18B20` sysfs file (`/sys/bus/w1/devices/28-xxxx/w1_slave`).
@@ -167,11 +211,18 @@ pub async fn poll_homestead_sensors(
     };
 
     // 4. Barometer / Weather
-    let baro_hpa = if let Some(ep) = cfg.barometer_endpoint.as_deref() {
-        poll_esphome_value(&http, ep).await.unwrap_or(1014.2)
+    let (baro_hpa, baro_src) = if let Some(ep) = cfg.barometer_endpoint.as_deref() {
+        match poll_esphome_value(&http, ep).await {
+            Some(v) => (v, "live:esphome-barometer".to_string()),
+            None => (1014.2, "offline-estimate".to_string()),
+        }
     } else {
-        1014.2
+        (1014.2, "simulated-homestead".to_string())
     };
+
+    // 5. Outdoor temperature: no outdoor sensor is wired anywhere yet —
+    // the 9.4 °C below is a hardcoded placeholder, so its source is
+    // simulated, never live.
 
     let cistern_gal = (cfg.cistern_capacity_gallons * (cistern_pct / 100.0)).round();
     let fuel_rem = ((cfg.fuel_tank_capacity_units * (fuel_pct / 100.0)) * 10.0).round() / 10.0;
@@ -201,7 +252,9 @@ pub async fn poll_homestead_sensors(
         battery_room_source: room_src,
         battery_room_freeze_alert: room_temp_c <= 3.0,
         barometric_hpa: (baro_hpa * 10.0).round() / 10.0,
+        barometric_source: baro_src,
         outdoor_temp_c: 9.4,
+        outdoor_source: "simulated-homestead".to_string(),
     }
 }
 
@@ -224,5 +277,61 @@ mod tests {
 
         assert!(cistern_allows_well_pump(82.0, 90.0));
         assert!(!cistern_allows_well_pump(92.0, 90.0));
+    }
+
+    #[test]
+    fn sensor_sources_classify_live_manual_simulated_and_unavailable() {
+        // Every source string the poller can produce, classified.
+        assert_eq!(
+            sensor_source_kind("live:esphome-ultrasonic"),
+            SensorSourceKind::Live
+        );
+        assert_eq!(
+            sensor_source_kind("live:esphome-tank"),
+            SensorSourceKind::Live
+        );
+        assert_eq!(
+            sensor_source_kind("live:1-wire (/sys/bus/w1/devices/28-0001/w1_slave)"),
+            SensorSourceKind::Live
+        );
+        assert_eq!(
+            sensor_source_kind("live:esphome-barometer"),
+            SensorSourceKind::Live
+        );
+        assert_eq!(
+            sensor_source_kind("manual-override"),
+            SensorSourceKind::Manual
+        );
+        assert_eq!(
+            sensor_source_kind("simulated-homestead"),
+            SensorSourceKind::Simulated
+        );
+        assert_eq!(
+            sensor_source_kind("simulated-ds18b20"),
+            SensorSourceKind::Simulated
+        );
+        assert_eq!(
+            sensor_source_kind("offline-estimate"),
+            SensorSourceKind::Simulated
+        );
+        assert_eq!(
+            sensor_source_kind("1-wire-read-error"),
+            SensorSourceKind::Unavailable
+        );
+
+        assert_eq!(sensor_source_badge("live:esphome-tank"), "LIVE");
+        assert_eq!(sensor_source_badge("manual-override"), "MANUAL");
+        assert_eq!(sensor_source_badge("simulated-homestead"), "SIMULATED");
+        assert_eq!(sensor_source_badge("offline-estimate"), "SIMULATED");
+        assert_eq!(sensor_source_badge("1-wire-read-error"), "NO SENSOR");
+
+        assert!(is_simulated_sensor_source("simulated-homestead"));
+        assert!(is_simulated_sensor_source("offline-estimate"));
+        assert!(!is_simulated_sensor_source("live:esphome-tank"));
+        assert!(!is_simulated_sensor_source("manual-override"));
+        assert!(!is_simulated_sensor_source("1-wire-read-error"));
+        // Simulated values must never pass the AGS trust gate either.
+        assert!(!is_trusted_sensor_source("simulated-homestead"));
+        assert!(!is_trusted_sensor_source("offline-estimate"));
     }
 }

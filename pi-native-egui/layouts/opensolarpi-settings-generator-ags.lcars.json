@@ -217,7 +217,8 @@
       "active": false,
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "action": "save"
     },
     {
       "id": "gn-bottom-elbow",
@@ -329,7 +330,8 @@
       "sublabelSize": 14,
       "active": true,
       "onLabel": "ARMED",
-      "offLabel": "OFF"
+      "offLabel": "OFF",
+      "configPath": "offgrid.ags.enabled"
     },
     {
       "id": "gn-exercise",
@@ -346,7 +348,8 @@
       "sublabelSize": 14,
       "active": false,
       "onLabel": "ON",
-      "offLabel": "OFF"
+      "offLabel": "OFF",
+      "configPath": "offgrid.ags.exercise_enabled"
     },
     {
       "id": "gn-start-soc",
@@ -364,7 +367,8 @@
       "value": 20,
       "min": 0,
       "max": 100,
-      "unit": "%"
+      "unit": "%",
+      "configPath": "offgrid.ags.start_soc_pct"
     },
     {
       "id": "gn-stop-soc",
@@ -382,7 +386,8 @@
       "value": 80,
       "min": 0,
       "max": 100,
-      "unit": "%"
+      "unit": "%",
+      "configPath": "offgrid.ags.stop_soc_pct"
     },
     {
       "id": "gn-quiet-start",
@@ -400,7 +405,8 @@
       "value": 22,
       "min": 0,
       "max": 23,
-      "unit": "h"
+      "unit": "h",
+      "configPath": "offgrid.ags.quiet_hours_start"
     },
     {
       "id": "gn-quiet-end",
@@ -418,7 +424,8 @@
       "value": 7,
       "min": 0,
       "max": 23,
-      "unit": "h"
+      "unit": "h",
+      "configPath": "offgrid.ags.quiet_hours_end"
     },
     {
       "id": "gn-ags-safety",

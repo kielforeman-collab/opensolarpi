@@ -1,6 +1,22 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::time::Duration;
+
+/// Staleness threshold for live telemetry: a snapshot older than this is
+/// stale and must be served as unknown, never as the last good value.
+///
+/// Grounded in the GUI convention, not invented: both the native and web
+/// layout renderers treat a snapshot older than 5 s as stale
+/// (`pi-native-egui/src/layout_render.rs` schema §5.1, "at most 5 s old";
+/// `pi-native-egui/src/main.rs` `elapsed() <= Duration::from_secs(5)`;
+/// `web/src/lib/components/LayoutRenderer.svelte`
+/// `now - snapshotAt <= 5000`). It also matches the daemon's own cadence:
+/// the default poll interval is 2 s (`AppConfig::default`
+/// `poll_interval_ms: 2000`), so 5 s is ~2 missed polls plus margin, and
+/// the off-grid supervisor and automation loops both tick every 5 s, so a
+/// dead poller is caught within one tick.
+pub const TELEMETRY_STALE_AFTER: Duration = Duration::from_secs(5);
 
 /// Full point-in-time snapshot of a solar site (1-2s live cadence).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -8,6 +24,18 @@ pub struct SiteSnapshot {
     pub site_id: String,
     pub site_name: String,
     pub timestamp: DateTime<Utc>,
+    /// Daemon-assessed staleness at serve time (see [`SiteSnapshot::serve_view`]).
+    /// `true` when the snapshot is older than [`TELEMETRY_STALE_AFTER`];
+    /// stale snapshots are served with every live reading replaced by
+    /// unknown, never the last good value. `#[serde(default)]` so payloads
+    /// from older daemons (and stored snapshots) still parse.
+    #[serde(default)]
+    pub stale: bool,
+    /// Age of the snapshot in seconds at serve time (`0.0` on a freshly
+    /// polled snapshot). Lets a client show "updated Xs ago" without
+    /// trusting its own clock against the daemon's.
+    #[serde(default)]
+    pub age_seconds: f64,
     pub totals: TotalsMetrics,
     pub inverters: Vec<InverterMetrics>,
     pub battery_bank: BatteryBankMetrics,
@@ -231,6 +259,66 @@ pub struct SystemMetrics {
 }
 
 impl SiteSnapshot {
+    /// Age of this snapshot at `now` (saturating; a timestamp in the
+    /// future counts as 0, so clock skew can never fake freshness).
+    pub fn age_at(&self, now: DateTime<Utc>) -> Duration {
+        let ms = (now - self.timestamp).num_milliseconds().max(0);
+        Duration::from_millis(ms as u64)
+    }
+
+    /// True when this snapshot is older than [`TELEMETRY_STALE_AFTER`] at `now`.
+    pub fn is_stale_at(&self, now: DateTime<Utc>) -> bool {
+        self.age_at(now) > TELEMETRY_STALE_AFTER
+    }
+
+    /// True when this snapshot is stale right now.
+    pub fn is_stale(&self) -> bool {
+        self.is_stale_at(Utc::now())
+    }
+
+    /// Serving projection: annotates the snapshot with its staleness
+    /// (`stale`, `age_seconds`) and, when stale, replaces every live
+    /// reading with unknown — zeroed numerics, devices offline, empty
+    /// code lists — so a consumer can never mistake the last good value
+    /// for a live one. Identity fields (`site_id`, `site_name`,
+    /// `timestamp` = last successful poll) are kept so the reader can
+    /// tell how old the data is, as are the daemon-local connection
+    /// flags in `system` (they describe the daemon itself, not polled
+    /// device telemetry, and the `stale` flag covers them).
+    ///
+    /// This is applied only at serve time (REST / WebSocket). The poller
+    /// keeps writing fresh snapshots and they are persisted as polled;
+    /// a stale view is never stored or re-broadcast as a poll result.
+    pub fn serve_view(mut self, now: DateTime<Utc>) -> Self {
+        let age = self.age_at(now);
+        self.age_seconds = age.as_secs_f64();
+        self.stale = age > TELEMETRY_STALE_AFTER;
+        if self.stale {
+            self.totals = TotalsMetrics::default();
+            self.inverters = self.inverters.iter().map(unknown_inverter).collect();
+            self.battery_bank = BatteryBankMetrics {
+                source: self.battery_bank.source.clone(),
+                packs: self
+                    .battery_bank
+                    .packs
+                    .iter()
+                    .map(unknown_battery_pack)
+                    .collect(),
+                ..BatteryBankMetrics::default()
+            };
+            self.system.cpu_temp_c = None;
+            self.system.load_avg_1m = 0.0;
+            self.system.cpu_usage_pct = None;
+            self.system.ram_used_mb = 0.0;
+            self.system.ram_total_mb = 0.0;
+            self.system.disk_used_pct = 0.0;
+            self.system.sd_writes_mb_total = 0.0;
+            self.system.uptime_seconds = 0;
+            self.system.tunnel_rtt_ms = None;
+        }
+        self
+    }
+
     /// Flatten snapshot into canonical MQTT / REST / WebSocket topic -> value map.
     pub fn to_topic_map(&self) -> BTreeMap<String, serde_json::Value> {
         let mut m = BTreeMap::new();
@@ -385,6 +473,88 @@ impl SiteSnapshot {
     }
 }
 
+/// Unknown (stale) projection of one inverter: identity and the last
+/// poll error are kept for diagnosis, every live reading is zeroed and
+/// the device is marked offline. Deliberately NOT built on
+/// `InverterMetrics::default()`: its defaults carry plausible-looking
+/// values (60 Hz grid frequency, 25 °C battery, 30 °C heatsink) that
+/// must never be served as "unknown".
+fn unknown_inverter(inv: &InverterMetrics) -> InverterMetrics {
+    InverterMetrics {
+        id: inv.id.clone(),
+        name: inv.name.clone(),
+        profile_id: inv.profile_id.clone(),
+        model: inv.model.clone(),
+        serial: inv.serial.clone(),
+        online: false,
+        transport_mode: inv.transport_mode.clone(),
+        device_mode: "Unknown".into(),
+        poll_latency_ms: 0,
+        last_error: inv.last_error.clone(),
+        pv_total_power_w: 0.0,
+        mppts: Vec::new(),
+        grid_power_w: 0.0,
+        grid_power_l1_w: 0.0,
+        grid_power_l2_w: 0.0,
+        grid_voltage_l1_v: 0.0,
+        grid_voltage_l2_v: 0.0,
+        grid_voltage_l1_l2_v: 0.0,
+        grid_frequency_hz: 0.0,
+        grid_present: false,
+        load_power_w: 0.0,
+        load_power_l1_w: 0.0,
+        load_power_l2_w: 0.0,
+        load_voltage_l1_v: 0.0,
+        load_voltage_l2_v: 0.0,
+        load_frequency_hz: 0.0,
+        load_percentage: 0.0,
+        gen_power_w: 0.0,
+        gen_voltage_v: 0.0,
+        gen_frequency_hz: 0.0,
+        smart_load_power_w: 0.0,
+        battery_power_w: 0.0,
+        battery_voltage_v: 0.0,
+        battery_current_a: 0.0,
+        battery_soc_pct: 0.0,
+        battery_temp_c: 0.0,
+        inverter_temp_c: 0.0,
+        mppt_temp_c: 0.0,
+        dc_bus_voltage_v: 0.0,
+        fault_codes: Vec::new(),
+        warning_codes: Vec::new(),
+    }
+}
+
+/// Unknown (stale) projection of one battery pack: identity kept, every
+/// live reading zeroed, pack marked offline.
+fn unknown_battery_pack(pack: &BatteryPackMetrics) -> BatteryPackMetrics {
+    BatteryPackMetrics {
+        id: pack.id.clone(),
+        name: pack.name.clone(),
+        profile_id: pack.profile_id.clone(),
+        online: false,
+        soc_pct: 0.0,
+        soh_pct: 0.0,
+        voltage_v: 0.0,
+        current_a: 0.0,
+        remaining_ah: 0.0,
+        full_ah: 0.0,
+        cycles: 0,
+        cell_voltages_mv: Vec::new(),
+        cell_min_mv: 0,
+        cell_max_mv: 0,
+        cell_delta_mv: 0,
+        cell_min_index: 0,
+        cell_max_index: 0,
+        temperatures_c: Vec::new(),
+        mosfet_charge_on: false,
+        mosfet_discharge_on: false,
+        balancing_active: false,
+        alarms: Vec::new(),
+        warnings: Vec::new(),
+    }
+}
+
 fn json_f64(val: f64, decimals: u32) -> serde_json::Value {
     let factor = 10_f64.powi(decimals as i32);
     let rounded = (val * factor).round() / factor;
@@ -427,6 +597,54 @@ pub fn topic_matches(pattern: &str, topic: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration as ChronoDuration;
+
+    fn live_snap(ts: DateTime<Utc>) -> SiteSnapshot {
+        SiteSnapshot {
+            site_id: "cabin".into(),
+            site_name: "Off-Grid Cabin".into(),
+            timestamp: ts,
+            stale: false,
+            age_seconds: 0.0,
+            totals: TotalsMetrics {
+                pv_power_w: 2400.0,
+                load_power_w: 1100.0,
+                battery_soc_pct: 64.0,
+                battery_voltage_v: 52.8,
+                generator_power_w: 0.0,
+                ..TotalsMetrics::default()
+            },
+            inverters: vec![InverterMetrics {
+                id: "inverter_1".into(),
+                name: "RUiXU RX-12K".into(),
+                online: true,
+                device_mode: "Online".into(),
+                pv_total_power_w: 2400.0,
+                grid_frequency_hz: 60.0,
+                battery_soc_pct: 64.0,
+                battery_temp_c: 25.0,
+                inverter_temp_c: 42.0,
+                ..InverterMetrics::default()
+            }],
+            battery_bank: BatteryBankMetrics {
+                source: "inverter_closed_loop".into(),
+                soc_pct: 64.0,
+                voltage_v: 52.8,
+                max_temp_c: 25.0,
+                ..BatteryBankMetrics::default()
+            },
+            system: SystemMetrics {
+                load_avg_1m: 0.42,
+                cpu_usage_pct: Some(12.5),
+                ram_used_mb: 512.0,
+                ram_total_mb: 4096.0,
+                uptime_seconds: 3600,
+                ..SystemMetrics::default()
+            },
+            active_tou_tier: None,
+            active_tou_rate_usd: None,
+        }
+    }
 
     #[test]
     fn glob_topic_matching_works() {
@@ -435,5 +653,78 @@ mod tests {
         assert!(topic_matches("*battery*", "total/battery_state_of_charge"));
         assert!(!topic_matches("inverter_2/*", "inverter_1/pv_power"));
         assert!(topic_matches("battery_1/cell_*", "battery_1/cell_delta_mv"));
+    }
+
+    #[test]
+    fn fresh_snapshot_served_normally_with_age() {
+        let now = Utc::now();
+        let snap = live_snap(now - ChronoDuration::seconds(2));
+        assert!(!snap.is_stale_at(now));
+        let served = snap.serve_view(now);
+        assert!(!served.stale);
+        assert!((served.age_seconds - 2.0).abs() < 0.01);
+        assert_eq!(served.totals.pv_power_w, 2400.0);
+        assert_eq!(served.totals.battery_soc_pct, 64.0);
+        assert!(served.inverters[0].online);
+        assert_eq!(served.inverters[0].pv_total_power_w, 2400.0);
+        assert_eq!(served.system.uptime_seconds, 3600);
+    }
+
+    #[test]
+    fn stale_snapshot_served_as_unknown_never_last_good_value() {
+        let now = Utc::now();
+        // Poller died 30 s ago with healthy-looking numbers.
+        let snap = live_snap(now - ChronoDuration::seconds(30));
+        assert!(snap.is_stale_at(now));
+        let served = snap.clone().serve_view(now);
+        assert!(served.stale);
+        assert!(served.age_seconds >= 30.0);
+        // Identity + last-poll time survive so the reader knows how old it is.
+        assert_eq!(served.site_id, "cabin");
+        assert_eq!(served.timestamp, snap.timestamp);
+        // Every live reading is unknown, never the last good value.
+        assert_eq!(served.totals.pv_power_w, 0.0);
+        assert_eq!(served.totals.load_power_w, 0.0);
+        assert_eq!(served.totals.battery_soc_pct, 0.0);
+        assert_eq!(served.totals.battery_voltage_v, 0.0);
+        assert_eq!(served.totals.pv_energy_today_kwh, 0.0);
+        assert!(!served.inverters[0].online);
+        assert_eq!(served.inverters[0].device_mode, "Unknown");
+        assert_eq!(served.inverters[0].pv_total_power_w, 0.0);
+        assert_eq!(served.inverters[0].grid_frequency_hz, 0.0);
+        assert!(served.inverters[0].mppts.is_empty());
+        assert_eq!(served.battery_bank.soc_pct, 0.0);
+        assert_eq!(served.battery_bank.voltage_v, 0.0);
+        assert_eq!(served.battery_bank.max_temp_c, 0.0);
+        assert_eq!(served.system.load_avg_1m, 0.0);
+        assert_eq!(served.system.cpu_usage_pct, None);
+        assert_eq!(served.system.uptime_seconds, 0);
+    }
+
+    #[test]
+    fn staleness_boundary_matches_gui_convention() {
+        let now = Utc::now();
+        // "At most 5 s old" is fresh (GUI schema §5.1); older than 5 s is stale.
+        assert!(!live_snap(now - ChronoDuration::seconds(5)).is_stale_at(now));
+        assert!(live_snap(now - ChronoDuration::seconds(6)).is_stale_at(now));
+        // A timestamp in the future (clock skew) never reads as stale.
+        assert!(!live_snap(now + ChronoDuration::seconds(60)).is_stale_at(now));
+        assert_eq!(
+            live_snap(now + ChronoDuration::seconds(60)).age_at(now),
+            Duration::from_secs(0)
+        );
+    }
+
+    #[test]
+    fn stale_view_never_uses_plausible_defaults() {
+        // Guard against regressing to InverterMetrics::default(), whose
+        // 60 Hz / 25 °C / 30 °C defaults look like real readings.
+        let now = Utc::now();
+        let served = live_snap(now - ChronoDuration::seconds(30)).serve_view(now);
+        let inv = &served.inverters[0];
+        assert_eq!(inv.grid_frequency_hz, 0.0);
+        assert_eq!(inv.battery_temp_c, 0.0);
+        assert_eq!(inv.inverter_temp_c, 0.0);
+        assert_eq!(inv.mppt_temp_c, 0.0);
     }
 }

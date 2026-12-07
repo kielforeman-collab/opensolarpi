@@ -299,6 +299,8 @@ mod tests {
         let cfg = OffGridConfig::default();
         let snap = SiteSnapshot {
             timestamp: Utc::now(),
+            stale: false,
+            age_seconds: 0.0,
             site_id: "cabin".into(),
             site_name: "Cabin".into(),
             totals: TotalsMetrics {

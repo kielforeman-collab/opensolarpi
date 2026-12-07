@@ -217,7 +217,8 @@
       "active": false,
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "action": "save"
     },
     {
       "id": "hh-bottom-elbow",
@@ -283,7 +284,8 @@
       "offLabel": "OFF",
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "configPath": "offgrid.homestead.enabled"
     },
     {
       "id": "hh-cistern-stop",
@@ -301,7 +303,8 @@
       "unit": "%",
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "configPath": "offgrid.homestead.cistern_stop_pump_pct"
     },
     {
       "id": "hh-cistern-low",
@@ -319,7 +322,8 @@
       "unit": "%",
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "configPath": "offgrid.homestead.cistern_low_alert_pct"
     },
     {
       "id": "hh-fuel-low",
@@ -337,7 +341,8 @@
       "unit": "%",
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "configPath": "offgrid.homestead.fuel_tank_low_alert_pct"
     },
     {
       "id": "hh-guard-header",
@@ -368,7 +373,8 @@
       "offLabel": "OFF",
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "configPath": "offgrid.hardware_guard.socketcan_tx_enabled"
     },
     {
       "id": "hh-watchdog",
@@ -385,7 +391,8 @@
       "offLabel": "OFF",
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "configPath": "offgrid.hardware_guard.watchdog_enabled"
     },
     {
       "id": "hh-lv-shutdown",
@@ -402,7 +409,8 @@
       "offLabel": "OFF",
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "configPath": "offgrid.hardware_guard.low_voltage_shutdown_enabled"
     },
     {
       "id": "hh-crit-volt",
@@ -420,7 +428,8 @@
       "unit": "V",
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "configPath": "offgrid.hardware_guard.critical_shutdown_voltage_v"
     },
     {
       "id": "hh-backup-header",
@@ -451,7 +460,8 @@
       "offLabel": "OFF",
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "configPath": "offgrid.backup.enabled"
     },
     {
       "id": "hh-backup-int",
@@ -469,7 +479,8 @@
       "unit": "h",
       "fontSize": 16,
       "labelSize": 16,
-      "sublabelSize": 14
+      "sublabelSize": 14,
+      "configPath": "offgrid.backup.interval_hours"
     },
     {
       "id": "hh-note",

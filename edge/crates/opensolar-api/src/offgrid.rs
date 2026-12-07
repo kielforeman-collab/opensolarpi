@@ -10,10 +10,10 @@ use opensolar_drivers::ProfileRegistry;
 use opensolar_offgrid::{
     actuate_circuit_relay, compute_autonomy_forecast, create_encrypted_backup, dispatch_gpio_pin,
     dispatch_shelly_relay, evaluate_offgrid_diagnostics, evaluate_parallel_stack, list_backups,
-    poll_homestead_sensors, restore_encrypted_backup, verify_encrypted_backup, AgsPersistedStats,
-    AgsStatus, AutonomyForecast, BackupInventory, HardwareGuardStatus, HomesteadSensorSnapshot,
-    LoadManagerStatus, LocalAlertingStatus, OffGridHealthReport, ParallelStackReport,
-    VirtualCanBmsStatus,
+    poll_homestead_sensors, read_live_shunt, restore_encrypted_backup, verify_encrypted_backup,
+    AgsPersistedStats, AgsStatus, AutonomyForecast, BackupInventory, HardwareGuardStatus,
+    HomesteadSensorSnapshot, LoadManagerStatus, LocalAlertingStatus, OffGridHealthReport,
+    ParallelStackReport, VirtualCanBmsStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -247,6 +247,16 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
             let (fuel_pct, gen_temp_c, interlock_warnings) =
                 resolve_ags_interlock_inputs(&cfg, &homestead);
 
+            // Phase 4 #24: the AGS evaluation below takes the raw snapshot
+            // and applies the staleness fail-safe itself (a stale input
+            // never satisfies a start condition), so it keeps the age for
+            // its reason string. The CAN-BMS heater and load-shedding
+            // evaluations instead get a staleness-filtered snapshot: with
+            // None they fall back to documented-safe defaults (22 °C min
+            // cell temp → heater off; 75% SOC / 0 W load → no shed),
+            // instead of actuating on frozen readings.
+            let snap_for_control = snap.as_ref().filter(|s| !s.is_stale_at(now));
+
             // 1. Generator Auto-Start (AGS) evaluation (with hard safety interlocks) & actuation
             let (ags_status, stats_snapshot) = {
                 let mut ags = state.offgrid_ags.write().await;
@@ -275,7 +285,7 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
             // 2. Virtual CAN-BMS evaluation + live SocketCAN TX + battery heater pad relay
             let can_status = {
                 let mut can_bms = state.offgrid_can_bms.write().await;
-                can_bms.evaluate(&cfg.offgrid.can_bms, snap.as_ref())
+                can_bms.evaluate(&cfg.offgrid.can_bms, snap_for_control)
             };
 
             if let Some(heater_ep) = cfg
@@ -324,7 +334,11 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                 let hw_cfg = cfg.offgrid.hardware_guard.clone();
                 let can_iface = cfg.offgrid.can_bms.interface.clone();
                 let frames = can_status.frames.clone();
-                let snap_clone = snap.clone();
+                // Phase 4 #24: the LVD safe-shutdown dwell guard reads bus
+                // voltage from this snapshot — a frozen low voltage must
+                // not arm a shutdown countdown, so it gets the filtered
+                // snapshot too (None → healthy 52.8 V default → no trip).
+                let snap_clone = snap_for_control.map(|s| s.clone());
                 let storage = Arc::clone(&state.storage);
                 let _ = tokio::task::spawn_blocking(move || {
                     if let Ok(mut hw) = hw_lock.lock() {
@@ -346,7 +360,7 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                 let mut loads = state.offgrid_loads.write().await;
                 loads.evaluate_with_cistern(
                     &cfg.offgrid.load_shedding,
-                    snap.as_ref(),
+                    snap_for_control,
                     now,
                     Some(homestead.well_pump_allowed_by_cistern),
                 )
@@ -508,7 +522,40 @@ pub async fn get_offgrid_status(State(state): State<Arc<SharedState>>) -> impl I
         forecast.as_ref(),
     );
     let diagnostics = evaluate_offgrid_diagnostics(snap.as_ref(), &history, now);
-    let parallel_stack = evaluate_parallel_stack(&cfg.offgrid.shunt, snap.as_ref(), now);
+    // VE.Direct shunt (item #27): when a shunt port is configured and attached,
+    // read one live block from it and feed the parsed reading into telemetry.
+    // Any failure (port unreadable, silent device, garbled block) falls back
+    // to fused inverter/BMS telemetry — never to stale or fake shunt data.
+    // The read is capped so a silent port cannot stall the status endpoint.
+    let live_shunt = if cfg.offgrid.shunt.enabled
+        && std::path::Path::new(&cfg.offgrid.shunt.vedirect_port).exists()
+    {
+        let port = cfg.offgrid.shunt.vedirect_port.clone();
+        match tokio::time::timeout(
+            Duration::from_secs(3),
+            read_live_shunt(&port, Duration::from_secs(3)),
+        )
+        .await
+        {
+            Ok(Ok(reading)) => Some(reading),
+            Ok(Err(e)) => {
+                tracing::warn!(
+                    "VE.Direct shunt read failed on {port}: {e:#} — falling back to fused inverter/BMS telemetry"
+                );
+                None
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "VE.Direct shunt read timed out on {port} — falling back to fused inverter/BMS telemetry"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let parallel_stack =
+        evaluate_parallel_stack(&cfg.offgrid.shunt, snap.as_ref(), now, live_shunt);
     let homestead =
         poll_homestead_sensors(&cfg.offgrid.homestead, &cfg.offgrid.ags, None, None).await;
     let local_alerts = {
@@ -801,7 +848,7 @@ pub async fn post_local_alert_dispatch(
 pub async fn post_local_alert_silence(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
     let cfg = state.config.read().await.offgrid.local_alerts.clone();
     let mut mgr = state.offgrid_local_alerts.write().await;
-    let message = mgr.silence_beacon();
+    let message = mgr.silence_beacon(cfg.cabin_beacon_gpio_pin);
     Json(serde_json::json!({
         "ok": true,
         "message": message,

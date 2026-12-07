@@ -20,13 +20,17 @@
 //!   renderer draws the label as authored. (A Studio-side fix —
 //!   binding the title bar, or dropping the numbers from the label —
 //!   is the honest follow-up; see the crate README.)
-//! - Buttons / toggles / sliders in the layouts carry no config-path
-//!   binding (the settings layouts themselves say DESIGN ONLY /
-//!   STATIC), so they render at their authored values and do not
-//!   write anything. The nav button-groups DO navigate (that is
+//! - Buttons / toggles / sliders in the layouts carry a `configPath`
+//!   or `action` binding (Phase 4 #25, see `layout_controls`):
+//!   toggles flip the config boolean, sliders stage a number, SAVE
+//!   flushes the staged edits to the daemon (fetch-modify-save per
+//!   config document), and GEN START/STOP/EXERCISE fire the AGS
+//!   command — always two-tap safety-gated by the app, never a bare
+//!   tap. A control with no binding still renders at its authored
+//!   value and is reported in `DrawOutcome::notes`, never silently
+//!   presented as working. The nav button-groups DO navigate (that is
 //!   navigation, not a write), and the settings section lists open
-//!   their subpage. Wiring layout controls to real API calls is a
-//!   separate, safety-gated milestone.
+//!   their subpage.
 //! - The alert symbol follows the app's live alert mode (fault → red,
 //!   grid down → yellow, else the layout's condition), so a fault
 //!   never shows a green band.
@@ -40,6 +44,7 @@ use crate::layout::{
     LayoutDoc, PowerFlowNode, PowerFlowNodeKind, PowerFlowNodeState,
     ThemePalette, Widget, WidgetType,
 };
+use crate::layout_controls::{self, ControlAction};
 use crate::lcars::{self, AlertMode};
 use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Vec2};
 use serde_json::Value;
@@ -57,6 +62,9 @@ const DIM_GRAY: Color32 = Color32::from_rgb(0x88, 0x88, 0x88);
 /// What a frame of layout rendering produced.
 pub struct DrawOutcome {
     pub nav: LayoutNav,
+    /// Control actions the app must apply (staged edits, SAVE flush,
+    /// safety-gated AGS / OTA commands — see `layout_controls`).
+    pub controls: Vec<ControlAction>,
     /// Honest gaps: unsupported widget types, fallbacks taken, etc.
     pub notes: Vec<String>,
 }
@@ -87,6 +95,21 @@ pub struct RenderData<'a> {
     /// if the app has fetched it; None means no daemon data, not an
     /// empty history.
     pub alerts: Option<&'a Value>,
+    /// Config documents for control wiring (Phase 4 #25): GET
+    /// /api/v1/config, /api/v1/offgrid/config,
+    /// /api/v1/plugins/config. None means not loaded yet — wired
+    /// controls then show their authored values, not live ones.
+    pub app_config: Option<&'a Value>,
+    pub offgrid_config: Option<&'a Value>,
+    pub plugins_config: Option<&'a Value>,
+    /// Staged (not yet saved) control edits, keyed by `configPath`.
+    pub pending: &'a HashMap<String, Value>,
+    /// AGS command currently armed for its confirming second tap
+    /// (`Some("start")` etc.), if any — the button relabels itself.
+    pub armed_ags: Option<&'a str>,
+    /// Transient app notice to overlay at the bottom of the screen
+    /// (e.g. "Saved."), if any.
+    pub notice: Option<&'a str>,
     /// egui time in seconds (animation clock).
     pub time: f32,
     /// Local clock string for strip clocks ("10:24:31").
@@ -526,6 +549,7 @@ pub fn draw_layout(ui: &mut egui::Ui, doc: &LayoutDoc, data: &RenderData) -> Dra
     };
     let mut outcome = DrawOutcome {
         nav: LayoutNav::None,
+        controls: Vec::new(),
         notes: Vec::new(),
     };
     let ctx = Ctx {
@@ -546,6 +570,33 @@ pub fn draw_layout(ui: &mut egui::Ui, doc: &LayoutDoc, data: &RenderData) -> Dra
     for w in doc.visible_widgets() {
         if w.widget_type == WidgetType::FlowLine {
             draw_flow_line(&p, &ctx, doc, w);
+        }
+    }
+    // Transient notice overlay (save results, arming prompts).
+    if let Some(notice) = data.notice {
+        if !notice.is_empty() {
+            let font = 13.0 * s;
+            let w = notice.chars().count() as f32 * font * 0.55 + 28.0 * s;
+            let h = 30.0 * s;
+            let r = Rect::from_min_size(
+                Pos2::new(avail.center().x - w / 2.0, avail.max.y - h - 10.0 * s),
+                Vec2::new(w, h),
+            );
+            p.rect_filled(r, 8.0 * s, Color32::from_rgb(0x1A, 0x1A, 0x1A));
+            p.rect_stroke(
+                r,
+                8.0 * s,
+                egui::Stroke::new(1.0 * s, ctx.pal.primary),
+                egui::StrokeKind::Middle,
+            );
+            text_bold(
+                &p,
+                r.center(),
+                Align2::CENTER_CENTER,
+                &truncate(notice, w - 20.0 * s, font),
+                font,
+                ctx.pal.text_on_dark,
+            );
         }
     }
     outcome
@@ -569,6 +620,25 @@ impl<'a> Ctx<'a> {
     fn live(&self, b: Option<&Binding>) -> Live {
         live_value(b, self.data.snapshot, self.data.fresh)
     }
+    /// The value a wired control should display: staged edit, then
+    /// live config, then `None` (authored value). See
+    /// `layout_controls::resolve_config_value`.
+    fn config_value(&self, w: &Widget) -> Option<Value> {
+        let path = w.config_path.as_ref()?;
+        layout_controls::resolve_config_value(
+            self.data.app_config,
+            self.data.offgrid_config,
+            self.data.plugins_config,
+            self.data.pending,
+            path,
+        )
+    }
+    fn control_bool(&self, w: &Widget) -> Option<bool> {
+        self.config_value(w).and_then(|v| v.as_bool())
+    }
+    fn control_num(&self, w: &Widget) -> Option<f64> {
+        self.config_value(w).and_then(|v| v.as_f64())
+    }
 }
 
 fn draw_widget(
@@ -586,9 +656,11 @@ fn draw_widget(
     // Opacity escape hatch (0.05–1).
     let _ = w.opacity;
     // Theme button (Settings → Appearance): the one layout button
-    // that works — tapping cycles to the next theme, and its label
-    // always names the live theme instead of the baked "PICARD".
-    // Every other layout button stays inert (no config-path binding).
+    // that works without a config path — tapping cycles to the next
+    // theme, and its label always names the live theme instead of
+    // the baked "PICARD". Other buttons work through `action`
+    // (Phase 4 #25); a button with no action stays inert and is
+    // noted in the outcome.
     if w.id.as_str() == "ap-theme-button" {
         let cur = crate::lcars::theme();
         let all = crate::lcars::Theme::all();
@@ -610,11 +682,11 @@ fn draw_widget(
         WidgetType::TextBar => draw_text_bar(p, ctx, w, rect),
         WidgetType::BarPanel => draw_bar_panel(p, ctx, w, rect),
         WidgetType::Cap => draw_cap(p, ctx, w, rect),
-        WidgetType::Button => draw_button(p, ctx, w, rect),
-        WidgetType::FlatsideButton => draw_flatside_button(p, ctx, w, rect),
+        WidgetType::Button => draw_wired_button(ui, p, ctx, w, rect, outcome, false),
+        WidgetType::FlatsideButton => draw_wired_button(ui, p, ctx, w, rect, outcome, true),
         WidgetType::ButtonGroup => draw_button_group(ui, p, ctx, w, rect, outcome),
-        WidgetType::Slider => draw_slider(p, ctx, w, rect),
-        WidgetType::Toggle => draw_toggle(p, ctx, w, rect),
+        WidgetType::Slider => draw_wired_slider(ui, p, ctx, w, rect, outcome),
+        WidgetType::Toggle => draw_wired_toggle(ui, p, ctx, w, rect, outcome),
         WidgetType::Readout => draw_readout(p, ctx, w, rect, false),
         WidgetType::HeroReadout => draw_readout(p, ctx, w, rect, true),
         WidgetType::BarGraph => draw_bar_graph(p, ctx, w, rect),
@@ -1228,9 +1300,8 @@ fn draw_cap(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
 // ---------------------------------------------------------------------------
 
 /// A pill button: active → secondary fill, else primary; code
-/// bottom-left, label bottom-right (Studio `button`). Rendered static
-/// in this milestone — layout buttons carry no action binding, so they
-/// do not write anything (see module docs).
+/// bottom-left, label bottom-right (Studio `button`). Paint only —
+/// interaction lives in `draw_wired_button` (Phase 4 #25).
 fn draw_button(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     let s = ctx.s;
     let t = typo(w);
@@ -1395,8 +1466,10 @@ fn draw_button_group(
 }
 
 /// A slider: 20 segments, filled in primary (top fifth in secondary),
-/// value at the right (Studio `slider`). Static display — the layout
-/// carries no config path for it.
+/// value at the right (Studio `slider`). Paint only — interaction
+/// lives in `draw_wired_slider` (Phase 4 #25). A slider with a live
+/// binding shows the bound value; a wired slider shows the staged /
+/// config value via `w.value` (see `draw_wired_slider`).
 fn draw_slider(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     let s = ctx.s;
     let t = typo(w);
@@ -1441,11 +1514,7 @@ fn draw_slider(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         label_size,
         primary,
     );
-    let value_w = (value_text.len() + unit.len()) as f32 * value_size * CHAR_W + 42.0 * s;
-    let track = Rect::from_min_max(
-        Pos2::new(rect.min.x + rect.width() * 0.32, rect.center().y - 10.0 * s),
-        Pos2::new(rect.max.x - value_w, rect.center().y + 10.0 * s),
-    );
+    let track = slider_track(rect, &value_text, &unit, value_size, s);
     let segments = 20;
     let filled = (pct * segments as f64).round() as usize;
     let seg_gap = 4.0 * s;
@@ -1477,7 +1546,8 @@ fn draw_slider(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
 }
 
 /// A toggle: pill panel, label left, ON/OFF pill right (Studio
-/// `toggle`). Static display — the layout carries no config path.
+/// `toggle`). Paint only — interaction lives in `draw_wired_toggle`
+/// (Phase 4 #25).
 fn draw_toggle(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     let s = ctx.s;
     let t = typo(w);
@@ -1524,6 +1594,166 @@ fn draw_toggle(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         t.sublabel * s,
         ctx.pal.text_on_block,
     );
+}
+
+/// The segment track rect a slider paints into, given its value
+/// text. Shared by `draw_slider` and the drag math in
+/// `draw_wired_slider` so a drag maps pointer-x to a value over
+/// exactly the painted track.
+fn slider_track(rect: Rect, value_text: &str, unit: &str, value_size: f32, s: f32) -> Rect {
+    let value_w = (value_text.len() + unit.len()) as f32 * value_size * CHAR_W + 42.0 * s;
+    Rect::from_min_max(
+        Pos2::new(rect.min.x + rect.width() * 0.32, rect.center().y - 10.0 * s),
+        Pos2::new(rect.max.x - value_w, rect.center().y + 10.0 * s),
+    )
+}
+
+/// A button with an `action`: tap fires the action (the app applies
+/// its safety gate — GEN commands and OTA rollback ask twice, never
+/// a bare tap). An armed GEN button relabels itself `CONFIRM …?`.
+/// A button with no action stays static and is noted.
+fn draw_wired_button(
+    ui: &mut egui::Ui,
+    p: &Painter,
+    ctx: &Ctx,
+    w: &Widget,
+    rect: Rect,
+    outcome: &mut DrawOutcome,
+    flatside: bool,
+) {
+    let Some(action) = w.action.as_deref() else {
+        outcome.notes.push(format!(
+            "widget '{}' ({}): button has no action — static",
+            w.id, w.label
+        ));
+        if flatside {
+            draw_flatside_button(p, ctx, w, rect);
+        } else {
+            draw_button(p, ctx, w, rect);
+        }
+        return;
+    };
+    let resp = ui.interact(rect, ui.id().with(w.id.as_str()), egui::Sense::click());
+    if resp.clicked() {
+        crate::sound::play(lcars::SoundEvent::CardTap);
+        match action {
+            "save" => outcome.controls.push(ControlAction::Save),
+            "ota:rollback" => outcome.controls.push(ControlAction::OtaRollback),
+            a if a.starts_with("ags:") => outcome.controls.push(ControlAction::Ags {
+                command: a["ags:".len()..].to_string(),
+            }),
+            _ => {}
+        }
+    }
+    let mut painted = w.clone();
+    if let Some(armed) = ctx.data.armed_ags {
+        if action.strip_prefix("ags:") == Some(armed) {
+            painted.label = format!("CONFIRM {}?", w.label);
+        }
+    }
+    if flatside {
+        draw_flatside_button(p, ctx, &painted, rect);
+    } else {
+        draw_button(p, ctx, &painted, rect);
+    }
+}
+
+/// A toggle with a `configPath`: tap flips the staged value (the
+/// page SAVE button writes it to the daemon). It paints the staged
+/// value when one exists, else the live config value, else the
+/// authored value. A toggle with no path stays static and is noted.
+fn draw_wired_toggle(
+    ui: &mut egui::Ui,
+    p: &Painter,
+    ctx: &Ctx,
+    w: &Widget,
+    rect: Rect,
+    outcome: &mut DrawOutcome,
+) {
+    let Some(path) = w.config_path.as_deref() else {
+        outcome.notes.push(format!(
+            "widget '{}' ({}): toggle has no configPath — static",
+            w.id, w.label
+        ));
+        draw_toggle(p, ctx, w, rect);
+        return;
+    };
+    let current = ctx.control_bool(w).unwrap_or(w.active.unwrap_or(false));
+    let resp = ui.interact(rect, ui.id().with(w.id.as_str()), egui::Sense::click());
+    if resp.clicked() {
+        crate::sound::play(lcars::SoundEvent::CardTap);
+        outcome.controls.push(ControlAction::Stage {
+            path: path.to_string(),
+            value: Value::Bool(!current),
+        });
+    }
+    let mut painted = w.clone();
+    painted.active = Some(current);
+    draw_toggle(p, ctx, &painted, rect);
+}
+
+/// A slider with a `configPath`: drag stages a number (the page
+/// SAVE button writes it). The drag maps pointer-x over exactly
+/// the painted track. Integer-typed config fields step in whole
+/// units; others step in tenths. A slider with no path stays
+/// static and is noted.
+fn draw_wired_slider(
+    ui: &mut egui::Ui,
+    p: &Painter,
+    ctx: &Ctx,
+    w: &Widget,
+    rect: Rect,
+    outcome: &mut DrawOutcome,
+) {
+    let Some(path) = w.config_path.as_deref() else {
+        outcome.notes.push(format!(
+            "widget '{}' ({}): slider has no configPath — static",
+            w.id, w.label
+        ));
+        draw_slider(p, ctx, w, rect);
+        return;
+    };
+    let min = w.min.unwrap_or(0.0);
+    let max = w.max.unwrap_or(100.0);
+    let current = ctx
+        .control_num(w)
+        .unwrap_or(w.value.unwrap_or(50.0))
+        .clamp(min, max);
+    // Paint with the resolved value (draw_slider falls back to
+    // w.value when the widget has no live binding).
+    let mut painted = w.clone();
+    painted.value = Some(current);
+    draw_slider(p, ctx, &painted, rect);
+    let value_size = typo(&painted).value * ctx.s;
+    let unit = painted
+        .binding
+        .as_ref()
+        .and_then(|b| b.unit.clone())
+        .or_else(|| painted.unit.clone())
+        .unwrap_or_default();
+    let value_text = static_number(current, painted.binding.as_ref());
+    let track = slider_track(rect, &value_text, &unit, value_size, ctx.s);
+    let resp = ui.interact(rect, ui.id().with(w.id.as_str()), egui::Sense::drag());
+    if resp.dragged() {
+        if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+            let frac = ((pos.x - track.min.x) / track.width().max(1.0)).clamp(0.0, 1.0);
+            let mut v = min + frac as f64 * (max - min);
+            if ctx
+                .config_value(w)
+                .is_some_and(|c| c.is_i64() || c.is_u64())
+            {
+                v = v.round();
+            } else {
+                v = (v * 10.0).round() / 10.0;
+            }
+            if (v - current).abs() > f64::EPSILON {
+                outcome.controls.push(ControlAction::Stage {
+                    path: path.to_string(),
+                    value: Value::from(v),
+                });
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
