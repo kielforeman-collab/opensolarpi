@@ -1,0 +1,40 @@
+[Unit]
+Description=OpenSolarPi voice service (voice AI, read-only)
+After=network-online.target opensolarpi.service opensolar-voice-models.service
+Wants=network-online.target opensolarpi.service
+# No Requires= on the daemon: voice is optional and must never block
+# boot. If the daemon is down, commands fail until it is back; the
+# service itself keeps listening.
+# A mic-less Pi (or a missing model) fails fast; try 3 times, then
+# stop — never a restart loop spamming the journal. `systemctl start
+# opensolarpi-voice` (after plugging in a mic) brings it back.
+StartLimitBurst=3
+StartLimitIntervalSec=300
+
+[Service]
+Type=simple
+User=opensolar
+Group=audio
+WorkingDirectory=/opt/opensolar/versions/current
+# voice.toml lives at /etc/opensolarpi/voice.toml when Kiel creates
+# one; a missing file is fine — built-in defaults apply.
+Environment=OPENSOLAR_VOICE_CONFIG=/etc/opensolarpi/voice.toml
+ExecStart=/opt/opensolar/versions/current/opensolarpi-voice
+Restart=on-failure
+RestartSec=10
+# Phase D: the voice stack can never take the monitor down. The
+# cgroup cap is the plan's 20% ceiling (800 MB on 4 GB, 1.6 GB on
+# 8 GB); systemd takes the percentage of physical RAM, so one unit
+# serves both tiers. There is deliberately no MemoryHigh: the 10%
+# figure is a design target, and enforcing it would throttle
+# legitimate 4 GB command bursts (~380 MB active). Voice is niced
+# down and low CPU weight so the daemon keeps priority under
+# contention (plan §1).
+MemoryMax=20%
+Nice=5
+CPUWeight=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

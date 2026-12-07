@@ -14,6 +14,7 @@
 use anyhow::{anyhow, Result};
 use serde_json::json;
 use std::io::Write;
+use std::time::{Duration, Instant};
 
 use crate::answer::{answer, ToolData, REFUSAL};
 use crate::audio::{frame_rms, AudioSource, FRAME_SAMPLES};
@@ -21,6 +22,7 @@ use crate::brain::{ensure_needle_tools, Brain, BrainDecision, NeedleBrain};
 use crate::config::VoiceConfig;
 use crate::intent::Intent;
 use crate::mcp::McpClient;
+use crate::resources::read_rss_bytes;
 use crate::stt::SttEngine;
 use crate::tts::TtsEngine;
 use crate::wake::WakeWordDetector;
@@ -51,6 +53,8 @@ pub struct VoiceService<'a> {
     pub brain: &'a dyn Brain,
     pub stt: &'a dyn SttEngine,
     pub tts: &'a dyn TtsEngine,
+    /// When the last command was handled (Phase D idle timeout).
+    last_activity: Instant,
 }
 
 impl<'a> VoiceService<'a> {
@@ -67,7 +71,28 @@ impl<'a> VoiceService<'a> {
             brain,
             stt,
             tts,
+            last_activity: Instant::now(),
         }
+    }
+
+    /// Seconds since the last handled command (Phase D).
+    pub fn idle_secs(&self) -> u64 {
+        self.last_activity.elapsed().as_secs()
+    }
+
+    /// Recycle the MCP client (Phase D idle unload): spawn a fresh
+    /// server and swap it in only on success. A failed respawn keeps
+    /// the old client, so the next command still works — the recycle
+    /// must never take the service down by itself.
+    pub async fn refresh_mcp(&mut self) -> Result<()> {
+        let fresh = McpClient::spawn(
+            &self.config.mcp_server_binary,
+            &self.config.daemon_url,
+            self.config.daemon_token.as_deref(),
+        )
+        .await?;
+        self.mcp = fresh;
+        Ok(())
     }
 
     /// Handle one transcript end to end: brain → call the read-only
@@ -76,6 +101,7 @@ impl<'a> VoiceService<'a> {
     /// path as well as what `listen` calls after STT.
     pub async fn handle_text(&mut self, transcript: &str) -> Result<Outcome> {
         let transcript = transcript.trim().to_string();
+        self.last_activity = Instant::now();
         // A brain infrastructure failure (e.g. the Needle subprocess
         // crashed) is a refusal, not a crash of the service: the
         // classifier already said what it could, and the audit log
@@ -184,6 +210,13 @@ impl<'a> VoiceService<'a> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        // Phase D: the log must never grow without bound on a Pi SD
+        // card — rotate past the cap, keeping the newest lines.
+        rotate_audit_log(
+            path,
+            self.config.audit_log_max_bytes,
+            self.config.audit_log_keep_lines,
+        );
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -203,13 +236,44 @@ impl<'a> VoiceService<'a> {
 
     /// The listen loop: wake → capture → STT → handle → repeat.
     /// Runs until the process is stopped.
+    ///
+    /// Phase D idle timeout (`service.idle_timeout_secs`, default
+    /// 300 s, 0 = disabled): with no wake word for that long, the
+    /// loop recycles the one long-lived subprocess — the MCP client
+    /// — and logs the resident size, then keeps waiting. A failed
+    /// recycle keeps the old client. The per-utterance stages (STT,
+    /// brain, TTS) already exit after every command, and the wake
+    /// detector is respawned every listen cycle, so the idle recycle
+    /// is what bounds the last resident piece.
     pub async fn run_listen(
         &mut self,
         wake: &mut dyn WakeWordDetector,
         audio: &mut dyn AudioSource,
     ) -> Result<()> {
         loop {
-            wake.wait_for_wake(audio)?;
+            let timeout = self.config.idle_timeout_secs;
+            let fired = if timeout == 0 {
+                wake.wait_for_wake(audio)?;
+                true
+            } else {
+                let deadline = self.last_activity + Duration::from_secs(timeout);
+                wake.wait_for_wake_deadline(audio, deadline)?
+            };
+            if !fired {
+                // Idle timeout, no wake word: recycle + measure.
+                match self.refresh_mcp().await {
+                    Ok(()) => eprintln!("voice: idle {timeout}s — MCP client recycled"),
+                    Err(e) => {
+                        eprintln!("voice: idle MCP recycle failed ({e}); keeping the old client")
+                    }
+                }
+                if let Some(rss) = read_rss_bytes(std::process::id()) {
+                    eprintln!("voice: idle RSS {} MiB", rss / 1024 / 1024);
+                }
+                self.last_activity = Instant::now();
+                continue;
+            }
+            self.last_activity = Instant::now();
             eprintln!("voice: wake word heard — listening");
             let pcm = self.capture_utterance(audio)?;
             if pcm.len() < FRAME_SAMPLES * 10 {
@@ -230,6 +294,29 @@ impl<'a> VoiceService<'a> {
             );
         }
     }
+}
+
+/// Rotate the audit log when it passes `max_bytes` (Phase D): keep
+/// the newest `keep_lines` lines, drop the rest. Best-effort — any
+/// failure just leaves the file as it is, and the next append still
+/// works. A file with fewer lines than `keep_lines` is left alone
+/// even when oversized (one giant line can't be split safely).
+fn rotate_audit_log(path: &std::path::Path, max_bytes: u64, keep_lines: usize) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if meta.len() <= max_bytes {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= keep_lines {
+        return;
+    }
+    let kept = &lines[lines.len() - keep_lines..];
+    let _ = std::fs::write(path, format!("{}\n", kept.join("\n")));
 }
 
 /// Capture one utterance from an audio source: frames until
@@ -334,15 +421,53 @@ impl CheckReport {
                 )
             },
         ));
+        // TTS voice (Phase D): the explicit model wins, otherwise the
+        // installed default voice (en_US-lessac-medium, provisional
+        // until Kiel picks after hearing samples). No file installed
+        // yet is not a failure — replies stay text-only, as before.
+        let resolved_voice = config.resolved_tts_voice_model();
         lines.push((
             "TTS voice".to_string(),
-            config.tts_voice_model.as_ref().is_some_and(|m| m.exists()),
-            match &config.tts_voice_model {
-                Some(m) if m.exists() => format!("voice {}", m.display()),
-                Some(m) => format!("voice {} not found", m.display()),
-                None => "no voice model configured — replies stay text-only".to_string(),
+            true,
+            match &resolved_voice {
+                Some(m) => format!("voice {}", m.display()),
+                None => format!(
+                    "no voice model installed — replies stay text-only (install {} to {})",
+                    crate::config::DEFAULT_TTS_VOICE_NAME,
+                    config.default_tts_voice_path().display()
+                ),
             },
         ));
+        // Resource budget (Phase D, plan §1): the systemd unit caps
+        // the whole voice cgroup at 20% of RAM; the active stack
+        // should sit under the 10% target. The check fails only when
+        // the plan's stack would exceed the hard cap — the target is
+        // a design goal, not an enforcement threshold.
+        match VoiceConfig::detect_total_ram_bytes() {
+            Some(total) => {
+                let cap = crate::resources::memory_cap_bytes(total);
+                let target = crate::resources::memory_target_bytes(total);
+                let est = crate::resources::active_stack_estimate_bytes(total);
+                let fits = crate::resources::stack_fits_target(total);
+                lines.push((
+                    "resource budget".to_string(),
+                    est <= cap,
+                    format!(
+                        "RAM {} MiB — hard cap {} MiB (20%), target {} MiB (10%), active stack ~{} MiB ({})",
+                        total / 1024 / 1024,
+                        cap / 1024 / 1024,
+                        target / 1024 / 1024,
+                        est / 1024 / 1024,
+                        if fits { "fits the target" } else { "over the target — see README" }
+                    ),
+                ));
+            }
+            None => lines.push((
+                "resource budget".to_string(),
+                true,
+                "total RAM unknown (non-Linux?) — on the Pi the cap is 20% of RAM".to_string(),
+            )),
+        }
         lines.push((
             "MCP server".to_string(),
             on_path(&config.mcp_server_binary),
@@ -576,5 +701,32 @@ mod tests {
         }
         let pcm = capture_utterance(&cfg, &mut LoudForever).unwrap();
         assert_eq!(pcm.len() / FRAME_SAMPLES, 30);
+    }
+
+    #[test]
+    fn audit_log_rotates_past_the_cap() {
+        let dir = std::env::temp_dir().join(format!("voice-d-audit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("voice-audit.jsonl");
+        // 20 short lines, ~200 bytes total.
+        let mut content = String::new();
+        for i in 0..20 {
+            content.push_str(&format!("{{\"line\":{i}}}\n"));
+        }
+        std::fs::write(&path, &content).unwrap();
+        // Under the cap: untouched.
+        rotate_audit_log(&path, 1024, 10);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        // Over the cap: only the newest 10 lines survive, in order.
+        rotate_audit_log(&path, 100, 10);
+        let kept = std::fs::read_to_string(&path).unwrap();
+        let kept_lines: Vec<&str> = kept.lines().collect();
+        assert_eq!(kept_lines.len(), 10);
+        assert!(kept_lines[0].contains("\"line\":10"));
+        assert!(kept_lines[9].contains("\"line\":19"));
+        // Missing file: no panic, no file created.
+        rotate_audit_log(&dir.join("nope.jsonl"), 0, 10);
+        assert!(!dir.join("nope.jsonl").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

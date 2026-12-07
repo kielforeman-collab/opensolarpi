@@ -7,6 +7,54 @@ when online, Needle when offline, for what the classifier can't
 match) → a spoken reply (cloud TTS when online, Piper when offline).
 See `docs/voice-ai-plan.md` §8, Phase B3.
 
+## Hardening (Phase D, plan §8)
+
+- **It can't take the monitor down.** The voice service ships as a
+  systemd unit, `opensolarpi-voice.service` (installed + enabled by
+  the pi-gen image and by `install/install-pi.sh`, which mirrors it):
+  `MemoryMax=20%` — the plan's hard ceiling, a percentage of physical
+  RAM so one unit serves both tiers (800 MB on 4 GB, 1.6 GB on 8 GB) —
+  plus `Nice=5` and `CPUWeight=10` so the daemon keeps priority under
+  contention. There is deliberately no `MemoryHigh`: the 10% figure
+  is a design target, and enforcing it would throttle legitimate
+  4 GB command bursts (~380 MB active). `opensolar` is put in group
+  `audio` so the service can open the mic. A mic-less Pi fails fast
+  and stops after 3 tries (`StartLimitBurst=3`) — never a restart
+  loop; plug in a mic and `systemctl start opensolarpi-voice`.
+- **Idle timeout** (`service.idle_timeout_secs`, default 300 s, 0 =
+  disabled): with no wake word for that long, the listen loop
+  recycles the one long-lived subprocess — the MCP client — and logs
+  the resident size, then keeps waiting. A failed recycle keeps the
+  old client. The wake detector is already respawned every listen
+  cycle and STT/brain/TTS already exit per utterance, so there was
+  nothing else long-lived to recycle.
+- **Audit log rotation** (`service.audit_log_max_bytes`, default
+  1 MiB; `service.audit_log_keep_lines`, default 500): the log
+  previously grew unbounded, one JSON line per command. It now keeps
+  the newest 500 lines once it passes 1 MiB. Best-effort — a rotation
+  failure leaves the file as it is.
+- **Sustained load proof** (`tests/load_sustained.rs`): 120 commands
+  back to back through the real pipeline (classifier brain, real
+  Phase A MCP server, mock daemon with real-schema payloads) while a
+  sampler thread watches the process tree's RSS. Measured on the
+  build VM Dec 7, 2026: **peak tree RSS 15 MiB** against the 4 GB
+  cap of 819 MiB, **0 MiB growth** across the run, **p95 latency
+  2.9 ms**, every daemon request a GET. The test also covers the
+  MCP recycle: success keeps answering, failure keeps the old client.
+- **Wake-word detector stdin** writes run on their own thread: a
+  detector that stops reading can no longer wedge the wait loop in a
+  blocking write past its deadline.
+- **`--check` reports the resource budget** (RAM, hard cap, target,
+  active-stack estimate, fits-or-not) and the resolved TTS voice —
+  with no voice file installed it says so as a note and replies stay
+  text-only; voice is optional, so a missing voice is not a failure.
+- **Mic (recommendation, Kiel's pick):** USB mic now — simplest,
+  works with the ffmpeg ALSA default capture already configured; a
+  far-field array is the later step if across-the-room listening
+  matters. **Voice (provisional default):** `en_US-lessac-medium`
+  (verified speaking in the VM); configurable via
+  `service.tts_voice_name` — Kiel confirms after hearing samples.
+
 ## The brain (Phase B2 + B3)
 
 Needle is Cactus Compute's 14 MB function-calling model
@@ -254,7 +302,8 @@ The typed twin of the voice pipeline, in two places:
   Whisper.cpp built from source (tiny model transcribed Piper speech
   correctly), openWakeWord 0.4.0 running with the built-in hey_jarvis
   model loading clean, Piper v1.2.0 with the lessac voice speaking.
-  No mic on a Pi yet, so the full listen loop on hardware is Phase D.
+  No mic on a Pi yet, so the full listen loop on hardware is still
+  hardware-gated (Phase D is done; the Pi proof is not).
   Piper's active development is the OHF-Voice piper1-gpl fork
   (GPL-3.0, not MIT) — shipping it in the Pi image is a licensing
   call to be aware of; running it as a separate process keeps it out
@@ -263,7 +312,7 @@ The typed twin of the voice pipeline, in two places:
   `needle` CLI binary (linux-x86_64, from Hugging Face) and the real
   model ran the full bench here: hybrid 40/40, raw model 24/40. The
   linux-arm64 binary is the same release, but on-Pi latency/RAM and
-  the first-call tool-index build time are unmeasured until Phase D.
+  the first-call tool-index build time are still hardware-gated.
   The bench is slow on the build VM (~3 s per Needle call, ~2.5 min
   single-threaded) — run it with `--test-threads=1`; in parallel it
   took 8 minutes, mostly CPU contention on 1.5 shared cores.
@@ -289,4 +338,5 @@ The typed twin of the voice pipeline, in two places:
 Every command appends one JSON line (timestamp, transcript, intent,
 brain, needle confidence, reply) to the audit log
 (`service.audit_log`, default `/var/log/opensolarpi/voice-audit.jsonl`).
-No audio is stored.
+No audio is stored. The log rotates at 1 MiB, keeping the newest 500
+lines (`service.audit_log_max_bytes` / `service.audit_log_keep_lines`).

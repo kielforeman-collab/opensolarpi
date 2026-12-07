@@ -52,6 +52,30 @@ impl std::fmt::Debug for SecretString {
 /// env / CLI and the matching model is selected instead.
 pub const DEFAULT_WAKE_WORD: &str = "hey jarvis";
 
+/// Provisional default Piper voice (Phase D, plan §9 #5): the
+/// `en_US-lessac-medium` voice is the one proven working on Dec 7,
+/// 2026 (Piper v1.2.0 speaking). It is the default only until Kiel
+/// picks after hearing samples — the voice stays a setting
+/// (`tts.voice_model`), and the default applies only when its file
+/// is actually installed (see `resolved_tts_voice_model`).
+pub const DEFAULT_TTS_VOICE_NAME: &str = "en_US-lessac-medium";
+
+/// Default idle timeout (Phase D, plan §1): seconds with no wake
+/// word after which the listen loop recycles the one long-lived
+/// subprocess (the MCP client) and logs the resident size. 0 =
+/// disabled (wait forever). The per-utterance stages (STT, brain,
+/// TTS) already exit after every command; the wake detector is
+/// respawned every listen cycle by construction.
+pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 300;
+
+/// Default audit-log cap (Phase D): the log is rotated once it
+/// passes this size, keeping the newest lines — the log must never
+/// grow without bound on a Pi SD card.
+pub const DEFAULT_AUDIT_LOG_MAX_BYTES: u64 = 1024 * 1024;
+
+/// Lines kept when the audit log rotates.
+pub const DEFAULT_AUDIT_LOG_KEEP_LINES: usize = 500;
+
 /// RAM boundary for the STT model pick (plan §6): below this the 4 GB
 /// stack applies (Whisper tiny); at or above it, the 8 GB stack (Whisper
 /// base). The brain stays the same in both tiers in this phase — the
@@ -103,6 +127,14 @@ pub struct VoiceConfig {
     pub silence_timeout_secs: f64,
     /// Max seconds of speech captured per command.
     pub max_utterance_secs: f64,
+    /// Idle timeout in seconds (Phase D, plan §1): no wake word for
+    /// this long and the listen loop recycles the MCP client and logs
+    /// the resident size. 0 = disabled.
+    pub idle_timeout_secs: u64,
+    /// Audit-log cap in bytes (Phase D): the log rotates past this.
+    pub audit_log_max_bytes: u64,
+    /// Lines kept when the audit log rotates.
+    pub audit_log_keep_lines: usize,
     /// Brain engine: "hybrid" (default: classifier first, Needle for
     /// what it can't match), "classifier" (B1 behaviour, no model),
     /// or "needle" (pure Needle — benching only, not the default).
@@ -184,6 +216,9 @@ impl Default for VoiceConfig {
             audit_log: PathBuf::from("/var/log/opensolarpi/voice-audit.jsonl"),
             silence_timeout_secs: 1.5,
             max_utterance_secs: 10.0,
+            idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
+            audit_log_max_bytes: DEFAULT_AUDIT_LOG_MAX_BYTES,
+            audit_log_keep_lines: DEFAULT_AUDIT_LOG_KEEP_LINES,
             brain_engine: "hybrid".to_string(),
             brain_binary: "needle".to_string(),
             brain_tools_path: None,
@@ -327,6 +362,21 @@ impl VoiceConfig {
                     .parse()
                     .map_err(|_| anyhow!("service.max_utterance_secs is not a number: {value}"))?
             }
+            "service.idle_timeout_secs" => {
+                self.idle_timeout_secs = value
+                    .parse()
+                    .map_err(|_| anyhow!("service.idle_timeout_secs is not a number: {value}"))?
+            }
+            "service.audit_log_max_bytes" => {
+                self.audit_log_max_bytes = value
+                    .parse()
+                    .map_err(|_| anyhow!("service.audit_log_max_bytes is not a number: {value}"))?
+            }
+            "service.audit_log_keep_lines" => {
+                self.audit_log_keep_lines = value
+                    .parse()
+                    .map_err(|_| anyhow!("service.audit_log_keep_lines is not a number: {value}"))?
+            }
             _ => {} // unknown keys ignored
         }
         Ok(())
@@ -408,6 +458,11 @@ impl VoiceConfig {
                 self.cloud_tts_api_key = Some(SecretString::new(v));
             }
         }
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_IDLE_TIMEOUT_SECS") {
+            if let Ok(n) = v.parse::<u64>() {
+                self.idle_timeout_secs = n;
+            }
+        }
         if let Ok(v) = std::env::var("OPENSOLAR_VOICE_CONFIG") {
             if !v.is_empty() {
                 if let Ok(cfg) = Self::load(Some(Path::new(&v))) {
@@ -449,6 +504,37 @@ impl VoiceConfig {
             None => STT_MODEL_TINY, // unknown RAM: take the small model
         };
         self.stt_model_dir.join(name)
+    }
+
+    /// Default Piper voice file (Phase D): `<model_dir>/../voices/`
+    /// — i.e. `/usr/share/opensolarpi/voice/voices/` on the Pi —
+    /// with the provisional default voice name. Voices are installed
+    /// by hand for now (see README); there is no voice-install step
+    /// in `opensolar-voice-models` yet.
+    pub fn default_tts_voice_path(&self) -> PathBuf {
+        let dir = self
+            .stt_model_dir
+            .parent()
+            .map(|p| p.join("voices"))
+            .unwrap_or_else(|| PathBuf::from("voices"));
+        dir.join(format!("{DEFAULT_TTS_VOICE_NAME}.onnx"))
+    }
+
+    /// Resolved Piper voice model: an explicit `tts.voice_model`
+    /// wins; otherwise the default voice file when it is actually
+    /// installed; otherwise `None` and replies stay text-only
+    /// (today's behaviour — a missing file never switches the
+    /// service to a broken Piper).
+    pub fn resolved_tts_voice_model(&self) -> Option<PathBuf> {
+        if let Some(m) = &self.tts_voice_model {
+            return Some(m.clone());
+        }
+        let p = self.default_tts_voice_path();
+        if p.exists() {
+            Some(p)
+        } else {
+            None
+        }
     }
 }
 
@@ -607,5 +693,64 @@ mod tests {
             resolved.file_name().unwrap().to_str().unwrap(),
             "ggml-tiny.en.bin" | "ggml-base.en.bin"
         ));
+    }
+
+    #[test]
+    fn phase_d_defaults() {
+        let cfg = VoiceConfig::default();
+        assert_eq!(cfg.idle_timeout_secs, DEFAULT_IDLE_TIMEOUT_SECS);
+        assert_eq!(cfg.idle_timeout_secs, 300);
+        assert_eq!(cfg.audit_log_max_bytes, DEFAULT_AUDIT_LOG_MAX_BYTES);
+        assert_eq!(cfg.audit_log_keep_lines, DEFAULT_AUDIT_LOG_KEEP_LINES);
+        // No voice installed in the test env: text-only, as today.
+        assert_eq!(cfg.resolved_tts_voice_model(), None);
+        assert_eq!(
+            cfg.default_tts_voice_path()
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "en_US-lessac-medium.onnx"
+        );
+    }
+
+    #[test]
+    fn phase_d_file_parsing() {
+        let mut cfg = VoiceConfig::default();
+        cfg.apply_file(
+            "[service]\nidle_timeout_secs = 60\naudit_log_max_bytes = 2048\naudit_log_keep_lines = 10\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.idle_timeout_secs, 60);
+        assert_eq!(cfg.audit_log_max_bytes, 2048);
+        assert_eq!(cfg.audit_log_keep_lines, 10);
+        assert!(cfg
+            .apply_file("[service]\nidle_timeout_secs = soon\n")
+            .is_err());
+    }
+
+    #[test]
+    fn resolved_voice_prefers_explicit_then_installed_default() {
+        let dir = std::env::temp_dir().join(format!("voice-d-test-{}", std::process::id()));
+        let models = dir.join("models");
+        let voices = dir.join("voices");
+        std::fs::create_dir_all(&voices).unwrap();
+        let default_voice = voices.join("en_US-lessac-medium.onnx");
+        std::fs::write(&default_voice, b"fake onnx").unwrap();
+        let cfg = VoiceConfig {
+            stt_model_dir: models.clone(),
+            ..VoiceConfig::default()
+        };
+        // Installed default voice is picked up with no explicit path.
+        assert_eq!(cfg.resolved_tts_voice_model(), Some(default_voice));
+        // An explicit path wins over the installed default.
+        let explicit = dir.join("other.onnx");
+        let cfg2 = VoiceConfig {
+            stt_model_dir: models,
+            tts_voice_model: Some(explicit.clone()),
+            ..VoiceConfig::default()
+        };
+        assert_eq!(cfg2.resolved_tts_voice_model(), Some(explicit));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

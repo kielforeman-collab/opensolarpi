@@ -24,6 +24,12 @@
 //! Resource rule (plan §1): only the wake-word detector stays resident.
 //! STT and TTS run as short-lived subprocesses per utterance and exit
 //! afterwards, so idle cost is just the listener (~52 MB per the plan).
+//! Phase D hardens it: the systemd unit caps the whole voice cgroup
+//! at 20% of RAM (`MemoryMax=20%`), the service is niced down so the
+//! daemon keeps CPU priority, the MCP client is recycled after
+//! `service.idle_timeout_secs` of no wake word, and the audit log
+//! rotates past `service.audit_log_max_bytes`. See `resources` for the
+//! budget math the load test measures against.
 
 pub mod answer;
 pub mod audio;
@@ -33,6 +39,7 @@ pub mod config;
 pub mod intent;
 pub mod mcp;
 pub mod pipeline;
+pub mod resources;
 pub mod stt;
 pub mod tts;
 pub mod wake;
