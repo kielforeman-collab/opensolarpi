@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Builds a native Debian/Ubuntu/Raspberry Pi OS .deb package for OpenSolarPi.
 # Usage: ./deploy/build-deb.sh [VERSION] [ARCH] [BIN_DIR]
-# Example: ./deploy/build-deb.sh 0.1.1 arm64 target/aarch64-unknown-linux-gnu/release
+# Example: ./deploy/build-deb.sh 0.1.2 arm64 target/aarch64-unknown-linux-gnu/release
 #
 # The .deb installs the versioned layout /opt/opensolar/versions/<ver>/ with
 # a `current` symlink, the systemd unit (deploy/opensolarpi.service, which
@@ -11,17 +11,17 @@ set -euo pipefail
 # service file and volatile-journald config. Its postinst creates the
 # `opensolar` system user, the data dir, enables and (re)starts the service.
 
-RAW_VERSION="${1:-0.1.1}"
+RAW_VERSION="${1:-0.1.2}"
 # A raw ref name is only usable as a Debian version if it is entirely made
 # of version characters. PR refs like "12/merge" start with a digit but
 # contain a slash, which dpkg-deb rejects ("invalid character in version
 # number") and which also nests the staging dir. Anything else falls
-# through to the sanitized 0.1.1+<ref>.<sha> form below.
+# through to the sanitized 0.1.2+<ref>.<sha> form below.
 if [[ "${RAW_VERSION}" =~ ^[0-9][A-Za-z0-9.+~-]*$ ]]; then
   VERSION="${RAW_VERSION}"
 else
   SHORT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
-  VERSION="0.1.1+${RAW_VERSION//[^a-zA-Z0-9.+~-]/}.${SHORT_SHA}"
+  VERSION="0.1.2+${RAW_VERSION//[^a-zA-Z0-9.+~-]/}.${SHORT_SHA}"
 fi
 ARCH="${2:-$(dpkg --print-architecture 2>/dev/null || echo amd64)}"
 BIN_DIR="${3:-target/release}"

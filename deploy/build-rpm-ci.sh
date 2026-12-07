@@ -7,7 +7,7 @@
 # RPM. Not for use on the host — use deploy/build-rpm.sh there.
 set -euo pipefail
 
-VERSION="${1:-0.1.1}"
+VERSION="${1:-0.1.2}"
 
 # The repo is mounted from the host runner, owned by another uid — let git
 # trust it, otherwise `git rev-parse` (used for the version suffix) fails
