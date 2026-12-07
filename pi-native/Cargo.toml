@@ -1,6 +1,6 @@
 [package]
 name = "opensolarpi-native"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Native Pi touchscreen kiosk for OpenSolarPi (Slint) — talks to the edge daemon over HTTP, read-only"
 license = "Apache-2.0"
