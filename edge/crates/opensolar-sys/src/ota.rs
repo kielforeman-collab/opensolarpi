@@ -594,10 +594,20 @@ pub async fn apply_signed_ota_update_with_options(
     }
     std::fs::rename(&staging_dir, &target_dir)?;
 
-    // Atomic symlink swap (`current.tmp` -> rename over `current`)
+    // Atomic symlink swap (`current.tmp-<pid>-<nanos>` -> rename over
+    // `current`). The tmp name is unique per call (F3): the old fixed
+    // `current.tmp` let a concurrent apply/rollback — e.g. via oscli,
+    // outside the daemon's mutex — delete the other's link mid-swap.
     #[cfg(unix)]
     {
-        let tmp_link = root.join("current.tmp");
+        let tmp_link = root.join(format!(
+            "current.tmp-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
         let cur_link = root.join("current");
         let _ = std::fs::remove_file(&tmp_link);
         std::os::unix::fs::symlink(&target_dir, &tmp_link)?;
@@ -812,9 +822,19 @@ pub fn rollback_ota_version(
     verify_ota_manifest_signature(&prev_manifest, pk)?;
     verify_slot_artifacts(&prev_dir, &prev_manifest)?;
 
+    // Unique tmp link per call (F3) — same reason as in apply: the old
+    // fixed `current.tmp` could be deleted mid-swap by a concurrent
+    // apply/rollback from another process.
     #[cfg(unix)]
     {
-        let tmp_link = root.join("current.tmp");
+        let tmp_link = root.join(format!(
+            "current.tmp-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
         let cur_link = root.join("current");
         let _ = std::fs::remove_file(&tmp_link);
         std::os::unix::fs::symlink(&prev_dir, &tmp_link)?;

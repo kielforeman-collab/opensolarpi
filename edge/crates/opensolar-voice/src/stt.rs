@@ -45,7 +45,7 @@ impl SttEngine for WhisperCppEngine {
                 self.model.display()
             ));
         }
-        let dir = std::env::temp_dir().join(format!("opensolar-voice-{}", std::process::id()));
+        let dir = crate::voice_tmp_dir();
         std::fs::create_dir_all(&dir)?;
         let wav_path = dir.join("utterance.wav");
         std::fs::write(&wav_path, crate::audio::write_wav_16k(pcm))?;
@@ -127,5 +127,20 @@ mod tests {
             transcript: "what's the battery at".to_string(),
         };
         assert_eq!(engine.transcribe(&[]).unwrap(), "what's the battery at");
+    }
+
+    #[test]
+    fn tmp_dirs_are_unique_across_threads() {
+        // F1: the old shared `opensolar-voice-{pid}` dir let parallel
+        // calls overwrite each other's audio and delete the dir
+        // mid-flight; every call must get its own dir.
+        let handles: Vec<_> = (0..16)
+            .map(|_| std::thread::spawn(crate::voice_tmp_dir))
+            .collect();
+        let mut dirs = std::collections::HashSet::new();
+        for h in handles {
+            assert!(dirs.insert(h.join().unwrap()));
+        }
+        assert_eq!(dirs.len(), 16);
     }
 }

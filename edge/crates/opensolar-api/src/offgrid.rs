@@ -904,7 +904,22 @@ pub async fn post_save_custom_profile(
                     .into_response();
             }
             let dest = dir.join(format!("{}.yaml", prof.id));
-            if let Err(e) = std::fs::write(&dest, &body.yaml) {
+            // Write temp + rename (F6 race fix): a direct write lets
+            // two concurrent saves of the same profile interleave, and
+            // a load mid-write reads partial YAML. The rename is atomic
+            // on the same filesystem; the tmp name is unique per call.
+            let tmp = dest.with_extension(format!(
+                "yaml.tmp-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            let save_res =
+                std::fs::write(&tmp, &body.yaml).and_then(|_| std::fs::rename(&tmp, &dest));
+            if let Err(e) = save_res {
+                let _ = std::fs::remove_file(&tmp);
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(serde_json::json!({ "error": e.to_string() })),

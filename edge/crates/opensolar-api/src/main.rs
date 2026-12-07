@@ -287,6 +287,7 @@ async fn main() -> Result<()> {
         data_dir,
         detection_scans: RwLock::new(HashMap::new()),
         tailscale_login: Arc::new(TailscaleLoginManager::new()),
+        ota_lock: tokio::sync::Mutex::new(()),
     });
 
     // Phase 1 #1: first-boot kiosk — an unclaimed Pi boots into the kiosk
@@ -1127,15 +1128,22 @@ async fn put_config(
     State(state): State<Arc<SharedState>>,
     Json(mut new_cfg): Json<AppConfig>,
 ) -> Response {
-    {
-        let existing = state.config.read().await;
-        if let Err(msg) = validate_and_clamp_config(&mut new_cfg, &existing, &state.profiles) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": msg})),
-            )
-                .into_response();
-        }
+    // F4 race fix: validate, save, and publish under ONE config write
+    // lock. Previously validation ran under a read lock, the save went
+    // to SQLite, and the publish took a separate write lock — two
+    // concurrent PUTs could interleave as A-save, B-save, B-publish,
+    // A-publish, leaving the DB holding B while memory held A. The
+    // guard is held across the `spawn_blocking` save await; that is
+    // one short SQLite upsert, and no other lock is taken while it is
+    // held. The settings cache is cleared after the guard drops (it
+    // was never nested under the config lock anywhere).
+    let mut cfg_guard = state.config.write().await;
+    if let Err(msg) = validate_and_clamp_config(&mut new_cfg, &cfg_guard, &state.profiles) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": msg})),
+        )
+            .into_response();
     }
     let storage = Arc::clone(&state.storage);
     let cfg_to_save = new_cfg.clone();
@@ -1156,7 +1164,8 @@ async fn put_config(
                 .into_response();
         }
     }
-    *state.config.write().await = new_cfg.clone();
+    *cfg_guard = new_cfg.clone();
+    drop(cfg_guard);
     *state.settings_cache.write().await = None;
     Json(new_cfg.to_redacted_json()).into_response()
 }
@@ -1543,6 +1552,7 @@ mod tests {
             data_dir: dir.to_path_buf(),
             detection_scans: RwLock::new(HashMap::new()),
             tailscale_login: Arc::new(TailscaleLoginManager::new()),
+            ota_lock: tokio::sync::Mutex::new(()),
         })
     }
 

@@ -46,7 +46,7 @@ impl WavSynth for PiperEngine {
                 self.voice_model.display()
             ));
         }
-        let dir = std::env::temp_dir().join(format!("opensolar-voice-{}", std::process::id()));
+        let dir = crate::voice_tmp_dir();
         std::fs::create_dir_all(&dir)?;
         let wav_path = dir.join("reply.wav");
         let out = Command::new(&self.binary)
@@ -86,7 +86,7 @@ impl TtsEngine for PiperEngine {
     fn speak(&self, text: &str) -> Result<()> {
         let bytes = self.synthesize(text)?;
         // Play the wav: write it back to a temp file for the player.
-        let dir = std::env::temp_dir().join(format!("opensolar-voice-{}", std::process::id()));
+        let dir = crate::voice_tmp_dir();
         std::fs::create_dir_all(&dir)?;
         let wav_path = dir.join("reply.wav");
         std::fs::write(&wav_path, &bytes)?;
@@ -184,8 +184,7 @@ impl TtsEngine for CloudTts {
             ) {
                 Ok(bytes) => {
                     // Play the cloud audio with the configured player.
-                    let dir = std::env::temp_dir()
-                        .join(format!("opensolar-voice-{}", std::process::id()));
+                    let dir = crate::voice_tmp_dir();
                     std::fs::create_dir_all(&dir)?;
                     let path = dir.join("cloud-reply.mp3");
                     std::fs::write(&path, &bytes)?;
