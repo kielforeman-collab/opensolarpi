@@ -1,0 +1,13 @@
+[Unit]
+Description=Grant Tailscale operator rights to the opensolar user (one-shot)
+After=tailscaled.service network-online.target
+Wants=network-online.target
+ConditionPathExists=!/etc/opensolar/tailscale-operator-done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/opensolar-tailscale-operator.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -29,8 +29,13 @@ install -d "${ROOTFS_DIR}/etc/systemd/journald.conf.d"
 install -d "${ROOTFS_DIR}/etc/avahi/services"
 install -d "${ROOTFS_DIR}/etc/udev/rules.d"
 
-# Default HDMI mode = disabled (headless, minimal power/RAM)
-echo "disabled" > "${ROOTFS_DIR}/etc/opensolar/hdmi-mode"
+# Default HDMI mode = kiosk on first boot (Phase 1 #1): the Pi shows the
+# first-run QR screen until a phone claims it; once claimed the daemon
+# falls back to the user's HDMI preference (config.appliance.hdmi_mode,
+# default `disabled`). The kiosk service is enabled so it can start on
+# first boot — opensolar-kiosk.sh still exits unless the mode file says
+# `kiosk`, so a claimed Pi with `disabled` preference stays headless.
+echo "kiosk" > "${ROOTFS_DIR}/etc/opensolar/hdmi-mode"
 
 # Copy pre-built arm64 binaries, web UI, and YAML profiles staged in files/dist/.
 # NOTE: CI stages the web bundle as `web-build`; the daemon expects it at
@@ -69,10 +74,12 @@ install -m 644 files/mosquitto.conf \
 install -m 755 files/opensolar-ota-watchdog.sh "${ROOTFS_DIR}/usr/local/bin/opensolar-ota-watchdog.sh"
 install -m 755 files/opensolar-softap.sh "${ROOTFS_DIR}/usr/local/bin/opensolar-softap.sh"
 install -m 755 files/opensolar-kiosk.sh "${ROOTFS_DIR}/usr/local/bin/opensolar-kiosk.sh"
+install -m 755 files/opensolar-tailscale-operator.sh "${ROOTFS_DIR}/usr/local/bin/opensolar-tailscale-operator.sh"
 
 install -m 644 files/opensolar-ota-watchdog.service "${ROOTFS_DIR}/etc/systemd/system/opensolar-ota-watchdog.service"
 install -m 644 files/opensolar-softap.service "${ROOTFS_DIR}/etc/systemd/system/opensolar-softap.service"
 install -m 644 files/opensolar-kiosk.service "${ROOTFS_DIR}/etc/systemd/system/opensolar-kiosk.service"
+install -m 644 files/opensolar-tailscale-operator.service "${ROOTFS_DIR}/etc/systemd/system/opensolar-tailscale-operator.service"
 
 # Main OpenSolarPi daemon unit pointing through atomic /opt/opensolar/versions/current symlink
 cat <<'EOF' > "${ROOTFS_DIR}/etc/systemd/system/opensolarpi.service"
@@ -108,6 +115,30 @@ systemctl enable mosquitto.service
 systemctl enable opensolarpi.service
 systemctl enable opensolar-ota-watchdog.service
 systemctl enable opensolar-softap.service
-# Kiosk remains disabled by default until switched via UI (`POST /api/v1/sys/hdmi`)
-systemctl disable opensolar-kiosk.service || true
+# Kiosk boots on first boot to show the first-run QR screen (Phase 1 #1);
+# the daemon falls back to the user's HDMI preference once claimed, and
+# opensolar-kiosk.sh exits unless the mode file says `kiosk`.
+systemctl enable opensolar-kiosk.service
+EOF
+
+# Tailscale (Phase 1b #1): the daemon's interactive login
+# (`POST /api/v1/remote/tailscale/login/start`) needs the `tailscale`
+# binary AND a running tailscaled. Tailscale is not in Debian's repos, so
+# it cannot go in 00-packages — add the official pkgs.tailscale.com repo
+# and install it here, then enable the daemon. Operator rights for the
+# `opensolar` user (so the daemon can run `tailscale up` with no sudo)
+# are granted at first boot by opensolar-tailscale-operator.service.
+on_chroot <<'EOF'
+set -e
+if ! command -v tailscale >/dev/null 2>&1; then
+  mkdir -p /usr/share/keyrings
+  curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg \
+    -o /usr/share/keyrings/tailscale-archive-keyring.gpg
+  curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.tailscale-keyring.list \
+    -o /etc/apt/sources.list.d/tailscale.list
+  apt-get update -qq
+  apt-get install -y -qq tailscale
+fi
+systemctl enable tailscaled.service
+systemctl enable opensolar-tailscale-operator.service
 EOF

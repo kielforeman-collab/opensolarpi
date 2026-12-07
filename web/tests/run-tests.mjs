@@ -1,0 +1,33 @@
+// Run the web unit tests: compile the DOM-free helpers with tsc, then
+// run node:test against them. No test framework dependency.
+// Usage: npm test (from web/)
+import { execFileSync, spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const testsDir = path.dirname(fileURLToPath(import.meta.url));
+const webDir = path.resolve(testsDir, '..');
+
+execFileSync(
+  'npx',
+  [
+    'tsc',
+    'src/lib/onboarding.ts',
+    '--outDir',
+    'tests/.compiled',
+    '--module',
+    'nodenext',
+    '--target',
+    'es2022',
+    '--moduleResolution',
+    'nodenext',
+    '--skipLibCheck'
+  ],
+  { cwd: webDir, stdio: 'inherit' }
+);
+
+const res = spawnSync('node', ['--test', 'tests/onboarding.test.mjs'], {
+  cwd: webDir,
+  stdio: 'inherit'
+});
+process.exit(res.status ?? 1);

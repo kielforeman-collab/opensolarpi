@@ -273,6 +273,32 @@ if [ "${NO_START}" -eq 0 ]; then
     done
 fi
 
+# --- Tailscale (Phase 1b #1): primary remote access -------------------------
+# The daemon's interactive login needs the `tailscale` binary and a running
+# tailscaled. Tailscale is not in Debian's repos, so it is installed from
+# the official installer (not a .deb Depends). Then grant the `opensolar`
+# daemon user operator rights once (`tailscale set --operator=opensolar`)
+# so it can run `tailscale up` with no sudo and no sudoers rule. All of
+# this is best-effort: a failure here only means remote access must be set
+# up by hand later, it never blocks the install.
+if ! command -v tailscale >/dev/null 2>&1; then
+    log "Installing Tailscale (remote access)…"
+    if curl -fsSL https://tailscale.com/install.sh | sh; then
+        log "Tailscale installed."
+    else
+        log "WARNING: Tailscale install failed — remote access will need manual setup (curl -fsSL https://tailscale.com/install.sh | sh)."
+    fi
+fi
+if command -v tailscale >/dev/null 2>&1; then
+    systemctl enable tailscaled.service >/dev/null 2>&1 || true
+    systemctl start tailscaled.service >/dev/null 2>&1 || true
+    if tailscale set --operator=opensolar >/dev/null 2>&1; then
+        log "Granted Tailscale operator rights to user 'opensolar'."
+    else
+        log "WARNING: could not grant Tailscale operator rights (tailscaled may not be up yet) — run once as root: tailscale set --operator=opensolar"
+    fi
+fi
+
 # --- Done: print the exact URL + first-run steps ------------------------------
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo
@@ -281,14 +307,18 @@ echo "  Open:  http://opensolar.local:8080"
 [ -n "${IP}" ] && echo "  or:    http://${IP}:8080"
 echo
 echo "First run:"
-echo "  1. Open the URL above and create your admin password. The one-time"
-echo "     bootstrap token (valid 24 h) is in:"
+echo "  1. Scan the QR code on the Pi's screen (or open"
+echo "     http://opensolar.local:8080/setup and type the 8-char claim code)"
+echo "     to claim the Pi from your phone — no password is needed; the"
+echo "     phone gets a device-bound credential automatically."
+echo "  2. Or create an admin password in the UI. The one-time bootstrap"
+echo "     token (valid 24 h, headless fallback) is in:"
 echo "       /var/lib/opensolarpi/keys/admin.token"
 if [ -r /var/lib/opensolarpi/keys/admin.token ]; then
     echo "     token: $(cat /var/lib/opensolarpi/keys/admin.token)"
 fi
-echo "  2. Add your inverter/BMS under Devices (19 built-in profiles; RUiXU RX-12K"
+echo "  3. Add your inverter/BMS under Devices (19 built-in profiles; RUiXU RX-12K"
 echo "     and EG4 12000XP first-class). Writes stay OFF by default"
 echo "     (read_only_mode) until you explicitly enable them."
-echo "  3. If you flashed the pi-gen image, change the OS password now: passwd"
-echo "  4. Logs: journalctl -u opensolarpi.service -f"
+echo "  4. If you flashed the pi-gen image, change the OS password now: passwd"
+echo "  5. Logs: journalctl -u opensolarpi.service -f"

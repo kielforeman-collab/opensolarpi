@@ -4,6 +4,7 @@ mod ecosystem;
 mod offgrid;
 mod poller;
 mod remote;
+mod setup;
 mod system;
 
 use anyhow::Result;
@@ -56,14 +57,20 @@ use opensolar_mqtt::{
     MqttSettingMeta,
 };
 use opensolar_storage::{HistoryPoint, Storage};
-use opensolar_tunnel::{generate_claim_code, DeviceIdentity, TunnelTelemetry};
+use opensolar_tunnel::{generate_claim_code, DeviceIdentity, TailscaleLoginManager, TunnelTelemetry};
 use poller::{
     refresh_settings_cache, spawn_poller, spawn_settings_cache_refresher,
     spawn_telemetry_retention_loop, SharedState,
 };
 use remote::{
-    get_pairing_qr_svg, get_remote_status, post_cloudflare_connect, post_rotate_claim_code,
-    post_tailscale_connect, spawn_edge_tunnel,
+    get_pairing_qr_svg, get_remote_status, get_tailscale_login_status,
+    post_cloudflare_connect, post_rotate_claim_code, post_tailscale_connect,
+    post_tailscale_login_cancel, post_tailscale_login_start, post_tailscale_logout,
+    spawn_edge_tunnel,
+};
+use setup::{
+    delete_paired_device, get_onboarding_qr_svg, get_paired_devices, get_setup_state,
+    post_setup_claim,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -217,6 +224,16 @@ async fn main() -> Result<()> {
     let initial_ags_stats = load_ags_stats(&storage);
     let auth = Arc::new(EdgeAuthManager::load_or_init(&data_dir, &storage)?);
 
+    // Phase 1 #8: sites that already have an admin password (set up before
+    // the claim flow existed) are claimed by definition — never show them
+    // the first-run screen.
+    if !config.remote.claimed && !auth.setup_required().await {
+        config.remote.claimed = true;
+        if let Err(e) = storage.save_config(&config) {
+            tracing::warn!("Failed persisting claimed migration: {e}");
+        }
+    }
+
     let http_client = Arc::new(
         reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
@@ -248,7 +265,26 @@ async fn main() -> Result<()> {
         http_client,
         auth,
         data_dir,
+        tailscale_login: Arc::new(TailscaleLoginManager::new()),
     });
+
+    // Phase 1 #1: first-boot kiosk — an unclaimed Pi boots into the kiosk
+    // showing the first-run QR; a claimed Pi uses the user's HDMI
+    // preference. No-op on non-Pi hosts.
+    {
+        let cfg = state.config.read().await;
+        let unclaimed = !cfg.remote.claimed && state.auth.setup_required().await;
+        match opensolar_sys::reconcile_first_boot_hdmi(
+            &state.data_dir,
+            cfg.appliance.hdmi_mode,
+            cfg.appliance.kiosk_on_first_boot,
+            unclaimed,
+        ) {
+            Ok(Some(res)) => tracing::info!("First-boot HDMI: {}", res.message),
+            Ok(None) => {}
+            Err(e) => tracing::warn!("First-boot HDMI reconciliation failed: {e}"),
+        }
+    }
 
     // Derive local loopback URL for reverse-tunnel HTTP/WS forwarding
     let local_port = args
@@ -396,7 +432,25 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         .route("/api/v1/remote/pairing-qr.svg", get(get_pairing_qr_svg))
         .route("/api/v1/remote/pairing/rotate", post(post_rotate_claim_code))
         .route("/api/v1/remote/tailscale/connect", post(post_tailscale_connect))
+        .route(
+            "/api/v1/remote/tailscale/login/start",
+            post(post_tailscale_login_start),
+        )
+        .route(
+            "/api/v1/remote/tailscale/login/status",
+            get(get_tailscale_login_status),
+        )
+        .route(
+            "/api/v1/remote/tailscale/login/cancel",
+            post(post_tailscale_login_cancel),
+        )
+        .route("/api/v1/remote/tailscale/logout", post(post_tailscale_logout))
         .route("/api/v1/remote/cloudflare/connect", post(post_cloudflare_connect))
+        .route("/api/v1/setup/state", get(get_setup_state))
+        .route("/api/v1/setup/onboarding-qr.svg", get(get_onboarding_qr_svg))
+        .route("/api/v1/setup/claim", post(post_setup_claim))
+        .route("/api/v1/setup/devices", get(get_paired_devices))
+        .route("/api/v1/setup/devices/:id", delete(delete_paired_device))
         .route("/api/v1/sys/status", get(get_sys_status))
         .route("/api/v1/sys/hdmi", post(post_sys_hdmi))
         .route("/api/v1/sys/wifi/provision", post(post_sys_wifi_provision))
@@ -1384,6 +1438,7 @@ mod tests {
             http_client: Arc::new(reqwest::Client::new()),
             auth,
             data_dir: dir.to_path_buf(),
+            tailscale_login: Arc::new(TailscaleLoginManager::new()),
         })
     }
 
@@ -2763,6 +2818,236 @@ mod tests {
             asset.headers().get(header::CACHE_CONTROL).is_none(),
             "Hashed JS asset must remain cacheable"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 1 #4/#5/#8/#9 end-to-end over HTTP: unclaimed state exposes
+    /// the code + onboarding URI, the QR renders, a wrong code is rejected,
+    /// the typed bare code claims the site (single-use: the old code then
+    /// fails, the rotated code re-pairs), the minted device token
+    /// authenticates, and revoking it ends its access.
+    #[tokio::test]
+    async fn setup_claim_flow_single_use_and_device_token() {
+        let dir = std::env::temp_dir().join(format!("osp_claim_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        {
+            let mut cfg = state.config.write().await;
+            cfg.remote.claim_code = "OSP-2345-6789".into();
+            cfg.remote.claimed = false;
+            state.storage.save_config(&cfg).unwrap();
+        }
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let client = reqwest::Client::new();
+
+        // Unclaimed: state exposes the code + onboarding URI, QR renders.
+        let st: serde_json::Value = client
+            .get(format!("http://{addr}/api/v1/setup/state"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(st["claimed"], false);
+        assert_eq!(st["owner_exists"], false);
+        assert_eq!(st["claim_code"], "OSP-2345-6789");
+        assert!(st["onboarding_uri"]
+            .as_str()
+            .unwrap()
+            .starts_with("osp://onboard?v=1&"));
+        let qr = client
+            .get(format!("http://{addr}/api/v1/setup/onboarding-qr.svg"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(qr.status(), StatusCode::OK);
+        assert!(qr.text().await.unwrap().contains("<svg"));
+
+        // Wrong code -> 401 (and does not rotate the code).
+        let bad = client
+            .post(format!("http://{addr}/api/v1/setup/claim"))
+            .json(&serde_json::json!({"claim_code": "OSP-9999-9999"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
+
+        // Typed bare 8-char code claims the site; device token is minted.
+        let claimed: serde_json::Value = client
+            .post(format!("http://{addr}/api/v1/setup/claim"))
+            .json(&serde_json::json!({
+                "claim_code": "23456789",
+                "device_name": "Test Phone",
+                "device_public_key": "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(claimed["claimed"], true);
+        let device_token = claimed["device_token"].as_str().unwrap().to_string();
+        assert!(device_token.starts_with("osp_dev_"));
+        let device_id = claimed["device"]["id"].as_str().unwrap().to_string();
+        let session_tok = claimed["token"].as_str().unwrap().to_string();
+
+        // Claimed: state hides the code/URI, QR is gone.
+        let st2: serde_json::Value = client
+            .get(format!("http://{addr}/api/v1/setup/state"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(st2["claimed"], true);
+        assert_eq!(st2["owner_exists"], true);
+        assert!(st2.get("claim_code").is_none());
+        assert!(st2.get("onboarding_uri").is_none());
+        let qr2 = client
+            .get(format!("http://{addr}/api/v1/setup/onboarding-qr.svg"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(qr2.status(), StatusCode::GONE);
+
+        // The old code is single-use: presenting it again fails…
+        let replay = client
+            .post(format!("http://{addr}/api/v1/setup/claim"))
+            .json(&serde_json::json!({"claim_code": "OSP-2345-6789"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
+
+        // …but the rotated code (as an authenticated owner would fetch via
+        // the rotate endpoint) re-pairs a second phone.
+        let rotated = state.config.read().await.remote.claim_code.clone();
+        assert_ne!(rotated, "OSP-2345-6789");
+        let repair = client
+            .post(format!("http://{addr}/api/v1/setup/claim"))
+            .json(&serde_json::json!({"claim_code": rotated, "device_name": "Second Phone"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(repair.status(), StatusCode::OK);
+
+        // The minted device token authenticates as owner…
+        let cfg_resp = client
+            .get(format!("http://{addr}/api/v1/config"))
+            .header("Authorization", format!("Bearer {device_token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cfg_resp.status(), StatusCode::OK);
+
+        // …until revoked in Settings.
+        let devices: serde_json::Value = client
+            .get(format!("http://{addr}/api/v1/setup/devices"))
+            .header("Authorization", format!("Bearer {session_tok}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(devices.as_array().unwrap().len(), 2);
+        let revoked = client
+            .delete(format!("http://{addr}/api/v1/setup/devices/{device_id}"))
+            .header("Authorization", format!("Bearer {session_tok}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(revoked.status(), StatusCode::OK);
+        let locked = client
+            .get(format!("http://{addr}/api/v1/config"))
+            .header("Authorization", format!("Bearer {device_token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(locked.status(), StatusCode::UNAUTHORIZED);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 1 #4: a claim arriving through the reverse-tunnel loopback
+    /// proxy (carrying the tunnel internal token) is refused — claims are
+    /// LAN/SoftAP only, never via the relay.
+    #[tokio::test]
+    async fn setup_claim_rejects_relay_tunnel_token() {
+        let dir = std::env::temp_dir().join(format!("osp_claim_relay_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        {
+            let mut cfg = state.config.write().await;
+            cfg.remote.claim_code = "OSP-2345-6789".into();
+            state.storage.save_config(&cfg).unwrap();
+        }
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let client = reqwest::Client::new();
+        let tun_tok = state.auth.tunnel_internal_token().to_string();
+        let resp = client
+            .post(format!("http://{addr}/api/v1/setup/claim"))
+            .header("x-opensolar-token", tun_tok)
+            .json(&serde_json::json!({"claim_code": "OSP-2345-6789"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert!(!state.config.read().await.remote.claimed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 1b #2/#6: the interactive login endpoints answer with a
+    /// well-formed status payload. This host has no usable `tailscale`
+    /// binary (the stub here rejects `--version`), so start fails cleanly
+    /// as not-installed instead of hanging — the real login flow needs a
+    /// Pi with Tailscale installed and a real account.
+    #[tokio::test]
+    async fn tailscale_login_status_without_binary() {
+        let dir = std::env::temp_dir().join(format!("osp_tslogin_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (session_tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+
+        let status: serde_json::Value = client
+            .get(format!("http://{addr}/api/v1/remote/tailscale/login/status"))
+            .header("Authorization", format!("Bearer {session_tok}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        // No usable binary here: either idle (status read) …
+        assert!(matches!(
+            status["phase"].as_str(),
+            Some("idle") | Some("failed")
+        ));
+
+        let start: serde_json::Value = client
+            .post(format!("http://{addr}/api/v1/remote/tailscale/login/start"))
+            .header("Authorization", format!("Bearer {session_tok}"))
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        // …and start reports not-installed rather than spawning anything.
+        // (On a host with a real tailscale binary this would be
+        // starting/waiting_login instead.)
+        if start["phase"] == "failed" {
+            assert_eq!(start["error_kind"], "not_installed");
+        } else {
+            assert!(matches!(
+                start["phase"].as_str(),
+                Some("starting") | Some("waiting_login") | Some("connected")
+            ));
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

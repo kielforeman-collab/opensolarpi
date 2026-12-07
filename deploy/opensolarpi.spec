@@ -32,6 +32,12 @@ Requires:       ca-certificates
 Requires:       avahi
 Requires:       systemd
 Requires:       systemd-udev
+# NOTE: Tailscale is NOT a package dependency — it is not in Fedora's (or
+# Debian's) repos. The Pi image installs it from the official Tailscale apt
+# repo (os-image/.../00-run.sh) and install-pi.sh installs it via the
+# official installer when missing; the daemon's interactive login
+# (POST /api/v1/remote/tailscale/login/start) needs the binary + a running
+# tailscaled, and surfaces a clear error when either is absent.
 Requires(post): systemd
 Requires(preun): systemd
 Requires(postun): systemd

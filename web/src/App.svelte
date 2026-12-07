@@ -12,6 +12,9 @@
   import { playUiSound, playAlertSound, setLcarsActive } from './lib/sounds';
   import { applyTheme, getTheme, resolveInitialTheme } from './lib/themes';
   import RemotePortal from './lib/components/RemotePortal.svelte';
+  import SetupScreen from './lib/components/SetupScreen.svelte';
+  import SetupWizard from './lib/components/SetupWizard.svelte';
+  import TailnetScreen from './lib/components/TailnetScreen.svelte';
   import EcosystemAndSystem from './lib/components/EcosystemAndSystem.svelte';
   import Settings from './lib/components/Settings.svelte';
   import LayoutView from './lib/components/LayoutView.svelte';
@@ -65,6 +68,15 @@
   const kioskMode =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('kiosk') === '1';
+
+  // Phase 1 first-boot routes (also reachable as ?setup=1 / ?wizard=1 /
+  // ?tailnet=1, which is how the screens link to each other and how the
+  // vite preview serves them without SPA-fallback rewrites).
+  const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const pathname = typeof window !== 'undefined' ? window.location.pathname : '';
+  const setupRoute = pathname === '/setup' || params?.get('setup') === '1';
+  const wizardRoute = pathname === '/wizard' || params?.get('wizard') === '1';
+  const tailnetRoute = pathname === '/tailnet' || params?.get('tailnet') === '1';
 
   let activeView = $state<View>('overview');
   let settingsSection = $state<SettingsSection>('settings');
@@ -558,7 +570,13 @@
 </script>
 
 <div class="shell">
-  {#if kioskMode}
+  {#if setupRoute}
+    <SetupScreen />
+  {:else if wizardRoute}
+    <SetupWizard />
+  {:else if tailnetRoute}
+    <TailnetScreen />
+  {:else if kioskMode}
     <KioskFlow
       snap={snap}
       themeId={theme.id}
@@ -678,7 +696,7 @@
           title="Click to switch sites or configure LAN ↔ Relay failover"
         >
           <span class="dot" class:live={wsConnected}></span>
-          <span class="txt">{activeConn.transport === 'relay' ? `Relay · ${activeConn.role}` : 'LAN connected'}</span>
+          <span class="txt">{activeConn.transport === 'relay' ? `Relay · ${activeConn.role}` : activeConn.transport === 'tailscale' ? 'Tailscale' : 'LAN connected'}</span>
           {#if activeConn.transport !== 'relay'}<span class="mono" style="color:var(--text-muted); font-weight:500;">{lanHost}</span>{/if}
         </button>
         {#if activeConn.transport === 'lan' && edgeAuth}
@@ -731,7 +749,7 @@
             onclick={() => goView('settings', 'remote')}
             title="Click to switch sites or configure LAN ↔ Relay failover"
           >
-            {activeConn.transport === 'relay' ? `Relay · ${activeConn.role}` : 'Direct LAN'}
+            {activeConn.transport === 'relay' ? `Relay · ${activeConn.role}` : activeConn.transport === 'tailscale' ? 'Tailscale' : 'Direct LAN'}
           </button>
           {#if snap?.active_tou_tier}
             <span class="status-chip mono">

@@ -23,8 +23,14 @@
     loadRelaySession,
     resetToLocalLan,
     saveRelaySession,
+    saveTailnetInfo,
     type RelaySession
   } from '../connection';
+  import {
+    keyExpiryInfo,
+    tailnetDashboardUrl,
+    TAILSCALE_ADMIN_MACHINES_URL
+  } from '../onboarding';
   import type {
     ActiveConnectionInfo,
     AppConfig,
@@ -96,6 +102,15 @@
         authRelayUrl = remoteStatus.relay_url
           .replace(/^wss:\/\//, 'https://')
           .replace(/^ws:\/\//, 'http://');
+      }
+      // Cache the Pi's tailnet identity so the PWA can prefer the
+      // MagicDNS / 100.x address when away from home (Phase 1b #5).
+      if (remoteStatus.tailscale.running) {
+        saveTailnetInfo({
+          dnsName: remoteStatus.tailscale.dns_name,
+          ipAddresses: remoteStatus.tailscale.ip_addresses,
+          tailnet: remoteStatus.tailscale.tailnet ?? null
+        });
       }
     } catch {
       // handled gracefully
@@ -305,6 +320,27 @@
       <div class="panel-sub">
         Automatic 400ms LAN probe fails over transparently to zero-storage OpenSolarPi Relay when away from home · Role: <strong class="mono">{activeConn.role.toUpperCase()}</strong>
       </div>
+      {#if remoteStatus?.tailscale.running}
+        <!-- Phase 1b #7: the default state after the scan is simply
+             "Remote: on (Tailscale)" — no mode choice up front. -->
+        <div class="panel-sub" style="margin-top:6px;">
+          <strong style="color:var(--battery);">Remote: on (Tailscale)</strong>
+          {#if tailnetDashboardUrl({ dnsName: remoteStatus.tailscale.dns_name, ipAddresses: remoteStatus.tailscale.ip_addresses })}
+            · <a class="mono" href={tailnetDashboardUrl({ dnsName: remoteStatus.tailscale.dns_name, ipAddresses: remoteStatus.tailscale.ip_addresses })}>
+              {tailnetDashboardUrl({ dnsName: remoteStatus.tailscale.dns_name, ipAddresses: remoteStatus.tailscale.ip_addresses })}
+            </a>
+          {/if}
+          <a href="/?tailnet=1" style="margin-left:8px;">Phone setup →</a>
+        </div>
+        {#if remoteStatus.tailscale.key_expires_at_unix}
+          {@const expiry = keyExpiryInfo(remoteStatus.tailscale.key_expires_at_unix)}
+          {#if expiry.level !== 'ok'}
+            <div class="panel-sub" style="margin-top:4px; color:var(--danger);">{expiry.message}
+              <a href={TAILSCALE_ADMIN_MACHINES_URL} target="_blank" rel="noreferrer">Disable key expiry →</a>
+            </div>
+          {/if}
+        {/if}
+      {/if}
     </div>
     {#if activeConn.transport === 'relay'}
       <button class="btn sm" onclick={handleSwitchLocal}>Return to Direct Local Pi</button>
@@ -568,38 +604,44 @@
         </div>
       </div>
 
-      <div class="field-grid" style="margin-bottom:12px;">
-        <div class="field">
-          <label for="pi-rmode">Remote Access Mode</label>
-          <select id="pi-rmode" class="select" bind:value={config.remote.mode}>
-            <option value="local_only">Local LAN Only (Offline)</option>
-            <option value="open_relay">OpenSolarPi Reverse-Tunnel Relay</option>
-            <option value="tailscale">Tailscale / Headscale VPN</option>
-            <option value="cloudflare_tunnel">Cloudflare Tunnel</option>
-          </select>
+      <!-- Phase 1b #7: mode selection no longer sits up front. The default
+           is "Remote: on (Tailscale)" (banner above); the mode picker,
+           relay URL, LAN hint and SSH options live in Advanced. -->
+      <details class="advanced">
+        <summary>Advanced remote settings — mode, relay URL, LAN hint, SSH</summary>
+        <div class="field-grid" style="margin-bottom:12px; margin-top:12px;">
+          <div class="field">
+            <label for="pi-rmode">Remote Access Mode</label>
+            <select id="pi-rmode" class="select" bind:value={config.remote.mode}>
+              <option value="local_only">Local LAN Only (Offline)</option>
+              <option value="open_relay">OpenSolarPi Reverse-Tunnel Relay</option>
+              <option value="tailscale">Tailscale / Headscale VPN</option>
+              <option value="cloudflare_tunnel">Cloudflare Tunnel</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="pi-rurl">Relay URL</label>
+            <input id="pi-rurl" class="input mono" bind:value={config.remote.relay_url} />
+          </div>
+          <div class="field">
+            <label for="pi-lan">LAN Probe URL Hint</label>
+            <input id="pi-lan" class="input mono" bind:value={config.remote.lan_hint} placeholder="http://opensolar.local:8080" />
+          </div>
+          <div class="field">
+            <label for="pi-sshp">Local SSH Port</label>
+            <input id="pi-sshp" class="input mono" type="number" bind:value={config.remote.ssh_port} />
+          </div>
         </div>
-        <div class="field">
-          <label for="pi-rurl">Relay URL</label>
-          <input id="pi-rurl" class="input mono" bind:value={config.remote.relay_url} />
-        </div>
-        <div class="field">
-          <label for="pi-lan">LAN Probe URL Hint</label>
-          <input id="pi-lan" class="input mono" bind:value={config.remote.lan_hint} placeholder="http://opensolar.local:8080" />
-        </div>
-        <div class="field">
-          <label for="pi-sshp">Local SSH Port</label>
-          <input id="pi-sshp" class="input mono" type="number" bind:value={config.remote.ssh_port} />
-        </div>
-      </div>
 
-      <div style="margin-bottom:12px; font-size:13px;">
-        <label>
-          <input type="checkbox" bind:checked={config.remote.ssh_enabled} />
-          Enable E2EE Remote SSH Forwarding (key-only recommended; `ProxyCommand oscli ssh proxy {config.site_id}`)
-        </label>
-      </div>
+        <div style="margin-bottom:12px; font-size:13px;">
+          <label>
+            <input type="checkbox" bind:checked={config.remote.ssh_enabled} />
+            Enable E2EE Remote SSH Forwarding (key-only recommended; `ProxyCommand oscli ssh proxy {config.site_id}`)
+          </label>
+        </div>
 
-      <button class="btn primary" onclick={handleSaveRemoteConfig}>Save Pi Remote Config</button>
+        <button class="btn primary" onclick={handleSaveRemoteConfig}>Save Pi Remote Config</button>
+      </details>
       {#if piBanner}
         <p class="kpi-meta mono" style="color:var(--battery); margin-top:8px;">{piBanner}</p>
       {/if}
@@ -623,6 +665,15 @@
           </span>
         </div>
         <div class="panel-sub" style="margin-bottom:8px;">{remoteStatus.tailscale.detail}</div>
+        {#if remoteStatus.tailscale.running && tailnetDashboardUrl({ dnsName: remoteStatus.tailscale.dns_name, ipAddresses: remoteStatus.tailscale.ip_addresses })}
+          <div class="panel-sub" style="margin-bottom:8px;">
+            Dashboard over the tailnet:
+            <a class="mono" href={tailnetDashboardUrl({ dnsName: remoteStatus.tailscale.dns_name, ipAddresses: remoteStatus.tailscale.ip_addresses })}>
+              {tailnetDashboardUrl({ dnsName: remoteStatus.tailscale.dns_name, ipAddresses: remoteStatus.tailscale.ip_addresses })}
+            </a>
+            <a href="/?tailnet=1" style="margin-left:8px;">Phone setup →</a>
+          </div>
+        {/if}
         <div class="field-grid" style="margin-bottom:8px;">
           <div class="field">
             <label for="ts-key">Tailscale Auth Key</label>
@@ -669,6 +720,14 @@
 {/if}
 
 <style>
+  .advanced {
+    margin-top: 4px;
+  }
+  .advanced summary {
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--text-muted);
+  }
   .subbox {
     background: var(--bg);
     border: 1px solid var(--border);

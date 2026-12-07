@@ -90,6 +90,26 @@ pub fn save_sounds_enabled(on: bool) {
     }
 }
 
+/// First-run marker: written once the site is claimed, so the
+/// first-run screen never reappears — even if the daemon is
+/// unreachable on a later boot (the daemon's claimed state is still
+/// authoritative while it answers; this only covers the unreachable
+/// case). Removed only by an explicit factory reset / re-pair flow.
+pub fn load_setup_done() -> bool {
+    config_dir()
+        .map(|d| d.join("setup-done"))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| t.trim() == "1")
+        .unwrap_or(false)
+}
+
+pub fn save_setup_done() {
+    if let Some(dir) = config_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("setup-done"), "1");
+    }
+}
+
 #[derive(Clone)]
 pub struct Api {
     pub base: String,
@@ -437,6 +457,36 @@ impl Api {
         )
     }
 
+    // --- First-run onboarding (Phase 1 #2 + 1b #3) ---
+    // Daemon endpoints (landed in edge/ on this branch):
+    // - GET /api/v1/setup/state -> {claimed, owner_exists,
+    //   setup_required, site_id, site_name, claim_code?,
+    //   onboarding_uri?} (`edge/.../setup.rs`)
+    // - POST /api/v1/remote/tailscale/login/start {} and
+    //   GET /api/v1/remote/tailscale/login/status ->
+    //   {phase, login_url?, tailnet?, dns_name?, ip_addresses?,
+    //   detail, error_kind?} (`edge/.../remote.rs`,
+    //   `TailscaleLoginPhase`, snake_case)
+    // Callers must still treat a 404 as "older daemon" and fall back
+    // (see first_run::poll_setup / poll_tailscale).
+    /// GET /api/v1/setup/state — claimed state + onboarding payload.
+    pub fn setup_state(&self) -> Result<Value, String> {
+        self.get("/api/v1/setup/state")
+    }
+
+    /// POST /api/v1/remote/tailscale/login/start — start one
+    /// interactive Tailscale login (the process behind it must stay
+    /// alive until approval; call once per login, never per poll).
+    /// Body `{}` is fine: `login_server` / `force_reauth` default.
+    pub fn tailscale_login_start(&self) -> Result<Value, String> {
+        self.post_empty("/api/v1/remote/tailscale/login/start")
+    }
+
+    /// GET /api/v1/remote/tailscale/login/status — pollable login state.
+    pub fn tailscale_login_status(&self) -> Result<Value, String> {
+        self.get("/api/v1/remote/tailscale/login/status")
+    }
+
     pub fn cloudflare_connect(&self, tunnel_token: &str) -> Result<Value, String> {
         self.post(
             "/api/v1/remote/cloudflare/connect",
@@ -479,7 +529,7 @@ impl Api {
     }
 }
 
-fn url_encode(s: &str) -> String {
+pub(crate) fn url_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {

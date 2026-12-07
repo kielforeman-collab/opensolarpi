@@ -82,6 +82,39 @@ pub fn read_hdmi_status(data_dir: &Path, configured_mode: HdmiMode) -> HdmiStatu
     }
 }
 
+/// Phase 1 #1 — first-boot kiosk reconciliation.
+///
+/// Effective HDMI target:
+/// - unclaimed + `kiosk_on_first_boot` → `Kiosk` (the first-run QR screen),
+///   regardless of the user's stored `hdmi_mode` preference;
+/// - otherwise → the user's `hdmi_mode` preference.
+///
+/// Applies the target only when the live mode file disagrees (idempotent
+/// across reboots), and only on a Raspberry Pi — on dev machines this is a
+/// no-op so local development never touches HDMI state. Returns the switch
+/// result when a change was applied, `None` when already at target (or not
+/// a Pi); callers log the error.
+pub fn reconcile_first_boot_hdmi(
+    data_dir: &Path,
+    configured_mode: HdmiMode,
+    kiosk_on_first_boot: bool,
+    unclaimed: bool,
+) -> Result<Option<HdmiSwitchResult>> {
+    if !is_raspberry_pi() {
+        return Ok(None);
+    }
+    let target = if unclaimed && kiosk_on_first_boot {
+        HdmiMode::Kiosk
+    } else {
+        configured_mode
+    };
+    let current = read_hdmi_status(data_dir, configured_mode).active_mode;
+    if current == target {
+        return Ok(None);
+    }
+    Ok(Some(apply_hdmi_mode(data_dir, target)?))
+}
+
 /// Switches HDMI output mode (`disabled`, `console`, `kiosk`) and persists the mode marker
 /// used by `opensolar-kiosk.service` on boot. Safely degrades on non-Pi / container hosts.
 pub fn apply_hdmi_mode(data_dir: &Path, mode: HdmiMode) -> Result<HdmiSwitchResult> {

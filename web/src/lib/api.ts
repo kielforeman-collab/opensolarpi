@@ -9,6 +9,10 @@ import type {
   AppConfig,
   AutomationAuditRecord,
   AutomationRule,
+  ClaimRequest,
+  ClaimResponse,
+  DetectionKind,
+  DetectionResult,
   DeviceProfileSummary,
   ForecastReport,
   HistoryPoint,
@@ -20,8 +24,10 @@ import type {
   RuleEvalPreview,
   RuleRuntimeState,
   SettingsResponse,
+  SetupStateResponse,
   SiteRole,
   SiteSnapshot,
+  TailscaleLoginStatus,
   TariffConfig,
   TotalsResponse,
   WriteResult
@@ -295,6 +301,135 @@ export async function connectTailscale(params: {
     body: JSON.stringify(params)
   });
   return res.json();
+}
+
+// --- Phase 1 first-boot QR pairing + Phase 1b interactive Tailscale login ---
+//
+// These endpoints are the daemon agent's contract (see types.ts). Until the
+// daemon lands them, callers must tolerate 404/501 — fetchSetupState falls
+// back to GET /api/v1/remote/status so the first-run screen still renders.
+
+export async function fetchSetupState(): Promise<SetupStateResponse> {
+  const res = await apiFetch('/api/v1/setup/state');
+  if (res.ok) return res.json();
+  // Daemon predates the endpoint: derive the same shape from remote status.
+  // `claimed` is unknown there, so treat "remote status answers" as the
+  // fallback signal and let the caller decide (setup screen shows the QR +
+  // claim code and polls; a claimed Pi redirects away once the real
+  // endpoint answers claimed:true).
+  const remote = await fetchRemoteStatus();
+  return {
+    claimed: false,
+    site_id: remote.tunnel.assigned_site_id ?? '',
+    site_name: '',
+    claim_code: remote.claim_code || null,
+    claim_expires_at_unix: null,
+    pairing_qr_svg: remote.pairing_qr_svg || null,
+    host: remote.lan_hint ?? null,
+    lan_ip: null,
+    softap_active: false,
+    onboarding_payload: null
+  };
+}
+
+/** Raw pairing-QR SVG from the daemon (EcLevel H + emblem variant — the
+ *  daemon renders it; the web never re-implements QR rendering). */
+export async function fetchPairingQrSvg(): Promise<string> {
+  const res = await apiFetch('/api/v1/remote/pairing-qr.svg');
+  if (!res.ok) throw new Error(`Pairing QR HTTP ${res.status}`);
+  return res.text();
+}
+
+/** Claim this Pi as its owner with the 8-char code from the QR / typed in. */
+export async function claimOnboard(req: ClaimRequest): Promise<ClaimResponse> {
+  const res = await apiFetch('/api/v1/setup/claim', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      claim_code: req.claim_code,
+      device_public_key: req.device_public_key ?? null,
+      device_name: req.device_name ?? null
+    })
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return {
+      ok: false,
+      claimed: false,
+      site_id: '',
+      error: body.error || `Claim HTTP ${res.status}`
+    };
+  }
+  return body as ClaimResponse;
+}
+
+/** Start the interactive Tailscale login: daemon runs `tailscale up`
+ *  (no auth key) in the background and returns the login URL to render
+ *  as a QR. The process must stay alive until approval — poll the status. */
+export async function startTailscaleLogin(): Promise<{
+  ok: boolean;
+  login_url: string | null;
+  expires_at_unix: number | null;
+  error?: string;
+}> {
+  const res = await apiFetch('/api/v1/remote/tailscale/login/start', { method: 'POST' });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return {
+      ok: false,
+      login_url: null,
+      expires_at_unix: null,
+      error: body.error || `Tailscale login start HTTP ${res.status}`
+    };
+  }
+  return body;
+}
+
+/** Pollable interactive-login status (states + tailnet IP/MagicDNS +
+ *  key-expiry info). */
+export async function fetchTailscaleLoginStatus(): Promise<TailscaleLoginStatus> {
+  const res = await apiFetch('/api/v1/remote/tailscale/login/status');
+  if (!res.ok) throw new Error(`Tailscale login status HTTP ${res.status}`);
+  return res.json();
+}
+
+/**
+ * Phase 2 device-detection client stub (TODO(phase2-detection)).
+ * The wizard calls this exact shape; until the detection engine exists the
+ * daemon answers `status: 'not_implemented'` (or 404, which we map to the
+ * same) and the wizard shows the manual "add it by hand / coming soon"
+ * path instead of pretending a scan happened. Do NOT present stub results
+ * as detected hardware.
+ */
+export async function runSetupDetection(
+  kind: DetectionKind
+): Promise<DetectionResult> {
+  try {
+    const res = await apiFetch('/api/v1/setup/detect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind })
+    });
+    if (!res.ok) {
+      return {
+        status: 'not_implemented',
+        kind,
+        devices: [],
+        message:
+          res.status === 404
+            ? 'Detection engine not available yet (Phase 2).'
+            : `Detection HTTP ${res.status}`
+      };
+    }
+    return res.json();
+  } catch (e: any) {
+    return {
+      status: 'error',
+      kind,
+      devices: [],
+      message: e?.message ?? 'Detection request failed'
+    };
+  }
 }
 
 export async function connectCloudflare(

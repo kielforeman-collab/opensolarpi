@@ -1,0 +1,319 @@
+//! First-boot setup endpoints (Phase 1 #4, #5, #8, #9).
+//!
+//! - `GET /api/v1/setup/state` — public; tells the first-run screens
+//!   (Pi kiosk, web `/setup`, phone) whether the site is claimed and
+//!   whether an owner exists yet, plus the current onboarding payload
+//!   while unclaimed.
+//! - `GET /api/v1/setup/onboarding-qr.svg` — public while unclaimed;
+//!   renders the versioned `osp://onboard` QR at error-correction H.
+//! - `POST /api/v1/setup/claim` — public, LAN/SoftAP only, never via the
+//!   relay. The phone presents the 8-char claim code (scanned or typed)
+//!   plus its device public key; the daemon verifies it, marks the site
+//!   claimed, rotates the code (single-use), and mints the owner's
+//!   device-bound credential behind the scenes.
+//! - `GET /api/v1/setup/devices` / `DELETE /api/v1/setup/devices/:id` —
+//!   authenticated; list and revoke paired phones (Settings).
+
+use crate::auth::{session_cookie_header, SESSION_TTL_SECS};
+use crate::poller::SharedState;
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use opensolar_core::{detect_lan_ip, normalize_claim_code, OnboardingPayload};
+use opensolar_tunnel::{generate_claim_code, render_onboarding_qr_svg};
+use serde::Deserialize;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+/// Host part of `lan_hint` (`http://opensolar.local:8080` → `opensolar.local`).
+fn host_from_lan_hint(lan_hint: &Option<String>) -> String {
+    let Some(hint) = lan_hint.as_deref().filter(|s| !s.trim().is_empty()) else {
+        return "opensolar.local".into();
+    };
+    let no_scheme = hint
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(hint);
+    let host = no_scheme.split([':', '/']).next().unwrap_or("");
+    if host.is_empty() {
+        "opensolar.local".into()
+    } else {
+        host.to_string()
+    }
+}
+
+/// Builds the current onboarding payload: fresh 15-minute expiry on every
+/// call, so a photographed QR stops working shortly after it leaves the screen.
+pub fn build_onboarding_payload(cfg: &opensolar_core::AppConfig) -> OnboardingPayload {
+    OnboardingPayload::new(
+        host_from_lan_hint(&cfg.remote.lan_hint),
+        detect_lan_ip(),
+        cfg.site_id.clone(),
+        Some(cfg.site_name.clone()),
+        cfg.remote.device_public_key.clone(),
+        cfg.remote.claim_code.clone(),
+        None,
+    )
+}
+
+pub async fn get_setup_state(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await.clone();
+    let claimed = cfg.remote.claimed;
+    let owner_exists = state.auth.owner_exists().await;
+    let setup_required = state.auth.setup_required().await;
+    let mut body = serde_json::json!({
+        "claimed": claimed,
+        "owner_exists": owner_exists,
+        "setup_required": setup_required,
+        "site_id": cfg.site_id,
+        "site_name": cfg.site_name,
+    });
+    // While unclaimed the first-run screens need the claim code and the
+    // onboarding URI; once claimed both disappear for good.
+    if !claimed {
+        let payload = build_onboarding_payload(&cfg);
+        body["claim_code"] = serde_json::json!(cfg.remote.claim_code);
+        body["onboarding_uri"] = serde_json::json!(payload.to_uri());
+    }
+    Json(body)
+}
+
+pub async fn get_onboarding_qr_svg(State(state): State<Arc<SharedState>>) -> Response {
+    let cfg = state.config.read().await.clone();
+    if cfg.remote.claimed {
+        return (
+            StatusCode::GONE,
+            Json(serde_json::json!({
+                "error": "This site is already claimed — the onboarding QR is no longer available. Re-pair from Settings.",
+            })),
+        )
+            .into_response();
+    }
+    let payload = build_onboarding_payload(&cfg);
+    match render_onboarding_qr_svg(&payload) {
+        Ok(svg) => ([(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")], svg).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ClaimRequest {
+    /// 8-char claim code, scanned (`OSP-XXXX-XXXX`) or typed (bare 8 chars).
+    pub claim_code: String,
+    /// Friendly phone name shown in Settings ("Kiel's iPhone").
+    #[serde(default)]
+    pub device_name: Option<String>,
+    /// The phone's own Ed25519 public key (`ed25519:…`), if it has one.
+    #[serde(default)]
+    pub device_public_key: Option<String>,
+}
+
+/// Constant-time string equality (claim-code comparison must not leak the
+/// match position through timing).
+fn ct_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub async fn post_setup_claim(
+    State(state): State<Arc<SharedState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<ClaimRequest>,
+) -> Response {
+    // Never accept claims via the relay: a relay-forwarded request arrives
+    // on loopback carrying the tunnel internal token, which would otherwise
+    // pass the LAN check below.
+    if state.auth.is_tunnel_request(&headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "Owner claims are accepted over the local network / SoftAP only, never via the relay.",
+            })),
+        )
+            .into_response();
+    }
+    if !state.auth.is_local_request(peer, &headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "Owner claims are accepted from the local network only.",
+            })),
+        )
+            .into_response();
+    }
+
+    let ip_key = format!("ip:{}", state.auth.client_ip(peer, &headers));
+    let keys = [ip_key.as_str(), "edge:claim"];
+    if let Err(retry_after) = state.auth.rate_limiter.check(&keys) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, retry_after.to_string())],
+            Json(serde_json::json!({
+                "error": format!("Too many failed claim attempts. Retry in {retry_after}s."),
+                "retry_after_seconds": retry_after,
+            })),
+        )
+            .into_response();
+    }
+
+    let presented = normalize_claim_code(&req.claim_code).unwrap_or_default();
+    let current = state.config.read().await.remote.claim_code.clone();
+    if presented.is_empty() || !ct_eq(&presented, &current) {
+        state.auth.rate_limiter.record_failure(&keys);
+        // Generic error: do not reveal whether the code or the site state
+        // was wrong.
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "Invalid or expired claim code. Check the code on the Pi's first-run screen (or rotate it in Settings) and try again.",
+            })),
+        )
+            .into_response();
+    }
+
+    // Success: single-use — rotate the code so this QR/code can never be
+    // presented again, mark the site claimed, and mint the phone's
+    // device-bound credential behind the scenes (Phase 1 #5). The
+    // bootstrap-token + invented-password flow is untouched as the
+    // headless fallback.
+    let (device_info, device_token) = match state
+        .auth
+        .mint_paired_device(
+            &state.storage,
+            req.device_name.as_deref().unwrap_or("Phone"),
+            req.device_public_key.clone(),
+        )
+        .await
+    {
+        Ok(pair) => pair,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    let new_code = generate_claim_code();
+    let (was_claimed, hdmi_mode, kiosk_on_first_boot) = {
+        let mut cfg = state.config.write().await;
+        let was_claimed = cfg.remote.claimed;
+        cfg.remote.claim_code = new_code;
+        cfg.remote.claimed = true;
+        let hdmi_mode = cfg.appliance.hdmi_mode;
+        let kiosk_on_first_boot = cfg.appliance.kiosk_on_first_boot;
+        if let Err(e) = state.storage.save_config(&cfg) {
+            tracing::error!("Failed persisting config after claim: {e}");
+        }
+        (was_claimed, hdmi_mode, kiosk_on_first_boot)
+    };
+    state.auth.rate_limiter.record_success(&keys);
+    tracing::info!(
+        "Site claimed by paired device {} ({}){}",
+        device_info.id,
+        device_info.name,
+        if was_claimed { " (re-pair)" } else { "" }
+    );
+
+    // First boot is over: fall back to the user's HDMI preference (the
+    // kiosk that showed the QR stops unless the user chose kiosk).
+    if let Err(e) = opensolar_sys::reconcile_first_boot_hdmi(
+        &state.data_dir,
+        hdmi_mode,
+        kiosk_on_first_boot,
+        false,
+    ) {
+        tracing::warn!("HDMI fallback after claim failed: {e}");
+    }
+
+    // Issue a normal 1h session as well, so the phone can use the web UI
+    // immediately; the long-lived `device_token` is the durable credential
+    // it stores in secure storage.
+    match state.auth.issue_session_token() {
+        Ok((token, expires_at)) => {
+            let cookie = session_cookie_header(&token);
+            (
+                StatusCode::OK,
+                [(header::SET_COOKIE, cookie)],
+                Json(serde_json::json!({
+                    "ok": true,
+                    "claimed": true,
+                    "device": device_info,
+                    "device_token": device_token,
+                    "token": token,
+                    "expires_at": expires_at,
+                    "ttl_seconds": SESSION_TTL_SECS,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn get_paired_devices(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    Json(state.auth.list_paired_devices().await)
+}
+
+pub async fn delete_paired_device(
+    State(state): State<Arc<SharedState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.auth.revoke_paired_device(&state.storage, &id).await {
+        Ok(true) => Json(serde_json::json!({ "revoked": true, "id": id })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "No paired device with that id" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lan_hint_host_parsing() {
+        assert_eq!(
+            host_from_lan_hint(&Some("http://opensolar.local:8080".into())),
+            "opensolar.local"
+        );
+        assert_eq!(
+            host_from_lan_hint(&Some("http://192.168.1.42:8080/".into())),
+            "192.168.1.42"
+        );
+        assert_eq!(host_from_lan_hint(&None), "opensolar.local");
+        assert_eq!(host_from_lan_hint(&Some("".into())), "opensolar.local");
+    }
+
+    #[test]
+    fn constant_time_eq_behaves() {
+        assert!(ct_eq("OSP-AAAA-BBBB", "OSP-AAAA-BBBB"));
+        assert!(!ct_eq("OSP-AAAA-BBBB", "OSP-AAAA-BBBC"));
+        assert!(!ct_eq("OSP-AAAA-BBBB", "OSP-AAAA-BBB"));
+    }
+}

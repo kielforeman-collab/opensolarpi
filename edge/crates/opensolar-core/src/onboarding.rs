@@ -1,0 +1,369 @@
+//! Versioned first-boot onboarding QR payload — the single source of truth
+//! for the `osp://onboard` URI shared by the Pi (egui/Slint/web first-run
+//! screens), the phone app, and the PWA.
+//!
+//! Canonical shape (Phase 1 #3):
+//! ```text
+//! osp://onboard?v=1&host=opensolar.local&ip=<lan-ip>&site=<site-id>
+//!     &pub=<ed25519 device key>&claim=OSP-XXXX-XXXX&exp=<unix-expiry>
+//! ```
+//!
+//! LAN-first: the phone reaches the Pi at `host` (mDNS, `opensolar.local`)
+//! with `ip` as the fallback when mDNS does not resolve (notably Android
+//! Chrome). `pub` is the Pi's persistent Ed25519 device key so the phone
+//! can pin the Pi it scanned; `claim` is the single-use 8-char claim code
+//! (see [`normalize_claim_code`]); `exp` bounds the payload's lifetime —
+//! the QR is re-rendered with a fresh expiry while the site is unclaimed,
+//! so a photographed QR stops working shortly after it leaves the screen.
+//!
+//! This module is deliberately dependency-light (std + chrono + serde) so
+//! every crate can use it. QR rendering lives in `opensolar-tunnel`
+//! (`render_qr_svg`), which encodes the URI from [`OnboardingPayload::to_uri`].
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+
+/// Current onboarding payload version. Parsers must reject anything else.
+pub const ONBOARDING_PAYLOAD_VERSION: u32 = 1;
+
+/// How long a rendered onboarding QR payload stays valid (seconds).
+/// The first-run screen re-renders with a fresh expiry; a stale QR is
+/// rejected by [`OnboardingPayload::parse`] even if the claim code inside
+/// is still current.
+pub const ONBOARDING_PAYLOAD_TTL_SECS: i64 = 900;
+
+/// URI scheme + host for the onboarding payload.
+pub const ONBOARDING_URI_SCHEME: &str = "osp://onboard";
+
+/// The Crockford-style alphabet used by claim codes (no 0/O/1/I; L is allowed).
+pub const CLAIM_CODE_ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+/// Normalizes a claim code as typed or scanned: strips spaces/dashes,
+/// uppercases, and accepts either the bare 8 characters (`XXXXYYYY`) or
+/// the full `OSP-XXXX-YYYY` form. Returns the canonical `OSP-XXXX-YYYY`
+/// form, or an error when the shape is wrong.
+pub fn normalize_claim_code(input: &str) -> Result<String, String> {
+    let compact: String = input
+        .trim()
+        .chars()
+        .filter(|c| *c != '-' && *c != ' ' && *c != '_')
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    let bare = compact.strip_prefix("OSP").unwrap_or(&compact);
+    if bare.len() != 8 {
+        return Err(format!(
+            "claim code must be 8 characters (got {})",
+            bare.len()
+        ));
+    }
+    if !bare
+        .bytes()
+        .all(|b| CLAIM_CODE_ALPHABET.contains(&b))
+    {
+        return Err(
+            "claim code uses only 2-9 and A-Z except I and O".into(),
+        );
+    }
+    Ok(format!("OSP-{}-{}", &bare[..4], &bare[4..]))
+}
+
+/// True when `input` is a well-formed claim code in either accepted form.
+pub fn is_valid_claim_code(input: &str) -> bool {
+    normalize_claim_code(input).is_ok()
+}
+
+/// Percent-encode a query value (RFC 3986 unreserved set left as-is).
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Percent-decode a query value (`+` is a literal plus here, not a space —
+/// our encoder never emits `+` for spaces).
+fn percent_decode(value: &str) -> Result<String, String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                if i + 2 >= bytes.len() {
+                    return Err("truncated % escape in onboarding payload".into());
+                }
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3])
+                    .map_err(|_| "invalid % escape in onboarding payload".to_string())?;
+                let byte = u8::from_str_radix(hex, 16)
+                    .map_err(|_| "invalid % escape in onboarding payload".to_string())?;
+                out.push(byte);
+                i += 3;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).map_err(|_| "onboarding payload is not valid UTF-8".into())
+}
+
+/// The versioned onboarding payload carried by the first-boot QR code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnboardingPayload {
+    /// Payload version (`v=`); must be [`ONBOARDING_PAYLOAD_VERSION`].
+    pub version: u32,
+    /// mDNS hostname of the Pi, e.g. `opensolar.local`.
+    pub host: String,
+    /// LAN IPv4 address of the Pi (fallback when mDNS does not resolve).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip: Option<String>,
+    /// Site id (`config.site_id`).
+    pub site_id: String,
+    /// Human-readable site name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_name: Option<String>,
+    /// Pi device public key (`ed25519:<base64>`).
+    pub device_public_key: String,
+    /// Single-use claim code (`OSP-XXXX-XXXX`).
+    pub claim_code: String,
+    /// Unix expiry of this rendered payload.
+    pub exp: i64,
+}
+
+impl OnboardingPayload {
+    /// Builds a payload that expires `ttl_secs` from now (defaults to
+    /// [`ONBOARDING_PAYLOAD_TTL_SECS`] when `ttl_secs` is `None`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        host: impl Into<String>,
+        ip: Option<String>,
+        site_id: impl Into<String>,
+        site_name: Option<String>,
+        device_public_key: impl Into<String>,
+        claim_code: impl Into<String>,
+        ttl_secs: Option<i64>,
+    ) -> Self {
+        Self {
+            version: ONBOARDING_PAYLOAD_VERSION,
+            host: host.into(),
+            ip,
+            site_id: site_id.into(),
+            site_name,
+            device_public_key: device_public_key.into(),
+            claim_code: claim_code.into(),
+            exp: Utc::now().timestamp() + ttl_secs.unwrap_or(ONBOARDING_PAYLOAD_TTL_SECS),
+        }
+    }
+
+    /// Serializes to the canonical `osp://onboard?...` URI.
+    pub fn to_uri(&self) -> String {
+        let mut q = format!(
+            "v={}&host={}&site={}&pub={}&claim={}&exp={}",
+            self.version,
+            percent_encode(&self.host),
+            percent_encode(&self.site_id),
+            percent_encode(&self.device_public_key),
+            percent_encode(&self.claim_code),
+            self.exp
+        );
+        if let Some(ip) = &self.ip {
+            q.push_str(&format!("&ip={}", percent_encode(ip)));
+        }
+        if let Some(name) = &self.site_name {
+            q.push_str(&format!("&name={}", percent_encode(name)));
+        }
+        format!("{ONBOARDING_URI_SCHEME}?{q}")
+    }
+
+    /// Parses and validates an `osp://onboard?...` URI. Rejects unknown
+    /// versions, malformed claim codes, missing required fields, and
+    /// expired payloads.
+    pub fn parse(uri: &str) -> Result<Self, String> {
+        let query = uri
+            .strip_prefix(ONBOARDING_URI_SCHEME)
+            .ok_or_else(|| format!("onboarding payload must start with {ONBOARDING_URI_SCHEME}"))?
+            .strip_prefix('?')
+            .ok_or_else(|| "onboarding payload has no query string".to_string())?;
+
+        let mut get = |key: &str| -> Option<String> {
+            query.split('&').find_map(|pair| {
+                let (k, v) = pair.split_once('=')?;
+                if k == key {
+                    percent_decode(v).ok()
+                } else {
+                    None
+                }
+            })
+        };
+        let required = |key: &str, get: &mut dyn FnMut(&str) -> Option<String>| {
+            get(key).ok_or_else(|| format!("onboarding payload is missing '{key}'"))
+        };
+
+        let version: u32 = required("v", &mut get)?
+            .parse()
+            .map_err(|_| "onboarding payload 'v' is not a number".to_string())?;
+        if version != ONBOARDING_PAYLOAD_VERSION {
+            return Err(format!(
+                "unsupported onboarding payload version {version} (expected {ONBOARDING_PAYLOAD_VERSION})"
+            ));
+        }
+        let host = required("host", &mut get)?;
+        if host.trim().is_empty() {
+            return Err("onboarding payload 'host' is empty".into());
+        }
+        let ip = get("ip");
+        let site_id = required("site", &mut get)?;
+        let site_name = get("name");
+        let device_public_key = required("pub", &mut get)?;
+        if !device_public_key.starts_with("ed25519:") {
+            return Err("onboarding payload 'pub' must be an ed25519: public key".into());
+        }
+        let claim_code = normalize_claim_code(&required("claim", &mut get)?)
+            .map_err(|e| format!("onboarding payload 'claim': {e}"))?;
+        let exp: i64 = required("exp", &mut get)?
+            .parse()
+            .map_err(|_| "onboarding payload 'exp' is not a number".to_string())?;
+        if exp <= Utc::now().timestamp() {
+            return Err("onboarding payload has expired — rescan the QR code".into());
+        }
+
+        Ok(Self {
+            version,
+            host,
+            ip,
+            site_id,
+            site_name,
+            device_public_key,
+            claim_code,
+            exp,
+        })
+    }
+}
+
+/// Best-effort LAN IPv4 of this host: opens a UDP socket to a public
+/// address (no packets are sent — `connect` only selects the source
+/// address the kernel would use) and reads the local address back.
+/// Returns `None` when offline / unroutable.
+pub fn detect_lan_ip() -> Option<String> {
+    use std::net::UdpSocket;
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("8.8.8.8:80").ok()?;
+    let addr = sock.local_addr().ok()?;
+    if addr.ip().is_loopback() || addr.ip().is_unspecified() {
+        return None;
+    }
+    Some(addr.ip().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> OnboardingPayload {
+        OnboardingPayload::new(
+            "opensolar.local",
+            Some("192.168.1.42".into()),
+            "home-solar",
+            Some("Home".into()),
+            "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "OSP-2345-6789",
+            Some(900),
+        )
+    }
+
+    #[test]
+    fn round_trip_uri_parse() {
+        let p = sample();
+        let uri = p.to_uri();
+        assert!(uri.starts_with("osp://onboard?v=1&"));
+        let back = OnboardingPayload::parse(&uri).unwrap();
+        assert_eq!(back, p);
+    }
+
+    #[test]
+    fn round_trip_without_optional_fields() {
+        let p = OnboardingPayload::new(
+            "opensolar.local",
+            None,
+            "site-1",
+            None,
+            "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "OSP-ABCD-EFGH",
+            None,
+        );
+        let back = OnboardingPayload::parse(&p.to_uri()).unwrap();
+        assert_eq!(back.ip, None);
+        assert_eq!(back.site_name, None);
+        assert_eq!(back.claim_code, "OSP-ABCD-EFGH");
+    }
+
+    #[test]
+    fn parse_rejects_bad_version_and_expired() {
+        let p = sample();
+        let uri_v2 = p.to_uri().replacen("v=1", "v=2", 1);
+        assert!(OnboardingPayload::parse(&uri_v2)
+            .unwrap_err()
+            .contains("unsupported onboarding payload version 2"));
+
+        let expired = OnboardingPayload {
+            exp: Utc::now().timestamp() - 1,
+            ..p.clone()
+        };
+        assert!(OnboardingPayload::parse(&expired.to_uri())
+            .unwrap_err()
+            .contains("expired"));
+    }
+
+    #[test]
+    fn parse_rejects_wrong_scheme_missing_fields_and_bad_claim() {
+        assert!(OnboardingPayload::parse("https://example.com/?v=1").is_err());
+        assert!(OnboardingPayload::parse("osp://onboard?v=1&host=x").is_err());
+        let mut p = sample();
+        p.claim_code = "OSP-0000-0000".into();
+        assert!(OnboardingPayload::parse(&p.to_uri()).is_err());
+        p.claim_code = "OSP-1111-1111".into();
+        assert!(OnboardingPayload::parse(&p.to_uri()).is_err());
+        let mut p = sample();
+        p.device_public_key = "rsa:AAAA".into();
+        assert!(OnboardingPayload::parse(&p.to_uri())
+            .unwrap_err()
+            .contains("ed25519"));
+    }
+
+    #[test]
+    fn claim_code_normalization_accepts_typed_forms() {
+        assert_eq!(
+            normalize_claim_code("osp-2345-6789").unwrap(),
+            "OSP-2345-6789"
+        );
+        assert_eq!(normalize_claim_code("23456789").unwrap(), "OSP-2345-6789");
+        assert_eq!(normalize_claim_code(" 2345 6789 ").unwrap(), "OSP-2345-6789");
+        assert!(normalize_claim_code("OSP-2345-678").is_err());
+        assert!(normalize_claim_code("OSP-2345-678O").is_err());
+        assert!(normalize_claim_code("OSP-2345-678I").is_err());
+        assert!(is_valid_claim_code("ABCD-EFGH"));
+        assert!(!is_valid_claim_code("nope"));
+    }
+
+    #[test]
+    fn percent_round_trip_for_site_name_with_spaces() {
+        let p = OnboardingPayload::new(
+            "opensolar.local",
+            None,
+            "site-1",
+            Some("Kiel's Cabin & Solar".into()),
+            "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "OSP-2345-6789",
+            Some(60),
+        );
+        let back = OnboardingPayload::parse(&p.to_uri()).unwrap();
+        assert_eq!(back.site_name.as_deref(), Some("Kiel's Cabin & Solar"));
+    }
+}

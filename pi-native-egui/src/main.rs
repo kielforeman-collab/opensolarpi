@@ -18,6 +18,7 @@
 mod api;
 mod auth;
 mod daemon;
+mod first_run;
 mod layout;
 mod layout_render;
 mod lcars;
@@ -282,6 +283,7 @@ enum Msg {
     Sample(Sample, Value),
     Auth(bool),
     Daemon(DaemonState),
+    FirstRun(first_run::SetupPoll, first_run::TsPoll),
 }
 
 struct App {
@@ -384,6 +386,10 @@ struct App {
     snapshot_at: Option<Instant>,
     /// Render notes already logged once (dedupes the per-frame notes).
     layout_notes_seen: std::collections::HashSet<String>,
+    /// First-run onboarding screen (Phase 1 #2 + 1b #3): shown on
+    /// first boot while the site is unclaimed, never again once
+    /// claimed. The boot screen when active.
+    first_run: first_run::FirstRun,
 }
 
 /// Embed Antonio (OFL, assets/fonts/) as the proportional face. Without
@@ -424,7 +430,7 @@ fn setup_fonts(ctx: &egui::Context) {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, base: String) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, base: String, force_first_run: bool, demo_first_run: bool) -> Self {
         let token = api::load_token();
         let api = Api::new(base.clone(), token);
         let (tx, rx): (Sender<Msg>, Receiver<Msg>) = std::sync::mpsc::channel();
@@ -453,7 +459,17 @@ impl App {
                 std::thread::sleep(Duration::from_secs(3));
             });
         }
-        // Sidecar daemon: if nothing answers on the configured URL and
+        // First-run screen: on unless a previous boot already claimed
+        // the site (marker file), forced by --view firstrun, or demo
+        // data for screenshots (--demo-firstrun). The poll thread
+        // feeds it until the site is claimed, then exits.
+        let show_first_run = demo_first_run || force_first_run || !api::load_setup_done();
+        let first_run = first_run::FirstRun::new(show_first_run, demo_first_run);
+        if show_first_run && !demo_first_run {
+            let api4 = api.clone();
+            let tx4 = tx.clone();
+            std::thread::spawn(move || first_run::poll_loop(api4, tx4));
+        }
         // a daemon binary sits next to this executable, start it in
         // demo mode. Never spawns a second daemon when one is already
         // running (e.g. the laptop's warp-core daemon on 8080).
@@ -548,6 +564,7 @@ impl App {
             layout_chart: HashMap::new(),
             snapshot_at: None,
             layout_notes_seen: Default::default(),
+            first_run,
         };
         setup_fonts(&cc.egui_ctx);
         app.apply_theme(&cc.egui_ctx);
@@ -779,6 +796,15 @@ impl eframe::App for App {
                     self.snapshot_at = Some(Instant::now());
                 }
                 Msg::Auth(ok) => self.authed = ok,
+                Msg::FirstRun(setup, ts) => {
+                    let was_active = self.first_run.active;
+                    self.first_run.apply_poll(setup, ts);
+                    if was_active && !self.first_run.active {
+                        // Claimed: the screen disappears forever.
+                        api::save_setup_done();
+                        self.view = View::WarpCore;
+                    }
+                }
                 // Daemon state is tracked by the daemon thread; the
                 // app no longer shows it (the status line is just
                 // "Live" + the live numbers now). The binding keeps
@@ -798,6 +824,18 @@ impl eframe::App for App {
             (r.width() / 1024.0).min(r.height() / 600.0).clamp(0.5, 3.0)
         };
         self.scale = s;
+        // ---- First-run screen (Phase 1 #2 + 1b #3) ----
+        // The boot screen while the site is unclaimed: it replaces
+        // every other view (layout screens included) and never appears
+        // again once claimed.
+        if self.first_run.active {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(Color32::BLACK).inner_margin(0.0))
+                .show(ui, |ui| {
+                    self.first_run_view(ui);
+                });
+            return;
+        }
         // Alert mode from live data: fault = red, grid down = yellow,
         // else nominal green. A mode change recolours the whole shell
         // (palette shift) and plays the alert sound.
@@ -2163,6 +2201,9 @@ fn main() -> eframe::Result<()> {
     let mut base = std::env::var("OPENSOLAR_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".to_string());
     let mut initial_view = View::WarpCore;
     let mut initial_subpage: Option<String> = None;
+    let mut force_first_run = false;
+    let mut demo_first_run = false;
+    let mut size = (1024.0f32, 600.0f32);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -2171,7 +2212,8 @@ fn main() -> eframe::Result<()> {
                     base = u;
                 }
             }
-            // Screenshot/QA shortcut: open straight on a sub-view.
+            // Screenshot/QA shortcut: show the first-run screen with
+            // live daemon data (polls the real endpoints).
             "--view" => {
                 if let Some(v) = args.next() {
                     initial_view = match v.to_lowercase().as_str() {
@@ -2180,8 +2222,28 @@ fn main() -> eframe::Result<()> {
                         "controls" => View::Controls,
                         "alerts" => View::Alerts,
                         "settings" => View::Settings,
+                        "firstrun" => {
+                            force_first_run = true;
+                            View::WarpCore
+                        }
                         _ => View::WarpCore,
                     };
+                }
+            }
+            // Screenshot/QA shortcut: first-run screen with fabricated
+            // payload + fake Tailscale URL, no daemon needed. Demo
+            // only — the screen is labelled DEMO.
+            "--demo-firstrun" => {
+                demo_first_run = true;
+            }
+            // Screenshot/QA shortcut: window size, e.g. --size 1920x1080.
+            "--size" => {
+                if let Some(v) = args.next() {
+                    if let Some((w, h)) = v.split_once('x') {
+                        if let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>()) {
+                            size = (w, h);
+                        }
+                    }
                 }
             }
             // Screenshot/QA shortcut: open straight on a settings
@@ -2204,7 +2266,7 @@ fn main() -> eframe::Result<()> {
     let base = base.trim_end_matches('/').to_string();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1024.0, 600.0])
+            .with_inner_size([size.0, size.1])
             .with_title("OpenSolarPi"),
         ..Default::default()
     };
@@ -2212,7 +2274,7 @@ fn main() -> eframe::Result<()> {
         "OpenSolarPi (egui)",
         options,
         Box::new(move |cc| {
-            let mut app = App::new(cc, base);
+            let mut app = App::new(cc, base, force_first_run, demo_first_run);
             app.prev_view = initial_view;
             if let Some(stem) = initial_subpage {
                 app.settings_subpage = Some(stem);

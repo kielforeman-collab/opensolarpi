@@ -333,6 +333,12 @@ pub struct RemoteConfig {
     #[serde(default)]
     pub tailscale_login_server: Option<String>,
     pub cloudflare_tunnel_configured: bool,
+    /// Phase 1: true once a phone has completed the first-boot claim
+    /// handshake (`POST /api/v1/setup/claim`). The first-run QR screen
+    /// disappears once this is set; re-pair goes through the authenticated
+    /// rotate endpoint instead.
+    #[serde(default)]
+    pub claimed: bool,
 }
 
 fn default_ssh_port() -> u16 {
@@ -361,6 +367,7 @@ impl Default for RemoteConfig {
             tailscale_enabled: false,
             tailscale_login_server: None,
             cloudflare_tunnel_configured: false,
+            claimed: false,
         }
     }
 }
@@ -560,6 +567,13 @@ pub enum HdmiMode {
 pub struct ApplianceConfig {
     #[serde(default)]
     pub hdmi_mode: HdmiMode,
+    /// Phase 1 #1: when true (default), a Pi with no owner yet boots into
+    /// the kiosk showing the first-run QR screen, regardless of
+    /// `hdmi_mode`. Once the site is claimed the daemon falls back to the
+    /// user's `hdmi_mode` preference. The Ecosystem & Pi HDMI toggle still
+    /// owns `hdmi_mode`; this only governs the pre-claim override.
+    #[serde(default = "default_true")]
+    pub kiosk_on_first_boot: bool,
     #[serde(default = "default_softap_prefix")]
     pub softap_ssid_prefix: String,
     #[serde(default = "default_true")]
@@ -592,6 +606,7 @@ impl Default for ApplianceConfig {
     fn default() -> Self {
         Self {
             hdmi_mode: HdmiMode::Disabled,
+            kiosk_on_first_boot: true,
             softap_ssid_prefix: default_softap_prefix(),
             ble_onboarding_enabled: true,
             ota_channel: default_ota_channel(),
