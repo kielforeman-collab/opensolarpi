@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import CellChart from './CellChart.svelte';
-  import { fetchSerialPorts, runModbusScan, sendAgsCommand } from '../api';
+  import { fetchProfileVerifications, fetchSerialPorts, runModbusScan, sendAgsCommand } from '../api';
   import type {
     ActiveConnectionInfo,
     ApplianceSystemStatus,
@@ -10,6 +10,7 @@
     DeviceProfileSummary,
     ModbusScanResult,
     OffGridDashboardResponse,
+    ProfileVerificationRecord,
     SiteSnapshot
   } from '../types';
 
@@ -67,7 +68,17 @@
 
   onMount(async () => {
     serialPorts = await fetchSerialPorts().catch(() => []);
+    // Phase 3 #19: live-scan verifications, for the per-device badge
+    // below. A missing endpoint (older daemon) just means no badges.
+    verifications = await fetchProfileVerifications().catch(() => []);
   });
+
+  // Phase 3 #19: the live-scan verification for one device, if its map
+  // is currently verified (profile + transport unchanged since the scan).
+  let verifications = $state<ProfileVerificationRecord[]>([]);
+  function verificationFor(deviceId: string): ProfileVerificationRecord | undefined {
+    return verifications.find((v) => v.device_id === deviceId && v.current !== false);
+  }
 
   function profileFor(profileId: string): DeviceProfileSummary | undefined {
     return profiles.find((p) => p.id === profileId);
@@ -174,6 +185,7 @@
   <div class="dev-grid">
     {#each snap.inverters as inv}
       {@const prof = profileFor(inv.profile_id)}
+      {@const verification = verificationFor(inv.id)}
       <article class="panel dev">
         <div class="dev-top">
           <div class="dev-ic" aria-hidden="true">
@@ -196,10 +208,17 @@
         {#if inv.last_error}
           <p class="c-danger mono" style="font-size:12px; margin:12px 0 0;">{inv.last_error}</p>
         {/if}
-        {#if prof && !prof.register_map_verified}
+        {#if verification}
+          <div class="note">
+            <b>✓ Register map verified by live scan</b> (confidence {Math.round(
+              verification.confidence * 100
+            )}% · {new Date(verification.verified_at).toLocaleDateString()}) — setting writes for
+            this device are unblocked once you opt into control.
+          </div>
+        {:else if prof && !prof.register_map_verified}
           <div class="note">
             <b>Read-only for now:</b> this profile's register map hasn't been validated against the OEM
-            reference, so setting writes stay disabled until a live read-only scan confirms the addresses.
+            reference, so setting writes stay disabled until the wizard's live scan verifies this device's map.
           </div>
         {/if}
         {#if expandedProfile === inv.id && prof}

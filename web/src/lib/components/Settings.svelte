@@ -659,7 +659,7 @@
             <tbody>
               <tr><td>Hostname / Arch</td><td>{snap.system.hostname} ({snap.system.arch})</td></tr>
               <tr><td>RAM Usage</td><td>{snap.system.ram_used_mb} / {snap.system.ram_total_mb} MB</td></tr>
-              <tr><td>CPU Temp / Load</td><td>{snap.system.cpu_temp_c ?? '—'}°C · {snap.system.load_avg_1m.toFixed(2)}</td></tr>
+              <tr><td>CPU Temp / Use / Load</td><td>{snap.system.cpu_temp_c ?? '—'}°C · {snap.system.cpu_usage_pct ?? '—'}% · {snap.system.load_avg_1m.toFixed(2)}</td></tr>
               <tr><td>SD Writes Recorded</td><td>{snap.system.sd_writes_mb_total} MB</td></tr>
               <tr><td>Uptime</td><td>{Math.floor(snap.system.uptime_seconds / 3600)}h {Math.floor((snap.system.uptime_seconds % 3600) / 60)}m</td></tr>
             </tbody>

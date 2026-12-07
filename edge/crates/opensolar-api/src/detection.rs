@@ -1,5 +1,6 @@
 //! Phase 2 detection wizard API (`POST /api/v1/detection/scan`,
-//! `GET /api/v1/detection/scan/{id}`, `POST /api/v1/detection/confirm`).
+//! `GET /api/v1/detection/scan/{id}`, `POST /api/v1/detection/confirm`,
+//! `GET /api/v1/detection/verifications`).
 //!
 //! Contract (other wizard streams depend on this exact shape):
 //! - `POST /api/v1/detection/scan` `{}` → `202 { "scan_id": "<id>" }`
@@ -8,21 +9,31 @@
 //!   "candidates": [{ "port", "profile_id", "kind": "inverter"|"battery"|"meter",
 //!   "baud", "unit_id", "confidence", "evidence" }] }`
 //! - `POST /api/v1/detection/confirm` `{ "scan_id", "candidate_index" }` →
-//!   the created device (201). Confirm is the ONLY step that writes config.
+//!   `201 { "device", "map_verified", "ags_prefill" }`. Confirm is the
+//!   ONLY step that writes config — and the ONLY step that records a
+//!   live-scan map verification (Phase 3 #19): a scan match IS the
+//!   verification, so the confirmed device's register map is marked
+//!   verified for that device only. `ags_prefill` (Phase 3 #18) is
+//!   present when the profile declares a generator dry-contact register.
+//! - `GET /api/v1/detection/verifications` → `{ "verifications": [...] }`
+//!   (one row per scan-verified device, each with `current`: true only
+//!   while the device still matches the profile + transport scanned).
 //!
 //! The scan itself is strictly read-only: it only issues Modbus register
 //! reads via the detection engine, never writes to hardware or config.
 
+use crate::offgrid::GENERATOR_DRY_CONTACT_SETTING_KEY;
 use crate::poller::SharedState;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
-use opensolar_core::{AppConfig, DeviceConfig, TransportConfig};
+use opensolar_core::{AppConfig, DeviceConfig, DeviceProfile, TransportConfig};
 use opensolar_drivers::{
     run_detection_scan, DetectionCandidate, DetectionScanOptions, DetectionTransport,
 };
+use opensolar_storage::ProfileVerificationRecord;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -75,6 +86,62 @@ pub struct DetectionScanRequest {
 pub struct DetectionConfirmRequest {
     pub scan_id: String,
     pub candidate_index: usize,
+}
+
+/// What `POST /api/v1/detection/confirm` returns (201): the created
+/// device, the live-scan verification recorded for it, and the AGS
+/// dry-contact pre-fill for the wizard's generator step.
+#[derive(Debug, Clone, Serialize)]
+pub struct DetectionConfirmResponse {
+    pub device: DeviceConfig,
+    /// The map-verification row now in storage (Phase 3 #19). Always
+    /// present for a confirmed candidate — a scan match IS the
+    /// verification, for this device only.
+    pub map_verified: Option<ProfileVerificationRecord>,
+    /// AGS pre-fill for the generator step (Phase 3 #18). `None` when
+    /// the profile declares no generator dry-contact register — which
+    /// is every shipped profile today.
+    pub ags_prefill: Option<AgsPrefill>,
+}
+
+/// Phase 3 #18 — AGS dry-contact pre-fill for the wizard's generator
+/// step. Present only when the confirmed inverter's profile declares a
+/// `generator_dry_contact_enable` setting: the wizard can then ask
+/// "generator connected?" with the relay mode + target already filled
+/// in, instead of making the user configure AGS by hand. No shipped
+/// profile declares the setting today (the register address is
+/// unverified — see the profile YAML notes), so this is `None` until a
+/// live scan pins the address down; the plumbing is live meanwhile.
+#[derive(Debug, Clone, Serialize)]
+pub struct AgsPrefill {
+    /// `AgsRelayMode` as config JSON spells it (`inverter_dry_contact`).
+    pub relay_mode: String,
+    pub relay_target: String,
+    pub dry_contact_supported: bool,
+    pub note: String,
+}
+
+/// The AGS pre-fill for a confirmed device, or `None` when its profile
+/// declares no `generator_dry_contact_enable` register. Pure function
+/// over the profile — no I/O, so the wizard logic is unit-testable
+/// without hardware.
+pub fn ags_dry_contact_prefill(profile: &DeviceProfile, device_id: &str) -> Option<AgsPrefill> {
+    if !profile
+        .settings
+        .iter()
+        .any(|s| s.key == GENERATOR_DRY_CONTACT_SETTING_KEY)
+    {
+        return None;
+    }
+    Some(AgsPrefill {
+        relay_mode: "inverter_dry_contact".into(),
+        relay_target: device_id.into(),
+        dry_contact_supported: true,
+        note: format!(
+            "Profile '{}' declares a generator dry-contact register — AGS can start the generator through the inverter.",
+            profile.id
+        ),
+    })
 }
 
 fn err(status: StatusCode, msg: impl Into<String>) -> Response {
@@ -338,9 +405,11 @@ pub async fn post_detection_confirm(
         }
     }
 
-    // Build the device: writes stay OFF by default — every shipped profile
-    // is still register_map_verified: false, and a wizard-detected device
-    // must not become writable until the operator enables it deliberately.
+    // Build the device. Writes stay OFF by default (`allow_writes:
+    // false` + the global `read_only_mode` default) — the live scan
+    // only lifts the *register-map* gate (Phase 3 #19): the map is
+    // verified for this device because the scan just matched it, but
+    // nothing becomes writable until the operator opts in deliberately.
     let mut new_cfg = state.config.read().await.clone();
     let base_id = format!("detected-{}", candidate.profile_id);
     let mut device_id = base_id.clone();
@@ -370,6 +439,46 @@ pub async fn post_detection_confirm(
         }
     }
 
+    // Phase 3 #19 — record the live-scan verification BEFORE saving
+    // config: a scan match IS the verification. Recording first means a
+    // config-save failure leaves at most an orphan row for a device
+    // that was never created (harmless: the write gate only consults
+    // rows for devices in config), never a created device without its
+    // verification. The row is keyed to this device's profile +
+    // transport fingerprint, so a later edit voids it (see
+    // `ProfileVerificationRecord::matches_device`).
+    let verification = ProfileVerificationRecord {
+        device_id: device.id.clone(),
+        profile_id: candidate.profile_id.clone(),
+        transport_fingerprint: transport.fingerprint(),
+        scan_id: req.scan_id.clone(),
+        confidence: candidate.confidence,
+        evidence: candidate.evidence.clone(),
+        verified_at: Utc::now().to_rfc3339(),
+        method: "live-scan".into(),
+    };
+    let storage = Arc::clone(&state.storage);
+    let verification_to_save = verification.clone();
+    match tokio::task::spawn_blocking(move || {
+        storage.record_profile_verification(&verification_to_save)
+    })
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed recording live-scan verification: {e}"),
+            );
+        }
+        Err(e) => {
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed recording live-scan verification: {e}"),
+            );
+        }
+    }
+
     let storage = Arc::clone(&state.storage);
     let cfg_to_save = new_cfg.clone();
     match tokio::task::spawn_blocking(move || storage.save_config(&cfg_to_save)).await {
@@ -389,5 +498,103 @@ pub async fn post_detection_confirm(
     }
     *state.config.write().await = new_cfg;
     *state.settings_cache.write().await = None;
-    (StatusCode::CREATED, Json(device)).into_response()
+    let ags_prefill = ags_dry_contact_prefill(&profile, &device.id);
+    (
+        StatusCode::CREATED,
+        Json(DetectionConfirmResponse {
+            device,
+            map_verified: Some(verification),
+            ags_prefill,
+        }),
+    )
+        .into_response()
+}
+
+/// `GET /api/v1/detection/verifications` — the live-scan verification
+/// rows (Phase 3 #19): one per device whose map a scan matched, with
+/// the evidence the scan produced. Each row carries `current`: true
+/// only while the device still exists in config with the same profile
+/// + transport the scan saw (a profile swap or transport edit voids
+/// the row — the device must be re-scanned). The shipped profile YAML
+/// is never touched; these rows are the per-device verification state.
+pub async fn get_profile_verifications(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await;
+    let rows = state
+        .storage
+        .list_profile_verifications()
+        .unwrap_or_default();
+    let verifications: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|rec| {
+            let current = cfg
+                .devices
+                .iter()
+                .find(|d| d.id == rec.device_id)
+                .map(|d| rec.matches_device(d))
+                .unwrap_or(false);
+            let mut v = serde_json::to_value(&rec).unwrap_or(serde_json::Value::Null);
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("current".into(), serde_json::Value::Bool(current));
+            }
+            v
+        })
+        .collect();
+    Json(serde_json::json!({ "verifications": verifications }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opensolar_drivers::ProfileRegistry;
+
+    #[test]
+    fn ags_prefill_present_only_when_profile_declares_dry_contact() {
+        let reg = ProfileRegistry::load(None).unwrap();
+        let base = reg.get("ruixu_rx12k_saj_h2").unwrap();
+
+        // As shipped, the RX-12K profile declares no dry-contact
+        // register, so there is nothing to pre-fill.
+        assert!(ags_dry_contact_prefill(base, "detected-ruixu_rx12k_saj_h2").is_none());
+
+        // A profile that DOES declare the setting pre-fills relay mode
+        // + target for the wizard's generator step.
+        let mut with_contact = base.clone();
+        let mut setting = with_contact.settings[0].clone();
+        setting.key = GENERATOR_DRY_CONTACT_SETTING_KEY.into();
+        with_contact.settings.push(setting);
+        let prefill =
+            ags_dry_contact_prefill(&with_contact, "detected-ruixu_rx12k_saj_h2").unwrap();
+        assert_eq!(prefill.relay_mode, "inverter_dry_contact");
+        assert_eq!(prefill.relay_target, "detected-ruixu_rx12k_saj_h2");
+        assert!(prefill.dry_contact_supported);
+    }
+
+    /// Tripwire for Phase 3 #18: NO shipped profile may declare a
+    /// `generator_dry_contact_enable` register until a live hardware
+    /// scan pins the real register address down. The RX-12K's
+    /// `gen_auto_start_soc` / `gen_auto_stop_soc` (13850/13851) are SOC
+    /// thresholds for the inverter's own two-wire start, NOT a
+    /// dry-contact enable — and the 12000XP's `gen_charge_*` thresholds
+    /// (hold 194-197) are charge thresholds, not a relay enable. If
+    /// this test fails, someone added the register: make sure the
+    /// address came from the live scan (or the vendor spec it cites),
+    /// then update this test deliberately — never to a guessed address.
+    #[test]
+    fn no_shipped_profile_declares_generator_dry_contact_yet() {
+        let reg = ProfileRegistry::load(None).unwrap();
+        let declaring: Vec<String> = reg
+            .list()
+            .iter()
+            .filter(|p| {
+                p.settings
+                    .iter()
+                    .any(|s| s.key == GENERATOR_DRY_CONTACT_SETTING_KEY)
+            })
+            .map(|p| p.id.clone())
+            .collect();
+        assert!(
+            declaring.is_empty(),
+            "profiles declaring `{GENERATOR_DRY_CONTACT_SETTING_KEY}` without a live-scan-verified address: {declaring:?}"
+        );
+    }
 }

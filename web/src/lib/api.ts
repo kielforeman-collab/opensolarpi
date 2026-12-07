@@ -10,7 +10,6 @@ import type {
   AutomationRule,
   ClaimRequest,
   ClaimResponse,
-  DetectionConfirmedDevice,
   DetectionScanStatus,
   DeviceProfileSummary,
   ForecastReport,
@@ -242,14 +241,25 @@ export async function runModbusScan(params: {
  * Persisted alert log (GET /api/v1/alerts/events, newest first, max 50).
  * Auth-gated on the Edge API — callers must tolerate a 401 when logged
  * out and treat that as "no events available", not an error.
- * NOTE: there is no backend acknowledge/resolve endpoint — the
- * alert_events table has a `resolved` column nothing ever sets. The UI
- * acknowledge is therefore a local dismiss (localStorage); resolving
- * server-side is a small backend addition (one route + storage method).
+ * Phase 3 #21 added the resolve endpoint below; Acknowledge in the UI
+ * resolves server-side (one-way, idempotent) instead of dismissing
+ * locally.
  */
 export async function fetchAlertEvents(): Promise<AlertEventRecord[]> {
   const res = await apiFetch('/api/v1/alerts/events');
   if (!res.ok) throw new Error(`Alert events HTTP ${res.status}`);
+  return res.json();
+}
+
+/** Resolve one alert event server-side (POST /api/v1/alerts/events/:id/resolve). */
+export async function resolveAlertEvent(
+  id: number
+): Promise<{ ok: boolean; id: number; resolved: boolean; newly_resolved: boolean }> {
+  const res = await apiFetch(`/api/v1/alerts/events/${id}/resolve`, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+    throw new Error(err.error || `Resolve alert HTTP ${res.status}`);
+  }
   return res.json();
 }
 
@@ -398,7 +408,11 @@ export async function fetchTailscaleLoginStatus(): Promise<TailscaleLoginStatus>
  * Phase 2 device-detection client — the real engine contract:
  * POST /api/v1/detection/scan {} → { scan_id }
  * GET  /api/v1/detection/scan/{id} → { status, candidates }
- * POST /api/v1/detection/confirm { scan_id, candidate_index } → created device
+ * POST /api/v1/detection/confirm { scan_id, candidate_index } → 201
+ *   { device, map_verified, ags_prefill } (Phase 3 #19/#18: the scan
+ *   match IS the per-device map verification; ags_prefill is present
+ *   only when the profile declares a generator dry-contact register)
+ * GET  /api/v1/detection/verifications → { verifications } (Phase 3 #19)
  *
  * The engine is built by a parallel stream: until it lands, the daemon
  * answers 404 and the client throws DetectionNotAvailableError so the
@@ -479,11 +493,12 @@ export async function pollDetectionScan(
 }
 
 /** Confirm one ranked candidate: POST /api/v1/detection/confirm.
- *  Returns the created device as the daemon reported it. */
+ *  Returns the created device plus its live-scan verification row and
+ *  the AGS dry-contact pre-fill (Phase 3 #19/#18). */
 export async function confirmDetectionCandidate(
   scanId: string,
   candidateIndex: number
-): Promise<DetectionConfirmedDevice> {
+): Promise<import('./types').DetectionConfirmResponse> {
   const res = await apiFetch('/api/v1/detection/confirm', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -494,6 +509,17 @@ export async function confirmDetectionCandidate(
     throw detectionHttpError(res.status, body, 'Detection confirm');
   }
   return res.json();
+}
+
+/** Live-scan map verifications (GET /api/v1/detection/verifications,
+ *  Phase 3 #19): one row per scan-verified device. */
+export async function fetchProfileVerifications(): Promise<
+  import('./types').ProfileVerificationRecord[]
+> {
+  const res = await apiFetch('/api/v1/detection/verifications');
+  if (!res.ok) throw new Error(`Profile verifications HTTP ${res.status}`);
+  const body = await res.json();
+  return Array.isArray(body.verifications) ? body.verifications : [];
 }
 
 /** Connect to the live 1-2s WebSocket telemetry stream (uses the active LAN or tailnet connection). */

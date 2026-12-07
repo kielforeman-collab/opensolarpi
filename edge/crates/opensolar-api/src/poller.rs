@@ -147,6 +147,17 @@ pub(crate) async fn poll_devices_concurrent_by_bus(
 /// Modbus read fails so temporary bus glitches never wipe a warm settings cache.
 pub async fn refresh_settings_cache(state: &SharedState) -> Vec<DeviceSettingState> {
     let cfg = state.config.read().await.clone();
+    // Phase 3 #19: live-scan verifications, loaded once per refresh so
+    // the per-device `writable` flag reflects the scan that verified
+    // each device's map (matched by device id + profile + transport).
+    let verifications = {
+        let storage = Arc::clone(&state.storage);
+        tokio::task::spawn_blocking(move || storage.list_profile_verifications())
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default()
+    };
     let prev_map: std::collections::HashMap<(String, String), (Option<f64>, Option<String>)> = state
         .settings_cache
         .read()
@@ -175,9 +186,12 @@ pub async fn refresh_settings_cache(state: &SharedState) -> Vec<DeviceSettingSta
         if profile.settings.is_empty() {
             continue;
         }
+        let map_verified_by_scan = verifications
+            .iter()
+            .any(|rec| rec.device_id == dev.id && rec.matches_device(dev));
         let mut dev_settings = state
             .write_pipeline
-            .read_device_settings(dev, profile, &cfg)
+            .read_device_settings(dev, profile, &cfg, map_verified_by_scan)
             .await;
         for entry in &mut dev_settings {
             if entry.current_value.is_none() {

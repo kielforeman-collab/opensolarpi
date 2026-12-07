@@ -27,6 +27,7 @@
   import {
     connectLiveStream,
     fetchAlertEvents,
+    resolveAlertEvent,
     fetchConfig,
     fetchEdgeAuthStatus,
     fetchHistory,
@@ -128,28 +129,17 @@
   let now = $state(Date.now());
   let clockTimer: ReturnType<typeof setInterval> | null = null;
 
-  // Local alert dismissals. There is NO backend acknowledge endpoint
-  // (GET /api/v1/alerts/events is read-only; the `resolved` column is
-  // never set server-side), so Acknowledge is a local dismiss, persisted
-  // in localStorage. A backend resolve route is a small addition.
-  const DISMISSED_KEY = 'opensolarpi_dismissed_alerts_v1';
-  function loadDismissed(): Set<string> {
+  // Acknowledge resolves the alert server-side (Phase 3 #21: POST
+  // /api/v1/alerts/events/:id/resolve, one-way + idempotent). The
+  // resolved flag drives the list; nothing is dismissed locally.
+  async function resolveAlert(id: number) {
     try {
-      const raw = localStorage.getItem(DISMISSED_KEY);
-      return new Set(raw ? (JSON.parse(raw) as string[]) : []);
+      await resolveAlertEvent(id);
+      alertEvents = (alertEvents ?? []).map((e) => (e.id === id ? { ...e, resolved: true } : e));
+      playUiSound('blip');
     } catch {
-      return new Set();
+      // Leave the row unresolved so the user can retry — never fake it.
     }
-  }
-  let dismissedAlertIds = $state<Set<string>>(loadDismissed());
-  function dismissAlert(id: string) {
-    dismissedAlertIds = new Set([...dismissedAlertIds, id]);
-    try {
-      localStorage.setItem(DISMISSED_KEY, JSON.stringify([...dismissedAlertIds]));
-    } catch {
-      // ignore storage quota errors
-    }
-    playUiSound('blip');
   }
 
   // Local Edge API auth state
@@ -480,7 +470,7 @@
   // Alerts: persisted events first; if none, derive live conditions so a
   // real problem still surfaces in the strip.
   const unresolvedEvents = $derived(
-    (alertEvents ?? []).filter((e) => !e.resolved && !dismissedAlertIds.has(String(e.id)))
+    (alertEvents ?? []).filter((e) => !e.resolved)
   );
   const alertCount = $derived(unresolvedEvents.length);
   const derivedAlert = $derived.by(() => {
@@ -502,6 +492,12 @@
     unresolvedEvents.length > 0
       ? { id: String(unresolvedEvents[0].id), title: unresolvedEvents[0].title, message: unresolvedEvents[0].message }
       : derivedAlert
+  );
+  // The stored event behind the strip alert, if any — derived live
+  // conditions (low SOC, grid outage, inverter fault) have no event row
+  // and therefore nothing to resolve server-side.
+  const topAlertEventId = $derived(
+    unresolvedEvents.length > 0 ? unresolvedEvents[0].id : null
   );
 
   // Day-total KPI helpers
@@ -665,6 +661,7 @@
         </div>
         <div class="pi-meta mono">
           <span>CPU <b>{snap?.system.cpu_temp_c !== null && snap?.system.cpu_temp_c !== undefined ? `${snap.system.cpu_temp_c.toFixed(0)}°C` : '—'}</b></span>
+          <span>CPU use <b>{snap?.system.cpu_usage_pct !== null && snap?.system.cpu_usage_pct !== undefined ? `${snap.system.cpu_usage_pct.toFixed(0)}%` : '—'}</b></span>
           <span>Load <b>{snap ? snap.system.load_avg_1m.toFixed(2) : '—'}</b></span>
           <span>RAM <b>{snap ? `${snap.system.ram_used_mb.toFixed(0)} MB` : '—'}</b></span>
           <span>Uptime <b>{snap ? fmtUptime(snap.system.uptime_seconds) : '—'}</b></span>
@@ -960,7 +957,9 @@
           <div class="alert-strip" role="status">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" /><path d="M12 9v4M12 17h.01" /></svg>
             <div><b>{topAlert.title}</b> <span>{topAlert.message}</span></div>
-            <button onclick={() => dismissAlert(topAlert.id)}>Acknowledge</button>
+            {#if topAlertEventId !== null}
+              <button onclick={() => resolveAlert(topAlertEventId)}>Acknowledge</button>
+            {/if}
           </div>
         {/if}
 
@@ -1296,7 +1295,7 @@
         <div class="pagehead">
           <div>
             <h1>Alerts</h1>
-            <p>Alert events recorded on this Pi — newest first. Acknowledge is a local dismiss: there is no backend resolve endpoint yet.</p>
+            <p>Alert events recorded on this Pi — newest first. Acknowledge resolves the event on the Pi.</p>
           </div>
           <div style="margin-left:auto;">
             <span class="live-pill"><span class="live-dot"></span>{alertCount} ACTIVE</span>
@@ -1311,31 +1310,15 @@
           {:else}
             <div class="events">
               {#each alertEvents ?? [] as ev}
-                {@const isDismissed = dismissedAlertIds.has(String(ev.id))}
-                <div class="event" style={isDismissed ? 'opacity:0.55;' : ''}>
+                <div class="event" style={ev.resolved ? 'opacity:0.55;' : ''}>
                   <span class="dot {ev.severity === 'critical' ? 'red' : ev.severity === 'warning' ? 'amber' : ''}"></span>
                   <p>
                     {ev.title} — <span>{ev.message}</span>
                     {#if ev.resolved}<span> · resolved</span>{/if}
-                    {#if isDismissed}<span> · dismissed (local)</span>{/if}
                   </p>
                   <span class="when mono">{fmtEventTime(ev.timestamp)}</span>
                   {#if !ev.resolved}
-                    {#if isDismissed}
-                      <button
-                        class="btn sm"
-                        onclick={() => {
-                          dismissedAlertIds = new Set([...dismissedAlertIds].filter((x) => x !== String(ev.id)));
-                          try {
-                            localStorage.setItem(DISMISSED_KEY, JSON.stringify([...dismissedAlertIds]));
-                          } catch { /* ignore */ }
-                        }}
-                      >
-                        Undo
-                      </button>
-                    {:else}
-                      <button class="btn sm" onclick={() => dismissAlert(String(ev.id))}>Acknowledge</button>
-                    {/if}
+                    <button class="btn sm" onclick={() => resolveAlert(ev.id)}>Acknowledge</button>
                   {/if}
                 </div>
               {/each}

@@ -43,7 +43,7 @@ use clap::Parser;
 use control::{
     execute_audited_write, spawn_automation_loop, spawn_forecast_loop, spawn_mqtt_set_handler,
 };
-use detection::{get_detection_scan, post_detection_confirm, post_detection_scan};
+use detection::{get_detection_scan, get_profile_verifications, post_detection_confirm, post_detection_scan};
 use futures_util::{SinkExt, StreamExt};
 use opensolar_alerts::send_alert;
 use opensolar_automation::{default_demo_rules, fetch_pv_forecast, AutomationEngine};
@@ -524,8 +524,16 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         .route("/api/v1/detection/scan", post(post_detection_scan))
         .route("/api/v1/detection/scan/:id", get(get_detection_scan))
         .route("/api/v1/detection/confirm", post(post_detection_confirm))
+        .route(
+            "/api/v1/detection/verifications",
+            get(get_profile_verifications),
+        )
         .route("/api/v1/integrations/mqtt-bridge", get(get_mqtt_bridge))
         .route("/api/v1/alerts/events", get(get_alert_events))
+        .route(
+            "/api/v1/alerts/events/:id/resolve",
+            post(post_resolve_alert_event),
+        )
         .route("/api/v1/alerts/test", post(post_test_alert))
         .route("/api/v1/ws/stream", get(ws_stream))
         .layer(axum::middleware::from_fn_with_state(
@@ -1151,6 +1159,30 @@ async fn get_mqtt_bridge(State(state): State<Arc<SharedState>>) -> impl IntoResp
 async fn get_alert_events(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
     let events = state.storage.recent_alerts(50).unwrap_or_default();
     Json(events)
+}
+
+/// Phase 3 #21 — resolve one alert event server-side. The alert log was
+/// read-only (`GET /api/v1/alerts/events` only); resolving is one-way
+/// and idempotent — resolving an already-resolved event still answers
+/// 200, an unknown id answers 404.
+async fn post_resolve_alert_event(
+    State(state): State<Arc<SharedState>>,
+    Path(id): Path<i64>,
+) -> Response {
+    match state.storage.resolve_alert(id) {
+        Ok(newly_resolved) => Json(serde_json::json!({
+            "ok": true,
+            "id": id,
+            "resolved": true,
+            "newly_resolved": newly_resolved,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1865,6 +1897,82 @@ mod tests {
         assert_eq!(saved["control"]["default_daily_write_cap"], 500);
         assert_eq!(saved["poll_interval_ms"], 500);
         assert_eq!(saved["storage_flush_interval_s"], 300);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 3 #21 — POST /api/v1/alerts/events/:id/resolve flips the
+    /// stored `resolved` flag (idempotent) and 404s an unknown id.
+    #[tokio::test]
+    async fn alert_events_resolve_endpoint_marks_resolved() {
+        let dir = std::env::temp_dir().join(format!("osp_alert_resolve_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (session_tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+
+        state
+            .storage
+            .record_alert("warning", "Low SOC", "Battery below 20%")
+            .unwrap();
+        let list: Vec<serde_json::Value> = client
+            .get(format!("http://{addr}/api/v1/alerts/events"))
+            .bearer_auth(&session_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["resolved"], false);
+        let id = list[0]["id"].as_i64().unwrap();
+
+        // Unknown id -> 404.
+        let r404 = client
+            .post(format!(
+                "http://{addr}/api/v1/alerts/events/{}/resolve",
+                id + 999
+            ))
+            .bearer_auth(&session_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r404.status(), StatusCode::NOT_FOUND);
+
+        // Resolve -> 200, newly_resolved true; GET shows resolved.
+        let r1 = client
+            .post(format!("http://{addr}/api/v1/alerts/events/{id}/resolve"))
+            .bearer_auth(&session_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        let b1: serde_json::Value = r1.json().await.unwrap();
+        assert_eq!(b1["ok"], true);
+        assert_eq!(b1["newly_resolved"], true);
+
+        // Second resolve -> still 200, newly_resolved false (idempotent).
+        let r2 = client
+            .post(format!("http://{addr}/api/v1/alerts/events/{id}/resolve"))
+            .bearer_auth(&session_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+        let b2: serde_json::Value = r2.json().await.unwrap();
+        assert_eq!(b2["newly_resolved"], false);
+
+        let list2: Vec<serde_json::Value> = client
+            .get(format!("http://{addr}/api/v1/alerts/events"))
+            .bearer_auth(&session_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(list2[0]["resolved"], true);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3419,7 +3527,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(confirm.status(), StatusCode::CREATED);
-        let device: serde_json::Value = confirm.json().await.unwrap();
+        let body: serde_json::Value = confirm.json().await.unwrap();
+        let device = &body["device"];
         assert_eq!(device["profile_id"], "ruixu_rx12k_saj_h2");
         assert_eq!(device["id"], "detected-ruixu_rx12k_saj_h2");
         assert_eq!(device["transport"]["type"], "modbus_tcp");
@@ -3429,6 +3538,18 @@ mod tests {
         assert_eq!(device["enabled"], true);
         // Wizard-detected devices are read-only until deliberately enabled.
         assert_eq!(device["allow_writes"], false);
+        // Phase 3 #19: the scan match IS the verification — the confirm
+        // response carries the row, for this device only.
+        let mv = &body["map_verified"];
+        assert_eq!(mv["device_id"], "detected-ruixu_rx12k_saj_h2");
+        assert_eq!(mv["profile_id"], "ruixu_rx12k_saj_h2");
+        assert_eq!(mv["method"], "live-scan");
+        assert_eq!(mv["scan_id"], scan_id);
+        assert!(mv["confidence"].as_f64().unwrap() >= 0.70);
+        assert!(!mv["evidence"].as_array().unwrap().is_empty());
+        // Phase 3 #18: no shipped profile declares a generator
+        // dry-contact register, so there is no AGS pre-fill to apply.
+        assert!(body["ags_prefill"].is_null());
 
         // 6. Device is persisted in config (same save path as PUT /config).
         let cfg: serde_json::Value = client
@@ -3463,6 +3584,62 @@ mod tests {
         // Empty first-run defaults (Phase 2 #12) + the one confirmed
         // device = 1; the duplicate confirm must not add a second.
         assert_eq!(state.config.read().await.devices.len(), 1);
+
+        // 8. Phase 3 #19: the verification row is listed, and the shipped
+        // profile YAML is untouched (still register_map_verified: false).
+        let verifs: serde_json::Value = client
+            .get(format!("http://{addr}/api/v1/detection/verifications"))
+            .bearer_auth(&tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let rows = verifs["verifications"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["device_id"], "detected-ruixu_rx12k_saj_h2");
+        assert_eq!(rows[0]["method"], "live-scan");
+        assert_eq!(rows[0]["current"], true);
+        let prof = state.profiles.get("ruixu_rx12k_saj_h2").unwrap();
+        assert!(!prof.register_map_verified);
+
+        // 9. Phase 3 #19: with ONLY read_only_mode off + per-device
+        // allow_writes on (the manual unverified-writes opt-in stays
+        // OFF), a setting write to the scan-verified device applies —
+        // the live scan lifted the map gate, nothing else.
+        assert!(
+            !state
+                .config
+                .read()
+                .await
+                .control
+                .allow_unverified_register_writes
+        );
+        let mut enabled_cfg = state.config.read().await.clone();
+        enabled_cfg.read_only_mode = false;
+        enabled_cfg.devices[0].allow_writes = true;
+        let put_cfg = client
+            .put(format!("http://{addr}/api/v1/config"))
+            .bearer_auth(&tok)
+            .json(&enabled_cfg)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_cfg.status(), StatusCode::OK);
+        let write = client
+            .put(format!(
+                "http://{addr}/api/v1/settings/detected-ruixu_rx12k_saj_h2/work_mode"
+            ))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({ "value": 1.0 }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(write.status(), StatusCode::OK);
+        let write_body: serde_json::Value = write.json().await.unwrap();
+        assert_eq!(write_body["status"], "APPLIED");
+        assert_eq!(bank.read().await.holding.get(&13824), Some(&1));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

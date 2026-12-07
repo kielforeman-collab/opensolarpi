@@ -130,6 +130,7 @@ export interface SystemMetrics {
   arch: string;
   version: string;
   cpu_temp_c: number | null;
+  cpu_usage_pct: number | null;
   load_avg_1m: number;
   ram_used_mb: number;
   ram_total_mb: number;
@@ -485,6 +486,32 @@ export interface DetectionCandidate {
 
 export type DetectionScanState = 'running' | 'done' | 'failed';
 
+export interface ProfileVerificationRecord {
+  device_id: string;
+  profile_id: string;
+  transport_fingerprint: string;
+  scan_id: string;
+  confidence: number;
+  evidence: string[];
+  verified_at: string;
+  method: string;
+  /** True only while the device still matches the profile + transport the scan saw. */
+  current?: boolean;
+}
+
+export interface AgsPrefill {
+  relay_mode: string;
+  relay_target: string;
+  dry_contact_supported: boolean;
+  note: string;
+}
+
+export interface DetectionConfirmResponse {
+  device: DeviceConfig;
+  map_verified: ProfileVerificationRecord | null;
+  ags_prefill: AgsPrefill | null;
+}
+
 export interface DetectionScanStatus {
   status: DetectionScanState;
   candidates: DetectionCandidate[];
@@ -492,18 +519,6 @@ export interface DetectionScanStatus {
    *  field, so accept `error` or `message` — never invent candidates. */
   error?: string | null;
   message?: string | null;
-}
-
-/** What POST /api/v1/detection/confirm returns: the created device.
- *  The contract says "created device" without pinning its shape, so the
- *  fields are optional — the wizard shows id/name when present and
- *  otherwise reports the add as done without inventing details. */
-export interface DetectionConfirmedDevice {
-  id?: string;
-  name?: string;
-  kind?: string;
-  profile_id?: string;
-  [key: string]: unknown;
 }
 
 // --- Phase 2 Control & Automation Types ---

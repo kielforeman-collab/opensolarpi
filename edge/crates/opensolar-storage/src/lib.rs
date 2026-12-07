@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use opensolar_core::{
-    AppConfig, AutomationAuditRecord, AutomationRule, DailyEnergyTotals, SiteSnapshot, WriteResult,
-    WriteSource, WriteStatus,
+    AppConfig, AutomationAuditRecord, AutomationRule, DailyEnergyTotals, DeviceConfig,
+    SiteSnapshot, WriteResult, WriteSource, WriteStatus,
 };
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,36 @@ pub struct AlertEventRecord {
     pub title: String,
     pub message: String,
     pub resolved: bool,
+}
+
+/// Phase 3 #19 — a live-scan verification of ONE device's register map.
+/// Recorded by the detection wizard's confirm step (scan → match), never
+/// by hand: `method` is always `live-scan` today. The shipped profile
+/// YAML is untouched (`register_map_verified` stays `false`); this row
+/// lifts the write gate for this device only, and only while
+/// [`matches_device`](Self::matches_device) still holds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileVerificationRecord {
+    pub device_id: String,
+    pub profile_id: String,
+    pub transport_fingerprint: String,
+    pub scan_id: String,
+    pub confidence: f64,
+    pub evidence: Vec<String>,
+    pub verified_at: String,
+    pub method: String,
+}
+
+impl ProfileVerificationRecord {
+    /// Whether this verification still applies to `dev`: same profile
+    /// on the same transport it was scanned on. A profile swap or a
+    /// transport edit (host/port/unit/baud) voids it — the device must
+    /// be re-scanned, not trusted on stale evidence.
+    pub fn matches_device(&self, dev: &DeviceConfig) -> bool {
+        self.device_id == dev.id
+            && self.profile_id == dev.profile_id
+            && self.transport_fingerprint == dev.transport.fingerprint()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,6 +136,22 @@ impl Storage {
                  title TEXT NOT NULL,
                  message TEXT NOT NULL,
                  resolved INTEGER NOT NULL DEFAULT 0
+             );
+
+             -- Phase 3 #19: one row per device whose register map a live
+             -- detection scan matched. The shipped profile YAML stays
+             -- `register_map_verified: false`; this row is what lifts the
+             -- write gate for THAT device only, and only while the
+             -- device's profile + transport fingerprint still match.
+             CREATE TABLE IF NOT EXISTS profile_verifications (
+                 device_id TEXT PRIMARY KEY,
+                 profile_id TEXT NOT NULL,
+                 transport_fingerprint TEXT NOT NULL,
+                 scan_id TEXT NOT NULL,
+                 confidence REAL NOT NULL,
+                 evidence_json TEXT NOT NULL,
+                 verified_at TEXT NOT NULL,
+                 method TEXT NOT NULL
              );
 
              CREATE TABLE IF NOT EXISTS write_audit_log (
@@ -597,6 +643,33 @@ impl Storage {
         Ok(())
     }
 
+    /// Mark one alert event resolved (Phase 3 #21: the alert log was
+    /// read-only until this existed). Returns `Ok(true)` when this call
+    /// flipped it, `Ok(false)` when it was already resolved, and an
+    /// error when no event with that id exists. Resolving is one-way:
+    /// there is no un-resolve; a re-occurring condition records a new
+    /// event instead.
+    pub fn resolve_alert(&self, id: i64) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE alert_events SET resolved = 1 WHERE id = ?1 AND resolved = 0",
+            params![id],
+        )?;
+        if changed > 0 {
+            return Ok(true);
+        }
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM alert_events WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?;
+        if exists > 0 {
+            Ok(false)
+        } else {
+            anyhow::bail!("no alert event with id {id}")
+        }
+    }
+
     pub fn recent_alerts(&self, limit: usize) -> Result<Vec<AlertEventRecord>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -616,6 +689,92 @@ impl Storage {
             });
         }
         Ok(out)
+    }
+
+    // --- Phase 3 #19: live-scan register-map verifications ---
+
+    /// Record (or replace) the live-scan verification for one device.
+    /// Called only by the detection confirm step, with the scan that
+    /// actually matched this device — never by a manual write path.
+    pub fn record_profile_verification(&self, rec: &ProfileVerificationRecord) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let evidence_json = serde_json::to_string(&rec.evidence)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO profile_verifications
+             (device_id, profile_id, transport_fingerprint, scan_id, confidence,
+              evidence_json, verified_at, method)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                rec.device_id,
+                rec.profile_id,
+                rec.transport_fingerprint,
+                rec.scan_id,
+                rec.confidence,
+                evidence_json,
+                rec.verified_at,
+                rec.method,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn verification_from_row(r: &rusqlite::Row) -> rusqlite::Result<ProfileVerificationRecord> {
+        let evidence_json: String = r.get(5)?;
+        let evidence: Vec<String> = serde_json::from_str(&evidence_json).unwrap_or_default();
+        Ok(ProfileVerificationRecord {
+            device_id: r.get(0)?,
+            profile_id: r.get(1)?,
+            transport_fingerprint: r.get(2)?,
+            scan_id: r.get(3)?,
+            confidence: r.get(4)?,
+            evidence,
+            verified_at: r.get(6)?,
+            method: r.get(7)?,
+        })
+    }
+
+    pub fn profile_verification(
+        &self,
+        device_id: &str,
+    ) -> Result<Option<ProfileVerificationRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT device_id, profile_id, transport_fingerprint, scan_id, confidence,
+                    evidence_json, verified_at, method
+             FROM profile_verifications WHERE device_id = ?1",
+        )?;
+        let mut rows = stmt.query(params![device_id])?;
+        match rows.next()? {
+            Some(r) => Ok(Some(Self::verification_from_row(r)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn list_profile_verifications(&self) -> Result<Vec<ProfileVerificationRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT device_id, profile_id, transport_fingerprint, scan_id, confidence,
+                    evidence_json, verified_at, method
+             FROM profile_verifications ORDER BY device_id",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(Self::verification_from_row(r)?);
+        }
+        Ok(out)
+    }
+
+    /// Whether this device's register map is verified by a live scan:
+    /// a verification row exists for it AND still matches its current
+    /// profile + transport. This is the write-gate check the pipeline
+    /// consults alongside the shipped `register_map_verified` flag.
+    pub fn device_map_verified(&self, dev: &DeviceConfig) -> bool {
+        self.profile_verification(&dev.id)
+            .ok()
+            .flatten()
+            .map(|rec| rec.matches_device(dev))
+            .unwrap_or(false)
     }
 
     // --- Phase 2: Verified Settings Write Audit Log ---
@@ -978,6 +1137,122 @@ mod tests {
         assert_eq!(rep2.raw_deleted, 0);
         assert_eq!(rep2.downsampled_inserted, 0);
         assert!(!rep2.vacuumed);
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn resolve_alert_flips_resolved_once_and_404s_unknown_id() {
+        let tmp = std::env::temp_dir().join(format!("osp_test_alerts_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let db = Storage::open(&tmp).unwrap();
+
+        db.record_alert("warning", "Low SOC", "Battery below 20%")
+            .unwrap();
+        db.record_alert("info", "Test", "Just a test").unwrap();
+        let events = db.recent_alerts(10).unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|e| !e.resolved));
+        let first_id = events[0].id;
+
+        // First resolve flips it; second is a no-op, not an error.
+        assert!(db.resolve_alert(first_id).unwrap());
+        assert!(!db.resolve_alert(first_id).unwrap());
+
+        let events = db.recent_alerts(10).unwrap();
+        let first = events.iter().find(|e| e.id == first_id).unwrap();
+        assert!(first.resolved);
+        assert!(events
+            .iter()
+            .filter(|e| e.id != first_id)
+            .all(|e| !e.resolved));
+
+        assert!(db.resolve_alert(first_id + 1000).is_err());
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    fn test_verification_record(device_id: &str) -> ProfileVerificationRecord {
+        ProfileVerificationRecord {
+            device_id: device_id.into(),
+            profile_id: "ruixu_rx12k_saj_h2".into(),
+            transport_fingerprint: serde_json::to_string(
+                &DeviceConfig {
+                    id: device_id.into(),
+                    name: "RX-12K".into(),
+                    profile_id: "ruixu_rx12k_saj_h2".into(),
+                    enabled: true,
+                    allow_writes: false,
+                    transport: opensolar_core::TransportConfig::ModbusTcp {
+                        host: "127.0.0.1".into(),
+                        port: 15020,
+                        unit_id: 1,
+                    },
+                }
+                .transport,
+            )
+            .unwrap(),
+            scan_id: "scan-1".into(),
+            confidence: 0.93,
+            evidence: vec!["holding@16384: 12/12 sane".into()],
+            verified_at: "2026-12-07T00:00:00Z".into(),
+            method: "live-scan".into(),
+        }
+    }
+
+    #[test]
+    fn profile_verification_roundtrips_and_matches_only_current_device() {
+        let tmp = std::env::temp_dir().join(format!("osp_test_verify_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let db = Storage::open(&tmp).unwrap();
+
+        let dev = DeviceConfig {
+            id: "detected-ruixu_rx12k_saj_h2".into(),
+            name: "RX-12K".into(),
+            profile_id: "ruixu_rx12k_saj_h2".into(),
+            enabled: true,
+            allow_writes: false,
+            transport: opensolar_core::TransportConfig::ModbusTcp {
+                host: "127.0.0.1".into(),
+                port: 15020,
+                unit_id: 1,
+            },
+        };
+        assert!(!db.device_map_verified(&dev));
+
+        let rec = test_verification_record(&dev.id);
+        db.record_profile_verification(&rec).unwrap();
+        assert!(db.device_map_verified(&dev));
+        assert_eq!(db.list_profile_verifications().unwrap().len(), 1);
+
+        // Same device, different transport (port moved) -> no longer verified.
+        let mut moved = dev.clone();
+        moved.transport = opensolar_core::TransportConfig::ModbusTcp {
+            host: "127.0.0.1".into(),
+            port: 15021,
+            unit_id: 1,
+        };
+        assert!(!db.device_map_verified(&moved));
+
+        // Same transport, different profile -> no longer verified.
+        let mut swapped = dev.clone();
+        swapped.profile_id = "eg4_12000xp_luxpower".into();
+        assert!(!db.device_map_verified(&swapped));
+
+        // A re-scan replaces the row (INSERT OR REPLACE).
+        let mut rec2 = rec.clone();
+        rec2.confidence = 0.97;
+        rec2.scan_id = "scan-2".into();
+        db.record_profile_verification(&rec2).unwrap();
+        assert_eq!(db.list_profile_verifications().unwrap().len(), 1);
+        assert_eq!(
+            db.profile_verification(&dev.id)
+                .unwrap()
+                .unwrap()
+                .confidence,
+            0.97
+        );
+        assert!(db.profile_verification("no-such-device").unwrap().is_none());
 
         let _ = std::fs::remove_file(&tmp);
     }

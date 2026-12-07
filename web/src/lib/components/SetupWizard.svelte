@@ -28,12 +28,14 @@
     DetectionNotAvailableError,
     fetchConfig,
     fetchEdgeAuthStatus,
+    fetchOffGridStatus,
     fetchProfiles,
     fetchSerialPorts,
     fetchSetupState,
     pollDetectionScan,
     provisionWifi,
     saveConfig,
+    saveOffGridConfig,
     setupEdgeAdmin,
     startDetectionScan
   } from '../api';
@@ -46,11 +48,12 @@
   } from '../onboarding';
   import QrScanner from './QrScanner.svelte';
   import type {
+    AgsPrefill,
     DetectionCandidate,
-    DetectionConfirmedDevice,
     DetectionKind,
     DeviceConfig,
-    DeviceProfileSummary
+    DeviceProfileSummary,
+    ProfileVerificationRecord
   } from '../types';
 
   const demoMode =
@@ -113,7 +116,11 @@
     candidates: DetectionCandidate[];
     selected: number | null;
     error: string | null;
-    confirmed: DetectionConfirmedDevice | null;
+    confirmed: DeviceConfig | null;
+    // Phase 3 #19/#18: the confirm response's verification row + AGS
+    // pre-fill, shown next to the confirmed device.
+    confirmedVerification: ProfileVerificationRecord | null;
+    confirmedAgsPrefill: AgsPrefill | null;
     confirmBusy: boolean;
     confirmError: string | null;
     showManual: boolean;
@@ -126,6 +133,8 @@
       selected: null,
       error: null,
       confirmed: null,
+      confirmedVerification: null,
+      confirmedAgsPrefill: null,
       confirmBusy: false,
       confirmError: null,
       showManual: false
@@ -259,6 +268,15 @@
     }
   }
   let hasGenerator = $state<boolean | null>(null);
+
+  // Phase 3 #18: the inverter confirm's AGS pre-fill (present only
+  // when its profile declares a generator dry-contact register) and
+  // whether the user applied it to the AGS settings.
+  let inverterAgsPrefill = $state<AgsPrefill | null>(null);
+  let agsPrefillApplied = $state(false);
+  let agsApplyBusy = $state(false);
+  let agsApplyMsg = $state<string | null>(null);
+  let agsApplyError = $state<string | null>(null);
 
   // Manual add fallback (same profile picker + config save as
   // Settings → Devices): pick a profile, a port, baud + unit id.
@@ -473,16 +491,65 @@
         st.confirmed = {
           id: `demo-${kind}-1`,
           name: `Demo ${c.profile_id} (demo data)`,
-          kind,
-          profile_id: c.profile_id
+          profile_id: c.profile_id,
+          enabled: true,
+          allow_writes: false,
+          transport: { type: 'modbus_rtu', port: '/dev/ttyUSB0', baud_rate: 9600, unit_id: 1 }
         };
+        st.confirmedVerification = null;
+        st.confirmedAgsPrefill = null;
         return;
       }
-      st.confirmed = await confirmDetectionCandidate(st.scanId, st.selected);
+      const res = await confirmDetectionCandidate(st.scanId, st.selected);
+      st.confirmed = res.device;
+      st.confirmedVerification = res.map_verified;
+      st.confirmedAgsPrefill = res.ags_prefill;
+      if (kind === 'inverter' && res.ags_prefill) {
+        // Phase 3 #18: this inverter's profile declares a generator
+        // dry-contact register, so the generator question on the next
+        // step is pre-answered "yes" with the relay pre-filled.
+        inverterAgsPrefill = res.ags_prefill;
+        if (hasGenerator === null) hasGenerator = true;
+      }
     } catch (e: any) {
       st.confirmError = e?.message ?? 'Could not confirm that device.';
     } finally {
       st.confirmBusy = false;
+    }
+  }
+
+  // Phase 3 #18: apply the inverter's AGS dry-contact pre-fill — relay
+  // mode + target only. AGS itself is NOT enabled here; the user turns
+  // it on in Settings → Generator when ready. The daemon validates the
+  // pre-fill against the profile, so a stale pre-fill is refused.
+  async function applyAgsPrefill() {
+    const prefill = inverterAgsPrefill;
+    if (!prefill) return;
+    agsApplyBusy = true;
+    agsApplyMsg = null;
+    agsApplyError = null;
+    try {
+      if (demoMode) {
+        agsPrefillApplied = true;
+        agsApplyMsg = 'Demo: AGS relay would be set to inverter dry contact.';
+        return;
+      }
+      const og = await fetchOffGridStatus();
+      await saveOffGridConfig({
+        ...og.config,
+        ags: {
+          ...og.config.ags,
+          relay_mode: 'inverter_dry_contact',
+          relay_target: prefill.relay_target
+        }
+      });
+      agsPrefillApplied = true;
+      hasGenerator = true;
+      agsApplyMsg = `AGS generator start set to inverter dry contact (${prefill.relay_target}). AGS itself stays as configured — enable it in Settings → Generator when ready.`;
+    } catch (e: any) {
+      agsApplyError = e?.message ?? 'Could not apply the AGS pre-fill.';
+    } finally {
+      agsApplyBusy = false;
     }
   }
 
@@ -885,6 +952,13 @@
               ✓ Added <strong>{confirmedLabel(kind)}</strong>{demoMode ? ' (demo — not saved)' : ''}. It will show up in Devices.
               <a href="/?view=devices">View it in Devices →</a>
             </p>
+            {#if st.confirmedVerification}
+              <p class="msg" role="status">
+                ✓ Register map verified by the live scan (confidence {Math.round(
+                  st.confirmedVerification.confidence * 100
+                )}%) — this device's map is verified, so setting writes are unblocked once you opt into control.
+              </p>
+            {/if}
           {:else}
             <div class="actions">
               <button
@@ -959,6 +1033,25 @@
         </div>
       {/if}
       {#if kind === 'generator'}
+        {#if inverterAgsPrefill}
+          <div class="notice" role="status">
+            <p style="margin:0 0 8px;">
+              Your {confirmedLabel('inverter') ?? 'inverter'} supports generator start through its
+              dry contact — the AGS relay is pre-filled (inverter dry contact →
+              <span class="mono">{inverterAgsPrefill.relay_target}</span>). No register address to
+              type, no manual AGS config.
+            </p>
+            {#if agsPrefillApplied}
+              <p class="msg" role="status" style="margin:0;">✓ Applied to the AGS settings.</p>
+            {:else}
+              <button class="btn primary" onclick={() => void applyAgsPrefill()} disabled={agsApplyBusy}>
+                {agsApplyBusy ? 'Applying…' : 'Use inverter dry contact for AGS'}
+              </button>
+            {/if}
+            {#if agsApplyMsg}<p class="msg" role="status">{agsApplyMsg}</p>{/if}
+            {#if agsApplyError}<p class="error" role="alert">{agsApplyError}</p>{/if}
+          </div>
+        {/if}
         <div class="field">
           <label>Do you have a generator connected?</label>
           <div class="actions">
@@ -1002,7 +1095,14 @@
         <li>
           Generator:
           <strong>
-            {confirmedLabel('generator') ?? (hasGenerator === true ? 'Yes — not added yet' : hasGenerator === false ? 'No' : 'Not answered')}
+            {confirmedLabel('generator') ??
+              (agsPrefillApplied
+                ? 'Yes — inverter dry contact (AGS pre-fill applied)'
+                : hasGenerator === true
+                  ? 'Yes — not added yet'
+                  : hasGenerator === false
+                    ? 'No'
+                    : 'Not answered')}
           </strong>
         </li>
       </ul>

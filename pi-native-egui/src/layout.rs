@@ -16,9 +16,9 @@
 //! indexes, e.g. `totals.pv_power_w`, `inverters[0].mppts[2].power_w`,
 //! `battery_bank.soc_pct`, `system.cpu_temp_c`. A binding that cannot
 //! resolve — or a snapshot older than 5 s — renders as `—`, never a
-//! frozen number (schema §5.1). There is no CPU-*usage* telemetry path
-//! in the daemon API (only `system.cpu_temp_c` and `load_avg_1m`), so
-//! no layout may bind CPU usage; see the crate README note.
+//! frozen number (schema §5.1). CPU usage binds as
+//! `system.cpu_usage_pct` (Phase 3: /proc/stat delta, `None` on the
+//! first sample, so a fresh daemon shows `—` until the second poll).
 //!
 //! Theme palettes are the Studio's exact token hexes
 //! (`src/data/themes.ts`, extracted from the LCARS-26 SDK CSS), so a
