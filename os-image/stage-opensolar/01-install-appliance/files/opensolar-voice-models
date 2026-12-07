@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# OpenSolarPi voice — first-boot Whisper model install (voice AI Phase C).
+#
+# The Pi image is built once for every board, so the Whisper model pick
+# cannot happen at image-build time: it happens here, on first boot, from
+# the board's actual RAM (plan §6):
+#
+#   total RAM < 6 GiB  -> ggml-tiny.en.bin  (~42 MB, 4 GB tier)
+#   total RAM >= 6 GiB -> ggml-base.en.bin  (~148 MB, 8 GB tier)
+#
+# The brain stays the same in both tiers (hybrid classifier + Needle) —
+# only the ears swap. This boundary (6 GiB) is the same constant the
+# voice service itself uses (`STT_RAM_BOUNDARY_BYTES` in
+# edge/crates/opensolar-voice/src/config.rs), so the file installed here
+# is always the file the service will pick at runtime.
+#
+# Usage: opensolar-voice-models [--force]
+#   --force  re-download even if the stamp file says models are installed.
+#   Env: OPENSOLAR_VOICE_MODEL_DIR (default /usr/share/opensolarpi/voice/models)
+#
+# Idempotent: writes a `.models-installed` stamp on success, so the
+# oneshot service that calls this runs once. If the download fails
+# (no network on first boot), it prints a loud warning and exits 0
+# WITHOUT the stamp, so the next boot retries — voice is optional and
+# must never block boot. `opensolarpi-voice --check` reports a missing
+# model plainly until the download succeeds.
+
+set -euo pipefail
+
+MODEL_DIR="${OPENSOLAR_VOICE_MODEL_DIR:-/usr/share/opensolarpi/voice/models}"
+STAMP="${MODEL_DIR}/.models-installed"
+FORCE=0
+
+if [ "${1:-}" = "--force" ]; then
+    FORCE=1
+fi
+
+log() { echo "[voice-models] $*"; }
+warn() { echo "[voice-models] WARNING: $*" >&2; }
+
+if [ "${FORCE}" -eq 0 ] && [ -f "${STAMP}" ]; then
+    log "models already installed (${STAMP} present) — nothing to do."
+    exit 0
+fi
+
+# --- RAM pick (plan §6; 6 GiB boundary, same as the voice service) ---------
+MEM_KB="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+if [ "${MEM_KB}" -eq 0 ]; then
+    warn "could not read MemTotal from /proc/meminfo — installing the small model."
+    MODEL="ggml-tiny.en.bin"
+elif [ "${MEM_KB}" -ge $((6 * 1024 * 1024)) ]; then
+    MODEL="ggml-base.en.bin"
+else
+    MODEL="ggml-tiny.en.bin"
+fi
+TOTAL_GB="$(awk "BEGIN {printf \"%.1f\", ${MEM_KB} / 1024 / 1024}")"
+log "board RAM ${TOTAL_GB} GiB -> ${MODEL}"
+
+URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${MODEL}"
+mkdir -p "${MODEL_DIR}"
+
+# --- Download (needs network; first boot may not have it yet) --------------
+if ! command -v curl >/dev/null 2>&1; then
+    warn "curl is not installed — cannot download ${MODEL}. Voice STT will stay unavailable until curl exists and this runs again."
+    exit 0
+fi
+
+TMP="$(mktemp "${MODEL_DIR}/.${MODEL}.tmp.XXXXXX")"
+trap 'rm -f "${TMP}"' EXIT
+if ! curl -fsSL --retry 3 --retry-delay 5 -o "${TMP}" "${URL}"; then
+    warn "download of ${MODEL} failed (offline?). Will retry on next boot. Voice STT stays unavailable; run 'sudo opensolar-voice-models --force' once the Pi is online."
+    exit 0
+fi
+if [ ! -s "${TMP}" ]; then
+    warn "downloaded ${MODEL} is empty — not installing. Will retry on next boot."
+    exit 0
+fi
+mv "${TMP}" "${MODEL_DIR}/${MODEL}"
+chmod 644 "${MODEL_DIR}/${MODEL}"
+echo "${MODEL} $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${STAMP}"
+log "installed ${MODEL} ($(du -h "${MODEL_DIR}/${MODEL}" | cut -f1)) in ${MODEL_DIR}"
+log "verify with: opensolarpi-voice --check"

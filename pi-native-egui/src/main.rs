@@ -17,6 +17,7 @@
 
 mod api;
 mod auth;
+mod chat;
 mod daemon;
 mod first_run;
 mod layout;
@@ -45,6 +46,10 @@ pub enum View {
     Controls,
     Alerts,
     Settings,
+    /// Chat panel (voice AI Phase C): the typed twin of the voice
+    /// pipeline. No layout doc exists for it — it always renders in the
+    /// hand-coded shell (see `stem_for_view`).
+    Chat,
 }
 
 impl View {
@@ -56,6 +61,7 @@ impl View {
             View::Controls => "Controls",
             View::Alerts => "Alerts",
             View::Settings => "Settings",
+            View::Chat => "Chat",
         }
     }
 }
@@ -293,6 +299,14 @@ enum Msg {
     Auth(bool),
     Daemon(DaemonState),
     FirstRun(first_run::SetupPoll, first_run::TsPoll),
+    /// Chat answer from the voice-service worker thread (see chat.rs):
+    /// the reply text, whether the cloud brain answered, and an error
+    /// string when the turn failed instead of answering.
+    Chat {
+        reply: String,
+        cloud: bool,
+        error: Option<String>,
+    },
 }
 
 struct App {
@@ -309,6 +323,11 @@ struct App {
     sample: Sample,
     snapshot: Option<Value>,
     rx: Receiver<Msg>,
+    /// Kept so the chat panel can spawn a worker thread per question
+    /// and send the answer back as `Msg::Chat` (see chat.rs).
+    tx: Sender<Msg>,
+    /// Chat panel state (voice AI Phase C).
+    chat: chat::ChatState,
     authed: bool,
     show_login: bool,
     login_password: String,
@@ -522,6 +541,8 @@ impl App {
             sample: Sample::default(),
             snapshot: None,
             rx,
+            tx,
+            chat: chat::ChatState::new(),
             authed: false,
             show_login: false,
             login_password: String::new(),
@@ -985,6 +1006,27 @@ impl eframe::App for App {
                 Msg::Daemon(s) => {
                     let _ = s;
                 }
+                Msg::Chat {
+                    reply,
+                    cloud,
+                    error,
+                } => {
+                    self.chat.busy = false;
+                    if let Some(err) = error {
+                        self.chat.notice = err;
+                        self.chat.messages.push(chat::ChatMessage {
+                            from: chat::ChatRole::Assistant,
+                            text: "I couldn't answer that.".to_string(),
+                            cloud: false,
+                        });
+                    } else {
+                        self.chat.messages.push(chat::ChatMessage {
+                            from: chat::ChatRole::Assistant,
+                            text: reply,
+                            cloud,
+                        });
+                    }
+                }
             }
         }
         // Scale factor, shared with the power-flow view's drawing:
@@ -1233,6 +1275,7 @@ impl eframe::App for App {
                     View::Controls => self.controls_view(ui),
                     View::Alerts => self.alerts_view(ui),
                     View::Settings => self.settings_view(ui),
+                    View::Chat => self.chat_view(ui),
                 });
             });
     }
@@ -1921,6 +1964,75 @@ impl App {
         });
     }
 
+    /// Chat panel (voice AI Phase C): the typed twin of the voice
+    /// pipeline — same read-only tools, same one-sentence answers.
+    /// Cloud ONLY, off by default: each question runs
+    /// `opensolarpi-voice --cloud --no-tts --text "<q>"` on a worker
+    /// thread (see chat.rs), so the cloud brain and bring-your-own key
+    /// live in voice.toml / env exactly as for voice. No local fallback
+    /// in this panel; a failed turn shows its error instead of guessing.
+    /// Reachable via `--view chat` (and, once the Studio layouts gain a
+    /// Chat button, via the layout nav — see `view_for_label`).
+    fn chat_view(&mut self, ui: &mut egui::Ui) {
+        bar_label(ui, "CHAT", lcars::orange_red(), self.scale);
+        ui.label("Type a question — the same read-only answers as voice, from the cloud brain.");
+        if !self.chat.notice.is_empty() {
+            ui.label(RichText::new(&self.chat.notice).color(lcars::bright_blue()));
+        }
+        for m in &self.chat.messages {
+            let (who, color) = match m.from {
+                chat::ChatRole::You => ("YOU", lcars::accent()),
+                chat::ChatRole::Assistant => ("SOLARPI", lcars::orange_red()),
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(who).strong().color(color));
+                ui.label(&m.text);
+                if m.from == chat::ChatRole::Assistant && m.cloud {
+                    ui.label(RichText::new("CLOUD").small().color(lcars::bright_blue()));
+                }
+            });
+        }
+        if self.chat.busy {
+            ui.label("Thinking…");
+            // Keep repainting while the worker thread runs so the
+            // answer appears the moment it lands.
+            ui.ctx().request_repaint();
+        }
+        let mut send = false;
+        let mut enter = false;
+        ui.horizontal(|ui| {
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.chat.input)
+                    .hint_text("Ask about the solar system…")
+                    .desired_width(ui.available_width() - 110.0 * self.scale),
+            );
+            if lcars_button(ui, "Send", lcars::bright_blue(), 90.0 * self.scale, 26.0 * self.scale) {
+                send = true;
+            }
+            // Enter submits when the input has focus.
+            enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        });
+        if (send || enter) && !self.chat.busy {
+            let question = std::mem::take(&mut self.chat.input);
+            if !question.trim().is_empty() {
+                self.chat.messages.push(chat::ChatMessage {
+                    from: chat::ChatRole::You,
+                    text: question.clone(),
+                    cloud: false,
+                });
+                self.chat.busy = true;
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    let (reply, cloud, error) = match chat::run_voice_text("opensolarpi-voice", &question) {
+                        Ok((reply, cloud)) => (reply, cloud, None),
+                        Err(e) => (String::new(), false, Some(e)),
+                    };
+                    let _ = tx.send(Msg::Chat { reply, cloud, error });
+                });
+            }
+        }
+    }
+
     fn alerts_view(&mut self, ui: &mut egui::Ui) {
         bar_label(ui, "ALERTS", lcars::orange_red(), self.scale);
         ui.horizontal(|ui| {
@@ -2440,6 +2552,7 @@ fn main() -> eframe::Result<()> {
                         "controls" => View::Controls,
                         "alerts" => View::Alerts,
                         "settings" => View::Settings,
+                        "chat" => View::Chat,
                         "firstrun" => {
                             force_first_run = true;
                             View::WarpCore

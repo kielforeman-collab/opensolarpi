@@ -168,6 +168,10 @@ pub fn stem_for_view(view: crate::View) -> &'static str {
         crate::View::Controls => "opensolarpi-controls",
         crate::View::Alerts => "opensolarpi-alerts",
         crate::View::Settings => "opensolarpi-settings",
+        // Chat has no Studio layout: no doc exists under this stem, so
+        // `layout_doc_for_view` returns None and the hand-coded shell
+        // renders it instead.
+        crate::View::Chat => "opensolarpi-chat",
     }
 }
 
@@ -179,6 +183,9 @@ fn view_for_label(label: &str) -> Option<crate::View> {
         "CONTROLS" => Some(crate::View::Controls),
         "ALERTS" => Some(crate::View::Alerts),
         "SETTINGS" => Some(crate::View::Settings),
+        // No layout screen is named CHAT yet — this arm means a Chat
+        // button added to the Studio layouts later just works.
+        "CHAT" => Some(crate::View::Chat),
         _ => None,
     }
 }

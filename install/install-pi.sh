@@ -299,6 +299,21 @@ if command -v tailscale >/dev/null 2>&1; then
     fi
 fi
 
+# --- Voice AI (Phase C): Whisper model for this board's RAM -----------------
+# The voice service picks its STT model from total RAM at runtime (tiny
+# < 6 GiB, base >= 6 GiB); the matching model file has to exist first.
+# The first-boot script ships inside the version dir (staged there by
+# CI); run it now, best-effort — an offline Pi just gets the model on
+# the next boot / manual run, and voice stays unavailable until then
+# (`opensolarpi-voice --check` says so plainly).
+if [ -x /opt/opensolar/versions/current/opensolar-voice-models ]; then
+    log "Installing the Whisper model for this board's RAM (voice)…"
+    /opt/opensolar/versions/current/opensolar-voice-models || log "WARNING: voice model install did not complete — run 'sudo opensolar-voice-models --force' once the Pi is online."
+    ln -sfn /opt/opensolar/versions/current/opensolar-voice-models /usr/local/bin/opensolar-voice-models 2>/dev/null || true
+    ln -sfn /opt/opensolar/versions/current/opensolarpi-voice /usr/local/bin/opensolarpi-voice 2>/dev/null || true
+    ln -sfn /opt/opensolar/versions/current/opensolarpi-mcp-server /usr/local/bin/opensolarpi-mcp-server 2>/dev/null || true
+fi
+
 # --- Done: print the exact URL + first-run steps ------------------------------
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo
