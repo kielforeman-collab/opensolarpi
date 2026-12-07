@@ -1,7 +1,10 @@
 use anyhow::{anyhow, Context, Result};
 use base64::Engine;
 use chrono::{DateTime, Utc};
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ml_dsa::{
+    Generate, KeyExport, KeyInit, Keypair, MlDsa87, Signature, SignatureEncoding, SigningKey,
+    Signer, Verifier, VerifyingKey,
+};
 use flate2::read::GzDecoder;
 use futures_util::StreamExt;
 use semver::Version;
@@ -18,6 +21,28 @@ pub const MAX_OTA_DOWNLOAD_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_OTA_EXTRACT_BYTES: usize = 256 * 1024 * 1024;
 /// Maximum number of tar entries permitted in a single OTA archive.
 pub const MAX_OTA_ENTRIES: usize = 2048;
+
+/// ML-DSA-87 (FIPS 204, CNSA 2.0 strongest tier) is the OTA release-signing
+/// algorithm. It replaced Ed25519 in Dec 2026: Ed25519 is not
+/// quantum-resistant, and no Ed25519 release key was ever generated or
+/// shipped, so there is nothing to migrate.
+///
+/// SECURITY NOTE: the RustCrypto `ml-dsa` crate states its implementation
+/// "has never been independently audited! USE AT YOUR OWN RISK!" The crate
+/// is pinned to >= 0.1.0-rc.4 (workspace Cargo.toml) because earlier
+/// versions carry CVE-2026-24850 (signature malleability via a
+/// hint-verification bug).
+pub type OtaSigningKey = SigningKey<MlDsa87>;
+pub type OtaVerifyingKey = VerifyingKey<MlDsa87>;
+pub type OtaSignature = Signature<MlDsa87>;
+
+/// FIPS 204 sizes for ML-DSA-87: 2,592-byte public key, 4,627-byte signature.
+/// (Checked by `mldsa87_sizes_match_fips_204` below, so a crate change that
+/// alters them fails loudly instead of silently breaking verification.)
+pub const MLDSA87_PUBLIC_KEY_BYTES: usize = 2592;
+pub const MLDSA87_SIGNATURE_BYTES: usize = 4627;
+/// Hex-encoded ML-DSA-87 public key length (2 hex chars per byte).
+pub const MLDSA87_PUBLIC_KEY_HEX_CHARS: usize = MLDSA87_PUBLIC_KEY_BYTES * 2;
 
 /// Explicit safety options governing OTA downloads and archive extraction.
 #[derive(Debug, Clone)]
@@ -40,7 +65,7 @@ impl Default for OtaApplyOptions {
     }
 }
 
-/// Signed OTA release manifest verified with Ed25519 before downloading, SHA-256 verifying,
+/// Signed OTA release manifest verified with ML-DSA-87 before downloading, SHA-256 verifying,
 /// extracting/installing into `/opt/opensolar/versions/{semver}/`, and atomically swapping `current`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OtaReleaseManifest {
@@ -51,7 +76,7 @@ pub struct OtaReleaseManifest {
     pub released_at: String,
     #[serde(default)]
     pub release_notes: String,
-    /// Base64-encoded Ed25519 signature over canonical payload:
+    /// Base64-encoded ML-DSA-87 signature over canonical payload:
     /// `{version}\n{channel}\n{artifact_url}\n{sha256_hex}`
     pub signature_b64: String,
 }
@@ -89,53 +114,118 @@ pub fn canonical_manifest_message(m: &OtaReleaseManifest) -> String {
     )
 }
 
-/// Sign an OTA manifest using an Ed25519 signing key (used by release CI and tests).
-pub fn sign_ota_manifest(manifest: &mut OtaReleaseManifest, signing_key: &SigningKey) {
+/// Sign an OTA manifest using an ML-DSA-87 signing key (used by release CI
+/// and tests). The signature is deterministic (FIPS 204, empty context).
+pub fn sign_ota_manifest(manifest: &mut OtaReleaseManifest, signing_key: &OtaSigningKey) {
     let msg = canonical_manifest_message(manifest);
     let sig = signing_key.sign(msg.as_bytes());
     manifest.signature_b64 = base64::engine::general_purpose::STANDARD.encode(sig.to_bytes());
 }
 
-/// Verify an OTA manifest's Ed25519 signature against the configured release public key (hex or base64).
+/// Generate a fresh ML-DSA-87 release-signing keypair. Returns the signing
+/// key and the hex-encoded public key. The signing key's 32-byte seed
+/// (`signing_key.to_seed()`) is the private key material: it must be stored
+/// as a CI secret, never committed or logged.
+pub fn generate_mldsa87_keypair() -> (OtaSigningKey, String) {
+    let sk = OtaSigningKey::generate();
+    let pk_hex = mldsa87_public_key_hex(&sk);
+    (sk, pk_hex)
+}
+
+/// Hex-encoded ML-DSA-87 public key for a signing key (5,184 chars).
+pub fn mldsa87_public_key_hex(signing_key: &OtaSigningKey) -> String {
+    hex_encode(signing_key.verifying_key().to_bytes().as_slice())
+}
+
+/// Rebuild an ML-DSA-87 signing key from its 32-byte seed, given as 64 hex
+/// chars. Used by release CI (`oscli ota sign-manifest`), which takes the
+/// seed from the `OTA_MLDSA87_SIGNING_KEY` secret.
+pub fn mldsa87_signing_key_from_seed_hex(seed_hex: &str) -> Result<OtaSigningKey> {
+    let seed_bytes = hex_decode(seed_hex.trim())
+        .context("ML-DSA-87 seed must be 64 hex characters (32-byte seed)")?;
+    let seed = ml_dsa::Seed::try_from(seed_bytes.as_slice())
+        .map_err(|_| anyhow!("ML-DSA-87 seed must be 32 bytes"))?;
+    Ok(OtaSigningKey::from_seed(&seed))
+}
+
+/// Detached ML-DSA-87 signature of raw bytes, base64-encoded. Used for the
+/// release tarball's `.sig` file (the daemon verifies the signed manifest,
+/// not this file — the `.sig` lets anyone verify the tarball itself).
+pub fn sign_bytes_detached(signing_key: &OtaSigningKey, bytes: &[u8]) -> String {
+    let sig = signing_key.sign(bytes);
+    base64::engine::general_purpose::STANDARD.encode(sig.to_bytes())
+}
+
+/// Verify a detached ML-DSA-87 signature over raw bytes against the
+/// configured release public key (hex or base64).
+pub fn verify_bytes_detached(
+    public_key_encoded: &str,
+    bytes: &[u8],
+    signature_b64: &str,
+) -> Result<()> {
+    let key_bytes = decode_key_bytes(public_key_encoded)?;
+    let vk = OtaVerifyingKey::new_from_slice(&key_bytes)
+        .map_err(|_| anyhow!("ML-DSA-87 public key must be 2592 bytes"))?;
+    let sig_bytes = base64::engine::general_purpose::STANDARD
+        .decode(signature_b64.trim())
+        .context("Invalid base64 detached signature")?;
+    let sig = OtaSignature::try_from(sig_bytes.as_slice())
+        .map_err(|_| anyhow!("ML-DSA-87 signature must be 4627 bytes"))?;
+    vk.verify(bytes, &sig)
+        .map_err(|_| anyhow!("Detached ML-DSA-87 signature verification failed"))
+}
+
+/// Verify an OTA manifest's ML-DSA-87 signature against the configured
+/// release public key (5,184-char hex or base64 of the 2,592-byte key).
 pub fn verify_ota_manifest_signature(
     manifest: &OtaReleaseManifest,
     public_key_encoded: &str,
 ) -> Result<()> {
     let key_bytes = decode_key_bytes(public_key_encoded)?;
-    let arr: [u8; 32] = key_bytes
-        .try_into()
-        .map_err(|_| anyhow!("Ed25519 public key must be 32 bytes"))?;
-    let vk = VerifyingKey::from_bytes(&arr).context("Invalid Ed25519 verifying key")?;
+    let vk = OtaVerifyingKey::new_from_slice(&key_bytes)
+        .map_err(|_| anyhow!("ML-DSA-87 public key must be 2592 bytes"))?;
 
     let sig_bytes = base64::engine::general_purpose::STANDARD
         .decode(manifest.signature_b64.trim())
         .context("Invalid base64 OTA signature")?;
-    let sig_arr: [u8; 64] = sig_bytes
-        .try_into()
-        .map_err(|_| anyhow!("Ed25519 signature must be 64 bytes"))?;
-    let sig = Signature::from_bytes(&sig_arr);
+    let sig = OtaSignature::try_from(sig_bytes.as_slice())
+        .map_err(|_| anyhow!("ML-DSA-87 signature must be 4627 bytes"))?;
 
     let msg = canonical_manifest_message(manifest);
     vk.verify(msg.as_bytes(), &sig)
-        .map_err(|_| anyhow!("OTA Ed25519 signature verification failed — refusing update"))
+        .map_err(|_| anyhow!("OTA ML-DSA-87 signature verification failed — refusing update"))
 }
 
+/// Decode a configured ML-DSA-87 release public key: 5,184-char hex
+/// (canonical, as stored in config) or base64 of the 2,592-byte key.
+/// An optional `mldsa87:` prefix is accepted and stripped.
 fn decode_key_bytes(encoded: &str) -> Result<Vec<u8>> {
-    let trimmed = encoded.trim().trim_start_matches("ed25519:");
-    if trimmed.len() == 64 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
-        let mut out = Vec::with_capacity(32);
-        for i in (0..64).step_by(2) {
-            out.push(u8::from_str_radix(&trimmed[i..i + 2], 16)?);
-        }
-        return Ok(out);
+    let trimmed = encoded.trim().trim_start_matches("mldsa87:");
+    if trimmed.len() == MLDSA87_PUBLIC_KEY_HEX_CHARS
+        && trimmed.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        return hex_decode(trimmed);
     }
     base64::engine::general_purpose::STANDARD
         .decode(trimmed)
-        .context("Public key must be 64-char hex or base64")
+        .context("Public key must be 5184-char hex or base64")
 }
 
 pub fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Decode a hex string into bytes (odd length or non-hex input errors).
+pub fn hex_decode(hex: &str) -> Result<Vec<u8>> {
+    let hex = hex.trim();
+    if hex.len() % 2 != 0 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        anyhow::bail!("Invalid hex string (must be even-length hex)");
+    }
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    for i in (0..hex.len()).step_by(2) {
+        out.push(u8::from_str_radix(&hex[i..i + 2], 16)?);
+    }
+    Ok(out)
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -422,7 +512,7 @@ pub async fn apply_signed_ota_update(
 
 /// Full signed OTA install flow with explicit options:
 /// 1. Parse `manifest.version` strictly as SemVer
-/// 2. Verify Ed25519 signature ONLY against configured public key (fail closed if unset)
+/// 2. Verify ML-DSA-87 signature ONLY against configured public key (fail closed if unset)
 /// 3. Download artifact (`https://` only unless `allow_offline_file` is enabled) with byte cap
 /// 4. Verify exact SHA-256 digest against `manifest.sha256_hex`
 /// 5. Stage safely into temporary dir (Rust tar extraction with tar-slip/symlink/size guards)
@@ -441,7 +531,7 @@ pub async fn apply_signed_ota_update_with_options(
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| {
             anyhow!(
-                "OTA signing public key is not configured; configure appliance.ota_public_key_hex before applying OTA updates"
+                "OTA signing public key is not configured; configure appliance.ota_mldsa87_public_key_hex before applying OTA updates"
             )
         })?;
     verify_ota_manifest_signature(manifest, pk)?;
@@ -521,7 +611,7 @@ pub async fn apply_signed_ota_update_with_options(
     meta.pending_health_confirm = true;
     meta.last_updated_at = Some(Utc::now().to_rfc3339());
     meta.last_event = format!(
-        "Verified Ed25519 + SHA-256 ({} bytes) and installed {} (pending boot health confirm)",
+        "Verified ML-DSA-87 + SHA-256 ({} bytes) and installed {} (pending boot health confirm)",
         artifact_bytes.len(),
         ver_str
     );
@@ -538,7 +628,7 @@ pub async fn apply_signed_ota_update_with_options(
         verified_sha256: true,
         installed_bytes: artifact_bytes.len(),
         message: format!(
-            "Downloaded, verified Ed25519 + SHA-256 ({} bytes), and installed release {} into {}. Restart service to boot new version.",
+            "Downloaded, verified ML-DSA-87 + SHA-256 ({} bytes), and installed release {} into {}. Restart service to boot new version.",
             artifact_bytes.len(),
             ver_str,
             target_dir.display()
@@ -675,7 +765,7 @@ pub fn enforce_ota_boot_watchdog(
 }
 
 /// 1-click UI / watchdog rollback to the previous versioned release slot.
-/// Verifies the previous slot's Ed25519 manifest signature against the configured signing key
+/// Verifies the previous slot's ML-DSA-87 manifest signature against the configured signing key
 /// AND verifies the on-disk slot payload SHA-256 before swapping the `current` symlink.
 pub fn rollback_ota_version(
     data_dir: &Path,
@@ -750,7 +840,7 @@ pub fn rollback_ota_version(
         verified_sha256: true,
         installed_bytes: 0,
         message: format!(
-            "Verified Ed25519 signature and SHA-256 digest and restored previous version {prev_clean} (rolled back from {rolled_back_from})."
+            "Verified ML-DSA-87 signature and SHA-256 digest and restored previous version {prev_clean} (rolled back from {rolled_back_from})."
         ),
     })
 }
@@ -760,7 +850,6 @@ mod tests {
     use super::*;
     use flate2::write::GzEncoder;
     use flate2::Compression;
-    use rand::rngs::OsRng;
     use std::io::Write;
 
     /// Builds a minimal POSIX ustar `.tar.gz` archive containing a single raw entry
@@ -805,7 +894,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ed25519_signed_ota_downloads_verifies_sha256_installs_binary_and_rolls_back() {
+    async fn mldsa87_signed_ota_downloads_verifies_sha256_installs_binary_and_rolls_back() {
         let tmp = std::env::temp_dir().join(format!(
             "opensolar_ota_test_{}",
             Utc::now().timestamp_nanos_opt().unwrap_or(0)
@@ -813,8 +902,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let pub_hex = hex_encode(signing_key.verifying_key().as_bytes());
+        let signing_key = OtaSigningKey::generate();
+        let pub_hex = mldsa87_public_key_hex(&signing_key);
         let offline_opts = OtaApplyOptions {
             allow_offline_file: true,
             ..Default::default()
@@ -867,8 +956,8 @@ mod tests {
         assert!(rollback_ota_version(&tmp, None).is_err());
 
         // Rollback with wrong key must fail
-        let wrong_key = SigningKey::generate(&mut OsRng);
-        let wrong_hex = hex_encode(wrong_key.verifying_key().as_bytes());
+        let wrong_key = OtaSigningKey::generate();
+        let wrong_hex = mldsa87_public_key_hex(&wrong_key);
         assert!(rollback_ota_version(&tmp, Some(&wrong_hex)).is_err());
 
         // Boot watchdog rollback after timeout restores verified v0.4.0
@@ -892,8 +981,8 @@ mod tests {
             Utc::now().timestamp_nanos_opt().unwrap_or(0)
         ));
         std::fs::create_dir_all(&tmp).unwrap();
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let pub_hex = hex_encode(signing_key.verifying_key().as_bytes());
+        let signing_key = OtaSigningKey::generate();
+        let pub_hex = mldsa87_public_key_hex(&signing_key);
         let opts = OtaApplyOptions {
             allow_offline_file: true,
             ..Default::default()
@@ -958,8 +1047,8 @@ mod tests {
             Utc::now().timestamp_nanos_opt().unwrap_or(0)
         ));
         std::fs::create_dir_all(&tmp).unwrap();
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let pub_hex = hex_encode(signing_key.verifying_key().as_bytes());
+        let signing_key = OtaSigningKey::generate();
+        let pub_hex = mldsa87_public_key_hex(&signing_key);
 
         // 1. Oversized download rejected
         let big = vec![0x42u8; 2048];
@@ -1028,8 +1117,8 @@ mod tests {
             Utc::now().timestamp_nanos_opt().unwrap_or(0)
         ));
         std::fs::create_dir_all(&tmp).unwrap();
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let pub_hex = hex_encode(signing_key.verifying_key().as_bytes());
+        let signing_key = OtaSigningKey::generate();
+        let pub_hex = mldsa87_public_key_hex(&signing_key);
         let opts = OtaApplyOptions {
             allow_offline_file: true,
             ..Default::default()
@@ -1057,7 +1146,7 @@ mod tests {
             "Unexpected error: {err_sha}"
         );
 
-        // 2. Tampered artifact_url after signing -> Ed25519 signature verification must fail
+        // 2. Tampered artifact_url after signing -> ML-DSA-87 signature verification must fail
         let valid_file = tmp.join("valid-v1.bin");
         std::fs::write(&valid_file, good_payload).unwrap();
         let mut tampered_url_m = OtaReleaseManifest {
@@ -1074,7 +1163,7 @@ mod tests {
         let err_sig =
             apply_signed_ota_update_with_options(&tmp, &tampered_url_m, Some(&pub_hex), &opts)
                 .await
-                .expect_err("Tampered artifact_url must fail Ed25519 signature verification");
+                .expect_err("Tampered artifact_url must fail ML-DSA-87 signature verification");
         assert!(
             err_sig.to_string().to_lowercase().contains("signature"),
             "Unexpected error: {err_sig}"
@@ -1144,6 +1233,96 @@ mod tests {
             "Unexpected rollback binary error: {rb_bin_err}"
         );
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mldsa87_sizes_match_fips_204() {
+        let (sk, pub_hex) = generate_mldsa87_keypair();
+        assert_eq!(pub_hex.len(), MLDSA87_PUBLIC_KEY_HEX_CHARS);
+        assert_eq!(
+            sk.verifying_key().to_bytes().len(),
+            MLDSA87_PUBLIC_KEY_BYTES
+        );
+        let sig = sk.sign(b"probe");
+        assert_eq!(sig.to_bytes().len(), MLDSA87_SIGNATURE_BYTES);
+    }
+
+    #[test]
+    fn mldsa87_verify_accepts_valid_and_rejects_tampered_unsigned_and_wrong_key() {
+        let (sk, pub_hex) = generate_mldsa87_keypair();
+        let mut m = OtaReleaseManifest {
+            version: "9.9.9".into(),
+            channel: "stable".into(),
+            artifact_url: "https://releases.example.com/opensolarpi-9.9.9-arm64.tar.gz".into(),
+            sha256_hex: "ab".repeat(32),
+            released_at: Utc::now().to_rfc3339(),
+            release_notes: String::new(),
+            signature_b64: String::new(),
+        };
+        // Unsigned manifest must be rejected
+        assert!(verify_ota_manifest_signature(&m, &pub_hex).is_err());
+        // Valid ML-DSA-87 signature accepted
+        sign_ota_manifest(&mut m, &sk);
+        assert!(verify_ota_manifest_signature(&m, &pub_hex).is_ok());
+        // Tampered payload (version) must fail
+        let mut tampered = m.clone();
+        tampered.version = "9.9.8".into();
+        assert!(verify_ota_manifest_signature(&tampered, &pub_hex).is_err());
+        // Wrong key must fail
+        let (_, other_hex) = generate_mldsa87_keypair();
+        assert!(verify_ota_manifest_signature(&m, &other_hex).is_err());
+        // Malformed keys must fail (old 64-char Ed25519 length is not a key anymore)
+        assert!(verify_ota_manifest_signature(&m, "deadbeef").is_err());
+        assert!(verify_ota_manifest_signature(&m, &"ab".repeat(32)).is_err());
+    }
+
+    #[test]
+    fn mldsa87_detached_signature_round_trips_and_rejects_tampering() {
+        let (sk, pub_hex) = generate_mldsa87_keypair();
+        let bytes = b"fake-tarball-bytes";
+        let sig = sign_bytes_detached(&sk, bytes);
+        assert!(verify_bytes_detached(&pub_hex, bytes, &sig).is_ok());
+        assert!(verify_bytes_detached(&pub_hex, b"tampered", &sig).is_err());
+        let (_, other_hex) = generate_mldsa87_keypair();
+        assert!(verify_bytes_detached(&other_hex, bytes, &sig).is_err());
+    }
+
+    #[tokio::test]
+    async fn ota_apply_fails_closed_without_configured_mldsa87_key() {
+        let tmp = std::env::temp_dir().join(format!(
+            "opensolar_ota_nokey_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (sk, _) = generate_mldsa87_keypair();
+        let payload = b"#!/bin/sh\necho v1\n";
+        let f = tmp.join("v1.bin");
+        std::fs::write(&f, payload).unwrap();
+        let mut m = OtaReleaseManifest {
+            version: "9.0.0".into(),
+            channel: "stable".into(),
+            artifact_url: format!("file://{}", f.display()),
+            sha256_hex: sha256_hex(payload),
+            released_at: Utc::now().to_rfc3339(),
+            release_notes: String::new(),
+            signature_b64: String::new(),
+        };
+        sign_ota_manifest(&mut m, &sk);
+        let opts = OtaApplyOptions {
+            allow_offline_file: true,
+            ..Default::default()
+        };
+        // Unset key: fail closed even though the manifest is validly signed
+        let err = apply_signed_ota_update_with_options(&tmp, &m, None, &opts)
+            .await
+            .expect_err("apply without a configured key must fail closed");
+        assert!(err.to_string().contains("not configured"));
+        // Empty key: same fail-closed path
+        let err = apply_signed_ota_update_with_options(&tmp, &m, Some(""), &opts)
+            .await
+            .expect_err("apply with an empty key must fail closed");
+        assert!(err.to_string().contains("not configured"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

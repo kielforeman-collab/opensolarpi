@@ -599,9 +599,14 @@ pub struct ApplianceConfig {
     pub ota_channel: String,
     #[serde(default = "default_ota_manifest_url")]
     pub ota_manifest_url: String,
-    /// Optional hex-encoded Ed25519 release signing public key for OTA verification.
-    #[serde(default)]
-    pub ota_public_key_hex: Option<String>,
+    /// Optional hex-encoded ML-DSA-87 (FIPS 204) release signing public key
+    /// for OTA verification (5,184 hex chars = 2,592-byte key). Release
+    /// builds bake the official key in as the default via the
+    /// `OPENSOLAR_OTA_MLDSA87_PUBLIC_KEY_HEX` build-time env var (see
+    /// `default_ota_mldsa87_public_key_hex`); dev builds default to None,
+    /// so OTA apply fails closed until a key is configured.
+    #[serde(default = "default_ota_mldsa87_public_key_hex")]
+    pub ota_mldsa87_public_key_hex: Option<String>,
     #[serde(default = "default_ota_watchdog_s")]
     pub ota_watchdog_seconds: u64,
 }
@@ -613,10 +618,24 @@ fn default_ota_channel() -> String {
     "stable".into()
 }
 fn default_ota_manifest_url() -> String {
-    "https://releases.opensolarpi.org/stable/manifest.json".into()
+    // The releases.opensolarpi.org domain does not exist; the signed
+    // manifest is published as a GitHub release asset on every tag.
+    "https://github.com/kielforeman-collab/opensolarpi/releases/latest/download/manifest.json"
+        .into()
 }
 fn default_ota_watchdog_s() -> u64 {
     60
+}
+
+/// Build-time default for the OTA release signing key: release CI exports
+/// `OPENSOLAR_OTA_MLDSA87_PUBLIC_KEY_HEX` (read from
+/// `deploy/ota-mldsa87-public-key.hex`) when building the Pi image / RPM /
+/// Windows binaries, so shipped daemons trust official releases out of the
+/// box. Unset in dev/test builds -> None -> OTA apply fails closed.
+fn default_ota_mldsa87_public_key_hex() -> Option<String> {
+    option_env!("OPENSOLAR_OTA_MLDSA87_PUBLIC_KEY_HEX")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 impl Default for ApplianceConfig {
@@ -628,7 +647,7 @@ impl Default for ApplianceConfig {
             ble_onboarding_enabled: true,
             ota_channel: default_ota_channel(),
             ota_manifest_url: default_ota_manifest_url(),
-            ota_public_key_hex: None,
+            ota_mldsa87_public_key_hex: default_ota_mldsa87_public_key_hex(),
             ota_watchdog_seconds: default_ota_watchdog_s(),
         }
     }
@@ -1534,5 +1553,19 @@ mod tests {
         let back: AppConfig = serde_json::from_str(&json).unwrap();
         assert!(back.devices.is_empty());
         assert!(back.offgrid.ags.relay_target.is_empty());
+    }
+
+    #[test]
+    fn ota_mldsa87_default_key_tracks_build_env() {
+        // Compiled with the bake env var -> the default carries that key;
+        // without it -> None, so OTA apply fails closed.
+        let def = ApplianceConfig::default();
+        match option_env!("OPENSOLAR_OTA_MLDSA87_PUBLIC_KEY_HEX") {
+            Some(v) => assert_eq!(
+                def.ota_mldsa87_public_key_hex.as_deref(),
+                Some(v.trim())
+            ),
+            None => assert_eq!(def.ota_mldsa87_public_key_hex, None),
+        }
     }
 }

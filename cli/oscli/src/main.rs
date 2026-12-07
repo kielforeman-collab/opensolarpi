@@ -87,6 +87,11 @@ enum Commands {
         #[command(subcommand)]
         action: ProfileAction,
     },
+    /// Post-quantum OTA release signing (ML-DSA-87, FIPS 204) — keygen, manifest signing, verification
+    Ota {
+        #[command(subcommand)]
+        action: OtaAction,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -109,6 +114,81 @@ enum ProfileAction {
     /// Validate a YAML inverter/BMS/meter profile against OpenSolarPi's schema and read_block coverage
     Validate {
         file: PathBuf,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum OtaAction {
+    /// Generate a fresh ML-DSA-87 release-signing keypair (prints the public
+    /// key hex; writes the 32-byte seed hex to --seed-out with mode 0600).
+    /// The seed is the private key: store it as the OTA_MLDSA87_SIGNING_KEY
+    /// repo secret, then delete the file.
+    Keygen {
+        /// File to write the 32-byte seed hex to (created with mode 0600)
+        #[arg(long)]
+        seed_out: PathBuf,
+    },
+    /// Print the ML-DSA-87 public key hex (5,184 chars) for a seed, on stdout
+    /// only — useful for baking the key into the Pi image and for checking
+    /// which public key a seed maps to before rotating. The seed comes from
+    /// --seed-file, --seed-hex, or the OTA_MLDSA87_SIGNING_KEY env var.
+    Pubkey {
+        /// 32-byte seed hex (64 chars)
+        #[arg(long, env = "OTA_MLDSA87_SIGNING_KEY")]
+        seed_hex: Option<String>,
+        /// File containing the 32-byte seed hex (takes precedence over --seed-hex/env)
+        #[arg(long)]
+        seed_file: Option<PathBuf>,
+    },
+    /// Build + sign an OTA manifest.json for a release tarball, and a
+    /// detached base64 .sig of the tarball. The seed comes from --seed-file,
+    /// --seed-hex, or the OTA_MLDSA87_SIGNING_KEY env var (in that order).
+    SignManifest {
+        /// Release tarball to sign
+        #[arg(long)]
+        tarball: PathBuf,
+        /// Release version (SemVer, no leading v)
+        #[arg(long)]
+        version: String,
+        /// Release channel
+        #[arg(long, default_value = "stable")]
+        channel: String,
+        /// URL the daemon will download the tarball from (GitHub release asset URL)
+        #[arg(long)]
+        artifact_url: String,
+        /// 32-byte seed hex (64 chars)
+        #[arg(long, env = "OTA_MLDSA87_SIGNING_KEY")]
+        seed_hex: Option<String>,
+        /// File containing the 32-byte seed hex (takes precedence over --seed-hex/env)
+        #[arg(long)]
+        seed_file: Option<PathBuf>,
+        /// Where to write manifest.json
+        #[arg(long)]
+        out: PathBuf,
+        /// Where to write the detached base64 .sig of the tarball (optional)
+        #[arg(long)]
+        detached_sig_out: Option<PathBuf>,
+    },
+    /// Verify a signed OTA manifest against an ML-DSA-87 public key (hex)
+    VerifyManifest {
+        /// Signed manifest.json to verify
+        #[arg(long)]
+        manifest: PathBuf,
+        /// ML-DSA-87 public key hex (5,184 chars)
+        #[arg(long)]
+        public_key_hex: String,
+    },
+    /// Verify a detached ML-DSA-87 .sig over a file against a public key (hex)
+    VerifyFile {
+        /// File the signature covers
+        #[arg(long)]
+        file: PathBuf,
+        /// Detached base64 .sig file
+        #[arg(long)]
+        sig: PathBuf,
+        /// ML-DSA-87 public key hex (5,184 chars)
+        #[arg(long)]
+        public_key_hex: String,
     },
 }
 
@@ -254,6 +334,44 @@ async fn main() -> Result<()> {
                 );
             }
         },
+        Commands::Ota { action } => match action {
+            OtaAction::Keygen { seed_out } => run_ota_keygen(seed_out)?,
+            OtaAction::Pubkey {
+                seed_hex,
+                seed_file,
+            } => {
+                let sk = resolve_ota_seed(seed_hex.as_deref(), seed_file.as_deref())?;
+                println!("{}", opensolar_sys::mldsa87_public_key_hex(&sk));
+            }
+            OtaAction::SignManifest {
+                tarball,
+                version,
+                channel,
+                artifact_url,
+                seed_hex,
+                seed_file,
+                out,
+                detached_sig_out,
+            } => run_ota_sign_manifest(
+                tarball,
+                version,
+                channel,
+                artifact_url,
+                seed_hex.as_deref(),
+                seed_file.as_deref(),
+                out,
+                detached_sig_out.as_deref(),
+            )?,
+            OtaAction::VerifyManifest {
+                manifest,
+                public_key_hex,
+            } => run_ota_verify_manifest(manifest, public_key_hex)?,
+            OtaAction::VerifyFile {
+                file,
+                sig,
+                public_key_hex,
+            } => run_ota_verify_file(file, sig, public_key_hex)?,
+        },
     }
 
     Ok(())
@@ -391,5 +509,125 @@ async fn run_set(
     } else {
         bail!("HTTP {status}: {}", raw);
     }
+    Ok(())
+}
+
+/// --- OTA release signing (ML-DSA-87, FIPS 204) -------------------------------------
+/// The release signing key is an ML-DSA-87 keypair whose 32-byte seed is the
+/// private key material. The seed lives ONLY as the `OTA_MLDSA87_SIGNING_KEY`
+/// GitHub repo secret (set once from `oscli ota keygen` output); the public
+/// key is public and baked into release builds from
+/// `deploy/ota-mldsa87-public-key.hex`.
+
+fn resolve_ota_seed(
+    seed_hex: Option<&str>,
+    seed_file: Option<&std::path::Path>,
+) -> Result<opensolar_sys::OtaSigningKey> {
+    let hex = if let Some(f) = seed_file {
+        std::fs::read_to_string(f)?.trim().to_string()
+    } else if let Some(h) = seed_hex {
+        h.trim().to_string()
+    } else {
+        bail!("No ML-DSA-87 signing seed: pass --seed-file, --seed-hex, or set OTA_MLDSA87_SIGNING_KEY");
+    };
+    opensolar_sys::mldsa87_signing_key_from_seed_hex(&hex)
+}
+
+fn run_ota_keygen(seed_out: &std::path::Path) -> Result<()> {
+    use std::io::Write;
+    let (sk, pub_hex) = opensolar_sys::generate_mldsa87_keypair();
+    let seed_hex = opensolar_sys::hex_encode(sk.to_seed().as_slice());
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(seed_out)?;
+        writeln!(f, "{seed_hex}")?;
+    }
+    println!("ML-DSA-87 public key (hex, safe to share):\n{pub_hex}");
+    println!(
+        "Seed written to {} (mode 0600) — store it as the OTA_MLDSA87_SIGNING_KEY repo secret, then delete this file.",
+        seed_out.display()
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_ota_sign_manifest(
+    tarball: &std::path::Path,
+    version: &str,
+    channel: &str,
+    artifact_url: &str,
+    seed_hex: Option<&str>,
+    seed_file: Option<&std::path::Path>,
+    out: &std::path::Path,
+    detached_sig_out: Option<&std::path::Path>,
+) -> Result<()> {
+    let sk = resolve_ota_seed(seed_hex, seed_file)?;
+    let tarball_bytes = std::fs::read(tarball)?;
+    let mut manifest = opensolar_sys::OtaReleaseManifest {
+        version: version.trim().to_string(),
+        channel: channel.trim().to_string(),
+        artifact_url: artifact_url.trim().to_string(),
+        sha256_hex: opensolar_sys::sha256_hex(&tarball_bytes),
+        released_at: chrono::Utc::now().to_rfc3339(),
+        release_notes: format!("OpenSolarPi {}", version.trim()),
+        signature_b64: String::new(),
+    };
+    opensolar_sys::sign_ota_manifest(&mut manifest, &sk);
+    // Self-check before writing anything: the manifest must verify against
+    // its own public key, or the release would ship an unverifiable update.
+    let pub_hex = opensolar_sys::mldsa87_public_key_hex(&sk);
+    opensolar_sys::verify_ota_manifest_signature(&manifest, &pub_hex)?;
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(out, serde_json::to_string_pretty(&manifest)?)?;
+    println!(
+        "Wrote signed manifest {} (ML-DSA-87, key {}...)",
+        out.display(),
+        &pub_hex[..8]
+    );
+    if let Some(sig_path) = detached_sig_out {
+        let sig = opensolar_sys::sign_bytes_detached(&sk, &tarball_bytes);
+        std::fs::write(sig_path, format!("{sig}\n"))?;
+        opensolar_sys::verify_bytes_detached(&pub_hex, &tarball_bytes, &sig)?;
+        println!("Wrote detached signature {}", sig_path.display());
+    }
+    Ok(())
+}
+
+fn run_ota_verify_manifest(
+    manifest: &std::path::Path,
+    public_key_hex: &str,
+) -> Result<()> {
+    let raw = std::fs::read_to_string(manifest)?;
+    let m: opensolar_sys::OtaReleaseManifest = serde_json::from_str(&raw)?;
+    opensolar_sys::verify_ota_manifest_signature(&m, public_key_hex)?;
+    println!(
+        "OK: manifest {} verifies (ML-DSA-87, version {})",
+        manifest.display(),
+        m.version
+    );
+    Ok(())
+}
+
+fn run_ota_verify_file(
+    file: &std::path::Path,
+    sig: &std::path::Path,
+    public_key_hex: &str,
+) -> Result<()> {
+    let bytes = std::fs::read(file)?;
+    let sig_b64 = std::fs::read_to_string(sig)?;
+    opensolar_sys::verify_bytes_detached(public_key_hex, &bytes, sig_b64.trim())?;
+    println!(
+        "OK: {} verifies against detached signature {}",
+        file.display(),
+        sig.display()
+    );
     Ok(())
 }

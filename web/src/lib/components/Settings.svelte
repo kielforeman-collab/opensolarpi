@@ -1929,8 +1929,8 @@
           <p class="kpi-meta" style="margin-bottom:10px;">
             Current key fingerprint:
             <strong class="mono">
-              {draft.appliance.ota_public_key_hex
-                ? `${draft.appliance.ota_public_key_hex.slice(0, 8)}…`
+              {draft.appliance.ota_mldsa87_public_key_hex
+                ? `${draft.appliance.ota_mldsa87_public_key_hex.slice(0, 8)}…`
                 : 'not set — OTA apply will fail closed until a key is set'}
             </strong>
             · The key itself is never displayed. Rotating it means future releases must be signed
@@ -1938,11 +1938,11 @@
           </p>
           <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end;">
             <div class="field" style="flex:1; min-width:260px;">
-              <label for="ota-newkey">New Public Key (64 hex chars)</label>
+              <label for="ota-newkey">New Public Key (5,184 hex chars — ML-DSA-87)</label>
               <input
                 id="ota-newkey"
                 class="input mono"
-                placeholder="ab12… (64 hex characters)"
+                placeholder="ab12… (5,184 hex characters)"
                 bind:value={otaKeyInput}
                 oninput={() => (otaKeyArmed = false)}
               />
@@ -1975,7 +1975,7 @@
                 class="btn sm primary"
                 style="border-color:var(--danger); color:var(--danger);"
                 onclick={handleRotateOtaKey}
-                disabled={busy || otaKeyInput.trim().length !== 64 || !otaKeyPassword.trim()}
+                disabled={busy || otaKeyInput.trim().length !== 5184 || !otaKeyPassword.trim()}
               >
                 Confirm Rotation — Old Key Stops Working
               </button>
@@ -1991,7 +1991,7 @@
               <button
                 class="btn sm primary"
                 onclick={handleRotateOtaKey}
-                disabled={busy || otaKeyInput.trim().length !== 64}
+                disabled={busy || otaKeyInput.trim().length !== 5184}
               >
                 Rotate OTA Key…
               </button>

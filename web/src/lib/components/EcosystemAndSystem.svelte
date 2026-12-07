@@ -261,7 +261,7 @@
     <div class="panel-header">
       <div>
         <h2 class="panel-title">Raspberry Pi Appliance Control</h2>
-        <div class="panel-sub">Headless HDMI power management, Ed25519-signed OTA updates &amp; 60s auto-rollback</div>
+        <div class="panel-sub">Headless HDMI power management, ML-DSA-87-signed OTA updates &amp; 60s auto-rollback</div>
       </div>
       <button class="btn sm" onclick={refreshAll} disabled={busy}>Refresh</button>
     </div>
@@ -304,7 +304,7 @@
       </div>
 
       <div style="border-top:1px solid var(--border); padding-top:12px;">
-        <div class="kpi-label" style="margin-bottom:6px;">Ed25519-Signed Atomic OTA Releases</div>
+        <div class="kpi-label" style="margin-bottom:6px;">ML-DSA-87-Signed Atomic OTA Releases</div>
         <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
           <div>
             <div class="mono" style="font-size:13px;">
