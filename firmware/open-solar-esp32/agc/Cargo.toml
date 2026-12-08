@@ -41,3 +41,6 @@ embassy-time = { version = "0.5", features = ["generic-queue-8"] }
 # Standalone crate with its own lockfile, like muse/ (the firmware target
 # settings in .cargo/config.toml must never leak into a host build).
 exclude = []
+
+[build-dependencies]
+embuild = "0.33.7"
