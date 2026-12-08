@@ -1,0 +1,114 @@
+// OpenSolarPi ESP32 — Theme & Layout Tokens
+// Exact dark/light palettes from ../../reference/gui-preview.html
+// Subsetted Liberation Sans fonts embedded via slint-build (EmbedForSoftwareRenderer).
+
+import "../assets/fonts/LiberationSans-Regular-Subset.ttf";
+import "../assets/fonts/LiberationSans-Bold-Subset.ttf";
+
+export global Theme {
+    in-out property <bool> light: false;
+    // Compact essentials-only mode for 640x480 fallback (PLAN.md §1, §6)
+    in-out property <bool> compact: false;
+
+    out property <string> font-family: "Liberation Sans";
+
+    // Surfaces & borders
+    out property <color> bg:      light ? #ddd7c9 : #07070b;
+    out property <color> panel:   light ? #f4f1e8 : #101017;
+    out property <color> panel2:  light ? #e9e4d4 : #17171f;
+    out property <color> line:    light ? #c2bba6 : #282833;
+    out property <color> btnbg:   #26262e;
+
+    // Text
+    out property <color> ink:     light ? #17130c : #f2ede4;
+    out property <color> dim:     light ? #57503f : #b3ab9c;
+    out property <color> faint:   light ? #8a8171 : #7d7668;
+    out property <color> peach:   #ffcc99;
+    out property <color> peach-ink: #241a08;
+
+    // Semantic LCARS-esque accents
+    out property <color> solar:   light ? #d97c00 : #ff9900;
+    out property <color> gen:     light ? #9a63b8 : #cc99cc;
+    out property <color> inv:     light ? #4d4dd8 : #9999ff;
+    out property <color> batt:    light ? #2f9e44 : #66cc66;
+    out property <color> load:    light ? #d43a2a : #ff6666;
+    out property <color> warn:    light ? #b97e00 : #ffcc66;
+    out property <color> bad:     light ? #b02a2a : #cc4444;
+
+    // Shared typography sizes (PLAN.md §6: big numbers + RX-12K share one size)
+    out property <length> big-font:       compact ? 36px : 60px;
+    out property <length> big-unit-font:  compact ? 16px : 26px;
+    out property <length> card-label:     compact ? 15px : 22px;
+    out property <length> card-sub:       compact ? 11px : 16px;
+    out property <length> card-foot:      compact ? 11px : 15px;
+    out property <length> accent-width:   compact ? 10px : 16px;
+    out property <length> card-radius:    compact ? 14px : 20px;
+    out property <length> bar-height:     10px;
+}
+
+// Hidden compile-time font size registry so `slint-build` EmbedForSoftwareRenderer
+// pre-rasterizes every exact pixel size used across both 1280x800 and 640x480 layouts
+// (including dynamic Theme.* sizes like 60px big numbers, 42px Solar kW, 36px compact big, 34px stats).
+export component EmbeddedFontRegistry inherits Rectangle {
+    width: 0px;
+    height: 0px;
+    visible: false;
+    Text { font-family: Theme.font-family; font-size: 60px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 42px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 36px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 34px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 32px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 28px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 26px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 24px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 23px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 22px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 21px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 20px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 19px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 18px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 16px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 15px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 14px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 13px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 12px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 11px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 10px; font-weight: 700; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 16px; font-weight: 400; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 15px; font-weight: 400; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 14px; font-weight: 400; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 13px; font-weight: 400; text: "0"; }
+    Text { font-family: Theme.font-family; font-size: 11px; font-weight: 400; text: "0"; }
+}
+
+export struct PackItem {
+    index: int,
+    label: string,
+    soc-pct: int,
+    soc-text: string,
+    voltage-text: string,
+    temp-text: string,
+    cycles-text: string,
+    health-text: string,
+    // Deviation from 53.0 V nominal in [-1.0, 1.0]: <0 under (yellow), 0 nominal (green), >0 over (red)
+    dev-norm: float,
+    // 0 = nominal, 1 = under, 2 = over
+    dev-state: int,
+}
+
+export struct StringItem {
+    index: int,
+    name: string,
+    kw-text: string,
+    voltage-text: string,
+    current-text: string,
+    mppt-label: string,
+    bar-frac: float,
+}
+
+export struct CurveCol {
+    // Normalized height [0.0, 1.0]
+    y: float,
+    // Bridged top-edge normalized height to prevent gaps on steep slopes
+    y-prev: float,
+}

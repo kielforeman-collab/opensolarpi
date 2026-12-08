@@ -1,0 +1,349 @@
+// Screen 6: Settings (inline Ethernet + on-screen numeric keypad, zero scroll, no submenus)
+// Matches reference/gui-preview.html:855-899 and PLAN.md §4 & §6:
+// - Hardwired Ethernet only (NO Wi-Fi, NO Bluetooth)
+// - UPPERCASE row labels matching main buttons
+// - DHCP on by default; toggling OFF unlocks the 4 static IP fields and shows the inline numeric keypad
+// - Sound toggle & Light/Dark toggle live in the title bar (PLAN.md §6)
+
+import { Theme } from "theme.slint";
+import { DetailHeader } from "components.slint";
+
+component IpField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> enabled: false;
+    in property <bool> active: false;
+    in property <bool> valid: true;
+    callback select();
+
+    spacing: Theme.compact ? 3px : 5px;
+    alignment: start;
+
+    Text {
+        text: root.label;
+        font-family: Theme.font-family;
+        font-size: Theme.compact ? 10px : 13px;
+        font-weight: 700;
+        letter-spacing: 0.5px;
+        color: Theme.faint;
+    }
+
+    Rectangle {
+        height: Theme.compact ? 36px : 52px;
+        border-radius: 10px;
+        border-width: 2px;
+        border-color: !root.enabled ? Theme.line : (!root.valid ? Theme.bad : (root.active ? Theme.inv : Theme.line));
+        background: Theme.panel2;
+        opacity: root.enabled ? 1.0 : 0.42;
+
+        Text {
+            x: Theme.compact ? 10px : 14px;
+            width: parent.width - (Theme.compact ? 20px : 28px);
+            height: parent.height;
+            text: root.value;
+            font-family: Theme.font-family;
+            font-size: Theme.compact ? 16px : 23px;
+            font-weight: 700;
+            color: Theme.ink;
+            vertical-alignment: center;
+        }
+
+        if root.enabled: TouchArea {
+            clicked => { root.select(); }
+        }
+    }
+}
+
+component KeyBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> accent-style: false;
+    callback press();
+
+    height: Theme.compact ? 36px : 52px;
+    border-radius: 12px;
+    border-width: root.accent-style ? 0px : 2px;
+    border-color: Theme.line;
+    background: ta.pressed ? Theme.inv : (root.accent-style ? Theme.btnbg : Theme.panel2);
+
+    Text {
+        text: root.label;
+        font-family: Theme.font-family;
+        font-size: root.accent-style ? (Theme.compact ? 13px : 18px) : (Theme.compact ? 17px : 24px);
+        font-weight: 700;
+        letter-spacing: root.accent-style ? 0.6px : 0px;
+        color: ta.pressed ? #0b0b18 : (root.accent-style ? Theme.peach : Theme.ink);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        clicked => { root.press(); }
+    }
+}
+
+export component SettingsView inherits VerticalLayout {
+    in property <bool> dhcp-enabled: true;
+    in property <string> current-ip-text: "192.168.1.142 (DHCP)";
+    in property <string> link-text: "Ethernet · 100 Mbps · Connected";
+    in property <string> ip-val: "192.168.1.50";
+    in property <string> mask-val: "255.255.255.0";
+    in property <string> gw-val: "192.168.1.1";
+    in property <string> dns-val: "192.168.1.1";
+    in property <bool> ip-valid: true;
+    in property <bool> mask-valid: true;
+    in property <bool> gw-valid: true;
+    in property <bool> dns-valid: true;
+    in property <int> active-field: 0; // 0=IP, 1=Mask, 2=GW, 3=DNS
+    in property <string> save-note: "Static fields unlock when DHCP is off — tap a field, then type with the keypad.";
+
+    callback back();
+    callback toggle-dhcp();
+    callback select-field(int);
+    callback keypad-press(string);
+
+    spacing: 0px;
+
+    DetailHeader {
+        title: "Settings";
+        back => { root.back(); }
+    }
+
+    Rectangle {
+        vertical-stretch: 1;
+        background: transparent;
+
+        Rectangle {
+            x: Theme.compact ? 10px : 20px;
+            y: Theme.compact ? 8px : 14px;
+            width: parent.width - (Theme.compact ? 20px : 40px);
+            height: parent.height - (Theme.compact ? 18px : 28px);
+            background: Theme.panel;
+            border-radius: Theme.compact ? 14px : 20px;
+            border-width: 2px;
+            border-color: Theme.line;
+            clip: true;
+
+            Rectangle { x: 0px; y: 0px; width: Theme.accent-width; height: parent.height; background: Theme.inv; }
+
+            // Side-by-side layout when static keypad is active so EVERYTHING fits with zero scrolling
+            HorizontalLayout {
+                padding-left: Theme.compact ? 20px : 34px;
+                padding-right: Theme.compact ? 14px : 24px;
+                padding-top: Theme.compact ? 10px : 18px;
+                padding-bottom: Theme.compact ? 10px : 18px;
+                spacing: Theme.compact ? 12px : 24px;
+
+                // Left / Main column: Network header, DHCP switch, Current IP, Link, 4 static fields
+                VerticalLayout {
+                    horizontal-stretch: root.dhcp-enabled ? 100 : 58;
+                    spacing: Theme.compact ? 6px : 12px;
+
+                    Text {
+                        text: "NETWORK — ETHERNET";
+                        font-family: Theme.font-family;
+                        font-size: Theme.compact ? 15px : 26px;
+                        font-weight: 700;
+                        letter-spacing: 0.8px;
+                        color: Theme.ink;
+                    }
+                    if !Theme.compact: Text {
+                        text: "The monitor gets its address by DHCP by default — plug in the cable and it comes up on your network. Turn DHCP off to set a fixed address on this screen.";
+                        font-family: Theme.font-family;
+                        font-size: 16px;
+                        color: Theme.dim;
+                        wrap: word-wrap;
+                    }
+
+                    // Row 1: DHCP switch
+                    Rectangle {
+                        height: Theme.compact ? 40px : 58px;
+                        background: transparent;
+                        Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.line; }
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "DHCP";
+                                font-family: Theme.font-family;
+                                font-size: Theme.compact ? 14px : 21px;
+                                font-weight: 700;
+                                letter-spacing: 0.6px;
+                                color: Theme.ink;
+                                vertical-alignment: center;
+                            }
+                            // Pill toggle switch (84x46 at 1280x800)
+                            Rectangle {
+                                width: Theme.compact ? 58px : 82px;
+                                height: Theme.compact ? 32px : 46px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: self.height / 2;
+                                background: root.dhcp-enabled ? Theme.batt : Theme.line;
+
+                                Rectangle {
+                                    property <length> knob: parent.height - 10px;
+                                    x: root.dhcp-enabled ? (parent.width - knob - 5px) : 5px;
+                                    y: 5px;
+                                    width: knob;
+                                    height: knob;
+                                    border-radius: knob / 2;
+                                    background: #ffffff;
+                                }
+                                TouchArea {
+                                    clicked => { root.toggle-dhcp(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Row 2: CURRENT IP
+                    Rectangle {
+                        height: Theme.compact ? 34px : 52px;
+                        background: transparent;
+                        Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.line; }
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "CURRENT IP";
+                                font-family: Theme.font-family;
+                                font-size: Theme.compact ? 14px : 21px;
+                                font-weight: 700;
+                                letter-spacing: 0.6px;
+                                color: Theme.ink;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.current-ip-text;
+                                font-family: Theme.font-family;
+                                font-size: Theme.compact ? 14px : 21px;
+                                font-weight: 600;
+                                color: Theme.dim;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Row 3: LINK
+                    Rectangle {
+                        height: Theme.compact ? 34px : 52px;
+                        background: transparent;
+                        Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.line; }
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "LINK";
+                                font-family: Theme.font-family;
+                                font-size: Theme.compact ? 14px : 21px;
+                                font-weight: 700;
+                                letter-spacing: 0.6px;
+                                color: Theme.ink;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.link-text;
+                                font-family: Theme.font-family;
+                                font-size: Theme.compact ? 13px : 21px;
+                                font-weight: 600;
+                                color: Theme.dim;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // 2x2 Static IP fields
+                    HorizontalLayout {
+                        spacing: Theme.compact ? 8px : 14px;
+                        IpField {
+                            horizontal-stretch: 1;
+                            label: "IP ADDRESS";
+                            value: root.ip-val;
+                            enabled: !root.dhcp-enabled;
+                            active: root.active-field == 0;
+                            valid: root.ip-valid;
+                            select => { root.select-field(0); }
+                        }
+                        IpField {
+                            horizontal-stretch: 1;
+                            label: "SUBNET MASK";
+                            value: root.mask-val;
+                            enabled: !root.dhcp-enabled;
+                            active: root.active-field == 1;
+                            valid: root.mask-valid;
+                            select => { root.select-field(1); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.compact ? 8px : 14px;
+                        IpField {
+                            horizontal-stretch: 1;
+                            label: "GATEWAY";
+                            value: root.gw-val;
+                            enabled: !root.dhcp-enabled;
+                            active: root.active-field == 2;
+                            valid: root.gw-valid;
+                            select => { root.select-field(2); }
+                        }
+                        IpField {
+                            horizontal-stretch: 1;
+                            label: "DNS";
+                            value: root.dns-val;
+                            enabled: !root.dhcp-enabled;
+                            active: root.active-field == 3;
+                            valid: root.dns-valid;
+                            select => { root.select-field(3); }
+                        }
+                    }
+
+                    Text {
+                        text: root.save-note;
+                        font-family: Theme.font-family;
+                        font-size: Theme.compact ? 10.5px : 15px;
+                        color: Theme.dim;
+                        wrap: word-wrap;
+                    }
+                }
+
+                // Right column (visible only when DHCP is OFF): On-screen numeric keypad
+                if !root.dhcp-enabled: VerticalLayout {
+                    horizontal-stretch: 42;
+                    spacing: Theme.compact ? 6px : 10px;
+                    alignment: center;
+
+                    Text {
+                        text: "NUMERIC KEYPAD";
+                        font-family: Theme.font-family;
+                        font-size: Theme.compact ? 11px : 14px;
+                        font-weight: 700;
+                        letter-spacing: 0.6px;
+                        color: Theme.faint;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.compact ? 6px : 10px;
+                        KeyBtn { horizontal-stretch: 1; label: "1"; press => { root.keypad-press("1"); } }
+                        KeyBtn { horizontal-stretch: 1; label: "2"; press => { root.keypad-press("2"); } }
+                        KeyBtn { horizontal-stretch: 1; label: "3"; press => { root.keypad-press("3"); } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.compact ? 6px : 10px;
+                        KeyBtn { horizontal-stretch: 1; label: "4"; press => { root.keypad-press("4"); } }
+                        KeyBtn { horizontal-stretch: 1; label: "5"; press => { root.keypad-press("5"); } }
+                        KeyBtn { horizontal-stretch: 1; label: "6"; press => { root.keypad-press("6"); } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.compact ? 6px : 10px;
+                        KeyBtn { horizontal-stretch: 1; label: "7"; press => { root.keypad-press("7"); } }
+                        KeyBtn { horizontal-stretch: 1; label: "8"; press => { root.keypad-press("8"); } }
+                        KeyBtn { horizontal-stretch: 1; label: "9"; press => { root.keypad-press("9"); } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.compact ? 6px : 10px;
+                        KeyBtn { horizontal-stretch: 1; label: "."; press => { root.keypad-press("."); } }
+                        KeyBtn { horizontal-stretch: 1; label: "0"; press => { root.keypad-press("0"); } }
+                        KeyBtn { horizontal-stretch: 1; label: "DEL"; press => { root.keypad-press("back"); } }
+                    }
+                    KeyBtn { label: "NEXT FIELD →"; accent-style: true; press => { root.keypad-press("next"); } }
+                    KeyBtn { label: "APPLY & SAVE"; accent-style: true; press => { root.keypad-press("apply"); } }
+                }
+            }
+        }
+    }
+}
