@@ -39,7 +39,6 @@ use crate::display::Display;
 use crate::platform::EspPlatform;
 use crate::touch::Touch;
 use crate::ui_glue::{push_state, tick_ui, wire_callbacks, UiActions};
-use crate::Model;
 
 /// NVS namespace for this monitor's settings.
 const NVS_NAMESPACE: &str = "osp32";
@@ -347,7 +346,7 @@ fn main() -> anyhow::Result<()> {
     let modbus = Arc::new(Mutex::new(modbus::Modbus::unconfigured()));
 
     // --- speaker: none fitted (SPEAKER_GPIO = -1) ---
-    let mut chirp = Chirp::new(None);
+    let mut chirp: Chirp<esp_idf_hal::ledc::LowSpeed> = Chirp::new(None);
 
     // --- housekeeping: CPU meter + clock + staleness + lock, 1 s ---
     let shared_hk = shared.clone();

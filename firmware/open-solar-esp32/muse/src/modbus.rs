@@ -15,7 +15,6 @@
 //! stale ("—") readings. That is the correct behaviour, not a bug.
 
 use esp_idf_hal::gpio::{Output, PinDriver};
-use esp_idf_hal::peripheral::Peripheral;
 use esp_idf_hal::uart::{config::Config, Uart, UartDriver};
 use esp_idf_hal::units::Hertz;
 use esp_idf_svc::hal::gpio::AnyIOPin;
@@ -55,7 +54,7 @@ impl From<esp_idf_hal::sys::EspError> for ModbusError {
 /// One RS485 channel: a UART plus a DE/RE direction pin.
 pub struct Rs485Channel<'d> {
     uart: UartDriver<'d>,
-    de_re: PinDriver<'d, AnyIOPin, Output>,
+    de_re: PinDriver<'d, Output>,
     /// Set to true only by the Phase 3 scan, once the register mapping for
     /// this channel is recorded in the repo and compiled in.
     pub verified: bool,
@@ -67,11 +66,11 @@ pub struct Rs485Channel<'d> {
 }
 
 impl<'d> Rs485Channel<'d> {
-    pub fn new<U: Uart + Peripheral<P = U> + 'd>(
+    pub fn new<U: Uart + 'd>(
         uart: U,
-        tx: AnyIOPin,
-        rx: AnyIOPin,
-        de_re: AnyIOPin,
+        tx: AnyIOPin<'d>,
+        rx: AnyIOPin<'d>,
+        de_re: AnyIOPin<'d>,
         baud: Hertz,
     ) -> Result<Self, ModbusError> {
         let config = Config::new().baudrate(baud);
@@ -93,7 +92,7 @@ impl<'d> Rs485Channel<'d> {
     fn transact(&mut self, request: &[u8], response: &mut [u8], timeout: Duration) -> Result<usize, ModbusError> {
         // Flush any stale bytes first.
         let mut junk = [0u8; 64];
-        while let Ok(n) = self.uart.read(&mut junk, Duration::from_millis(1)) {
+        while let Ok(n) = self.uart.read(&mut junk, 1) {
             if n == 0 {
                 break;
             }
@@ -110,7 +109,7 @@ impl<'d> Rs485Channel<'d> {
         // Transmit: DE high, write, wait for the TX FIFO to drain, DE low.
         self.de_re.set_high()?;
         self.uart.write(&frame[..len])?;
-        self.uart.wait_tx_done(timeout)?;
+        self.uart.wait_tx_done(timeout.as_millis() as u32)?;
         self.de_re.set_low()?;
 
         // Receive: slave id + PDU + CRC. 3.5-char gap is handled by the
@@ -122,7 +121,7 @@ impl<'d> Rs485Channel<'d> {
             if remain.is_zero() {
                 return Err(ModbusError::Timeout);
             }
-            match self.uart.read(&mut response[n..], remain.min(Duration::from_millis(50))) {
+            match self.uart.read(&mut response[n..], remain.min(Duration::from_millis(50)).as_millis() as u32) {
                 Ok(0) => continue,
                 Ok(m) => n += m,
                 Err(_) => return Err(ModbusError::Uart),

@@ -25,9 +25,22 @@ open-solar-esp32-model = { path = "model" }
 log = "0.4"
 anyhow = "1"
 esp-idf-svc = { version = "0.54", features = ["critical-section", "embassy-time-driver", "embassy-sync"] }
+# Direct dep: the firmware uses `esp_idf_hal::` paths (chirp/modbus/touch)
+# and `embedded_svc::` paths (network) directly, so both crates must be
+# listed here — relying on them as transitive deps of esp-idf-svc does
+# not make their names resolvable.
+esp-idf-hal = "0.48"
+embedded-svc = "0.29"
 # Remove `generic-queue-8` if you plan to use `embassy-time` WITH `embassy-executor`
 embassy-time = { version = "0.5", features = ["generic-queue-8"] }
-slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
+# Slint on the MCU feature set (no `std`): slint's `std` feature pulls
+# parley -> fontique/std -> memmap2, which needs libc::madvise / MADV_*,
+# absent from ESP-IDF's newlib — the target build fails in memmap2.
+# The firmware itself is still a std app (esp-idf-svc, std::thread); only
+# Slint runs in its documented MCU (alloc-only) mode. Safe here because
+# the Slint window is touched only from the single UI thread — the
+# housekeeping thread only locks the shared Arc<Mutex<Shared>> state.
+slint = { version = "1.19", default-features = false, features = ["compat-1-2", "unsafe-single-threaded", "libm", "renderer-software", "software-renderer-path"] }
 
 [build-dependencies]
 embuild = "0.33.7"

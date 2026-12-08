@@ -1,7 +1,17 @@
 # From esp-idf-template (cargo flavor), plus this project's needs.
 
 # Rust often needs a bit of an extra main task stack size compared to C (the default is 3K)
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+# NOTE (Dec 8, 2026): 192 KB, not 8 KB. The Slint-generated MainWindow component
+# struct is ~55 KB and InnerMainWindow::new() constructs it ON THE MAIN TASK
+# STACK (sub sp, 55328) — and its Default::default() then allocates ANOTHER
+# ~53 KB on the stack (sub sp, sp, a1 with a1 = 53152). Total peak is ~109 KB
+# of stack before the window even exists. With an 8 KB main stack the first
+# write ran 47 KB past the stack bottom, corrupting .data/.bss, and the CPU
+# jumped to address 0 right after set_platform() returned; with a 96 KB stack
+# it got as far as Default::default and tripped the P4 hardware stack
+# protection fault instead. 192 KB leaves ~80 KB headroom. This would fault
+# identically on real hardware, not just in the emulator.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=196608
 
 # Increase a bit these stack sizes as they are also a bit too small by default
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096

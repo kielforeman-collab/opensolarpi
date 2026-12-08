@@ -61,7 +61,16 @@ impl Display {
             let bus_config = esp_idf_svc::sys::esp_lcd_dsi_bus_config_t {
                 bus_id: DSI_BUS_ID,
                 num_data_lanes: DSI_LANES,
-                phy_clk_src: esp_idf_svc::sys::MIPI_DSI_PHY_CLK_SRC_DEFAULT,
+                // NOTE (Dec 8, 2026): DEFAULT (XTAL), NOT DEFAULT_LEGACY. The DSI PHY
+                // PLL-ref clock mux is silicon-revision dependent: on rev 1.x it only
+                // accepts PLL_F20M / RC_FAST / PLL_F25M (DEFAULT_LEGACY = PLL_F20M),
+                // but on rev 3.x it only accepts XTAL / APLL / CPLL / SPLL / MPLL and
+                // its default case calls abort(). This firmware is built for rev 3.x
+                // (sdkconfig REV_MIN_301), so passing DEFAULT_LEGACY made
+                // esp_lcd_new_dsi_bus abort inside _mipi_dsi_ll_set_phy_pllref_clock_source.
+                // If the build ever retargets rev 1.x, this must go back to LEGACY
+                // (or 0, letting the driver pick per revision).
+                phy_clk_src: esp_idf_svc::sys::soc_periph_mipi_dsi_phy_pllref_clk_src_t_MIPI_DSI_PHY_PLLREF_CLK_SRC_DEFAULT,
                 lane_bit_rate_mbps: DSI_LANE_MBPS,
                 flags: Default::default(),
             };
@@ -70,20 +79,31 @@ impl Display {
 
             let panel_config = esp_idf_svc::sys::esp_lcd_dpi_panel_config_t {
                 virtual_channel: 0,
-                dpi_clk_src: esp_idf_svc::sys::MIPI_DSI_DPI_CLK_SRC_DEFAULT,
+                dpi_clk_src: esp_idf_svc::sys::soc_periph_mipi_dsi_dpi_clk_src_t_MIPI_DSI_DPI_CLK_SRC_DEFAULT,
                 dpi_clock_freq_mhz: DPI_CLOCK_MHZ,
-                pixel_format: esp_idf_svc::sys::LCD_COLOR_PIXEL_FORMAT_RGB565,
-                in_color_format: esp_idf_svc::sys::LCD_COLOR_FMT_RGB565,
-                out_color_format: esp_idf_svc::sys::LCD_COLOR_FMT_RGB565,
+                pixel_format: esp_idf_svc::sys::lcd_color_rgb_pixel_format_t_LCD_COLOR_PIXEL_FORMAT_RGB565,
+                in_color_format: esp_idf_svc::sys::lcd_color_format_t_LCD_COLOR_FMT_RGB565,
+                out_color_format: esp_idf_svc::sys::lcd_color_format_t_LCD_COLOR_FMT_RGB565,
                 num_fbs: 1,
                 video_timing: TIMING,
                 flags: Default::default(),
             };
             let mut panel: esp_idf_svc::sys::esp_lcd_panel_handle_t = std::ptr::null_mut();
             esp!(esp_idf_svc::sys::esp_lcd_new_panel_dpi(bus, &panel_config, &mut panel))?;
-            esp!(esp_idf_svc::sys::esp_lcd_panel_reset(panel))?;
+            // No panel_reset: a DPI panel has no reset op in ESP-IDF, and
+            // esp_lcd_panel_reset returns ESP_ERR_NOT_SUPPORTED (262),
+            // which used to abort init here and leave the UI headless.
             esp!(esp_idf_svc::sys::esp_lcd_panel_init(panel))?;
-            esp!(esp_idf_svc::sys::esp_lcd_panel_disp_on_off(panel, true))?;
+            // NOTE (Dec 8, 2026): same story for disp_on_off — a DPI panel has no
+            // display on/off op, so esp_lcd_panel_disp_on_off returns
+            // ESP_ERR_NOT_SUPPORTED (262) and the `?` above used to fail all of
+            // Display::new, leaving the UI headless (in esp-emu AND, almost
+            // certainly, on real hardware — a DPI panel is always on). Ignore
+            // the error: the panel is up after panel_init.
+            let disp = esp_idf_svc::sys::esp_lcd_panel_disp_on_off(panel, true);
+            if disp != esp_idf_svc::sys::ESP_OK {
+                log::info!("display: disp_on_off unsupported ({:?}) — DPI panel is always on", disp);
+            }
 
             log::info!(
                 "display: DSI panel up ({}x{}, {} MHz pixel clock, timing UNVERIFIED)",
