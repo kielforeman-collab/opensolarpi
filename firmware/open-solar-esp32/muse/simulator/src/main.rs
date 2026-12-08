@@ -164,8 +164,7 @@ fn rgb565_to_rgb8(px: Rgb565Pixel) -> [u8; 3] {
 fn render(ui: &MainWindow, window: &MinimalSoftwareWindow, state: &m::SystemState, w: usize, h: usize, path: &str) {
     push_state(ui, state);
     window.set_size(slint::PhysicalSize::new(w as u32, h as u32));
-    let mut flow_pos = 0.0f32;
-    tick_ui(ui, state, &mut flow_pos);
+    tick_ui(ui, state);
     slint::platform::update_timers_and_animations();
     window.request_redraw();
     let mut fb = vec![Rgb565Pixel(0); w * h];

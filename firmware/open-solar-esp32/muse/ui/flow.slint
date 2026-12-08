@@ -180,19 +180,6 @@ export component FlowScreen inherits Rectangle {
                     vertical-alignment: center;
                 }
             }
-            Rectangle { // purple Cylon flowline — same 10px height as the battery bar
-                height: 10px;
-                background: Palette.line;
-                border-radius: 5px;
-                clip: true;
-                Rectangle {
-                    width: 40%;
-                    height: 100%;
-                    x: (Model.flow_pos * 1.4 - 0.4) * parent.width;
-                    background: Palette.inv;
-                    border-radius: 5px;
-                }
-            }
             VerticalLayout { // one voltage row per PV string
                 spacing: 0;
                 for s[i] in Model.string_v: VerticalLayout {

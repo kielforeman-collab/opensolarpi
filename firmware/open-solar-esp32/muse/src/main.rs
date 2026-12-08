@@ -39,7 +39,6 @@ use crate::display::Display;
 use crate::platform::EspPlatform;
 use crate::touch::Touch;
 use crate::ui_glue::{push_state, tick_ui, wire_callbacks, UiActions};
-use crate::Model;
 
 /// NVS namespace for this monitor's settings.
 const NVS_NAMESPACE: &str = "osp32";
@@ -302,7 +301,7 @@ fn main() -> anyhow::Result<()> {
     let platform = EspPlatform::new(m::SCREEN_W_LARGE as u32, m::SCREEN_H_LARGE as u32);
     let window = platform.window();
     slint::platform::set_platform(Box::new(platform)).unwrap();
-    let ui = MainWindow::new()?;
+    let ui = MainWindow::new().map_err(|e| anyhow::anyhow!("slint window: {e:?}"))?;
     wire_callbacks(
         &ui,
         Arc::new(Actions {
@@ -347,7 +346,7 @@ fn main() -> anyhow::Result<()> {
     let modbus = Arc::new(Mutex::new(modbus::Modbus::unconfigured()));
 
     // --- speaker: none fitted (SPEAKER_GPIO = -1) ---
-    let mut chirp = Chirp::new(None);
+    let mut chirp: Chirp<esp_idf_hal::ledc::LowSpeed> = Chirp::new(None);
 
     // --- housekeeping: CPU meter + clock + staleness + lock, 1 s ---
     let shared_hk = shared.clone();
@@ -418,7 +417,6 @@ fn main() -> anyhow::Result<()> {
     );
 
     // --- main event loop ---
-    let mut flow_pos = 0.0f32;
     let mut last_tick = Instant::now();
     let mut last_push = Instant::now();
     // Last state pushed to the UI, for the change-driven push below.
@@ -477,14 +475,12 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        // 100 ms UI tick: Cylon slide, clock, CPU. The slide advances
-        // only on the flow screen (it is invisible elsewhere) and at
-        // half the old rate — same 2.5 s sweep, half the redraws.
+        // 100 ms UI tick: clock, CPU.
         if last_tick.elapsed() >= Duration::from_millis(100) {
             last_tick = Instant::now();
             activity = true;
             let g = shared.lock().unwrap();
-            tick_ui(&ui, &g.state, &mut flow_pos);
+            tick_ui(&ui, &g.state);
         }
 
         // Push state at most 4x/s, and only when something visible

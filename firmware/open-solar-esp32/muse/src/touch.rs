@@ -13,7 +13,6 @@
 //! size lo/hi); write 0 to 0x814E to clear the buffer.
 
 use esp_idf_hal::i2c::{I2cConfig, I2cDriver};
-use esp_idf_hal::peripheral::Peripheral;
 use esp_idf_hal::units::Hertz;
 use esp_idf_svc::hal::gpio::AnyIOPin;
 use esp_idf_svc::hal::i2c::I2c as HalI2c;
@@ -54,10 +53,10 @@ impl<'d> Touch<'d> {
         }
     }
 
-    pub fn new<I: HalI2c + Peripheral<P = I> + 'd>(
+    pub fn new<I: HalI2c + 'd>(
         i2c: I,
-        sda: AnyIOPin,
-        scl: AnyIOPin,
+        sda: AnyIOPin<'d>,
+        scl: AnyIOPin<'d>,
         addr: u8,
     ) -> Result<Self, esp_idf_hal::sys::EspError> {
         let config = I2cConfig::new().baudrate(Hertz(400_000));
@@ -77,7 +76,7 @@ impl<'d> Touch<'d> {
     pub fn poll(&mut self) -> Option<(f32, f32, bool)> {
         let i2c = self.i2c.as_mut()?;
         let mut status = [0u8; 1];
-        if i2c.write_read(self.addr, &REG_STATUS, &mut status).is_err() {
+        if i2c.write_read(self.addr, &REG_STATUS, &mut status, 100).is_err() {
             return None;
         }
         if status[0] & 0x80 == 0 {
@@ -94,7 +93,7 @@ impl<'d> Touch<'d> {
         }
         let count = status[0] & 0x0F;
         // Clear the buffer first so the next read is fresh.
-        let _ = i2c.write(self.addr, &[REG_STATUS[0], REG_STATUS[1], 0x00]);
+        let _ = i2c.write(self.addr, &[REG_STATUS[0], REG_STATUS[1], 0x00], 100);
         if count == 0 {
             if self.pressed {
                 self.pressed = false;
@@ -103,7 +102,7 @@ impl<'d> Touch<'d> {
             return None;
         }
         let mut buf = [0u8; 7];
-        if i2c.write_read(self.addr, &REG_POINT1, &mut buf).is_err() {
+        if i2c.write_read(self.addr, &REG_POINT1, &mut buf, 100).is_err() {
             return None;
         }
         let x_raw = (buf[1] as u16 | ((buf[2] as u16) << 8)) as f32;
