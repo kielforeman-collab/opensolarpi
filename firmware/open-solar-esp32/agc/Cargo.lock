@@ -1054,6 +1054,7 @@ dependencies = [
  "anyhow",
  "embassy-time",
  "embedded-svc",
+ "embuild",
  "esp-idf-hal",
  "esp-idf-svc",
  "log",
