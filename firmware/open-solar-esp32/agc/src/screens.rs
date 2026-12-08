@@ -314,7 +314,11 @@ pub fn render_title(fb: &mut Fb, state: &m::SystemState, lay: &Layout) {
 
 /// Sub-screen header: BACK box + title. Returns the BACK rect.
 fn render_sub_header(fb: &mut Fb, lay: &Layout, title: &str) -> Rect {
-    let (bw, bh) = if lay.small { (88, 40) } else { (104, 48) };
+    // Size the BACK box from its text so "< BACK" never overflows the
+    // outline: at body scale 3 the text is 105 px wide, and the old
+    // 88/104 px boxes clipped it (worst on the 800 px panel).
+    let bw = font::text_width("< BACK", lay.body) as i32 + 32;
+    let bh = if lay.small { 40 } else { 48 };
     let by = lay.content_top + 8;
     let back = Rect {
         x: lay.margin,
@@ -330,8 +334,9 @@ fn render_sub_header(fb: &mut Fb, lay: &Layout, title: &str) -> Rect {
         lay.body,
         GREEN,
     );
+    // Clear gap between the button and the title on its right.
     fb.text(
-        back.x + back.w + 16,
+        back.x + back.w + 28,
         Layout::centred_y(back.y, back.h, lay.body),
         title,
         lay.body,
@@ -420,54 +425,87 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     );
 
     // --- Inverter card ---
+    // Aggregate only: per-string detail lives on the Solar box.
     fb.rect(404, 80, 472, 704, GREEN);
     fb.text(420, 96, "INVERTER · OFF-GRID", b, DIM);
     fb.text(420, 120, "RX-12K", lay.hero, GREEN);
-    fb.text_right(860, 126, "MPPT", lay.head, GREEN);
+    fb.text_right(860, 126, "12 KW", lay.head, GREEN);
     fb.hline(420, 860, 168, GREEN);
     fb.hline(420, 860, 169, GREEN);
-    let inv_rows_y = [184, 316, 448, 580];
-    for (i, y) in inv_rows_y.iter().enumerate() {
-        let st = s.strings[i].unwrap_or(m::PvString {
-            kw: 0.0,
-            volts: 0.0,
-            amps: 0.0,
-            mppt: 1,
-        });
-        fb.text(420, y + 8, &format!("STRING {}", i + 1), b, GREEN);
-        fb.text_right(860, y + 8, &format!("{:.0} V", st.volts), b, GREEN);
-        fb.text(
-            420,
-            y + 40,
-            &format!("{:.2} KW · {:.1} A", st.kw, st.amps),
-            b,
-            GREEN,
-        );
-        if i < 3 {
-            fb.hline(420, 860, y + 116, DIM);
-        }
-    }
-    fb.text(
+    kv(
+        fb,
+        lay,
         420,
-        700,
-        &format!(
-            "AC {} · {}",
-            opt1(s.ac_v, |v| format!("{:.1} V", v)),
-            opt1(s.ac_hz, |v| format!("{:.1} HZ", v)),
-        ),
-        b,
-        DIM,
+        200,
+        440,
+        "SOLAR IN",
+        &format!("{:.2} KW", s.solar_kw.unwrap_or(0.0)),
     );
-    fb.text(
+    kv(
+        fb,
+        lay,
         420,
-        728,
-        &format!(
-            "INVERTER {}",
-            opt1(s.inv_temp_c, |v| format!("{:.0}C", v))
-        ),
-        b,
-        DIM,
+        252,
+        440,
+        "BATTERY",
+        &format!("{:+.2} KW", s.batt_kw.unwrap_or(0.0)),
     );
+    kv(
+        fb,
+        lay,
+        420,
+        304,
+        440,
+        "HOME OUT",
+        &format!("{:.2} KW", s.load_kw.unwrap_or(0.0)),
+    );
+    kv(
+        fb,
+        lay,
+        420,
+        356,
+        440,
+        "GENERATOR",
+        &format!("{:.2} KW", s.gen_kw.unwrap_or(0.0)),
+    );
+    fb.hline(420, 860, 408, DIM);
+    kv(
+        fb,
+        lay,
+        420,
+        440,
+        440,
+        "AC",
+        &opt1(s.ac_v, |v| format!("{:.1} V", v)),
+    );
+    kv(
+        fb,
+        lay,
+        420,
+        492,
+        440,
+        "FREQ",
+        &opt1(s.ac_hz, |v| format!("{:.1} HZ", v)),
+    );
+    kv(
+        fb,
+        lay,
+        420,
+        544,
+        440,
+        "TEMP",
+        &opt1(s.inv_temp_c, |v| format!("{:.0}C", v)),
+    );
+    kv(
+        fb,
+        lay,
+        420,
+        596,
+        440,
+        "MODE",
+        if s.grid_on { "GRID-TIED" } else { "OFF-GRID" },
+    );
+    fb.text(420, 700, "MPPT 1 + 2 ACTIVE", b, DIM);
 
     // --- Battery card ---
     fb.rect(900, 80, 364, 468, GREEN);
@@ -598,27 +636,41 @@ fn render_flow_small(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
         &s.gen_last_run.to_uppercase(),
     );
     // --- Inverter card ---
+    // Aggregate only: per-string detail lives on the Solar box.
     fb.rect(404, 64, 384, 192, GREEN);
     fb.text(416, 76, "RX-12K", lay.head, GREEN);
     fb.text(416, 108, "OFF-GRID · 12 KW", b, GREEN);
-    for (i, y) in [136, 160, 184, 208].iter().enumerate() {
-        let st = s.strings[i].unwrap_or(m::PvString {
-            kw: 0.0,
-            volts: 0.0,
-            amps: 0.0,
-            mppt: 1,
-        });
-        fb.text(
-            416,
-            *y,
-            &format!("S{} {:.0}V {:.1}KW", i + 1, st.volts, st.kw),
-            b,
-            GREEN,
-        );
-    }
     fb.text(
         416,
-        232,
+        134,
+        &format!("SOLAR IN {:.2} KW", s.solar_kw.unwrap_or(0.0)),
+        b,
+        GREEN,
+    );
+    fb.text(
+        416,
+        158,
+        &format!("BATTERY {:+.2} KW", s.batt_kw.unwrap_or(0.0)),
+        b,
+        GREEN,
+    );
+    fb.text(
+        416,
+        182,
+        &format!("HOME OUT {:.2} KW", s.load_kw.unwrap_or(0.0)),
+        b,
+        GREEN,
+    );
+    fb.text(
+        416,
+        206,
+        &format!("GENERATOR {:.2} KW", s.gen_kw.unwrap_or(0.0)),
+        b,
+        GREEN,
+    );
+    fb.text(
+        416,
+        230,
         &format!(
             "AC {} · {}",
             opt1(s.ac_v, |v| format!("{:.0} V", v)),
@@ -1022,21 +1074,15 @@ fn render_inverter(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
         kv(fb, lay, 24, 260, 360, "TEMP", &opt1(s.inv_temp_c, |v| format!("{:.0}C", v)));
         fb.rect(404, 128, 384, 168, GREEN);
         fb.text(416, 140, "MPPT", lay.head, GREEN);
-        for (i, y) in [172, 200, 228, 256].iter().enumerate() {
-            let st = s.strings[i].unwrap_or(m::PvString {
-                kw: 0.0,
-                volts: 0.0,
-                amps: 0.0,
-                mppt: 1,
-            });
-            fb.text(
-                416,
-                *y,
-                &format!("S{} {:.0}V {:.1}KW", i + 1, st.volts, st.kw),
-                b,
-                GREEN,
-            );
-        }
+        fb.text(416, 172, "1 + 2 ACTIVE", b, GREEN);
+        fb.text(
+            416,
+            200,
+            &format!("SOLAR IN {:.2} KW", s.solar_kw.unwrap_or(0.0)),
+            b,
+            GREEN,
+        );
+        fb.text(416, 228, "STRINGS 4 · MPPT 2", b, GREEN);
         fb.rect(12, 304, 776, 168, GREEN);
         fb.text(24, 316, "POWER FLOW", b, DIM);
         fb.text(24, 344, &format!("SOLAR {:.2} KW IN", s.solar_kw.unwrap_or(0.0)), b, GREEN);
@@ -1063,21 +1109,18 @@ fn render_inverter(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     );
     fb.rect(652, 168, 612, 296, GREEN);
     fb.text(668, 184, "MPPT", lay.head, GREEN);
-    for (i, y) in [240, 272, 304, 336].iter().enumerate() {
-        let st = s.strings[i].unwrap_or(m::PvString {
-            kw: 0.0,
-            volts: 0.0,
-            amps: 0.0,
-            mppt: 1,
-        });
-        fb.text(
-            668,
-            *y,
-            &format!("S{} {:.0}V {:.1}KW {:.1}A", i + 1, st.volts, st.kw, st.amps),
-            b,
-            GREEN,
-        );
-    }
+    fb.text(668, 240, "1 + 2 ACTIVE", b, GREEN);
+    kv(
+        fb,
+        lay,
+        668,
+        292,
+        580,
+        "SOLAR IN",
+        &format!("{:.2} KW", s.solar_kw.unwrap_or(0.0)),
+    );
+    kv(fb, lay, 668, 344, 580, "STRINGS", "4");
+    kv(fb, lay, 668, 396, 580, "TRACKERS", "2");
     fb.rect(16, 480, 1248, 296, GREEN);
     fb.text(32, 496, "POWER FLOW", b, DIM);
     fb.text(32, 528, &format!("SOLAR {:.2} KW IN", s.solar_kw.unwrap_or(0.0)), b, GREEN);
@@ -1306,10 +1349,13 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, screen: AgcScreen, menu_open: 
             None
         }
         _ => {
-            let back = if lay.small {
-                Rect { x: 12, y: 72, w: 88, h: 40 }
-            } else {
-                Rect { x: 16, y: 88, w: 104, h: 48 }
+            // Same geometry as render_sub_header's BACK box.
+            let bw = font::text_width("< BACK", lay.body) as i32 + 32;
+            let back = Rect {
+                x: lay.margin,
+                y: lay.content_top + 8,
+                w: bw,
+                h: if lay.small { 40 } else { 48 },
             };
             if back.contains(x, y) {
                 return Some(Action::Back);
