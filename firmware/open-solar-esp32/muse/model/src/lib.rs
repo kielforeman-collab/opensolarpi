@@ -190,6 +190,9 @@ pub struct SystemState {
     /// 24-hour clock, "HH:MM".
     pub clock_hhmm: String,
     pub cpu_pct: u8,
+    /// ESP32-P4 die temperature, °C (internal temp sensor). Used by the
+    /// AGC title-bar readout; muse does not display it (Dec 8, 2026).
+    pub cpu_temp_c: Option<f32>,
     /// Grid pylon status only (never a toggle): true = grid voltage present.
     pub grid_on: bool,
 
@@ -319,6 +322,7 @@ impl SystemState {
             sound_on: true,
             clock_hhmm: "--:--".to_string(),
             cpu_pct: 0,
+            cpu_temp_c: None,
             grid_on: false,
             solar_kw: None,
             solar_today_kwh: None,
@@ -369,6 +373,7 @@ pub fn sample_state() -> SystemState {
     s.demo_mode = true;
     s.clock_hhmm = "14:32".to_string();
     s.cpu_pct = 24;
+    s.cpu_temp_c = Some(42.0);
     s.grid_on = false;
     s.solar_kw = Some(6.42);
     s.solar_today_kwh = Some(31.8);
