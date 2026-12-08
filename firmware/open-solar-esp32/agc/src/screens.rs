@@ -401,12 +401,11 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     }
     fb.text(
         32,
-        464,
+        488,
         &format!("TODAY {:.1} KWH", s.solar_today_kwh.unwrap_or(0.0)),
         b,
-        DIM,
+        GREEN,
     );
-    fb.text(32, 490, "MPPT 1 + 2 ACTIVE", b, DIM);
 
     // --- Generator card ---
     fb.rect(16, 564, 364, 220, GREEN);
@@ -425,87 +424,57 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     );
 
     // --- Inverter card ---
-    // Aggregate only: per-string detail lives on the Solar box.
+    // The inverter's own readings only. Per-string detail lives on the
+    // Solar box, the power-flow values live on their own cards, and the
+    // MPPT status lives on the Inverter subscreen — no doubled-up values.
     fb.rect(404, 80, 472, 704, GREEN);
     fb.text(420, 96, "INVERTER · OFF-GRID", b, DIM);
     fb.text(420, 120, "RX-12K", lay.hero, GREEN);
     fb.text_right(860, 126, "12 KW", lay.head, GREEN);
     fb.hline(420, 860, 168, GREEN);
     fb.hline(420, 860, 169, GREEN);
-    kv(
-        fb,
-        lay,
-        420,
-        200,
-        440,
-        "SOLAR IN",
-        &format!("{:.2} KW", s.solar_kw.unwrap_or(0.0)),
+    // AC output block.
+    fb.text(420, 220, "AC OUTPUT", b, DIM);
+    let ac = match s.ac_v {
+        Some(v) => format!("{:.1}", v),
+        None => "--".to_string(),
+    };
+    fb.text(420, 252, &ac, lay.hero, GREEN);
+    fb.text(
+        420 + font::text_width(&ac, lay.hero) as i32 + 8,
+        252 + Layout::text_h(lay.hero) - Layout::text_h(b),
+        "V",
+        b,
+        GREEN,
     );
-    kv(
-        fb,
-        lay,
-        420,
-        252,
-        440,
-        "BATTERY",
-        &format!("{:+.2} KW", s.batt_kw.unwrap_or(0.0)),
+    // Frequency block.
+    fb.text(420, 420, "FREQUENCY", b, DIM);
+    let hz = match s.ac_hz {
+        Some(v) => format!("{:.1}", v),
+        None => "--".to_string(),
+    };
+    fb.text(420, 452, &hz, lay.hero, GREEN);
+    fb.text(
+        420 + font::text_width(&hz, lay.hero) as i32 + 8,
+        452 + Layout::text_h(lay.hero) - Layout::text_h(b),
+        "HZ",
+        b,
+        GREEN,
     );
-    kv(
-        fb,
-        lay,
-        420,
-        304,
-        440,
-        "HOME OUT",
-        &format!("{:.2} KW", s.load_kw.unwrap_or(0.0)),
+    // Temperature block.
+    fb.text(420, 620, "TEMP", b, DIM);
+    let tc = match s.inv_temp_c {
+        Some(v) => format!("{:.0}", v),
+        None => "--".to_string(),
+    };
+    fb.text(420, 652, &tc, lay.hero, GREEN);
+    fb.text(
+        420 + font::text_width(&tc, lay.hero) as i32 + 8,
+        652 + Layout::text_h(lay.hero) - Layout::text_h(b),
+        "C",
+        b,
+        GREEN,
     );
-    kv(
-        fb,
-        lay,
-        420,
-        356,
-        440,
-        "GENERATOR",
-        &format!("{:.2} KW", s.gen_kw.unwrap_or(0.0)),
-    );
-    fb.hline(420, 860, 408, DIM);
-    kv(
-        fb,
-        lay,
-        420,
-        440,
-        440,
-        "AC",
-        &opt1(s.ac_v, |v| format!("{:.1} V", v)),
-    );
-    kv(
-        fb,
-        lay,
-        420,
-        492,
-        440,
-        "FREQ",
-        &opt1(s.ac_hz, |v| format!("{:.1} HZ", v)),
-    );
-    kv(
-        fb,
-        lay,
-        420,
-        544,
-        440,
-        "TEMP",
-        &opt1(s.inv_temp_c, |v| format!("{:.0}C", v)),
-    );
-    kv(
-        fb,
-        lay,
-        420,
-        596,
-        440,
-        "MODE",
-        if s.grid_on { "GRID-TIED" } else { "OFF-GRID" },
-    );
-    fb.text(420, 700, "MPPT 1 + 2 ACTIVE", b, DIM);
 
     // --- Battery card ---
     fb.rect(900, 80, 364, 468, GREEN);
@@ -522,7 +491,7 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     fb.text_right(1248, 176, "NOMINAL 51.2 V", b, DIM);
     fb.text(
         916,
-        208,
+        272,
         &format!(
             "CHARGING {:+.1} KW",
             s.batt_kw.unwrap_or(0.0)
@@ -532,29 +501,12 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     );
     fb.text(
         916,
-        236,
+        336,
         &format!("{:.1} KWH IN BANK", s.batt_kwh.unwrap_or(0.0)),
         b,
         GREEN,
     );
-    fb.text(916, 272, "PACK VOLTAGES", b, GREEN);
-    fb.text(916, 296, "DIM = OFF NOMINAL", b, DIM);
-    let pack_rows_y = [328, 360, 392, 424, 456];
-    for row in 0..5 {
-        for col in 0..2 {
-            let i = col * 5 + row;
-            let p = s.packs[i].unwrap_or(m::Pack {
-                soc: 0.0,
-                volts: 53.0,
-                temp_c: 0.0,
-                cycles: 0,
-            });
-            let lx = if col == 0 { 916 } else { 1108 };
-            let c = if p.deviation() == 0 { GREEN } else { DIM };
-            fb.text(lx, pack_rows_y[row], &format!("P{} {:.1}", i + 1, p.volts), b, c);
-        }
-    }
-    fb.text(916, 500, "10 PACKS · 1000 AH", b, DIM);
+    fb.text(916, 448, "10 PACKS · 1000 AH", b, DIM);
 
     // --- Home Load card ---
     fb.rect(900, 564, 364, 220, GREEN);
@@ -636,48 +588,31 @@ fn render_flow_small(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
         &s.gen_last_run.to_uppercase(),
     );
     // --- Inverter card ---
-    // Aggregate only: per-string detail lives on the Solar box.
+    // The inverter's own readings only: no per-string detail (Solar box),
+    // no power-flow values (their own cards), no MPPT status (subscreen).
     fb.rect(404, 64, 384, 192, GREEN);
     fb.text(416, 76, "RX-12K", lay.head, GREEN);
     fb.text(416, 108, "OFF-GRID · 12 KW", b, GREEN);
     fb.text(
         416,
-        134,
-        &format!("SOLAR IN {:.2} KW", s.solar_kw.unwrap_or(0.0)),
+        140,
+        &format!("AC {}", opt1(s.ac_v, |v| format!("{:.0} V", v))),
         b,
         GREEN,
     );
     fb.text(
         416,
-        158,
-        &format!("BATTERY {:+.2} KW", s.batt_kw.unwrap_or(0.0)),
+        164,
+        &format!("FREQ {}", opt1(s.ac_hz, |v| format!("{:.0} HZ", v))),
         b,
         GREEN,
     );
     fb.text(
         416,
-        182,
-        &format!("HOME OUT {:.2} KW", s.load_kw.unwrap_or(0.0)),
+        188,
+        &format!("TEMP {}", opt1(s.inv_temp_c, |v| format!("{:.0}C", v))),
         b,
         GREEN,
-    );
-    fb.text(
-        416,
-        206,
-        &format!("GENERATOR {:.2} KW", s.gen_kw.unwrap_or(0.0)),
-        b,
-        GREEN,
-    );
-    fb.text(
-        416,
-        230,
-        &format!(
-            "AC {} · {}",
-            opt1(s.ac_v, |v| format!("{:.0} V", v)),
-            opt1(s.ac_hz, |v| format!("{:.0} HZ", v)),
-        ),
-        b,
-        DIM,
     );
     // --- Battery card ---
     fb.rect(404, 264, 384, 108, GREEN);
@@ -693,18 +628,6 @@ fn render_flow_small(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
         lay.hero,
         GREEN,
     );
-    let mut lo = f32::MAX;
-    let mut hi = f32::MIN;
-    for p in s.packs.iter().flatten() {
-        lo = lo.min(p.volts);
-        hi = hi.max(p.volts);
-    }
-    let range = if lo <= hi {
-        format!("PACKS {:.1}-{:.1} V", lo, hi)
-    } else {
-        "PACKS -- V".to_string()
-    };
-    fb.text(416, 340, &range, b, DIM);
     // --- Home Load card ---
     fb.rect(404, 380, 384, 92, GREEN);
     fb.text(416, 392, "HOME LOAD", lay.head, GREEN);
@@ -727,93 +650,64 @@ fn render_battery(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     let b = lay.body;
     if lay.small {
         render_sub_header(fb, lay, "BATTERY BANK");
-        let labels = ["SOC", "VOLTS", "AMPS", "KWH"];
-        let vals = [
-            format!("{:.0}", s.batt_soc.unwrap_or(0.0)),
-            format!("{:.1}", s.batt_v.unwrap_or(0.0)),
-            match (s.batt_kw, s.batt_v) {
-                (Some(kw), Some(v)) if v > 0.0 => format!("{:+.0}", kw * 1000.0 / v),
-                _ => "--".to_string(),
-            },
-            format!("{:.1}", s.batt_kwh.unwrap_or(0.0)),
-        ];
-        for (i, (label, val)) in labels.iter().zip(vals.iter()).enumerate() {
-            let x = 12 + i as i32 * 194;
-            fb.rect(x, 128, 188, 64, GREEN);
-            fb.text(x + 8, 136, label, b, DIM);
-            fb.text(x + 8, 158, val, lay.head, GREEN);
-        }
+        // No summary boxes: SOC, volts, amps and kWh already live on the
+        // Flow Battery card. This screen is the per-pack detail only, and
+        // the taller cards give the five pack rows room to breathe.
         for row in 0..2 {
             for col in 0..5 {
                 let i = row * 5 + col;
                 let x = 12 + col as i32 * 156;
-                let y = 204 + row as i32 * 132;
+                let y = 128 + row as i32 * 176;
                 let p = s.packs[i].unwrap_or(m::Pack {
                     soc: 0.0,
                     volts: 0.0,
                     temp_c: 0.0,
                     cycles: 0,
                 });
-                fb.rect(x, y, 152, 128, GREEN);
-                fb.text(x + 8, y + 8, &format!("P{}", i + 1), b, GREEN);
-                fb.text_right(x + 144, y + 8, &format!("{:.0} %", p.soc), b, GREEN);
-                fb.text(x + 8, y + 34, &format!("{:.1} V", p.volts), b, GREEN);
-                fb.text(x + 8, y + 58, &format!("{:.0} C", p.temp_c), b, GREEN);
-                fb.text(x + 8, y + 82, &format!("{} CYC", p.cycles), b, GREEN);
+                fb.rect(x, y, 152, 160, GREEN);
+                fb.text(x + 8, y + 10, &format!("P{}", i + 1), b, GREEN);
+                fb.text_right(x + 144, y + 10, &format!("{:.0} %", p.soc), b, GREEN);
+                fb.text(x + 8, y + 40, &format!("{:.1} V", p.volts), b, GREEN);
+                fb.text(x + 8, y + 70, &format!("{:.0} C", p.temp_c), b, GREEN);
+                fb.text(x + 8, y + 100, &format!("{} CYC", p.cycles), b, GREEN);
                 let dev = match p.deviation() {
                     -1 => "UNDER",
                     1 => "OVER",
                     _ => "NOMINAL",
                 };
                 let c = if p.deviation() == 0 { GREEN } else { DIM };
-                fb.text(x + 8, y + 98, dev, b, c);
+                fb.text(x + 8, y + 130, dev, b, c);
             }
         }
         return;
     }
     render_sub_header(fb, lay, "BATTERY BANK · 10 X RX-LFP48100 · 51.2 KWH");
-    let stats = [
-        ("STATE OF CHARGE", format!("{:.0} %", s.batt_soc.unwrap_or(0.0))),
-        ("BANK VOLTAGE", format!("{:.1} V", s.batt_v.unwrap_or(0.0))),
-        (
-            "CHARGE CURRENT",
-            match (s.batt_kw, s.batt_v) {
-                (Some(kw), Some(v)) if v > 0.0 => format!("{:+.0} A", kw * 1000.0 / v),
-                _ => "-- A".to_string(),
-            },
-        ),
-        ("ENERGY REMAINING", format!("{:.1} KWH", s.batt_kwh.unwrap_or(0.0))),
-    ];
-    for (i, (label, val)) in stats.iter().enumerate() {
-        let x = 16 + i as i32 * 314;
-        fb.rect(x, 168, 302, 124, GREEN);
-        fb.text(x + 12, 184, label, b, DIM);
-        fb.text(x + 12, 214, val, lay.head, GREEN);
-    }
+    // No summary boxes: charge state, voltage, current and remaining
+    // energy already live on the Flow Battery card. Per-pack detail only.
     for row in 0..2 {
         for col in 0..5 {
             let i = row * 5 + col;
             let x = 16 + col as i32 * 252;
-            let y = 308 + row as i32 * 232;
+            let y = 168 + row as i32 * 296;
             let p = s.packs[i].unwrap_or(m::Pack {
                 soc: 0.0,
                 volts: 0.0,
                 temp_c: 0.0,
                 cycles: 0,
             });
-            fb.rect(x, y, 240, 216, GREEN);
-            fb.text(x + 12, y + 12, &format!("PACK {}", i + 1), b, GREEN);
-            fb.text(x + 12, y + 56, &format!("{:.1} V", p.volts), b, GREEN);
-            fb.text_right(x + 228, y + 56, &format!("{:.0} %", p.soc), b, GREEN);
-            fb.text(x + 12, y + 88, &format!("{:.0} C", p.temp_c), b, GREEN);
-            fb.text(x + 12, y + 120, &format!("{} CYCLES", p.cycles), b, GREEN);
+            fb.rect(x, y, 240, 280, GREEN);
+            fb.text(x + 12, y + 16, &format!("PACK {}", i + 1), b, GREEN);
+            fb.text(x + 12, y + 68, &format!("{:.1} V", p.volts), b, GREEN);
+            fb.text_right(x + 228, y + 68, &format!("{:.0} %", p.soc), b, GREEN);
+            fb.text(x + 12, y + 120, &format!("{:.0} C", p.temp_c), b, GREEN);
+            fb.text(x + 12, y + 172, &format!("{} CYCLES", p.cycles), b, GREEN);
             let dev = match p.deviation() {
                 -1 => "UNDER",
                 1 => "OVER",
                 _ => "NOMINAL",
             };
             let c = if p.deviation() == 0 { GREEN } else { DIM };
-            fb.text(x + 12, y + 152, dev, b, c);
+            fb.text(x + 12, y + 224, dev, b, c);
         }
     }
 }
@@ -837,39 +731,23 @@ fn render_solar(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
                 b,
                 GREEN,
             );
-            fb.text(*cx + 12, *cy + 38, &format!("{:.2}", st.kw), lay.hero, GREEN);
+            // Amps only here: kW and volts live on the Flow Solar box,
+            // and the per-string today split would show one number four
+            // times. Each fact in one place only.
+            fb.text(*cx + 12, *cy + 60, "AMPS", b, DIM);
+            let amps = format!("{:.1}", st.amps);
+            fb.text(*cx + 12, *cy + 84, &amps, lay.hero, GREEN);
             fb.text(
-                *cx + 12 + font::text_width(&format!("{:.2}", st.kw), lay.hero) as i32 + 8,
-                *cy + 38 + Layout::text_h(lay.hero) - Layout::text_h(b),
-                "KW",
+                *cx + 12 + font::text_width(&amps, lay.hero) as i32 + 8,
+                *cy + 84 + Layout::text_h(lay.hero) - Layout::text_h(b),
+                "A",
                 b,
                 GREEN,
-            );
-            fb.text(
-                *cx + 12,
-                *cy + 78,
-                &format!("{:.0} V · {:.1} A", st.volts, st.amps),
-                b,
-                GREEN,
-            );
-            fb.text(
-                *cx + 12,
-                *cy + 104,
-                &format!("TODAY {:.1} KWH", s.solar_today_kwh.unwrap_or(0.0) / 4.0),
-                b,
-                DIM,
             );
         }
         return;
     }
-    render_sub_header(
-        fb,
-        lay,
-        &format!(
-            "SOLAR ARRAY · 4 STRINGS · 2 MPPT · TOTAL {:.2} KW",
-            s.solar_kw.unwrap_or(0.0)
-        ),
-    );
+    render_sub_header(fb, lay, "SOLAR ARRAY · 4 STRINGS · 2 MPPT");
     for (i, (cx, cy)) in [(16, 168), (652, 168), (16, 480), (652, 480)].iter().enumerate() {
         let st = s.strings[i].unwrap_or(m::PvString {
             kw: 0.0,
@@ -879,27 +757,17 @@ fn render_solar(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
         });
         fb.rect(*cx, *cy, 612, 296, GREEN);
         fb.text(*cx + 16, *cy + 16, &format!("STRING {} · MPPT {}", i + 1, st.mppt), b, GREEN);
-        fb.text(*cx + 16, *cy + 56, &format!("{:.2}", st.kw), lay.hero, GREEN);
+        // Amps only here: kW and volts live on the Flow Solar box, and
+        // the per-string today split would show one number four times.
+        fb.text(*cx + 16, *cy + 120, "AMPS", b, DIM);
+        let amps = format!("{:.1}", st.amps);
+        fb.text(*cx + 16, *cy + 144, &amps, lay.hero, GREEN);
         fb.text(
-            *cx + 16 + font::text_width(&format!("{:.2}", st.kw), lay.hero) as i32 + 8,
-            *cy + 56 + Layout::text_h(lay.hero) - Layout::text_h(b),
-            "KW",
+            *cx + 16 + font::text_width(&amps, lay.hero) as i32 + 8,
+            *cy + 144 + Layout::text_h(lay.hero) - Layout::text_h(b),
+            "A",
             b,
             GREEN,
-        );
-        fb.text(
-            *cx + 16,
-            *cy + 128,
-            &format!("{:.0} V · {:.1} A", st.volts, st.amps),
-            b,
-            GREEN,
-        );
-        fb.text(
-            *cx + 16,
-            *cy + 164,
-            &format!("TODAY {:.1} KWH", s.solar_today_kwh.unwrap_or(0.0) / 4.0),
-            b,
-            DIM,
         );
     }
 }
@@ -908,139 +776,57 @@ fn render_generator(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     let b = lay.body;
     if lay.small {
         render_sub_header(fb, lay, "GENERATOR");
-        fb.rect(12, 128, 384, 128, GREEN);
-        fb.text(24, 136, "STATUS", b, DIM);
-        fb.text(24, 160, &s.gen_status().to_uppercase(), lay.head, GREEN);
-        fb.text(24, 196, "LOCKED", b, GREEN);
-        fb.rect(404, 128, 384, 128, GREEN);
-        fb.text(416, 136, "SETTINGS", b, DIM);
-        fb.text(416, 160, &format!("START {} %", s.gen.start_soc), b, GREEN);
-        fb.text(416, 184, &format!("STOP {} %", s.gen.stop_soc), b, GREEN);
-        fb.text(416, 208, &format!("MIN RUN {} H", s.gen.min_run_h), b, GREEN);
-        fb.text(416, 228, &format!("AUTO {}", if s.gen.auto_start { "ON" } else { "OFF" }), b, GREEN);
-        fb.rect(12, 264, 776, 96, GREEN);
-        fb.text(24, 276, "OUTPUT", b, DIM);
-        fb.text(24, 300, "0.0 KW", lay.head, GREEN);
-        fb.text(24, 332, "0 V AC · STANDBY", b, DIM);
-        fb.rect(12, 368, 776, 104, GREEN);
-        fb.text(24, 380, "RUNTIME", b, DIM);
-        fb.text(
-            24,
-            404,
-            &format!("{} H · {} STARTS", s.gen_runtime_h, s.gen_starts),
-            lay.head,
-            GREEN,
-        );
-        fb.text(
-            24,
-            436,
-            &format!("LAST RUN {}", s.gen_last_run.to_uppercase()),
-            b,
-            GREEN,
-        );
+        // No STATUS or RUNTIME box: status, starts, runtime and last run
+        // already live on the Flow Generator card. Settings and live
+        // output are this screen's own facts.
+        fb.rect(12, 128, 776, 136, GREEN);
+        fb.text(24, 136, "SETTINGS", b, DIM);
+        fb.text(24, 160, &format!("START {} %", s.gen.start_soc), b, GREEN);
+        fb.text(24, 184, &format!("STOP {} %", s.gen.stop_soc), b, GREEN);
+        fb.text(24, 208, &format!("MIN RUN {} H", s.gen.min_run_h), b, GREEN);
+        fb.text(24, 228, &format!("AUTO {}", if s.gen.auto_start { "ON" } else { "OFF" }), b, GREEN);
+        fb.rect(12, 280, 776, 184, GREEN);
+        fb.text(24, 292, "OUTPUT", b, DIM);
+        fb.text(24, 316, &format!("{:.1} KW", s.gen_kw.unwrap_or(0.0)), lay.head, GREEN);
+        fb.text(24, 356, &opt1(s.gen_v, |v| format!("{:.0} V AC", v)), b, GREEN);
+        fb.text(24, 396, "OUTPUT IS ZERO WHILE STANDBY", b, DIM);
         return;
     }
-    render_sub_header(fb, lay, "GENERATOR · STANDBY · LOCKED");
-    fb.rect(16, 168, 612, 200, GREEN);
-    fb.text(32, 184, "STATUS", b, DIM);
-    fb.text(32, 210, &s.gen_status().to_uppercase(), lay.head, GREEN);
-    fb.text(32, 256, "START/STOP LOCKED", b, GREEN);
-    fb.text(32, 282, "UNTIL MODBUS VERIFIED", b, GREEN);
-    fb.rect(652, 168, 612, 200, GREEN);
-    fb.text(668, 184, "SETTINGS", b, DIM);
-    fb.text(668, 210, &format!("START AT {} %", s.gen.start_soc), b, GREEN);
-    fb.text(668, 244, &format!("STOP AT {} %", s.gen.stop_soc), b, GREEN);
-    fb.text(668, 278, &format!("MIN RUNTIME {} H", s.gen.min_run_h), b, GREEN);
-    fb.text(668, 312, &format!("AUTO-START {}", if s.gen.auto_start { "ON" } else { "OFF" }), b, GREEN);
-    fb.rect(16, 384, 1248, 180, GREEN);
-    fb.text(32, 400, "OUTPUT", b, DIM);
-    fb.text(32, 426, "0.0 KW", lay.head, GREEN);
-    fb.text(32, 474, "0 V AC", b, GREEN);
-    fb.text(32, 506, "OUTPUT IS ZERO WHILE STANDBY", b, DIM);
-    fb.rect(16, 580, 1248, 196, GREEN);
-    fb.text(32, 596, "RUNTIME", b, DIM);
-    fb.text(
-        32,
-        622,
-        &format!("{} H TOTAL · {} STARTS", s.gen_runtime_h, s.gen_starts),
-        lay.head,
-        GREEN,
-    );
-    fb.text(
-        32,
-        668,
-        &format!(
-            "LAST RUN {} · {} MIN",
-            s.gen_last_run.to_uppercase(),
-            s.gen_last_run_h
-        ),
-        b,
-        GREEN,
-    );
-    fb.text(32, 700, "GENERATOR VOLTAGE SHOWN WHEN RUNNING", b, DIM);
-    fb.text(32, 726, &opt1(s.gen_v, |v| format!("{:.0} V AC", v)), b, GREEN);
+    render_sub_header(fb, lay, "GENERATOR");
+    // No STATUS or RUNTIME box: status, starts, runtime and last run
+    // already live on the Flow Generator card.
+    fb.rect(16, 168, 1248, 232, GREEN);
+    fb.text(32, 184, "SETTINGS", b, DIM);
+    fb.text(32, 224, &format!("START AT {} %", s.gen.start_soc), b, GREEN);
+    fb.text(32, 264, &format!("STOP AT {} %", s.gen.stop_soc), b, GREEN);
+    fb.text(32, 304, &format!("MIN RUNTIME {} H", s.gen.min_run_h), b, GREEN);
+    fb.text(32, 344, &format!("AUTO-START {}", if s.gen.auto_start { "ON" } else { "OFF" }), b, GREEN);
+    fb.rect(16, 416, 1248, 360, GREEN);
+    fb.text(32, 440, "OUTPUT", b, DIM);
+    fb.text(32, 480, &format!("{:.1} KW", s.gen_kw.unwrap_or(0.0)), lay.head, GREEN);
+    fb.text(32, 560, &opt1(s.gen_v, |v| format!("{:.0} V AC", v)), b, GREEN);
+    fb.text(32, 640, "OUTPUT IS ZERO WHILE STANDBY", b, DIM);
 }
 
 fn render_home_load(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     let b = lay.body;
     if lay.small {
         render_sub_header(fb, lay, "HOME LOAD · 24 HOUR");
-        fb.text(24, 136, &format!("NOW {:.2} KW", s.load_kw.unwrap_or(0.0)), lay.head, GREEN);
-        let labels = ["NOW KW", "TODAY KWH", "PEAK KW", "AVG KW"];
-        let vals = [
-            format!("{:.2}", s.load_kw.unwrap_or(0.0)),
-            format!("{:.1}", s.load_today_kwh.unwrap_or(0.0)),
-            format!("{:.1}", s.load_peak_kw.unwrap_or(0.0)),
-            format!("{:.2}", s.load_avg_kw.unwrap_or(0.0)),
-        ];
-        for (i, (label, val)) in labels.iter().zip(vals.iter()).enumerate() {
-            let x = 12 + i as i32 * 194;
-            fb.rect(x, 176, 188, 64, GREEN);
-            fb.text(x + 8, 184, label, b, DIM);
-            fb.text(x + 8, 206, val, lay.head, GREEN);
-        }
-        fb.text(24, 256, "HOURLY KW", b, DIM);
-        hourly_table(fb, s, lay, 24, 284, 6, 128, 36);
-        fb.text(24, 428, "5-MIN SAMPLES · 288 POINTS", b, DIM);
+        // No NOW/stat boxes: now, today, peak and average already live on
+        // the Flow Home Load card. This screen is the hourly table only.
+        fb.text(24, 144, "HOURLY KW", b, DIM);
+        hourly_table(fb, s, lay, 24, 172, 6, 128, 52);
+        fb.text(24, 400, "5-MIN SAMPLES · 288 POINTS", b, DIM);
         return;
     }
     render_sub_header(fb, lay, "HOME LOAD · HOUSE · 24 HOUR");
-    fb.rect(16, 168, 1248, 420, GREEN);
-    fb.text(32, 184, "NOW", b, DIM);
-    fb.text(32, 210, &format!("{:.2}", s.load_kw.unwrap_or(0.0)), lay.hero, GREEN);
-    fb.text(
-        32 + font::text_width(&format!("{:.2}", s.load_kw.unwrap_or(0.0)), lay.hero) as i32 + 8,
-        210 + Layout::text_h(lay.hero) - Layout::text_h(b),
-        "KW",
-        b,
-        GREEN,
-    );
-    fb.text(32, 272, "HOURLY KW · 5-MIN SAMPLES", b, DIM);
-    hourly_table(fb, s, lay, 32, 296, 6, 200, 36);
-    fb.text(
-        32,
-        448,
-        &format!(
-            "TODAY {:.1} KWH · PEAK {:.1} KW · AVG {:.2} KW",
-            s.load_today_kwh.unwrap_or(0.0),
-            s.load_peak_kw.unwrap_or(0.0),
-            s.load_avg_kw.unwrap_or(0.0)
-        ),
-        b,
-        GREEN,
-    );
-    let stats = [
-        ("NOW", format!("{:.2} KW", s.load_kw.unwrap_or(0.0))),
-        ("TODAY", format!("{:.1} KWH", s.load_today_kwh.unwrap_or(0.0))),
-        ("PEAK", format!("{:.1} KW", s.load_peak_kw.unwrap_or(0.0))),
-        ("AVERAGE", format!("{:.2} KW", s.load_avg_kw.unwrap_or(0.0))),
-    ];
-    for (i, (label, val)) in stats.iter().enumerate() {
-        let x = 16 + i as i32 * 314;
-        fb.rect(x, 604, 302, 172, GREEN);
-        fb.text(x + 12, 620, label, b, DIM);
-        fb.text(x + 12, 650, val, lay.head, GREEN);
-    }
+    // No NOW hero, no summary footer, no stat boxes: now, today, peak
+    // and average already live on the Flow Home Load card. The hourly
+    // table is this screen's own content, spaced out to fill it.
+    fb.rect(16, 168, 1248, 472, GREEN);
+    fb.text(32, 210, "HOURLY KW · 5-MIN SAMPLES", b, DIM);
+    hourly_table(fb, s, lay, 32, 250, 6, 200, 110);
+    fb.text(32, 680, "5-MIN SAMPLES · 288 POINTS · 24 HOURS", b, DIM);
 }
 
 /// Hourly load as plain text: 24 entries, `cols` per row, one sample
@@ -1062,73 +848,35 @@ fn hourly_table(fb: &mut Fb, s: &m::SystemState, lay: &Layout, x: i32, y: i32, c
     }
 }
 
-fn render_inverter(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
+fn render_inverter(fb: &mut Fb, _s: &m::SystemState, lay: &Layout) {
     let b = lay.body;
     if lay.small {
         render_sub_header(fb, lay, "INVERTER · RX-12K");
-        fb.rect(12, 128, 384, 168, GREEN);
+        // AC, frequency and temperature live on the Flow inverter card;
+        // the power-flow values live on their own cards. This screen owns
+        // the inverter spec and the MPPT status only.
+        fb.rect(12, 128, 776, 96, GREEN);
         fb.text(24, 140, "RX-12K", lay.head, GREEN);
         fb.text(24, 172, "SAJ H2 · 12 KW", b, GREEN);
-        kv(fb, lay, 24, 204, 360, "AC", &opt1(s.ac_v, |v| format!("{:.1} V", v)));
-        kv(fb, lay, 24, 232, 360, "FREQ", &opt1(s.ac_hz, |v| format!("{:.1} HZ", v)));
-        kv(fb, lay, 24, 260, 360, "TEMP", &opt1(s.inv_temp_c, |v| format!("{:.0}C", v)));
-        fb.rect(404, 128, 384, 168, GREEN);
-        fb.text(416, 140, "MPPT", lay.head, GREEN);
-        fb.text(416, 172, "1 + 2 ACTIVE", b, GREEN);
-        fb.text(
-            416,
-            200,
-            &format!("SOLAR IN {:.2} KW", s.solar_kw.unwrap_or(0.0)),
-            b,
-            GREEN,
-        );
-        fb.text(416, 228, "STRINGS 4 · MPPT 2", b, GREEN);
-        fb.rect(12, 304, 776, 168, GREEN);
-        fb.text(24, 316, "POWER FLOW", b, DIM);
-        fb.text(24, 344, &format!("SOLAR {:.2} KW IN", s.solar_kw.unwrap_or(0.0)), b, GREEN);
-        fb.text(24, 372, &format!("BATTERY {:+.2} KW", s.batt_kw.unwrap_or(0.0)), b, GREEN);
-        fb.text(24, 400, &format!("HOME {:.2} KW OUT", s.load_kw.unwrap_or(0.0)), b, GREEN);
-        fb.text(24, 428, &format!("GENERATOR {:.2} KW", s.gen_kw.unwrap_or(0.0)), b, GREEN);
+        fb.rect(12, 240, 776, 224, GREEN);
+        fb.text(24, 252, "MPPT", lay.head, GREEN);
+        fb.text(24, 292, "1 + 2 ACTIVE", b, GREEN);
+        fb.text(24, 352, "DC FROM BATTERY BECOMES AC FOR THE HOME", b, DIM);
+        fb.text(24, 384, "ALL POWER FLOWS THROUGH THE INVERTER", b, DIM);
         return;
     }
-    render_sub_header(fb, lay, "INVERTER · RX-12K · OFF-GRID MODE");
-    fb.rect(16, 168, 612, 296, GREEN);
+    render_sub_header(fb, lay, "INVERTER · RX-12K");
+    // AC, frequency and temperature live on the Flow inverter card; the
+    // power-flow values live on their own cards. This screen owns the
+    // inverter spec and the MPPT status only.
+    fb.rect(16, 168, 1248, 152, GREEN);
     fb.text(32, 184, "RX-12K", lay.hero, GREEN);
     fb.text(32, 240, "SAJ H2 FAMILY · 12 KW", b, GREEN);
-    kv(fb, lay, 32, 280, 580, "AC", &opt1(s.ac_v, |v| format!("{:.1} V", v)));
-    kv(fb, lay, 32, 312, 580, "FREQ", &opt1(s.ac_hz, |v| format!("{:.1} HZ", v)));
-    kv(fb, lay, 32, 344, 580, "TEMP", &opt1(s.inv_temp_c, |v| format!("{:.0}C", v)));
-    kv(
-        fb,
-        lay,
-        32,
-        376,
-        580,
-        "MODE",
-        if s.grid_on { "GRID-TIED" } else { "OFF-GRID" },
-    );
-    fb.rect(652, 168, 612, 296, GREEN);
-    fb.text(668, 184, "MPPT", lay.head, GREEN);
-    fb.text(668, 240, "1 + 2 ACTIVE", b, GREEN);
-    kv(
-        fb,
-        lay,
-        668,
-        292,
-        580,
-        "SOLAR IN",
-        &format!("{:.2} KW", s.solar_kw.unwrap_or(0.0)),
-    );
-    kv(fb, lay, 668, 344, 580, "STRINGS", "4");
-    kv(fb, lay, 668, 396, 580, "TRACKERS", "2");
-    fb.rect(16, 480, 1248, 296, GREEN);
-    fb.text(32, 496, "POWER FLOW", b, DIM);
-    fb.text(32, 528, &format!("SOLAR {:.2} KW IN", s.solar_kw.unwrap_or(0.0)), b, GREEN);
-    fb.text(32, 560, &format!("BATTERY {:+.2} KW", s.batt_kw.unwrap_or(0.0)), b, GREEN);
-    fb.text(32, 592, &format!("HOME {:.2} KW OUT", s.load_kw.unwrap_or(0.0)), b, GREEN);
-    fb.text(32, 624, &format!("GENERATOR {:.2} KW", s.gen_kw.unwrap_or(0.0)), b, GREEN);
-    fb.text(32, 668, "ALL POWER FLOWS THROUGH THE INVERTER", b, DIM);
-    fb.text(32, 692, "DC FROM BATTERY BECOMES AC FOR THE HOME", b, DIM);
+    fb.rect(16, 336, 1248, 440, GREEN);
+    fb.text(32, 440, "MPPT", lay.head, GREEN);
+    fb.text(32, 520, "1 + 2 ACTIVE", b, GREEN);
+    fb.text(32, 640, "ALL POWER FLOWS THROUGH THE INVERTER", b, DIM);
+    fb.text(32, 690, "DC FROM BATTERY BECOMES AC FOR THE HOME", b, DIM);
 }
 
 fn render_network(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
@@ -1178,11 +926,11 @@ fn render_network(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     fb.text(16, 664, "ON-SCREEN KEYPAD EDITS THE STATIC FIELDS", b, DIM);
 }
 
-fn render_settings(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
+fn render_settings(fb: &mut Fb, _s: &m::SystemState, lay: &Layout) {
     let b = lay.body;
     if lay.small {
         render_sub_header(fb, lay, "SETTINGS");
-        let rows: Vec<(String, String)> = settings_rows(s);
+        let rows: Vec<(String, String)> = settings_rows();
         for (i, (k, v)) in rows.iter().enumerate() {
             let y = 128 + i as i32 * 34;
             fb.rect(12, y, 776, 30, GREEN);
@@ -1192,7 +940,7 @@ fn render_settings(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
         return;
     }
     render_sub_header(fb, lay, "SETTINGS");
-    let rows: Vec<(String, String)> = settings_rows(s);
+    let rows: Vec<(String, String)> = settings_rows();
     for (i, (k, v)) in rows.iter().enumerate() {
         let y = 168 + i as i32 * 60;
         fb.rect(16, y, 1248, 52, GREEN);
@@ -1201,25 +949,15 @@ fn render_settings(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     }
 }
 
-fn settings_rows(s: &m::SystemState) -> Vec<(String, String)> {
+fn settings_rows() -> Vec<(String, String)> {
     vec![
         ("SYSTEM".to_string(), "OPENSOLARPI ESP32 · AGC VARIANT".into()),
         ("DEVICES".to_string(), "RX-12K · 10 X RX-LFP48100".into()),
         ("POWER".to_string(), "OFF-GRID · 12 KW · 51.2 KWH".into()),
-        ("SAFETY".to_string(), format!("GENERATOR {}", if s.gen_locked { "LOCKED" } else { "UNLOCKED" })),
         ("ALERTS".to_string(), "STALE DATA 5 S · WATCHDOG ON".into()),
         ("CONNECTIONS".to_string(), "ETHERNET · MODBUS RS485".into()),
         ("DISPLAY".to_string(), "AGC GREEN WIREFRAME · STATIC".into()),
         ("SECURITY".to_string(), "NO PASSWORD · TAILSCALE ONLY".into()),
-        ("SOUND".to_string(), if s.sound_on { "ON".into() } else { "OFF".into() }),
-        (
-            "CPU".to_string(),
-            format!(
-                "{} · {}%",
-                opt1(s.cpu_temp_c, |v| format!("{:.0}°", v)),
-                s.cpu_pct
-            ),
-        ),
     ]
 }
 
