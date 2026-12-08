@@ -1,0 +1,114 @@
+// Screen 5: Home Load Detail (full screen, zero scroll)
+// Matches reference/gui-preview.html:826-852 and PLAN.md §6 graph rules:
+// - 4 summary stats (Now, Today, Peak with 24h time, Day Average)
+// - Full-screen 24-hour graph (288 samples, 1 per 5 min)
+// - NO red peak marker dot on the curve (PLAN.md §6)
+// - 24-hour clock X-axis (00:00..21:00..NOW, NOT AM/PM — PLAN.md §6)
+// - NO duplicate peak label in the X-axis (peak already appears in top stat card — PLAN.md §6)
+
+import { Theme, CurveCol } from "theme.slint";
+import { DetailHeader, StatCard, CurveGraph } from "components.slint";
+
+export component HomeLoadView inherits VerticalLayout {
+    in property <string> now-kw: "3.24";
+    in property <string> today-kwh: "18.6";
+    in property <string> peak-kw: "7.9";
+    in property <string> peak-unit: "kW · 19:40";
+    in property <string> avg-kw: "0.78";
+    in property <[CurveCol]> curve-cols;
+    in property <float> end-dot-y: 0.4;
+
+    callback back();
+
+    spacing: 0px;
+
+    DetailHeader {
+        title: "Home Load";
+        subtitle: "· Today · 24 hours · 5-min samples";
+        back => { root.back(); }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.compact ? 10px : 20px;
+        padding-right: Theme.compact ? 10px : 20px;
+        padding-top: Theme.compact ? 8px : 14px;
+        padding-bottom: Theme.compact ? 4px : 4px;
+        spacing: Theme.compact ? 8px : 14px;
+        height: Theme.compact ? 64px : 98px;
+
+        StatCard { horizontal-stretch: 1; label: "NOW"; value: root.now-kw; unit: "kW"; accent: Theme.inv; }
+        StatCard { horizontal-stretch: 1; label: "TODAY"; value: root.today-kwh; unit: "kWh"; accent: Theme.inv; }
+        StatCard { horizontal-stretch: 1; label: "PEAK"; value: root.peak-kw; unit: root.peak-unit; accent: Theme.inv; }
+        StatCard { horizontal-stretch: 1; label: "DAY AVERAGE"; value: root.avg-kw; unit: "kW"; accent: Theme.inv; }
+    }
+
+    // Full-screen 24-hour graph panel
+    Rectangle {
+        vertical-stretch: 1;
+        background: transparent;
+
+        Rectangle {
+            x: Theme.compact ? 10px : 20px;
+            y: Theme.compact ? 8px : 12px;
+            width: parent.width - (Theme.compact ? 20px : 40px);
+            height: parent.height - (Theme.compact ? 18px : 30px);
+            background: Theme.panel;
+            border-radius: Theme.compact ? 14px : 20px;
+            border-width: 2px;
+            border-color: Theme.line;
+            clip: true;
+
+            Rectangle { x: 0px; y: 0px; width: Theme.accent-width; height: parent.height; background: Theme.load; }
+
+            VerticalLayout {
+                padding-left: Theme.compact ? 18px : 30px;
+                padding-right: Theme.compact ? 14px : 22px;
+                padding-top: Theme.compact ? 12px : 18px;
+                padding-bottom: Theme.compact ? 10px : 16px;
+                spacing: Theme.compact ? 6px : 10px;
+
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: 10px;
+
+                    // Y-axis labels (8 kW .. 0)
+                    VerticalLayout {
+                        width: Theme.compact ? 34px : 46px;
+                        alignment: space-between;
+                        Text { text: "8 kW"; font-family: Theme.font-family; font-size: Theme.compact ? 10px : 14px; font-weight: 700; color: Theme.faint; horizontal-alignment: right; }
+                        Text { text: "6"; font-family: Theme.font-family; font-size: Theme.compact ? 10px : 14px; font-weight: 700; color: Theme.faint; horizontal-alignment: right; }
+                        Text { text: "4"; font-family: Theme.font-family; font-size: Theme.compact ? 10px : 14px; font-weight: 700; color: Theme.faint; horizontal-alignment: right; }
+                        Text { text: "2"; font-family: Theme.font-family; font-size: Theme.compact ? 10px : 14px; font-weight: 700; color: Theme.faint; horizontal-alignment: right; }
+                        Text { text: "0"; font-family: Theme.font-family; font-size: Theme.compact ? 10px : 14px; font-weight: 700; color: Theme.faint; horizontal-alignment: right; }
+                    }
+
+                    // 24-hour curve (NO red peak marker dot per PLAN.md §6)
+                    CurveGraph {
+                        horizontal-stretch: 1;
+                        cols: root.curve-cols;
+                        stroke-color: Theme.load;
+                        show-grid: true;
+                        show-end-dot: true;
+                        end-dot-y: root.end-dot-y;
+                        show-mid-dot: false;
+                    }
+                }
+
+                // 24-hour clock X-axis — NO AM/PM, NO duplicate peak label (PLAN.md §6)
+                HorizontalLayout {
+                    padding-left: Theme.compact ? 44px : 56px;
+                    alignment: space-between;
+                    Text { text: "00:00"; font-family: Theme.font-family; font-size: Theme.compact ? 10px : 14px; font-weight: 700; color: Theme.faint; }
+                    if !Theme.compact: Text { text: "03:00"; font-family: Theme.font-family; font-size: 14px; font-weight: 700; color: Theme.faint; }
+                    Text { text: "06:00"; font-family: Theme.font-family; font-size: Theme.compact ? 10px : 14px; font-weight: 700; color: Theme.faint; }
+                    if !Theme.compact: Text { text: "09:00"; font-family: Theme.font-family; font-size: 14px; font-weight: 700; color: Theme.faint; }
+                    Text { text: "12:00"; font-family: Theme.font-family; font-size: Theme.compact ? 10px : 14px; font-weight: 700; color: Theme.faint; }
+                    if !Theme.compact: Text { text: "15:00"; font-family: Theme.font-family; font-size: 14px; font-weight: 700; color: Theme.faint; }
+                    Text { text: "18:00"; font-family: Theme.font-family; font-size: Theme.compact ? 10px : 14px; font-weight: 700; color: Theme.faint; }
+                    if !Theme.compact: Text { text: "21:00"; font-family: Theme.font-family; font-size: 14px; font-weight: 700; color: Theme.faint; }
+                    Text { text: "NOW"; font-family: Theme.font-family; font-size: Theme.compact ? 10px : 14px; font-weight: 700; color: Theme.dim; }
+                }
+            }
+        }
+    }
+}

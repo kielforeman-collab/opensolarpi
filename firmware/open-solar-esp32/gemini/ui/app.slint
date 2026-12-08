@@ -1,0 +1,338 @@
+// OpenSolarPi ESP32 — Root Application Window
+// Six screens (Power Flow, Battery, Solar, Generator, Home Load, Settings).
+// Fixed 1280x800 landscape (degrades cleanly to 640x480 essentials-only via compact-mode).
+// Zero scrolling anywhere. Zero bottom navigation bar (hamburger menu in top-left title bar).
+
+import { Theme, EmbeddedFontRegistry, PackItem, StringItem, CurveCol } from "theme.slint";
+import { TopBar } from "components.slint";
+import { PowerFlowView } from "power_flow.slint";
+import { BatteryView } from "battery.slint";
+import { SolarView } from "solar.slint";
+import { GeneratorView } from "generator.slint";
+import { HomeLoadView } from "home_load.slint";
+import { SettingsView } from "settings.slint";
+
+export { Theme, PackItem, StringItem, CurveCol }
+
+export component AppWindow inherits Window {
+    title: "OpenSolarPi ESP32";
+    background: Theme.bg;
+    default-font-family: Theme.font-family;
+
+    EmbeddedFontRegistry {}
+
+    // 0 = Power Flow, 1 = Battery, 2 = Solar, 3 = Generator, 4 = Home Load, 5 = Settings
+    in-out property <int> active-screen: 0;
+    in-out property <bool> menu-open: false;
+    in-out property <bool> light-mode: false;
+    in-out property <bool> compact-mode: false;
+
+    // Mirror theme flags into global Theme
+    changed light-mode => { Theme.light = root.light-mode; }
+    changed compact-mode => { Theme.compact = root.compact-mode; }
+
+    // Title bar state
+    in-out property <string> clock-text: "--:--";
+    in-out property <bool> system-stale: false;
+    in-out property <string> status-text: "SYSTEM NOMINAL";
+    in-out property <int> cpu-pct: 24;
+    in-out property <bool> grid-present: false;
+    in-out property <bool> sound-on: true;
+
+    // Power Flow + Solar
+    in-out property <string> pv-kw: "6.42";
+    in-out property <string> pv-today: "31.8 kWh";
+    in-out property <string> pv-today-num: "31.8";
+    in-out property <string> pv-peak-num: "7.6";
+    in-out property <string> pv-array-kwp: "8.4";
+    in-out property <string> pv-mppt-summary: "MPPT 1 + 2 active";
+    in-out property <[StringItem]> strings;
+    in-out property <[StringItem]> strings-top;
+    in-out property <[StringItem]> strings-bottom;
+
+    // Inverter
+    in-out property <string> inv-mode: "Off-grid mode";
+    in-out property <float> cylon-pos: 0.25;
+    in-out property <string> ac-volts: "120.4 V";
+    in-out property <string> ac-freq: "60.0 Hz";
+    in-out property <string> inv-temp: "41°C";
+
+    // Battery
+    in-out property <int> soc-pct: 78;
+    in-out property <string> soc-text: "78";
+    in-out property <string> batt-kw-status: "+3.18 kW charging";
+    in-out property <string> batt-live-v: "53.1 V";
+    in-out property <string> batt-live-v-num: "53.1";
+    in-out property <string> batt-amps: "+59";
+    in-out property <string> batt-rem-kwh: "39.9";
+    in-out property <[PackItem]> packs-left;
+    in-out property <[PackItem]> packs-right;
+
+    // Generator
+    in-out property <string> gen-state: "Standby";
+    in-out property <string> gen-kw: "0.00";
+    in-out property <string> gen-volts: "0 V";
+    in-out property <string> gen-last-run-days: "6";
+    in-out property <string> gen-last-run-ago: "6 days ago";
+    in-out property <string> gen-last-run-dur: "1 h 24 min";
+    in-out property <string> gen-total-runtime: "142 h";
+    in-out property <string> gen-starts-count: "38";
+    in-out property <string> gen-exercise: "Weekly · Mondays 10:00";
+    in-out property <int> gen-start-soc: 30;
+    in-out property <int> gen-stop-soc: 90;
+    in-out property <int> gen-min-run-hours: 1;
+    in-out property <bool> gen-controls-unlocked: false;
+    in-out property <string> gen-lock-status: "Modbus link not verified — controls locked";
+    in-out property <[CurveCol]> gen-curve;
+
+    // Home Load
+    in-out property <string> load-kw: "3.24";
+    in-out property <string> load-today: "18.6 kWh";
+    in-out property <string> load-today-num: "18.6";
+    in-out property <string> load-peak: "7.9 kW";
+    in-out property <string> load-peak-num: "7.9";
+    in-out property <string> load-peak-unit: "kW · 19:40";
+    in-out property <string> load-avg-num: "0.78";
+    in-out property <[CurveCol]> load-curve;
+    in-out property <float> load-end-y: 0.4;
+
+    // Settings (Ethernet)
+    in-out property <bool> dhcp-enabled: true;
+    in-out property <string> current-ip-text: "192.168.1.142 (DHCP)";
+    in-out property <string> link-text: "Ethernet · 100 Mbps · Connected";
+    in-out property <string> ip-val: "192.168.1.50";
+    in-out property <string> mask-val: "255.255.255.0";
+    in-out property <string> gw-val: "192.168.1.1";
+    in-out property <string> dns-val: "192.168.1.1";
+    in-out property <bool> ip-valid: true;
+    in-out property <bool> mask-valid: true;
+    in-out property <bool> gw-valid: true;
+    in-out property <bool> dns-valid: true;
+    in-out property <int> active-field: 0;
+    in-out property <string> settings-note: "Static fields unlock when DHCP is off — tap a field, then type with the keypad.";
+
+    // Callbacks handled in Rust
+    callback button-chirp();
+    callback toggle-sound();
+    callback toggle-theme();
+    callback gen-start-soc-changed(int);
+    callback gen-stop-soc-changed(int);
+    callback gen-min-run-changed(int);
+    callback gen-request-start();
+    callback gen-request-stop();
+    callback toggle-dhcp();
+    callback select-ip-field(int);
+    callback keypad-press(string);
+
+    function navigate(screen: int) {
+        root.active-screen = screen;
+        root.menu-open = false;
+        root.button-chirp();
+    }
+
+    VerticalLayout {
+        spacing: 0px;
+
+        TopBar {
+            clock-text: root.clock-text;
+            system-stale: root.system-stale;
+            status-text: root.status-text;
+            cpu-pct: root.cpu-pct;
+            grid-present: root.grid-present;
+            sound-on: root.sound-on;
+            menu-open: root.menu-open;
+
+            toggle-menu => {
+                root.menu-open = !root.menu-open;
+                root.button-chirp();
+            }
+            toggle-sound => {
+                root.toggle-sound();
+            }
+            toggle-theme => {
+                root.light-mode = !root.light-mode;
+                Theme.light = root.light-mode;
+                root.toggle-theme();
+                root.button-chirp();
+            }
+        }
+
+        // Main screen container (fills exact remaining height, zero scroll)
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.bg;
+            clip: true;
+
+            if root.active-screen == 0: PowerFlowView {
+                width: parent.width;
+                height: parent.height;
+                pv-kw: root.pv-kw;
+                pv-today: root.pv-today;
+                pv-mppt-summary: root.pv-mppt-summary;
+                strings: root.strings;
+                gen-state: root.gen-state;
+                gen-kw: root.gen-kw;
+                gen-volts: root.gen-volts;
+                gen-start-soc: root.gen-start-soc;
+                gen-stop-soc: root.gen-stop-soc;
+                gen-last-run-ago: root.gen-last-run-ago;
+                gen-last-run-dur: root.gen-last-run-dur;
+                gen-curve: root.gen-curve;
+                inv-mode: root.inv-mode;
+                cylon-pos: root.cylon-pos;
+                ac-volts: root.ac-volts;
+                ac-freq: root.ac-freq;
+                inv-temp: root.inv-temp;
+                soc-pct: root.soc-pct;
+                soc-text: root.soc-text;
+                batt-kw-status: root.batt-kw-status;
+                batt-live-v: root.batt-live-v;
+                packs-left: root.packs-left;
+                packs-right: root.packs-right;
+                load-kw: root.load-kw;
+                load-today: root.load-today;
+                load-peak: root.load-peak;
+                load-curve: root.load-curve;
+                load-end-y: root.load-end-y;
+
+                open-solar => { root.navigate(2); }
+                open-gen => { root.navigate(3); }
+                open-battery => { root.navigate(1); }
+                open-load => { root.navigate(4); }
+            }
+
+            if root.active-screen == 1: BatteryView {
+                width: parent.width;
+                height: parent.height;
+                soc-value: root.soc-text;
+                bank-volts: root.batt-live-v-num;
+                charge-amps: root.batt-amps;
+                energy-rem: root.batt-rem-kwh;
+                packs-row1: root.packs-left;
+                packs-row2: root.packs-right;
+                back => { root.navigate(0); }
+            }
+
+            if root.active-screen == 2: SolarView {
+                width: parent.width;
+                height: parent.height;
+                producing-kw: root.pv-kw;
+                today-kwh: root.pv-today-num;
+                peak-kw: root.pv-peak-num;
+                array-kwp: root.pv-array-kwp;
+                strings-top: root.strings-top;
+                strings-bottom: root.strings-bottom;
+                back => { root.navigate(0); }
+            }
+
+            if root.active-screen == 3: GeneratorView {
+                width: parent.width;
+                height: parent.height;
+                gen-status: root.gen-state;
+                gen-output-kw: root.gen-kw;
+                gen-last-run-days: root.gen-last-run-days;
+                gen-total-runtime: root.gen-total-runtime;
+                gen-starts-count: root.gen-starts-count;
+                gen-last-run-dur: root.gen-last-run-dur;
+                gen-exercise: root.gen-exercise;
+                start-soc <=> root.gen-start-soc;
+                stop-soc <=> root.gen-stop-soc;
+                min-run-hours <=> root.gen-min-run-hours;
+                controls-unlocked: root.gen-controls-unlocked;
+                lock-status-text: root.gen-lock-status;
+                back => { root.navigate(0); }
+                start-soc-changed(v) => { root.gen-start-soc-changed(v); }
+                stop-soc-changed(v) => { root.gen-stop-soc-changed(v); }
+                min-run-changed(v) => { root.gen-min-run-changed(v); }
+                request-start => { root.gen-request-start(); }
+                request-stop => { root.gen-request-stop(); }
+            }
+
+            if root.active-screen == 4: HomeLoadView {
+                width: parent.width;
+                height: parent.height;
+                now-kw: root.load-kw;
+                today-kwh: root.load-today-num;
+                peak-kw: root.load-peak-num;
+                peak-unit: root.load-peak-unit;
+                avg-kw: root.load-avg-num;
+                curve-cols: root.load-curve;
+                end-dot-y: root.load-end-y;
+                back => { root.navigate(0); }
+            }
+
+            if root.active-screen == 5: SettingsView {
+                width: parent.width;
+                height: parent.height;
+                dhcp-enabled: root.dhcp-enabled;
+                current-ip-text: root.current-ip-text;
+                link-text: root.link-text;
+                ip-val: root.ip-val;
+                mask-val: root.mask-val;
+                gw-val: root.gw-val;
+                dns-val: root.dns-val;
+                ip-valid: root.ip-valid;
+                mask-valid: root.mask-valid;
+                gw-valid: root.gw-valid;
+                dns-valid: root.dns-valid;
+                active-field: root.active-field;
+                save-note: root.settings-note;
+                back => { root.navigate(0); }
+                toggle-dhcp => { root.toggle-dhcp(); root.button-chirp(); }
+                select-field(i) => { root.select-ip-field(i); root.button-chirp(); }
+                keypad-press(k) => { root.keypad-press(k); root.button-chirp(); }
+            }
+        }
+    }
+
+    // Floating Hamburger Menu Overlay (Power Flow / Battery / Settings — matches gui-preview.html:601-605)
+    if root.menu-open: TouchArea {
+        x: 0px;
+        y: Theme.compact ? 56px : 74px;
+        width: parent.width;
+        height: parent.height - self.y;
+        clicked => { root.menu-open = false; }
+    }
+
+    if root.menu-open: Rectangle {
+        x: Theme.compact ? 10px : 20px;
+        y: Theme.compact ? 62px : 82px;
+        width: Theme.compact ? 210px : 260px;
+        height: Theme.compact ? 164px : 210px;
+        background: Theme.panel2;
+        border-radius: 18px;
+        border-width: 2px;
+        border-color: Theme.line;
+
+        VerticalLayout {
+            padding: Theme.compact ? 10px : 14px;
+            spacing: Theme.compact ? 8px : 10px;
+
+            for nav in [
+                { label: "POWER FLOW", idx: 0 },
+                { label: "BATTERY", idx: 1 },
+                { label: "SETTINGS", idx: 5 },
+            ]: Rectangle {
+                vertical-stretch: 1;
+                border-radius: self.height / 2;
+                background: root.active-screen == nav.idx ? Theme.inv : (nta.pressed ? Theme.line : Theme.btnbg);
+
+                Text {
+                    x: 18px;
+                    width: parent.width - 36px;
+                    height: parent.height;
+                    text: nav.label;
+                    font-family: Theme.font-family;
+                    font-size: Theme.compact ? 16px : 21px;
+                    font-weight: 700;
+                    letter-spacing: 0.6px;
+                    color: root.active-screen == nav.idx ? (Theme.light ? #ffffff : #0b0b18) : Theme.peach;
+                    vertical-alignment: center;
+                }
+                nta := TouchArea {
+                    clicked => { root.navigate(nav.idx); }
+                }
+            }
+        }
+    }
+}
