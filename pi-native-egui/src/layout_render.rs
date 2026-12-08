@@ -39,10 +39,9 @@
 //!   bar labels).
 
 use crate::layout::{
-    self, AlertBandStyle, AlertCondition, AlertDisplay, Binding, BindingFormat,
-    BindingSource, BindingStatus, ColorToken, Face, GridGeom, ItemStatus,
-    LayoutDoc, PowerFlowNode, PowerFlowNodeKind, PowerFlowNodeState,
-    ThemePalette, Widget, WidgetType,
+    self, AlertBandStyle, AlertCondition, AlertDisplay, Binding, BindingFormat, BindingSource,
+    BindingStatus, ColorToken, Face, GridGeom, ItemStatus, LayoutDoc, PowerFlowNode,
+    PowerFlowNodeKind, PowerFlowNodeState, ThemePalette, Widget, WidgetType,
 };
 use crate::layout_controls::{self, ControlAction};
 use crate::lcars::{self, AlertMode};
@@ -130,7 +129,10 @@ pub fn load_all_screens() -> LayoutScreens {
     let mut docs = HashMap::new();
     let mut errors = Vec::new();
     let mut from_disk = false;
-    for (stem, _) in layout::SCREENS.iter().chain(layout::SETTING_SUBPAGES.iter()) {
+    for (stem, _) in layout::SCREENS
+        .iter()
+        .chain(layout::SETTING_SUBPAGES.iter())
+    {
         match layout::load_screen(stem) {
             Ok(doc) => {
                 docs.insert(stem.to_string(), doc);
@@ -168,10 +170,6 @@ pub fn stem_for_view(view: crate::View) -> &'static str {
         crate::View::Controls => "opensolarpi-controls",
         crate::View::Alerts => "opensolarpi-alerts",
         crate::View::Settings => "opensolarpi-settings",
-        // Chat has no Studio layout: no doc exists under this stem, so
-        // `layout_doc_for_view` returns None and the hand-coded shell
-        // renders it instead.
-        crate::View::Chat => "opensolarpi-chat",
     }
 }
 
@@ -183,9 +181,6 @@ fn view_for_label(label: &str) -> Option<crate::View> {
         "CONTROLS" => Some(crate::View::Controls),
         "ALERTS" => Some(crate::View::Alerts),
         "SETTINGS" => Some(crate::View::Settings),
-        // No layout screen is named CHAT yet — this arm means a Chat
-        // button added to the Studio layouts later just works.
-        "CHAT" => Some(crate::View::Chat),
         _ => None,
     }
 }
@@ -211,17 +206,13 @@ fn typo(w: &Widget) -> Typo {
         WidgetType::FlatsideButton => (16.0, 16.0, 10.0),
         WidgetType::ButtonGroup => (14.0, 14.0, 10.0),
         WidgetType::Keypad => (12.0, 12.0, 10.0),
-        WidgetType::Slider | WidgetType::Toggle | WidgetType::Accordion => {
-            (14.0, 14.0, 12.0)
-        }
+        WidgetType::Slider | WidgetType::Toggle | WidgetType::Accordion => (14.0, 14.0, 12.0),
         WidgetType::Readout => (30.0, 12.0, 10.0),
         WidgetType::BarGraph => (11.0, 12.0, 9.0),
         WidgetType::Gauge => (22.0, 12.0, 8.0),
         WidgetType::Cascade => (11.0, 11.0, 10.0),
         WidgetType::StatusList => (11.0, 12.0, 11.0),
-        WidgetType::PowerFlow | WidgetType::PowerNode | WidgetType::FlowLine => {
-            (30.0, 16.0, 14.0)
-        }
+        WidgetType::PowerFlow | WidgetType::PowerNode | WidgetType::FlowLine => (30.0, 16.0, 14.0),
         WidgetType::Dpad | WidgetType::AlertSymbol => (14.0, 16.0, 14.0),
         WidgetType::Group => (14.0, 14.0, 11.0),
         WidgetType::HeroReadout => (64.0, 16.0, 14.0),
@@ -246,7 +237,10 @@ fn antonio(size: f32) -> FontId {
 }
 
 fn antonio_bold(size: f32) -> FontId {
-    FontId::new(size.max(6.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into()))
+    FontId::new(
+        size.max(6.0),
+        FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into()),
+    )
 }
 
 fn mono(size: f32) -> FontId {
@@ -282,7 +276,14 @@ fn measure_bold(p: &Painter, s: &str, size: f32) -> f32 {
 /// Width of a readout value + unit line at `value_size`, measured
 /// from the loaded bold Antonio font (the unit renders at a fraction
 /// of the value size, with a 4 px gap).
-fn measure_line(p: &Painter, value: &str, unit: &str, value_size: f32, unit_frac: f32, s: f32) -> f32 {
+fn measure_line(
+    p: &Painter,
+    value: &str,
+    unit: &str,
+    value_size: f32,
+    unit_frac: f32,
+    s: f32,
+) -> f32 {
     let vw = measure_bold(p, value, value_size);
     if unit.is_empty() {
         vw
@@ -354,9 +355,30 @@ fn rr_path(rect: Rect, nw: f32, ne: f32, se: f32, sw: f32) -> Vec<Pos2> {
             pts.push(Pos2::new(cx + r * a.cos(), cy + r * a.sin()));
         }
     };
-    arc(&mut pts, rect.min.x + nw, rect.min.y + nw, nw, PI, 3.0 * PI / 2.0);
-    arc(&mut pts, rect.max.x - ne, rect.min.y + ne, ne, -PI / 2.0, 0.0);
-    arc(&mut pts, rect.max.x - se, rect.max.y - se, se, 0.0, PI / 2.0);
+    arc(
+        &mut pts,
+        rect.min.x + nw,
+        rect.min.y + nw,
+        nw,
+        PI,
+        3.0 * PI / 2.0,
+    );
+    arc(
+        &mut pts,
+        rect.max.x - ne,
+        rect.min.y + ne,
+        ne,
+        -PI / 2.0,
+        0.0,
+    );
+    arc(
+        &mut pts,
+        rect.max.x - se,
+        rect.max.y - se,
+        se,
+        0.0,
+        PI / 2.0,
+    );
     arc(&mut pts, rect.min.x + sw, rect.max.y - sw, sw, PI / 2.0, PI);
     pts
 }
@@ -406,7 +428,12 @@ fn panel(
 ) -> Rect {
     let r = 14.0 * s;
     path_fill(p, rr_path(rect, r, r, r, r), PANEL_BG);
-    p.rect_stroke(rect, r, egui::Stroke::new((2.0 * s).max(1.0), primary), egui::StrokeKind::Middle);
+    p.rect_stroke(
+        rect,
+        r,
+        egui::Stroke::new((2.0 * s).max(1.0), primary),
+        egui::StrokeKind::Middle,
+    );
     let header_h = (label_size * 1.6 + 4.0 * s).max(18.0 * s);
     let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header_h));
     header_strip(p, header, r, primary);
@@ -456,11 +483,7 @@ struct Live {
     unavailable: bool,
 }
 
-fn live_value(
-    binding: Option<&Binding>,
-    snapshot: Option<&Value>,
-    fresh: bool,
-) -> Live {
+fn live_value(binding: Option<&Binding>, snapshot: Option<&Value>, fresh: bool) -> Live {
     let none = Live {
         text: None,
         numeric: None,
@@ -722,8 +745,17 @@ fn draw_widget(
 
 fn draw_placeholder(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     let primary = ctx.token(w.color);
-    path_fill(p, rr_path(rect, 10.0 * ctx.s, 10.0 * ctx.s, 10.0 * ctx.s, 10.0 * ctx.s), PANEL_BG);
-    p.rect_stroke(rect, 10.0 * ctx.s, egui::Stroke::new(2.0 * ctx.s, primary), egui::StrokeKind::Middle);
+    path_fill(
+        p,
+        rr_path(rect, 10.0 * ctx.s, 10.0 * ctx.s, 10.0 * ctx.s, 10.0 * ctx.s),
+        PANEL_BG,
+    );
+    p.rect_stroke(
+        rect,
+        10.0 * ctx.s,
+        egui::Stroke::new(2.0 * ctx.s, primary),
+        egui::StrokeKind::Middle,
+    );
     text_bold(
         p,
         Pos2::new(rect.min.x + 12.0 * ctx.s, rect.center().y),
@@ -927,8 +959,16 @@ fn elbow_pieces(
         pts.into_iter()
             .map(|pt| {
                 Pos2::new(
-                    if mx { rect.max.x - (pt.x - rect.min.x) } else { pt.x },
-                    if my { rect.max.y - (pt.y - rect.min.y) } else { pt.y },
+                    if mx {
+                        rect.max.x - (pt.x - rect.min.x)
+                    } else {
+                        pt.x
+                    },
+                    if my {
+                        rect.max.y - (pt.y - rect.min.y)
+                    } else {
+                        pt.y
+                    },
                 )
             })
             .collect()
@@ -951,12 +991,8 @@ fn elbow_pieces(
 
 fn draw_elbow(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     let s = ctx.s;
-    let bar_h = (w.elbow_bar_size.map(|v| v as f32).unwrap_or(28.0))
-        .clamp(16.0, 64.0)
-        * s;
-    let pillar_w = (w.elbow_pillar_size.map(|v| v as f32).unwrap_or(124.0))
-        .clamp(64.0, 220.0)
-        * s;
+    let bar_h = (w.elbow_bar_size.map(|v| v as f32).unwrap_or(28.0)).clamp(16.0, 64.0) * s;
+    let pillar_w = (w.elbow_pillar_size.map(|v| v as f32).unwrap_or(124.0)).clamp(64.0, 220.0) * s;
     let outer = w
         .elbow_outer_curve
         .map(|v| v as f32 * s)
@@ -1005,18 +1041,40 @@ fn draw_elbow(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     );
     let pillar = if is_left {
         Rect::from_min_max(
-            Pos2::new(rect.min.x, if is_top { rect.min.y + bar_h } else { rect.min.y }),
+            Pos2::new(
+                rect.min.x,
+                if is_top {
+                    rect.min.y + bar_h
+                } else {
+                    rect.min.y
+                },
+            ),
             Pos2::new(
                 rect.min.x + pillar_w,
-                if is_top { rect.max.y } else { rect.max.y - bar_h },
+                if is_top {
+                    rect.max.y
+                } else {
+                    rect.max.y - bar_h
+                },
             ),
         )
     } else {
         Rect::from_min_max(
-            Pos2::new(rect.max.x - pillar_w, if is_top { rect.min.y + bar_h } else { rect.min.y }),
+            Pos2::new(
+                rect.max.x - pillar_w,
+                if is_top {
+                    rect.min.y + bar_h
+                } else {
+                    rect.min.y
+                },
+            ),
             Pos2::new(
                 rect.max.x,
-                if is_top { rect.max.y } else { rect.max.y - bar_h },
+                if is_top {
+                    rect.max.y
+                } else {
+                    rect.max.y - bar_h
+                },
             ),
         )
     };
@@ -1087,7 +1145,12 @@ fn draw_bar(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     };
     let mut label_size = t.label * s;
     let avail_w = rect.width() - cap_w - 48.0 * s;
-    label_size = fit_size(label, label_size, (avail_w - 8.0 * s).max(40.0 * s), 10.0 * s);
+    label_size = fit_size(
+        label,
+        label_size,
+        (avail_w - 8.0 * s).max(40.0 * s),
+        10.0 * s,
+    );
     let label_w = (label.chars().count() as f32 * label_size * CHAR_W + 16.0 * s).min(avail_w);
     let (fill_rect, cap_rect, label_x) = if align_left {
         // Label left, fill right of it, cap at the far right.
@@ -1118,11 +1181,7 @@ fn draw_bar(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         _ => 0.0,
     };
     if fill_rect.width() > 0.0 {
-        path_fill(
-            p,
-            rr_path(fill_rect, left_r, 0.0, 0.0, left_r),
-            primary,
-        );
+        path_fill(p, rr_path(fill_rect, left_r, 0.0, 0.0, left_r), primary);
         if let Some(code) = &w.code {
             if !align_left {
                 text_mono(
@@ -1149,11 +1208,7 @@ fn draw_bar(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         layout::CapStyle::Right | layout::CapStyle::Pill => cap_r,
         _ => 0.0,
     };
-    path_fill(
-        p,
-        rr_path(cap_rect, 0.0, right_r, right_r, 0.0),
-        secondary,
-    );
+    path_fill(p, rr_path(cap_rect, 0.0, right_r, right_r, 0.0), secondary);
 }
 
 /// A text-bar: a fixed 34 px bar centred vertically — secondary
@@ -1183,8 +1238,16 @@ fn draw_text_bar(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         Pos2::new(bar.max.x - cap_w, bar.min.y),
         Vec2::new(cap_w, bar_h),
     );
-    path_fill(p, rr_path(cap_l, bar_h / 2.0, 0.0, 0.0, bar_h / 2.0), secondary);
-    path_fill(p, rr_path(cap_r, 0.0, bar_h / 2.0, bar_h / 2.0, 0.0), secondary);
+    path_fill(
+        p,
+        rr_path(cap_l, bar_h / 2.0, 0.0, 0.0, bar_h / 2.0),
+        secondary,
+    );
+    path_fill(
+        p,
+        rr_path(cap_r, 0.0, bar_h / 2.0, bar_h / 2.0, 0.0),
+        secondary,
+    );
     let label_x = match align {
         layout::Align::Right => bar.max.x - cap_w - label_w,
         layout::Align::Center => bar.center().x - label_w / 2.0,
@@ -1200,10 +1263,7 @@ fn draw_text_bar(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         0.0,
         primary,
     );
-    let label_zone = Rect::from_min_size(
-        Pos2::new(label_x, bar.min.y),
-        Vec2::new(label_w, bar_h),
-    );
+    let label_zone = Rect::from_min_size(Pos2::new(label_x, bar.min.y), Vec2::new(label_w, bar_h));
     p.rect_filled(label_zone, 0.0, ctx.pal.background);
     text_bold(
         p,
@@ -1250,7 +1310,11 @@ fn draw_bar_panel(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     let cut = Rect::from_min_size(
         Pos2::new(
             seg4_rect.min.x,
-            if notch_bottom { seg4_rect.max.y - bar_h * 0.46 } else { seg4_rect.min.y },
+            if notch_bottom {
+                seg4_rect.max.y - bar_h * 0.46
+            } else {
+                seg4_rect.min.y
+            },
         ),
         Vec2::new(seg4_rect.width() * 0.36, bar_h * 0.46),
     );
@@ -1370,7 +1434,10 @@ fn draw_flatside_button(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     if let Some(code) = &w.code {
         text_mono(
             p,
-            Pos2::new(rect.min.x + strip_w + slit_w + 12.0 * s, rect.max.y - 8.0 * s),
+            Pos2::new(
+                rect.min.x + strip_w + slit_w + 12.0 * s,
+                rect.max.y - 8.0 * s,
+            ),
             Align2::LEFT_BOTTOM,
             code,
             t.sublabel * s,
@@ -1484,10 +1551,21 @@ fn draw_slider(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     let secondary = ctx.token(w.secondary_color.unwrap_or(ColorToken::Accent));
     path_fill(
         p,
-        rr_path(rect, rect.height() / 2.0, rect.height() / 2.0, rect.height() / 2.0, rect.height() / 2.0),
+        rr_path(
+            rect,
+            rect.height() / 2.0,
+            rect.height() / 2.0,
+            rect.height() / 2.0,
+            rect.height() / 2.0,
+        ),
         PANEL_BG2,
     );
-    p.rect_stroke(rect, rect.height() / 2.0, egui::Stroke::new((2.0 * s).max(1.0), primary), egui::StrokeKind::Middle);
+    p.rect_stroke(
+        rect,
+        rect.height() / 2.0,
+        egui::Stroke::new((2.0 * s).max(1.0), primary),
+        egui::StrokeKind::Middle,
+    );
     let live = ctx.live(w.binding.as_ref());
     let min = w.min.unwrap_or(0.0);
     let max = w.max.unwrap_or(100.0);
@@ -1532,7 +1610,11 @@ fn draw_slider(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
             Vec2::new(seg_w, track.height()),
         );
         let c = if i < filled {
-            if i > segments * 4 / 5 { secondary } else { primary }
+            if i > segments * 4 / 5 {
+                secondary
+            } else {
+                primary
+            }
         } else {
             TRACK_BG
         };
@@ -1566,10 +1648,21 @@ fn draw_toggle(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     };
     path_fill(
         p,
-        rr_path(rect, rect.height() / 2.0, rect.height() / 2.0, rect.height() / 2.0, rect.height() / 2.0),
+        rr_path(
+            rect,
+            rect.height() / 2.0,
+            rect.height() / 2.0,
+            rect.height() / 2.0,
+            rect.height() / 2.0,
+        ),
         PANEL_BG2,
     );
-    p.rect_stroke(rect, rect.height() / 2.0, egui::Stroke::new((2.0 * s).max(1.0), active_color), egui::StrokeKind::Middle);
+    p.rect_stroke(
+        rect,
+        rect.height() / 2.0,
+        egui::Stroke::new((2.0 * s).max(1.0), active_color),
+        egui::StrokeKind::Middle,
+    );
     text_bold(
         p,
         Pos2::new(rect.min.x + 16.0 * s, rect.center().y),
@@ -1590,7 +1683,13 @@ fn draw_toggle(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     );
     path_fill(
         p,
-        rr_path(pill, pill.height() / 2.0, pill.height() / 2.0, pill.height() / 2.0, pill.height() / 2.0),
+        rr_path(
+            pill,
+            pill.height() / 2.0,
+            pill.height() / 2.0,
+            pill.height() / 2.0,
+            pill.height() / 2.0,
+        ),
         active_color,
     );
     text_bold(
@@ -1874,7 +1973,10 @@ fn draw_bar_graph(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     // "N CH" at the header's right end.
     text_mono(
         p,
-        Pos2::new(rect.max.x - 12.0 * s, rect.min.y + (t.label * s * 1.6 + 4.0 * s).max(18.0 * s) / 2.0),
+        Pos2::new(
+            rect.max.x - 12.0 * s,
+            rect.min.y + (t.label * s * 1.6 + 4.0 * s).max(18.0 * s) / 2.0,
+        ),
         Align2::RIGHT_CENTER,
         &format!("{} CH", bars.len()),
         t.sublabel * s,
@@ -1989,7 +2091,10 @@ fn draw_gauge(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     ));
     if pct > 0.0 && !live.unavailable {
         let val = arc_pts(start_deg, start_deg + span_deg * pct);
-        p.add(egui::Shape::line(val, egui::Stroke::new(stroke_w, arc_color)));
+        p.add(egui::Shape::line(
+            val,
+            egui::Stroke::new(stroke_w, arc_color),
+        ));
     }
     let value_size = t.value * s;
     let shown = if unit.is_empty() {
@@ -2103,19 +2208,14 @@ fn draw_alert_log(p: &Painter, ctx: &Ctx, w: &Widget, body: Rect, s: f32, t: &Ty
         return;
     }
     let row_h = 28.0 * s;
-    let shown = ((body.height() / row_h) as usize)
-        .min(events.len())
-        .max(1);
+    let shown = ((body.height() / row_h) as usize).min(events.len()).max(1);
     for (i, ev) in events.iter().take(shown).enumerate() {
         let y = body.min.y + row_h * (i as f32 + 0.5);
         let severity = ev
             .get("severity")
             .and_then(|v| v.as_str())
             .unwrap_or("info");
-        let title = ev
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or("ALERT");
+        let title = ev.get("title").and_then(|v| v.as_str()).unwrap_or("ALERT");
         let resolved = ev
             .get("resolved")
             .and_then(|v| v.as_bool())
@@ -2275,10 +2375,7 @@ fn draw_status_list(
         // edge so every row's arrow lines up vertically. The state
         // word ("OPEN", "CURRENT") stays right after its label.
         let (value, pin_arrow) = if (is_sections || is_themes) && value.ends_with('›') {
-            (
-                value.trim_end_matches('›').trim_end().to_string(),
-                true,
-            )
+            (value.trim_end_matches('›').trim_end().to_string(), true)
         } else {
             (value, false)
         };
@@ -2290,8 +2387,8 @@ fn draw_status_list(
             0.0
         };
         let value_natural_w = value.chars().count() as f32 * value_size * CHAR_W;
-        let max_value_w = (body.width() - 32.0 * s - 12.0 * s - 40.0 * s - 8.0 * s - arrow_reserve)
-            .max(40.0 * s);
+        let max_value_w =
+            (body.width() - 32.0 * s - 12.0 * s - 40.0 * s - 8.0 * s - arrow_reserve).max(40.0 * s);
         let value_text = if value_natural_w > max_value_w {
             truncate(&value, max_value_w, value_size)
         } else {
@@ -2380,7 +2477,12 @@ fn draw_status_strip(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         rr_path(rect, 10.0 * s, 10.0 * s, 10.0 * s, 10.0 * s),
         PANEL_BG,
     );
-    p.rect_stroke(rect, 10.0 * s, egui::Stroke::new((2.0 * s).max(1.0), border), egui::StrokeKind::Middle);
+    p.rect_stroke(
+        rect,
+        10.0 * s,
+        egui::Stroke::new((2.0 * s).max(1.0), border),
+        egui::StrokeKind::Middle,
+    );
     let n_cells = resolved.len() + if w.show_clock.unwrap_or(false) { 1 } else { 0 };
     if n_cells == 0 {
         text_mono(
@@ -2419,7 +2521,10 @@ fn draw_status_strip(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         if i + 1 < n_cells {
             let dx = rect.min.x + (i as f32 + 1.0) * cell_w;
             p.line_segment(
-                [Pos2::new(dx, rect.min.y + 4.0 * s), Pos2::new(dx, rect.max.y - 4.0 * s)],
+                [
+                    Pos2::new(dx, rect.min.y + 4.0 * s),
+                    Pos2::new(dx, rect.max.y - 4.0 * s),
+                ],
                 egui::Stroke::new((2.0 * s).max(1.0), border),
             );
         }
@@ -2641,7 +2746,11 @@ const POWER_FLOW_REFERENCE_WATTS: f64 = 12000.0;
 /// Edge pipe thickness: 3 px at rest, 9 px at reference power,
 /// sub-linear (square root), plus the widget's flow-width extra.
 fn flow_edge_width(watts: f64, extra: f64) -> f32 {
-    (3.0 + extra.max(0.0) + 6.0 * (watts.max(0.0) / POWER_FLOW_REFERENCE_WATTS).sqrt().min(1.0)) as f32
+    (3.0 + extra.max(0.0)
+        + 6.0
+            * (watts.max(0.0) / POWER_FLOW_REFERENCE_WATTS)
+                .sqrt()
+                .min(1.0)) as f32
 }
 
 /// Dash-animation cycle in seconds (0.6 s at reference power, up to
@@ -2717,7 +2826,12 @@ fn state_word(state: PowerFlowNodeState) -> &'static str {
 }
 
 /// Fit a "sublabel · STATE" line: the state word is never truncated.
-fn fit_state_line(sublabel: Option<&str>, state: PowerFlowNodeState, max_w: f32, size: f32) -> String {
+fn fit_state_line(
+    sublabel: Option<&str>,
+    state: PowerFlowNodeState,
+    max_w: f32,
+    size: f32,
+) -> String {
     let word = state_word(state);
     let Some(sub) = sublabel else {
         return word.to_string();
@@ -2726,7 +2840,8 @@ fn fit_state_line(sublabel: Option<&str>, state: PowerFlowNodeState, max_w: f32,
     if full.chars().count() as f32 * size * CHAR_W <= max_w {
         return full;
     }
-    let budget = ((max_w - (word.chars().count() + 3) as f32 * size * CHAR_W) / (size * CHAR_W)) as usize;
+    let budget =
+        ((max_w - (word.chars().count() + 3) as f32 * size * CHAR_W) / (size * CHAR_W)) as usize;
     let budget = budget.saturating_sub(1);
     format!("{}… · {word}", sub.chars().take(budget).collect::<String>())
 }
@@ -2936,23 +3051,32 @@ fn draw_power_flow(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     // breach renders the node as a fault; unavailable → `—` and 0 W
     // into the flow math so edges dim instead of freezing.
     let mut placed: Vec<PlacedNode> = Vec::new();
-    let box_w = ((rect.width() * 0.27).round().clamp(140.0 * s, 230.0 * s)).min(rect.width() - 4.0 * s);
+    let box_w =
+        ((rect.width() * 0.27).round().clamp(140.0 * s, 230.0 * s)).min(rect.width() - 4.0 * s);
     for node in nodes {
         let live = node
             .binding
             .as_ref()
             .map(|b| ctx.live(Some(&b.as_binding())));
-        let (mut value_w, mut secondary, mut state, mut unavailable) =
-            (node.value, format_secondary(node.secondary_value, node.secondary_unit.as_deref()), node.state, false);
+        let (mut value_w, mut secondary, mut state, mut unavailable) = (
+            node.value,
+            format_secondary(node.secondary_value, node.secondary_unit.as_deref()),
+            node.state,
+            false,
+        );
         if let Some(lv) = &live {
             if lv.unavailable {
                 value_w = 0.0;
                 unavailable = true;
             } else {
-                let is_percent = node.binding.as_ref().map(|b| {
-                    let bb = b.as_binding();
-                    bb.format == Some(BindingFormat::Percent)
-                }).unwrap_or(false);
+                let is_percent = node
+                    .binding
+                    .as_ref()
+                    .map(|b| {
+                        let bb = b.as_binding();
+                        bb.format == Some(BindingFormat::Percent)
+                    })
+                    .unwrap_or(false);
                 if lv.status == BindingStatus::Alert {
                     state = PowerFlowNodeState::Fault;
                 }
@@ -3041,7 +3165,17 @@ fn draw_power_flow(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         draw_power_edge(p, ctx, w, edge, a, b);
     }
     for pn in &placed {
-        draw_power_node(p, ctx, w, pn, &strings, &packs, value_size, sublabel_size, label_size);
+        draw_power_node(
+            p,
+            ctx,
+            w,
+            pn,
+            &strings,
+            &packs,
+            value_size,
+            sublabel_size,
+            label_size,
+        );
     }
     // Edge labels on top.
     for edge in edges {
@@ -3055,10 +3189,20 @@ fn draw_power_flow(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
             let mid = route_midpoint(a, b);
             let bg = Rect::from_center_size(
                 Pos2::new(mid.x, mid.y - 8.0 * s),
-                Vec2::new(label.chars().count() as f32 * sublabel_size * CHAR_W + 10.0 * s, sublabel_size + 4.0 * s),
+                Vec2::new(
+                    label.chars().count() as f32 * sublabel_size * CHAR_W + 10.0 * s,
+                    sublabel_size + 4.0 * s,
+                ),
             );
             p.rect_filled(bg, 2.0 * s, alpha(ctx.pal.background, 0.85));
-            text_mono(p, bg.center(), Align2::CENTER_CENTER, label, sublabel_size, ctx.pal.text_on_dark);
+            text_mono(
+                p,
+                bg.center(),
+                Align2::CENTER_CENTER,
+                label,
+                sublabel_size,
+                ctx.pal.text_on_dark,
+            );
         }
     }
 }
@@ -3306,11 +3450,24 @@ fn draw_power_node(
     let fault = pn.state == PowerFlowNodeState::Fault;
     let border = if fault { ctx.pal.alert } else { kind_c };
     let header_h = 24.0 * s;
-    let dim = if node.state == PowerFlowNodeState::Idle { 0.7 } else { 1.0 };
+    let dim = if node.state == PowerFlowNodeState::Idle {
+        0.7
+    } else {
+        1.0
+    };
     let fill = alpha(PANEL_BG, dim);
     let border_c = alpha(border, dim);
-    path_fill(p, rr_path(rect, 10.0 * s, 10.0 * s, 10.0 * s, 10.0 * s), fill);
-    p.rect_stroke(rect, 10.0 * s, egui::Stroke::new((2.0 * s).max(1.0), border_c), egui::StrokeKind::Middle);
+    path_fill(
+        p,
+        rr_path(rect, 10.0 * s, 10.0 * s, 10.0 * s, 10.0 * s),
+        fill,
+    );
+    p.rect_stroke(
+        rect,
+        10.0 * s,
+        egui::Stroke::new((2.0 * s).max(1.0), border_c),
+        egui::StrokeKind::Middle,
+    );
     // Header strip in the kind colour, label in text-on-block.
     let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header_h));
     header_strip(p, header, 10.0 * s, alpha(border, dim));
@@ -3331,7 +3488,12 @@ fn draw_power_node(
             Pos2::new(rect.center().x - icon_w / 2.0, y + 3.0 * s),
             Vec2::new(icon_w, icon_h),
         );
-        p.rect_stroke(icon, 3.0 * s, egui::Stroke::new((1.5 * s).max(1.0), alpha(kind_c, dim)), egui::StrokeKind::Middle);
+        p.rect_stroke(
+            icon,
+            3.0 * s,
+            egui::Stroke::new((1.5 * s).max(1.0), alpha(kind_c, dim)),
+            egui::StrokeKind::Middle,
+        );
         p.rect_filled(
             Rect::from_center_size(
                 Pos2::new(icon.center().x, icon.min.y + 7.5 * s),
@@ -3402,7 +3564,10 @@ fn draw_power_node(
             .iter()
             .enumerate()
             .filter(|(i, _)| {
-                !(w.hidden_strings.as_deref().unwrap_or(&[]).contains(&(*i as u32)))
+                !(w.hidden_strings
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .contains(&(*i as u32)))
                     && w.string_graphs.unwrap_or(true)
             })
             .map(|(i, v)| (i, *v))
@@ -3510,10 +3675,19 @@ fn draw_power_node(
         p,
         Pos2::new(rect.center().x, rect.max.y - 8.0 * s),
         Align2::CENTER_BOTTOM,
-        &fit_state_line(node.sublabel.as_deref(), pn.state, rect.width() - 16.0 * s, (sublabel_size - 2.0 * s).max(9.0 * s)),
+        &fit_state_line(
+            node.sublabel.as_deref(),
+            pn.state,
+            rect.width() - 16.0 * s,
+            (sublabel_size - 2.0 * s).max(9.0 * s),
+        ),
         (sublabel_size - 2.0 * s).max(9.0 * s),
         alpha(
-            if fault { ctx.pal.alert } else { ctx.pal.text_on_dark },
+            if fault {
+                ctx.pal.alert
+            } else {
+                ctx.pal.text_on_dark
+            },
             dim,
         ),
     );
@@ -3533,15 +3707,13 @@ fn draw_power_node_widget(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         live.raw_numeric.unwrap_or(w.value.unwrap_or(0.0))
     };
     let secondary = format_secondary(
-        w.power_node_secondary_value.or_else(|| {
-            if live.unavailable { None } else { None }
-        }),
+        w.power_node_secondary_value
+            .or_else(|| if live.unavailable { None } else { None }),
         w.power_node_secondary_unit.as_deref(),
     );
-    let spec = w
-        .power_node_spec_lines
-        .clone()
-        .unwrap_or_else(|| inverter_spec_lines(w.power_node_model.as_deref(), w.sublabel.as_deref()));
+    let spec = w.power_node_spec_lines.clone().unwrap_or_else(|| {
+        inverter_spec_lines(w.power_node_model.as_deref(), w.sublabel.as_deref())
+    });
     let node = PowerFlowNode {
         id: w.id.clone(),
         label: w.label.clone(),
@@ -3570,12 +3742,25 @@ fn draw_power_node_widget(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         spec_lines: spec,
         rect,
     };
-    let strings: Vec<Option<f64>> = if w.power_node_show_strings.unwrap_or(kind == PowerFlowNodeKind::Solar) {
+    let strings: Vec<Option<f64>> = if w
+        .power_node_show_strings
+        .unwrap_or(kind == PowerFlowNodeKind::Solar)
+    {
         solar_strings(ctx, w)
     } else {
         Vec::new()
     };
-    draw_power_node(p, ctx, w, &pn, &strings, &[], t.value * s, t.sublabel * s, t.label * s);
+    draw_power_node(
+        p,
+        ctx,
+        w,
+        &pn,
+        &strings,
+        &[],
+        t.value * s,
+        t.sublabel * s,
+        t.label * s,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -3640,7 +3825,8 @@ fn draw_alert_symbol(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     } else {
         None
     };
-    let condition = live_condition.unwrap_or_else(|| w.alert_condition.unwrap_or(AlertCondition::Red));
+    let condition =
+        live_condition.unwrap_or_else(|| w.alert_condition.unwrap_or(AlertCondition::Red));
     let (lead, trail, preset_sub) = alert_preset(condition);
     let alert_text = w.alert_text.clone().unwrap_or_else(|| "ALERT".to_string());
     let sub_text = w.sub_text.clone().unwrap_or_else(|| preset_sub.to_string());
@@ -3663,9 +3849,31 @@ fn draw_alert_symbol(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     }
     let area = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.max.y - caption_h));
     if w.alert_display.unwrap_or(AlertDisplay::Symbol) == AlertDisplay::Band {
-        draw_alert_band(p, ctx, w, area, lead, trail, &alert_text, &sub_text, animated, cycle_ms);
+        draw_alert_band(
+            p,
+            ctx,
+            w,
+            area,
+            lead,
+            trail,
+            &alert_text,
+            &sub_text,
+            animated,
+            cycle_ms,
+        );
     } else {
-        draw_alert_emblem(p, ctx, area, lead, trail, &alert_text, &sub_text, animated, cycle_ms, t);
+        draw_alert_emblem(
+            p,
+            ctx,
+            area,
+            lead,
+            trail,
+            &alert_text,
+            &sub_text,
+            animated,
+            cycle_ms,
+            t,
+        );
     }
 }
 
@@ -3744,7 +3952,11 @@ fn draw_alert_band(
             1.0
         };
         // Flash is a short pulse at the start of the dash's phase.
-        let flash = if phase < 0.25 { 1.0 - phase / 0.25 } else { 0.0 };
+        let flash = if phase < 0.25 {
+            1.0 - phase / 0.25
+        } else {
+            0.0
+        };
         let h = dash_h * (1.0 + (grow - 1.0) * flash);
         let y = dash_y + (dash_h - h) / 2.0;
         let c = if flash > 0.0 {
@@ -3769,8 +3981,14 @@ fn draw_alert_band(
         rr_path(emblem, 8.0 * s, 8.0 * s, 8.0 * s, 8.0 * s),
         alpha(trail, 0.25),
     );
-    p.rect_stroke(emblem, 8.0 * s, egui::Stroke::new((2.0 * s).max(1.0), trail), egui::StrokeKind::Middle);
-    let alert_size = (t.label * s).min(emblem_w / (alert_text.chars().count() as f32 * CHAR_W + 0.5));
+    p.rect_stroke(
+        emblem,
+        8.0 * s,
+        egui::Stroke::new((2.0 * s).max(1.0), trail),
+        egui::StrokeKind::Middle,
+    );
+    let alert_size =
+        (t.label * s).min(emblem_w / (alert_text.chars().count() as f32 * CHAR_W + 0.5));
     text_bold(
         p,
         Pos2::new(emblem.center().x, emblem.center().y - 2.0 * s),
@@ -3812,18 +4030,27 @@ fn draw_alert_emblem(
         rr_path(emblem, 14.0 * s, 14.0 * s, 14.0 * s, 14.0 * s),
         alpha(trail, 0.2),
     );
-    p.rect_stroke(emblem, 14.0 * s, egui::Stroke::new((3.0 * s).max(1.0), trail), egui::StrokeKind::Middle);
+    p.rect_stroke(
+        emblem,
+        14.0 * s,
+        egui::Stroke::new((3.0 * s).max(1.0), trail),
+        egui::StrokeKind::Middle,
+    );
     if animated {
         // Sweep highlight travelling across the emblem on the cycle.
         let phase = (ctx.data.time / (cycle_ms / 1000.0)).rem_euclid(1.0);
         let x = emblem.min.x + phase * emblem.width();
         p.rect_filled(
-            Rect::from_min_size(Pos2::new(x - 6.0 * s, emblem.min.y), Vec2::new(12.0 * s, emblem.height())),
+            Rect::from_min_size(
+                Pos2::new(x - 6.0 * s, emblem.min.y),
+                Vec2::new(12.0 * s, emblem.height()),
+            ),
             0.0,
             alpha(lead, 0.35),
         );
     }
-    let alert_size = (t.label * s * 1.4).min(emblem.width() / (alert_text.chars().count() as f32 * CHAR_W + 0.5));
+    let alert_size = (t.label * s * 1.4)
+        .min(emblem.width() / (alert_text.chars().count() as f32 * CHAR_W + 0.5));
     text_bold(
         p,
         Pos2::new(emblem.center().x, emblem.center().y - 2.0 * s),
@@ -3874,7 +4101,10 @@ fn draw_group(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect, doc: &LayoutDoc) {
             }
         }
         if let (Some(a), Some(b)) = (min, max) {
-            frame = Rect::from_min_max(a - Vec2::new(6.0 * s, 6.0 * s), b + Vec2::new(6.0 * s, 6.0 * s));
+            frame = Rect::from_min_max(
+                a - Vec2::new(6.0 * s, 6.0 * s),
+                b + Vec2::new(6.0 * s, 6.0 * s),
+            );
         }
     }
     p.rect_stroke(
@@ -3885,7 +4115,11 @@ fn draw_group(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect, doc: &LayoutDoc) {
     );
     let label = format!(
         "{} · {}",
-        if w.label.is_empty() { "GROUP" } else { &w.label },
+        if w.label.is_empty() {
+            "GROUP"
+        } else {
+            &w.label
+        },
         w.group_children.as_ref().map(|c| c.len()).unwrap_or(0)
     );
     let label_size = (14.0 * s).max(11.0 * s);
@@ -3895,8 +4129,20 @@ fn draw_group(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect, doc: &LayoutDoc) {
         Vec2::new(lw, 22.0 * s),
     );
     p.rect_filled(tab, 4.0 * s, ctx.pal.background);
-    p.rect_stroke(tab, 4.0 * s, egui::Stroke::new(1.0 * s, primary), egui::StrokeKind::Middle);
-    text_bold(p, tab.center(), Align2::CENTER_CENTER, &label, label_size, primary);
+    p.rect_stroke(
+        tab,
+        4.0 * s,
+        egui::Stroke::new(1.0 * s, primary),
+        egui::StrokeKind::Middle,
+    );
+    text_bold(
+        p,
+        tab.center(),
+        Align2::CENTER_CENTER,
+        &label,
+        label_size,
+        primary,
+    );
 }
 
 /// Heading / blockquote: label + body text.
@@ -3996,9 +4242,13 @@ fn draw_bullet_list(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
 /// the source widget's colour, animated like a power-flow edge.
 fn draw_flow_line(p: &Painter, ctx: &Ctx, doc: &LayoutDoc, w: &Widget) {
     let s = ctx.s;
-    let Some(from_id) = &w.flow_line_from else { return };
+    let Some(from_id) = &w.flow_line_from else {
+        return;
+    };
     let Some(to_id) = &w.flow_line_to else { return };
-    let Some(fw) = doc.widget(from_id) else { return };
+    let Some(fw) = doc.widget(from_id) else {
+        return;
+    };
     let Some(tw) = doc.widget(to_id) else { return };
     let from_rect = ctx.rect(fw);
     let to_rect = ctx.rect(tw);
@@ -4023,8 +4273,12 @@ fn draw_flow_line(p: &Painter, ctx: &Ctx, doc: &LayoutDoc, w: &Widget) {
         .map(|t| ctx.token(t))
         .unwrap_or_else(|| ctx.token(ColorToken::Highlight));
     let pts = vec![start, end];
-    p.add(egui::Shape::line(pts.clone(), egui::Stroke::new(width, color)));
-    let duration = w.flow_line_duration.unwrap_or(1.0) as f32 / w.flow_line_speed.unwrap_or(1.0) as f32;
+    p.add(egui::Shape::line(
+        pts.clone(),
+        egui::Stroke::new(width, color),
+    ));
+    let duration =
+        w.flow_line_duration.unwrap_or(1.0) as f32 / w.flow_line_speed.unwrap_or(1.0) as f32;
     let (dash, gap, period) = flow_dash_pattern(width);
     let offset = flow_anim_offset(ctx.data.time, duration.max(0.2), period);
     if w.flow_line_alternate_colors.unwrap_or(true) {
@@ -4151,15 +4405,28 @@ mod tests {
         assert!(in_any(&pieces, Pos2::new(1.0, 40.0)));
         assert!(!in_any(&mirrored, Pos2::new(165.0, 30.0)));
         assert!(!in_any(&mirrored, Pos2::new(166.0, 36.0)));
-        let bottom = elbow_pieces(rect, layout::ElbowCorner::BottomLeft, 28.0, 88.0, 44.0, 22.0);
+        let bottom = elbow_pieces(
+            rect,
+            layout::ElbowCorner::BottomLeft,
+            28.0,
+            88.0,
+            44.0,
+            22.0,
+        );
         assert!(!in_any(&bottom, Pos2::new(1.0, 64.0)));
         assert!(!in_any(&bottom, Pos2::new(0.0, 58.0)));
         assert!(in_any(&bottom, Pos2::new(1.0, 54.0)));
         // Bottom inner corner: same curvature claims, mirrored in y.
         assert!(!in_any(&bottom, Pos2::new(120.0, 49.0)));
         assert!(in_any(&bottom, Pos2::new(90.0, 64.0)));
-        let bottom_right =
-            elbow_pieces(rect, layout::ElbowCorner::BottomRight, 28.0, 88.0, 44.0, 22.0);
+        let bottom_right = elbow_pieces(
+            rect,
+            layout::ElbowCorner::BottomRight,
+            28.0,
+            88.0,
+            44.0,
+            22.0,
+        );
         assert!(!in_any(&bottom_right, Pos2::new(165.0, 64.0)));
         assert!(!in_any(&bottom_right, Pos2::new(166.0, 58.0)));
         assert!(!in_any(&bottom_right, Pos2::new(46.0, 49.0)));
@@ -4217,8 +4484,7 @@ mod tests {
     #[test]
     fn battery_node_grows_for_pack_gauges() {
         let plain = node_box_height(PowerFlowNodeKind::Battery, 0, 30.0, 14.0, 0, 0, 1.0);
-        let with_packs =
-            node_box_height(PowerFlowNodeKind::Battery, 0, 30.0, 14.0, 0, 10, 1.0);
+        let with_packs = node_box_height(PowerFlowNodeKind::Battery, 0, 30.0, 14.0, 0, 10, 1.0);
         assert!((with_packs - plain - PACK_STRIP_H).abs() < 1e-6);
         // Other kinds ignore the pack count.
         let solar = node_box_height(PowerFlowNodeKind::Solar, 0, 30.0, 14.0, 0, 10, 1.0);
@@ -4242,27 +4508,59 @@ mod tests {
             let base_stack = 24.0 * s + value_size * 1.15 + sublabel_size * 1.5;
             // Solar, 4 strings: the last row ends at
             // base + 4s + 4*13s and the state line needs its room.
-            let solar = node_box_height(PowerFlowNodeKind::Solar, 0, value_size, sublabel_size, 4, 0, s);
+            let solar = node_box_height(
+                PowerFlowNodeKind::Solar,
+                0,
+                value_size,
+                sublabel_size,
+                4,
+                0,
+                s,
+            );
             assert!(
                 solar >= base_stack + (4.0 * s + 4.0 * 13.0 * s) + state_room,
                 "s={s} solar box {solar} too short for its strings"
             );
             // Generator (plain load node): value and state must not meet.
-            let gen = node_box_height(PowerFlowNodeKind::Load, 0, value_size, sublabel_size, 0, 0, s);
+            let gen = node_box_height(
+                PowerFlowNodeKind::Load,
+                0,
+                value_size,
+                sublabel_size,
+                0,
+                0,
+                s,
+            );
             assert!(
                 gen >= base_stack + state_room,
                 "s={s} generator box {gen} too short for value + state"
             );
             // Battery, 10 packs: the strip ends 4s + 42.5s below the
             // secondary (number 9s, bar at +13s, % at +31s).
-            let batt = node_box_height(PowerFlowNodeKind::Battery, 0, value_size, sublabel_size, 0, 10, s);
+            let batt = node_box_height(
+                PowerFlowNodeKind::Battery,
+                0,
+                value_size,
+                sublabel_size,
+                0,
+                10,
+                s,
+            );
             assert!(
                 batt >= base_stack + (4.0 * s + 42.5 * s) + state_room,
                 "s={s} battery box {batt} too short for its pack strip"
             );
             // Inverter, 4 wrapped spec lines: icon + value +
             // secondary + 4 spec lines + state room.
-            let inv = node_box_height(PowerFlowNodeKind::Inverter, 4, value_size, sublabel_size, 0, 0, s);
+            let inv = node_box_height(
+                PowerFlowNodeKind::Inverter,
+                4,
+                value_size,
+                sublabel_size,
+                0,
+                0,
+                s,
+            );
             assert!(
                 inv >= base_stack + 36.0 * s + 4.0 * sublabel_size * 1.5 + state_room,
                 "s={s} inverter box {inv} too short for 4 spec lines"
@@ -4277,11 +4575,8 @@ mod tests {
         // taller box.
         for s in [1.0f32, 1.8] {
             let max_w = 230.0 * s - 16.0 * s;
-            let wrapped = wrap_spec_lines(
-                &inverter_spec_lines(Some("RX-12K"), None),
-                max_w,
-                14.0 * s,
-            );
+            let wrapped =
+                wrap_spec_lines(&inverter_spec_lines(Some("RX-12K"), None), max_w, 14.0 * s);
             assert!(
                 wrapped.len() > 2,
                 "s={s} spec lines did not wrap: {wrapped:?}"
@@ -4325,18 +4620,8 @@ mod tests {
         ];
         for corner in corners {
             for s in [1.0f32, 1.8] {
-                let rect = Rect::from_min_size(
-                    Pos2::new(0.0, 0.0),
-                    Vec2::new(166.0 * s, 94.0 * s),
-                );
-                let pieces = elbow_pieces(
-                    rect,
-                    corner,
-                    28.0 * s,
-                    88.0 * s,
-                    44.0 * s,
-                    22.0 * s,
-                );
+                let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(166.0 * s, 94.0 * s));
+                let pieces = elbow_pieces(rect, corner, 28.0 * s, 88.0 * s, 44.0 * s, 22.0 * s);
                 // Notch probes: points inside the inner quarter-disk
                 // (must stay empty) for each corner, scaled.
                 let mx = matches!(
@@ -4506,7 +4791,10 @@ mod tests {
                 layout::ElbowCorner::BottomLeft | layout::ElbowCorner::BottomRight
             );
             // The lens fans from its corner vertex: piece 2, vertex 0.
-            let corner_pt = Pos2::new(if mx { 166.0 - 88.0 } else { 88.0 }, if my { 94.0 - 28.0 } else { 28.0 });
+            let corner_pt = Pos2::new(
+                if mx { 166.0 - 88.0 } else { 88.0 },
+                if my { 94.0 - 28.0 } else { 28.0 },
+            );
             for s in [1.0f32, 1.8] {
                 let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(166.0 * s, 94.0 * s));
                 let pieces = elbow_pieces(rect, corner, 28.0 * s, 88.0 * s, 44.0 * s, 22.0 * s);
@@ -4523,8 +4811,10 @@ mod tests {
                 let probe: Vec<Pos2> = probes
                     .iter()
                     .map(|p| {
-                        Pos2::new(if mx { 166.0 - p.x } else { p.x }, if my { 94.0 - p.y } else { p.y })
-                            * s
+                        Pos2::new(
+                            if mx { 166.0 - p.x } else { p.x },
+                            if my { 94.0 - p.y } else { p.y },
+                        ) * s
                     })
                     .collect();
                 for pixel_ratio in [1.0f32, 2.0] {

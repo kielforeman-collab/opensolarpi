@@ -525,7 +525,7 @@ impl Api {
         self.get("/api/v1/remote/tailscale/login/status")
     }
 
-        // --- Edge admin auth (same as web api.ts loginEdgeAdmin etc.) ---
+    // --- Edge admin auth (same as web api.ts loginEdgeAdmin etc.) ---
     pub fn auth_status(&self) -> Result<Value, String> {
         self.get("/api/v1/auth/status")
     }

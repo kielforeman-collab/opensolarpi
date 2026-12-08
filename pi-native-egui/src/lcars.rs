@@ -145,8 +145,8 @@ impl ThemeColors {
             Theme::Picard => ThemeColors {
                 accent: Color32::from_rgb(0xFF, 0x67, 0x53), // --light-orange-red
                 orange_red: Color32::from_rgb(0xE7, 0x44, 0x2A), // --orange-red
-                pale: Color32::from_rgb(0xFF, 0x97, 0x7B), // --pale-orange-red
-                blue: Color32::from_rgb(0x37, 0xA6, 0xD1), // --blue
+                pale: Color32::from_rgb(0xFF, 0x97, 0x7B),   // --pale-orange-red
+                blue: Color32::from_rgb(0x37, 0xA6, 0xD1),   // --blue
                 bright_blue: Color32::from_rgb(0x41, 0xC4, 0xF7), // --bright-blue
                 med_dark_blue: Color32::from_rgb(0x2A, 0x71, 0x93), // --medium-dark-blue
                 light_gray: Color32::from_rgb(0x9E, 0xA5, 0xBA), // --light-gray
@@ -154,88 +154,108 @@ impl ThemeColors {
                 primary_gray: Color32::from_rgb(0x6D, 0x74, 0x8C), // --primary-gray
                 med_dark_gray: Color32::from_rgb(0x52, 0x59, 0x6E), // --medium-dark-gray
                 starlight: Color32::from_rgb(0xF3, 0xF4, 0xF7), // --starlight
-                dark: Color32::from_rgb(0x2F, 0x37, 0x49), // --dark-gray
-                text: Color32::from_rgb(0x9E, 0xA5, 0xBA), // --light-gray (body)
+                dark: Color32::from_rgb(0x2F, 0x37, 0x49),   // --dark-gray
+                text: Color32::from_rgb(0x9E, 0xA5, 0xBA),   // --light-gray (body)
             },
             // classic.css
             Theme::Classic => ThemeColors {
                 accent: Color32::from_rgb(0xEB, 0x94, 0x3A), // --orange
                 orange_red: Color32::from_rgb(0xFF, 0x22, 0x00), // --mars
-                pale: Color32::from_rgb(0xFC, 0xC1, 0x9F), // --almond-creme
-                blue: Color32::from_rgb(0x88, 0x99, 0xFF), // --bluey
+                pale: Color32::from_rgb(0xFC, 0xC1, 0x9F),   // --almond-creme
+                blue: Color32::from_rgb(0x88, 0x99, 0xFF),   // --bluey
                 bright_blue: Color32::from_rgb(0xBA, 0xA4, 0xE5), // --african-violet
                 med_dark_blue: Color32::from_rgb(0x8A, 0x72, 0xA7), // --lilac
                 light_gray: Color32::from_rgb(0xD2, 0x9B, 0x7F), // --almond
                 ghost_gray: Color32::from_rgb(0xED, 0xB3, 0x78), // --barley
                 primary_gray: Color32::from_rgb(0xC4, 0x7D, 0x69), // --subdued-sienna
-                med_dark_gray: mix(Color32::from_rgb(0xC4, 0x7D, 0x69), darken(Color32::from_rgb(0x89, 0x51, 0x29), 0.6), 0.5),
+                med_dark_gray: mix(
+                    Color32::from_rgb(0xC4, 0x7D, 0x69),
+                    darken(Color32::from_rgb(0x89, 0x51, 0x29), 0.6),
+                    0.5,
+                ),
                 starlight: Color32::from_rgb(0xFC, 0xC1, 0x9F), // --almond-creme
                 dark: darken(Color32::from_rgb(0x89, 0x51, 0x29), 0.6), // --brown, darkened
-                text: Color32::from_rgb(0xBA, 0xA4, 0xE5), // --african-violet (--font-color)
+                text: Color32::from_rgb(0xBA, 0xA4, 0xE5),      // --african-violet (--font-color)
             },
             // nemesis-blue.css
             Theme::NemesisBlue => ThemeColors {
                 accent: Color32::from_rgb(0x22, 0x66, 0xFF), // --evening
                 orange_red: Color32::from_rgb(0xE6, 0x3D, 0x00), // --pumpkin
-                pale: Color32::from_rgb(0xFF, 0xCC, 0x99), // --honey
-                blue: Color32::from_rgb(0x66, 0x99, 0xFF), // --cool
+                pale: Color32::from_rgb(0xFF, 0xCC, 0x99),   // --honey
+                blue: Color32::from_rgb(0x66, 0x99, 0xFF),   // --cool
                 bright_blue: Color32::from_rgb(0x88, 0xBB, 0xFF), // --ghost
                 med_dark_blue: Color32::from_rgb(0x00, 0x48, 0xF0), // --midnight
                 light_gray: Color32::from_rgb(0xD1, 0xA1, 0x6C), // --wheat
                 ghost_gray: Color32::from_rgb(0xEB, 0xF0, 0xFF), // --moonbeam
                 primary_gray: Color32::from_rgb(0x52, 0x52, 0x6A), // --galaxy-gray
-                med_dark_gray: mix(Color32::from_rgb(0x52, 0x52, 0x6A), darken(Color32::from_rgb(0x52, 0x52, 0x6A), 0.55), 0.5),
+                med_dark_gray: mix(
+                    Color32::from_rgb(0x52, 0x52, 0x6A),
+                    darken(Color32::from_rgb(0x52, 0x52, 0x6A), 0.55),
+                    0.5,
+                ),
                 starlight: Color32::from_rgb(0xEB, 0xF0, 0xFF), // --moonbeam
                 dark: darken(Color32::from_rgb(0x52, 0x52, 0x6A), 0.55), // --galaxy-gray, darkened
-                text: Color32::from_rgb(0x66, 0x99, 0xFF), // --cool (--font-color)
+                text: Color32::from_rgb(0x66, 0x99, 0xFF),      // --cool (--font-color)
             },
             // lower-decks.css (all-orange; roles spread across its 7 hues)
             Theme::LowerDecks => ThemeColors {
                 accent: Color32::from_rgb(0xFF, 0x99, 0x11), // --daybreak
                 orange_red: Color32::from_rgb(0xFF, 0x44, 0x00), // --october-sunset
-                pale: Color32::from_rgb(0xFF, 0xCC, 0x99), // --honey
-                blue: Color32::from_rgb(0xFF, 0xAA, 0x44), // --harvestgold
+                pale: Color32::from_rgb(0xFF, 0xCC, 0x99),   // --honey
+                blue: Color32::from_rgb(0xFF, 0xAA, 0x44),   // --harvestgold
                 bright_blue: Color32::from_rgb(0xFF, 0x99, 0x11), // --daybreak
                 med_dark_blue: Color32::from_rgb(0xCC, 0x55, 0x00), // --pumpkin-pie
                 light_gray: Color32::from_rgb(0xFF, 0xEE, 0xCC), // --butter
                 ghost_gray: Color32::from_rgb(0xFF, 0x77, 0x00), // --orange
                 primary_gray: Color32::from_rgb(0xFF, 0x77, 0x00), // --orange
-                med_dark_gray: mix(Color32::from_rgb(0xFF, 0x77, 0x00), darken(Color32::from_rgb(0xCC, 0x55, 0x00), 0.6), 0.5),
+                med_dark_gray: mix(
+                    Color32::from_rgb(0xFF, 0x77, 0x00),
+                    darken(Color32::from_rgb(0xCC, 0x55, 0x00), 0.6),
+                    0.5,
+                ),
                 starlight: Color32::from_rgb(0xFF, 0xEE, 0xCC), // --butter
                 dark: darken(Color32::from_rgb(0xCC, 0x55, 0x00), 0.6), // --pumpkin-pie, darkened
-                text: Color32::from_rgb(0xFF, 0x99, 0x11), // --daybreak (--font-color)
+                text: Color32::from_rgb(0xFF, 0x99, 0x11),      // --daybreak (--font-color)
             },
             // lower-decks-padd.css
             Theme::LowerDecksPadd => ThemeColors {
                 accent: Color32::from_rgb(0x55, 0x88, 0xEE), // --alpha-blue
                 orange_red: Color32::from_rgb(0xFF, 0x33, 0x00), // --sunset-red
-                pale: Color32::from_rgb(0x99, 0xCC, 0xFF), // --arctic-snow
-                blue: Color32::from_rgb(0x77, 0x99, 0xDD), // --beta-blue
+                pale: Color32::from_rgb(0x99, 0xCC, 0xFF),   // --arctic-snow
+                blue: Color32::from_rgb(0x77, 0x99, 0xDD),   // --beta-blue
                 bright_blue: Color32::from_rgb(0x88, 0xEE, 0xFF), // --radioactive
                 med_dark_blue: Color32::from_rgb(0x34, 0x44, 0x70), // --night-cloud
                 light_gray: Color32::from_rgb(0x66, 0xCC, 0xFF), // --arctic-ice
                 ghost_gray: Color32::from_rgb(0xF3, 0xF3, 0xFC), // --starship-white
                 primary_gray: Color32::from_rgb(0x45, 0x55, 0x80), // --night-rain
-                med_dark_gray: mix(Color32::from_rgb(0x45, 0x55, 0x80), Color32::from_rgb(0x34, 0x44, 0x70), 0.5),
+                med_dark_gray: mix(
+                    Color32::from_rgb(0x45, 0x55, 0x80),
+                    Color32::from_rgb(0x34, 0x44, 0x70),
+                    0.5,
+                ),
                 starlight: Color32::from_rgb(0xF3, 0xF3, 0xFC), // --starship-white
-                dark: Color32::from_rgb(0x34, 0x44, 0x70), // --night-cloud
-                text: Color32::from_rgb(0x77, 0x99, 0xDD), // --beta-blue (--font-color)
+                dark: Color32::from_rgb(0x34, 0x44, 0x70),      // --night-cloud
+                text: Color32::from_rgb(0x77, 0x99, 0xDD),      // --beta-blue (--font-color)
             },
             // voyager.css
             Theme::Voyager => ThemeColors {
                 accent: Color32::from_rgb(0xFF, 0xBB, 0x33), // --command-gold
                 orange_red: Color32::from_rgb(0xFF, 0x33, 0x00), // --red-alert
-                pale: Color32::from_rgb(0xFF, 0xE1, 0xCA), // --pumpkin-seed
-                blue: Color32::from_rgb(0x22, 0x88, 0xFF), // --science-blue
+                pale: Color32::from_rgb(0xFF, 0xE1, 0xCA),   // --pumpkin-seed
+                blue: Color32::from_rgb(0x22, 0x88, 0xFF),   // --science-blue
                 bright_blue: Color32::from_rgb(0x55, 0xA7, 0xFF), // --andorian-blue
                 med_dark_blue: Color32::from_rgb(0x70, 0xB5, 0xFF), // --sky
                 light_gray: Color32::from_rgb(0xBE, 0xC2, 0xCF), // --luna
                 ghost_gray: Color32::from_rgb(0xE6, 0xF2, 0xFF), // --frozen-pond
                 primary_gray: Color32::from_rgb(0x82, 0x8C, 0xAD), // --silver
-                med_dark_gray: mix(Color32::from_rgb(0x82, 0x8C, 0xAD), darken(Color32::from_rgb(0x58, 0x5A, 0x68), 0.55), 0.5),
+                med_dark_gray: mix(
+                    Color32::from_rgb(0x82, 0x8C, 0xAD),
+                    darken(Color32::from_rgb(0x58, 0x5A, 0x68), 0.55),
+                    0.5,
+                ),
                 starlight: Color32::from_rgb(0xE6, 0xF2, 0xFF), // --frozen-pond
                 dark: darken(Color32::from_rgb(0x58, 0x5A, 0x68), 0.55), // --smoke, darkened
-                text: Color32::from_rgb(0x70, 0xB5, 0xFF), // --sky (--font-color)
+                text: Color32::from_rgb(0x70, 0xB5, 0xFF),      // --sky (--font-color)
             },
         }
     }

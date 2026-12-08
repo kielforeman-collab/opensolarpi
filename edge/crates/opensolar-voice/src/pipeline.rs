@@ -1,10 +1,14 @@
 //! The voice pipeline (plan §2, §8 Phase B2).
 //!
 //! ```text
-//! mic → wake word → capture utterance → Whisper tiny → hybrid brain
-//!     (classifier first, Needle for novel phrasing)
+//! mic → wake word → capture utterance → Whisper → hybrid brain
+//!     (classifier first, Needle for novel phrasing — both local)
 //!     → read-only MCP tools → one-sentence answer → Piper reply
 //! ```
+//!
+//! Offline-only (Dec 2026): no cloud brain, no cloud TTS, no network
+//! egress anywhere in this pipeline. The only network traffic is the
+//! local MCP client talking to the daemon on loopback.
 //!
 //! Only the wake-word detector stays resident. STT, the brain and TTS
 //! are subprocesses that run per utterance and exit. Every command is
@@ -35,14 +39,10 @@ pub struct Outcome {
     pub reply: String,
     /// View the GUI should switch to, if the command was a "show".
     pub view: Option<String>,
-    /// Which brain decided ("classifier" / "needle" / "needle-error" /
-    /// "cloud-<provider>").
+    /// Which brain decided ("classifier" / "needle" / "needle-error").
     pub brain: String,
     /// Needle's confidence when Needle decided, else `None`.
     pub confidence: Option<f64>,
-    /// `true` when a cloud model decided (Phase B3) — drives the
-    /// LOCAL/CLOUD chip on the on-screen transcript.
-    pub cloud: bool,
 }
 
 /// The voice service: owns the config, the brain, the MCP client, and
@@ -114,14 +114,7 @@ impl<'a> VoiceService<'a> {
                 if let Err(e) = self.tts.speak(&reply) {
                     eprintln!("voice: TTS failed ({e}); reply kept as text");
                 }
-                self.audit(
-                    &transcript,
-                    &Intent::Unknown,
-                    "needle-error",
-                    None,
-                    false,
-                    &reply,
-                )?;
+                self.audit(&transcript, &Intent::Unknown, "needle-error", None, &reply)?;
                 return Ok(Outcome {
                     transcript,
                     intent: Intent::Unknown,
@@ -129,13 +122,11 @@ impl<'a> VoiceService<'a> {
                     view: None,
                     brain: "needle-error".to_string(),
                     confidence: None,
-                    cloud: false,
                 });
             }
         };
         let brain_name = decided.brain;
         let confidence = decided.confidence;
-        let cloud = decided.cloud;
         let intent = match decided.decision {
             BrainDecision::Call(intent) => intent,
             BrainDecision::Refuse => Intent::Unknown,
@@ -174,7 +165,7 @@ impl<'a> VoiceService<'a> {
         if let Err(e) = self.tts.speak(&reply) {
             eprintln!("voice: TTS failed ({e}); reply kept as text");
         }
-        self.audit(&transcript, &intent, brain_name, confidence, cloud, &reply)?;
+        self.audit(&transcript, &intent, brain_name, confidence, &reply)?;
         Ok(Outcome {
             transcript,
             intent,
@@ -182,7 +173,6 @@ impl<'a> VoiceService<'a> {
             view,
             brain: brain_name.to_string(),
             confidence,
-            cloud,
         })
     }
 
@@ -193,16 +183,16 @@ impl<'a> VoiceService<'a> {
         intent: &Intent,
         brain: &str,
         confidence: Option<f64>,
-        cloud: bool,
         reply: &str,
     ) -> Result<()> {
+        // Offline-only: the audit entry used to carry "cloud": true/false
+        // (Phase B3). Every outcome is local now, so the field is gone.
         let entry = json!({
             "ts": chrono::Utc::now().to_rfc3339(),
             "transcript": transcript,
             "intent": format!("{intent:?}"),
             "brain": brain,
             "needle_confidence": confidence,
-            "cloud": cloud,
             "tts": self.tts.spoke_via(),
             "reply": reply,
         });
@@ -286,12 +276,7 @@ impl<'a> VoiceService<'a> {
                 continue;
             }
             let outcome = self.handle_text(&transcript).await?;
-            eprintln!(
-                "voice: [{}] {:?} → {}",
-                if outcome.cloud { "CLOUD" } else { "LOCAL" },
-                outcome.intent,
-                outcome.reply
-            );
+            eprintln!("voice: [LOCAL] {:?} → {}", outcome.intent, outcome.reply);
         }
     }
 }
@@ -530,116 +515,14 @@ impl CheckReport {
                 format!("could not write tools file {}", tools_path.display())
             },
         ));
-        // Cloud (Phase B3): off by default. When enabled, the report
-        // shows the provider, whether a key is present (never its
-        // value), and a fresh online/offline answer — offline is a
-        // warning, not a failure, because the local brain still works.
-        // An enabled cloud with a missing key *is* a failure: the
-        // user asked for cloud and gave it nothing to authenticate
-        // with (Ollama needs no key).
-        if config.cloud_enabled {
-            match crate::cloud::cloud_provider(&config.cloud_provider) {
-                Some(preset) => {
-                    let model = config
-                        .cloud_model
-                        .clone()
-                        .unwrap_or_else(|| preset.default_model.to_string());
-                    let base = config
-                        .cloud_base_url
-                        .clone()
-                        .unwrap_or_else(|| preset.base_url.to_string());
-                    let needs_key = !preset.key_env.is_empty();
-                    let key_ok = !needs_key
-                        || config.cloud_api_key.as_ref().is_some_and(|k| !k.is_empty())
-                        || std::env::var(preset.key_env).is_ok_and(|v| !v.is_empty());
-                    lines.push((
-                        "cloud brain".to_string(),
-                        key_ok,
-                        if key_ok {
-                            format!(
-                                "`{}` model {model} at {base} (key present)",
-                                preset.name
-                            )
-                        } else {
-                            format!(
-                                "`{}` needs an API key — set OPENSOLAR_VOICE_CLOUD_API_KEY or cloud.api_key",
-                                preset.name
-                            )
-                        },
-                    ));
-                    let monitor = crate::cloud::ConnectivityMonitor::new(
-                        base,
-                        config.cloud_check_interval_secs,
-                    );
-                    monitor.invalidate();
-                    lines.push((
-                        "cloud reachable".to_string(),
-                        true,
-                        if monitor.is_online() {
-                            "provider reachable — novel phrasing goes to the cloud".to_string()
-                        } else {
-                            "provider unreachable — local brain will answer (no restart needed)"
-                                .to_string()
-                        },
-                    ));
-                }
-                None => {
-                    lines.push((
-                        "cloud brain".to_string(),
-                        false,
-                        format!(
-                            "unknown cloud provider {:?} (want openai, grok, gemini, mistral, deepseek, openrouter, or ollama)",
-                            config.cloud_provider
-                        ),
-                    ));
-                }
-            }
-            if let Some(tts_name) = &config.cloud_tts_provider {
-                match crate::cloud::cloud_tts_provider(tts_name) {
-                    Some(p) => {
-                        let key_ok = config
-                            .resolved_cloud_tts_api_key()
-                            .is_some_and(|k| !k.is_empty())
-                            || std::env::var(p.key_env).is_ok_and(|v| !v.is_empty());
-                        lines.push((
-                            "cloud TTS".to_string(),
-                            key_ok,
-                            if key_ok {
-                                format!(
-                                    "`{}` voice {} (fallback: Piper)",
-                                    p.name,
-                                    config
-                                        .cloud_tts_voice
-                                        .clone()
-                                        .or_else(|| p.default_voice.map(str::to_string))
-                                        .unwrap_or_else(|| "(unset)".to_string())
-                                )
-                            } else {
-                                format!(
-                                    "`{}` needs an API key — set OPENSOLAR_VOICE_CLOUD_TTS_API_KEY (or the cloud LLM key)",
-                                    p.name
-                                )
-                            },
-                        ));
-                    }
-                    None => {
-                        lines.push((
-                            "cloud TTS".to_string(),
-                            false,
-                            format!(
-                                "unknown cloud TTS provider {tts_name:?} (want elevenlabs, openai, google, speechify, or grok)"
-                            ),
-                        ));
-                    }
-                }
-            }
-        } else {
-            lines.push((
-                "cloud brain".to_string(),
-                true,
-                "off (default) — local brain only; enable with cloud.enabled".to_string(),
-            ));
-        }
+        // Offline-only (Dec 2026): there is no cloud brain or cloud
+        // TTS any more — the local hybrid (classifier + Needle) and
+        // Piper answer everything, with no network involved.
+        lines.push((
+            "cloud brain".to_string(),
+            true,
+            "removed — voice is offline-only; local brain only".to_string(),
+        ));
         Self { lines }
     }
 

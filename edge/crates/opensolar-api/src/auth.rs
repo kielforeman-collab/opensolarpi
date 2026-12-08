@@ -160,10 +160,7 @@ pub(crate) fn resolve_client_ip(
 ) -> String {
     let peer_ip = peer.ip();
     if trusted_proxies.contains(&peer_ip) {
-        if let Some(xff) = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-        {
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
             // Walk right-to-left skipping trusted proxy hops to pick the client IP appended by our proxy
             let hops: Vec<&str> = xff
                 .split(',')
@@ -198,9 +195,7 @@ pub(crate) fn resolve_client_ip(
 pub(crate) fn is_loopback_or_private_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-        IpAddr::V6(v6) => {
-            v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
-        }
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
     }
 }
 
@@ -535,7 +530,12 @@ impl EdgeAuthManager {
         // OPENSOLAR_ALLOW_LAN_SETUP=0 disables it: setup then always needs
         // the bootstrap token.
         let allow_lan_setup = std::env::var("OPENSOLAR_ALLOW_LAN_SETUP")
-            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
+            .map(|v| {
+                !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "no" | "off"
+                )
+            })
             .unwrap_or(true);
 
         // Paired phones (Phase 1 #5): restore the hashed device tokens so
@@ -1799,9 +1799,8 @@ pub async fn post_auth_logout(
         let storage = Arc::clone(&state.storage);
         let _ = tokio::task::spawn_blocking(move || auth.revoke_token(&storage, &tok)).await;
     }
-    let clear_cookie = format!(
-        "{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"
-    );
+    let clear_cookie =
+        format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0");
     (
         StatusCode::OK,
         [(header::SET_COOKIE, clear_cookie)],
@@ -2166,7 +2165,9 @@ mod tests {
         let (pre_pw_tok, _) = mgr.issue_session_token().unwrap();
         assert!(mgr.verify_session_token(&pre_pw_tok));
 
-        mgr.set_password(&storage, "OffGridSolar2026!").await.unwrap();
+        mgr.set_password(&storage, "OffGridSolar2026!")
+            .await
+            .unwrap();
         assert!(!mgr.setup_required().await);
         assert!(
             !mgr.verify_session_token(&pre_pw_tok),
@@ -2237,8 +2238,14 @@ mod tests {
             &Method::GET,
             "/api/v1/offgrid/backup/download"
         ));
-        assert!(!is_public_route(&Method::POST, "/api/v1/sys/wifi/provision"));
-        assert!(!is_public_route(&Method::POST, "/api/v1/offgrid/ags/command"));
+        assert!(!is_public_route(
+            &Method::POST,
+            "/api/v1/sys/wifi/provision"
+        ));
+        assert!(!is_public_route(
+            &Method::POST,
+            "/api/v1/offgrid/ags/command"
+        ));
         assert!(!is_public_route(&Method::GET, "/api/v1/ws/stream"));
         // TOTP enrolment/management is authenticated-only, never public.
         assert!(!is_public_route(&Method::POST, "/api/v1/auth/totp/setup"));
@@ -2325,7 +2332,9 @@ mod tests {
         );
 
         // Once the password is set, the local-setup window closes for good.
-        mgr.set_password(&storage, "LocalSetupDone2026!").await.unwrap();
+        mgr.set_password(&storage, "LocalSetupDone2026!")
+            .await
+            .unwrap();
         assert!(!mgr.local_setup_available(loopback, &empty).await);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -2421,7 +2430,10 @@ mod tests {
         assert!(enc_kv.starts_with("v1."));
         assert!(!enc_kv.contains(&secret3));
         assert_eq!(
-            storage.load_kv(TOTP_SECRET_KV_KEY).unwrap().unwrap_or_default(),
+            storage
+                .load_kv(TOTP_SECRET_KV_KEY)
+                .unwrap()
+                .unwrap_or_default(),
             "",
             "No plaintext TOTP secret may remain in the KV store"
         );
@@ -2475,7 +2487,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let storage = Storage::open(&dir.join("test.db")).unwrap();
         let mgr = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
-        mgr.set_password(&storage, "RecoveryAdmin2026!").await.unwrap();
+        mgr.set_password(&storage, "RecoveryAdmin2026!")
+            .await
+            .unwrap();
 
         // No recovery path before TOTP is on: codes cannot be used or listed.
         assert!(!mgr.try_recovery_code(&storage, "AAAA-BBBB-CCCC").await);
@@ -2509,8 +2523,14 @@ mod tests {
             .unwrap()
             .unwrap();
         for c in &codes {
-            assert!(!raw_kv.contains(c.as_str()), "Raw code must never be stored");
-            assert!(!raw_kv.contains(&c.replace('-', "")), "Raw code must never be stored");
+            assert!(
+                !raw_kv.contains(c.as_str()),
+                "Raw code must never be stored"
+            );
+            assert!(
+                !raw_kv.contains(&c.replace('-', "")),
+                "Raw code must never be stored"
+            );
         }
         // The list view exposes suffixes + used state, never hashes.
         let listed = mgr.list_recovery_codes().await;
@@ -2528,17 +2548,19 @@ mod tests {
         // A code verifies once — also in lowercase and without dashes —
         // and is then dead, even in its original display form.
         let first = codes[0].clone();
-        assert!(mgr
-            .try_recovery_code(&storage, &first.to_ascii_lowercase())
-            .await);
+        assert!(
+            mgr.try_recovery_code(&storage, &first.to_ascii_lowercase())
+                .await
+        );
         assert_eq!(
             mgr.recovery_codes_remaining().await,
             RECOVERY_CODE_COUNT - 1
         );
         assert!(!mgr.try_recovery_code(&storage, &first).await);
-        assert!(!mgr
-            .try_recovery_code(&storage, &first.replace('-', ""))
-            .await);
+        assert!(
+            !mgr.try_recovery_code(&storage, &first.replace('-', ""))
+                .await
+        );
         // Single-use survives a restart (persisted used_at).
         let reloaded = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
         assert!(!reloaded.try_recovery_code(&storage, &first).await);
@@ -2601,9 +2623,15 @@ mod tests {
         let enc = encrypt_totp_secret(&wrap_key, "JBSWY3DPEHPK3PXP").unwrap();
         assert!(enc.starts_with("v1."));
         assert!(!enc.contains("JBSWY3DPEHPK3PXP"));
-        assert_eq!(decrypt_totp_secret(&wrap_key, &enc).unwrap(), "JBSWY3DPEHPK3PXP");
+        assert_eq!(
+            decrypt_totp_secret(&wrap_key, &enc).unwrap(),
+            "JBSWY3DPEHPK3PXP"
+        );
         // A fresh encryption of the same secret differs (random nonce).
-        assert_ne!(enc, encrypt_totp_secret(&wrap_key, "JBSWY3DPEHPK3PXP").unwrap());
+        assert_ne!(
+            enc,
+            encrypt_totp_secret(&wrap_key, "JBSWY3DPEHPK3PXP").unwrap()
+        );
         // Wrong key, tampered ciphertext, and unknown format all fail.
         assert!(decrypt_totp_secret(&[8u8; 32], &enc).is_err());
         let mut tampered = enc.clone();
@@ -2629,7 +2657,10 @@ mod tests {
         assert!(mgr.verify_totp_code(&code).await);
         // …and the plaintext is gone from the store, replaced by ciphertext.
         assert_eq!(
-            storage.load_kv(TOTP_SECRET_KV_KEY).unwrap().unwrap_or_default(),
+            storage
+                .load_kv(TOTP_SECRET_KV_KEY)
+                .unwrap()
+                .unwrap_or_default(),
             "",
             "Legacy plaintext TOTP secret must be cleared on migration"
         );
@@ -2639,11 +2670,14 @@ mod tests {
         // A restart decrypts the migrated secret and TOTP keeps working.
         let mgr_restarted = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
         assert!(mgr_restarted.totp_enabled().await);
-        let code2 = totp_code_for_step(&secret, (Utc::now().timestamp().max(0) as u64) / 30)
-            .unwrap();
+        let code2 =
+            totp_code_for_step(&secret, (Utc::now().timestamp().max(0) as u64) / 30).unwrap();
         assert!(mgr_restarted.verify_totp_code(&code2).await);
         assert_eq!(
-            storage.load_kv(TOTP_SECRET_KV_KEY).unwrap().unwrap_or_default(),
+            storage
+                .load_kv(TOTP_SECRET_KV_KEY)
+                .unwrap()
+                .unwrap_or_default(),
             "",
             "Plaintext must stay gone after a second startup"
         );
@@ -2669,7 +2703,9 @@ mod tests {
         assert_eq!(info.name, "Test Phone");
         assert!(mgr.verify_device_token(&token));
         assert!(mgr.verify_session_token(&token));
-        assert!(!mgr.verify_device_token("osp_dev_0000000000000000000000000000000000000000000000000000000000000000"));
+        assert!(!mgr.verify_device_token(
+            "osp_dev_0000000000000000000000000000000000000000000000000000000000000000"
+        ));
         assert!(mgr.owner_exists().await);
         assert_eq!(mgr.list_paired_devices().await.len(), 1);
         // The raw token is never persisted — only its hash.
@@ -2681,9 +2717,15 @@ mod tests {
         assert!(reloaded.verify_device_token(&token));
 
         // Revoke ends it.
-        assert!(reloaded.revoke_paired_device(&storage, &info.id).await.unwrap());
+        assert!(reloaded
+            .revoke_paired_device(&storage, &info.id)
+            .await
+            .unwrap());
         assert!(!reloaded.verify_device_token(&token));
-        assert!(!reloaded.revoke_paired_device(&storage, &info.id).await.unwrap());
+        assert!(!reloaded
+            .revoke_paired_device(&storage, &info.id)
+            .await
+            .unwrap());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

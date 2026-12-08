@@ -1,11 +1,15 @@
-# opensolar-voice — on-device voice service (voice AI Phase C)
+# opensolar-voice — on-device voice service (voice AI, offline-only)
 
 Wake word ("hey jarvis", configurable — openWakeWord's built-in
 hey_jarvis model, no custom training needed) → Whisper Tiny STT →
-the hybrid brain (B1's deterministic classifier first; the cloud LLM
-when online, Needle when offline, for what the classifier can't
-match) → a spoken reply (cloud TTS when online, Piper when offline).
-See `docs/voice-ai-plan.md` §8, Phase B3.
+the hybrid brain (B1's deterministic classifier first, local Needle
+for what the classifier can't match) → a spoken reply (local Piper).
+**Voice is offline-only (Dec 2026):** the cloud brain, cloud TTS,
+provider presets, bring-your-own keys and the cloud fallback chain
+(Phase B3) were removed at Kiel's direction — nothing in this crate
+makes a network call, and `tests/offline_only.rs` asserts that with
+a hostile `curl` shim on PATH. See `docs/voice-ai-plan.md` §8 and
+the removal note in §11/§12.
 
 ## Hardening (Phase D, plan §8)
 
@@ -55,7 +59,7 @@ See `docs/voice-ai-plan.md` §8, Phase B3.
   (verified speaking in the VM); configurable via
   `service.tts_voice_name` — Kiel confirms after hearing samples.
 
-## The brain (Phase B2 + B3)
+## The brain (Phase B2)
 
 Needle is Cactus Compute's 14 MB function-calling model
 (Apache 2.0; weights at HuggingFace `Cactus-Compute/needle2`,
@@ -95,56 +99,26 @@ correctly and all 8 out-of-list/ambiguous phrases are refused with
 no tool call. Every audit entry records which brain decided and
 Needle's confidence when it ran.
 
-## The cloud brain + cloud TTS (Phase B3, plan §11/§12)
+## The cloud brain + cloud TTS — REMOVED (Dec 2026, offline-only rework)
 
-Off by default (`cloud.enabled = false`). When Kiel enables it, novel
-phrasing the classifier can't match goes to a cloud LLM instead of
-local Needle — and falls back to Needle automatically when offline
-or the call fails, per request, no restart. The §10 list still
-answers from the classifier itself in both modes (instant, exact,
-free), so the cloud only ever sees what the deterministic rules
-can't match. The audit log records `cloud: true/false` per command,
-and `--text` / the listen loop print a `[CLOUD]` / `[LOCAL]` chip —
-that is the LOCAL/CLOUD chip on the on-screen transcript (§8 B3).
+Phase B3 (plan §11/§12) built a cloud LLM brain with local Needle
+fallback and cloud TTS with local Piper fallback — provider presets
+openai/grok/gemini/mistral/deepseek/openrouter/ollama, BYO keys via
+`curl` as a subprocess, a connectivity monitor, and a LOCAL/CLOUD
+chip in the audit log and `--text`/listen output. Kiel's direction
+Dec 7, 2026: "the voice stuff is a complete mess. We have to go
+completely offline LLM only." So it is all deleted: `cloud.rs` and
+`tests/cloud_fallback.rs` are gone, the `cloud_*` config fields and
+`OPENSOLAR_VOICE_CLOUD_*` env vars are load errors (not silently
+ignored), the `--cloud` / `--cloud-provider` / `--cloud-model` /
+`--cloud-tts` flags are gone, and the audit log has no `cloud`
+field. What remains is the hybrid of B2 — classifier first, local
+Needle only for novel phrasing — and Piper-only TTS. If a `[cloud]`
+section or a cloud env var ever reappears in `voice.toml`, the
+service fails plainly at startup saying voice is offline-only now,
+rather than starting with a dead key in the config.
 
-**Providers (plan §11):** any provider, via the OpenAI-compatible
-chat API — `openai`, `grok` (xAI), `gemini`, `mistral`, `deepseek`,
-`openrouter`, or `ollama` on the LAN (no key, no cloud). Claude has
-no native preset: its API is not OpenAI-compatible, so Claude runs
-through the `openrouter` preset. Bring-your-own API key — the key is
-never shipped in the repo or the image, never logged, and never
-printed (`--print-config` shows `[redacted]`). Set it with
-`OPENSOLAR_VOICE_CLOUD_API_KEY` or `cloud.api_key` in `voice.toml`;
-a provider-specific env var (`OPENAI_API_KEY`, `XAI_API_KEY`, …)
-works too.
-
-**What leaves the Pi in cloud mode:** the transcribed text of the
-question only. The cloud model sees the same 11 read-only intent
-tools the local model sees, and its answer is mapped through the
-same tool-call gate — a model that returns free text instead of a
-tool call is a refusal, never a spoken answer. Audio stays on the Pi
-(cloud STT is not implemented; the default is local STT always).
-
-**Cloud TTS (plan §12):** when a `cloud.tts_provider` is set and the
-Pi is online, replies use the cloud voice — `elevenlabs`, `openai`
-(`gpt-4o-mini-tts`), `google` (Chirp 3 HD), `speechify`, or `grok`.
-When offline or the call fails, Piper speaks the same reply instead.
-Only the reply *text* leaves the Pi — never audio of Kiel. The TTS
-key defaults to the cloud LLM key when unset.
-
-**Transport:** `curl` as a subprocess (no new crates). The key
-travels in a `curl -K` config file written with mode 0600 and
-deleted right after the call — never on a command line, so it never
-shows in `ps`. `curl` ships on Raspberry Pi OS; the service fails
-plainly if it is missing.
-
-**Connectivity (plan §11):** a lightweight check (DNS + HTTPS HEAD
-to the provider) every 30 s, cached and shared between the brain
-and TTS. Two consecutive failures = offline; the first success
-after a failure = back online. A failed cloud call retries once,
-then goes local even if the monitor still says online.
-
-## Wyoming glue (Phase B3, plan §8)
+## Wyoming glue (Phase B3, plan §8 — fully local)
 
 `opensolarpi-voice --wyoming-serve 127.0.0.1:10700` exposes the
 Pi's STT and TTS over the Wyoming protocol (JSON-line events +
@@ -152,7 +126,9 @@ audio payloads) so Home Assistant can use them: `describe`/`info`,
 `transcribe` (audio chunks → transcript), `synthesize` (text →
 audio chunks, WAV header stripped, real sample rate declared).
 The brain step stays in this crate; Wyoming is the glue that lets
-the same stages be reached from outside the voice service.
+the same stages be reached from outside the voice service. It is a
+local TCP server only — transcribe is local Whisper, synthesize is
+local Piper, nothing leaves the Pi.
 
 ## Installing the Whisper model (Phase C — tier pick)
 
@@ -200,11 +176,11 @@ server ever advertises a tool outside the eight read-only tools
 Phase A pins, and every intent maps only to those tools (pinned by
 test). Out-of-list speech — including write-like commands such as
 "turn the generator on" — is refused with "I can't do that.", never
-guessed. The opt-in cloud path (off by default) POSTs only to the
-configured provider — transcript for the brain, reply text for TTS —
-and the cloud model only ever sees the same 11 read-only intent
-tools; the write-verb guard runs before any model, local or cloud,
-ever sees the transcript.
+guessed. There is no network path in this crate at all — no
+POST/PUT/DELETE to the daemon, no cloud provider, no telemetry;
+`tests/offline_only.rs` proves the `--text` turn makes no `curl`
+call with a hostile shim on PATH. The write-verb guard runs before
+any model ever sees the transcript.
 
 ## Resource rule (plan §1)
 
@@ -239,8 +215,7 @@ Config: `voice.toml` (`--config`), env (`OPENSOLAR_VOICE_WAKE_WORD`,
 `OPENSOLAR_VOICE_STT_MODEL`, `OPENSOLAR_DAEMON_URL`,
 `OPENSOLAR_DAEMON_TOKEN`, `OPENSOLAR_VOICE_BRAIN_ENGINE`,
 `OPENSOLAR_VOICE_NEEDLE_BIN`), or CLI flags (`--brain`,
-`--needle-binary`, `--needle-confidence`, `--cloud`,
-`--cloud-provider`, `--cloud-model`, `--cloud-tts`,
+`--needle-binary`, `--needle-confidence`,
 `--wyoming-serve`). The wake word is a setting —
 change it in the file, no rebuild. Example `voice.toml`:
 
@@ -265,36 +240,35 @@ daemon_url = "http://127.0.0.1:18081"
 engine = "hybrid"   # hybrid | classifier | needle (pure, benching only)
 binary = "needle"
 confidence_threshold = 0.7
-
-[cloud]
-enabled = false     # off by default — nothing leaves the Pi until set
-provider = "openai" # openai | grok | gemini | mistral | deepseek | openrouter | ollama
-# model = "gpt-4o-mini"   # unset → the preset's default
-# api_key = "..."         # prefer OPENSOLAR_VOICE_CLOUD_API_KEY; never commit a key
-tts_provider = "openai"   # elevenlabs | openai | google | speechify | grok (unset → Piper only)
-# tts_voice = "alloy"
 ```
 
-## Chat panel (Phase C, plan §8)
+## Voice bar (title-bar listener, offline-only rework Dec 2026)
 
-The typed twin of the voice pipeline, in two places:
+The old Chat panel (Phase C) was cloud-only and is gone. Voice now
+lives in a persistent listener in the title bar, on every page —
+not its own menu item, not something you navigate to:
 
-- **Web GUI** (`web/src/lib/chat.ts` + `ChatPanel.svelte`, a Chat view
-  in `App.svelte`): the browser calls the cloud LLM directly with the
-  same 11 tool definitions; the model only picks the tool, and the
-  answer is formatted locally from the daemon's read-only GETs with
-  the same one-sentence rules as `answer.rs` (ported to `chat.ts` —
-  keep the two in step). Cloud ONLY, off by default: it needs a
-  bring-your-own API key, stored in the browser's localStorage and
-  never sent to the Pi. No key, no chat. There is no local fallback in
-  the browser; a failed cloud call reports its error instead of
-  guessing. `show_view` turns switch the GUI view.
-- **egui app** (`pi-native-egui/src/chat.rs`, `--view chat`): each
-  question runs `opensolarpi-voice --cloud --no-tts --text "<q>"` on
-  a worker thread, so the cloud brain and key live in voice.toml /
-  env exactly as for voice. Reachable via `--view chat`; the Studio
-  layouts have no Chat button yet — `view_for_label` already maps
-  "CHAT", so adding the button in the designer later just works.
+- **Web GUI** (`web/src/lib/voice.ts` + `TitleBarVoice.svelte`,
+  docked in both topbars in `App.svelte`, between the site name and
+  the LAN/Tailscale chip): a mic button for push-to-talk (records
+  with `getUserMedia`, decodes + resamples to 16 kHz mono WAV in the
+  browser) and a typed-question box. Mic turns go to the daemon's
+  `POST /api/v1/voice/turn` (raw WAV in, `{transcript, reply,
+  audio_base64?}` out — the reply audio is local Piper synthesis);
+  typed questions go to `POST /api/v1/voice/text`. The bar polls
+  `GET /api/v1/voice/status` to show whether the Pi's always-on
+  `opensolarpi-voice listen` process is running. Wake-word split,
+  stated plainly: the browser does NOT listen for "hey Jarvis" — it
+  cannot cheaply run openWakeWord continuously. The Pi-side listen
+  loop is the always-on listener; the browser bar is push-to-talk +
+  typed. All three routes are admin-auth-gated like every other
+  `/api/v1/*` route.
+- **egui app** (`pi-native-egui/src/chat.rs`, top strip in `main.rs`):
+  the same bar — TALK/STOP via `arecord` (ALSA) + the binary's
+  `--wav` mode with `--audio-out`, reply played back with `aplay`,
+  typed questions via `--text` on a worker thread, listener state
+  from the daemon's voice-status endpoint. No Chat view, no `--view
+  chat`, no CHAT nav item in any layout.
 
 ## What is NOT proven yet (honest gaps)
 
@@ -316,13 +290,14 @@ The typed twin of the voice pipeline, in two places:
   The bench is slow on the build VM (~3 s per Needle call, ~2.5 min
   single-threaded) — run it with `--test-threads=1`; in parallel it
   took 8 minutes, mostly CPU contention on 1.5 shared cores.
-- **The cloud path is proven against mock servers only.** No real API
-  key exists anywhere, so no live provider call has ever been made.
-  The mock is OpenAI-compatible; Grok TTS uses the documented
-  OpenAI-shaped path, unproven against the live API. Google TTS
-  returns base64 audio, decoded in-crate. A first real call (any
-  provider, any key) is the remaining cloud proof — and it is Kiel's
-  key to supply, never the repo's.
+- **Offline-only is proven by test, not by audit alone.**
+  `tests/offline_only.rs` runs a real `--text` turn against the real
+  MCP server + mock daemon with a hostile `curl` shim first on PATH
+  and asserts the shim is never invoked and no audit entry carries a
+  `cloud` field. What it does not prove: the listen loop on a real
+  Pi with a real mic, and the browser mic path in a real browser
+  (the headless-Chromium fake-mic check is a separate step, not part
+  of this crate's tests).
 - **The openWakeWord adapter shells out to the configured command** and
   watches stdout for a detection line; the exact invocation is config
   because it depends on how the Pi image installs it. The hey_jarvis

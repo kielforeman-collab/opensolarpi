@@ -10,9 +10,8 @@ use opensolar_plugins::{
 };
 use opensolar_sys::{
     apply_hdmi_mode, detect_wifi_status, get_ota_state, hotspot_password_is_default,
-    provision_wifi, read_hdmi_status, rollback_ota_version, HdmiStatus,
-    MLDSA87_PUBLIC_KEY_HEX_CHARS, OtaReleaseManifest, OtaState, WifiProvisionRequest,
-    WifiProvisioningStatus,
+    provision_wifi, read_hdmi_status, rollback_ota_version, HdmiStatus, OtaReleaseManifest,
+    OtaState, WifiProvisionRequest, WifiProvisioningStatus, MLDSA87_PUBLIC_KEY_HEX_CHARS,
 };
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
@@ -209,12 +208,13 @@ pub async fn post_sys_os_password(
             .into_response();
     }
     let new_password = body.new_password.clone();
-    let res = tokio::task::spawn_blocking(move || {
-        opensolar_sys::change_os_user_password(&new_password)
-    })
-    .await;
+    let res =
+        tokio::task::spawn_blocking(move || opensolar_sys::change_os_user_password(&new_password))
+            .await;
     match res {
-        Ok(Ok(ok)) => Json(serde_json::json!({ "ok": true, "message": ok.message })).into_response(),
+        Ok(Ok(ok)) => {
+            Json(serde_json::json!({ "ok": true, "message": ok.message })).into_response()
+        }
         Ok(Err(opensolar_sys::ChangeOsPasswordError::Unavailable(msg))) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({ "error": msg, "unavailable": true })),
@@ -325,13 +325,7 @@ pub async fn get_sys_ota_check(State(state): State<Arc<SharedState>>) -> impl In
     let wd = cfg.appliance.ota_watchdog_seconds;
     let manifest_url = cfg.appliance.ota_manifest_url.clone();
     let key = cfg.appliance.ota_mldsa87_public_key_hex.clone();
-    match opensolar_sys::check_ota_update(
-        &state.data_dir,
-        &manifest_url,
-        key.as_deref(),
-        wd,
-    )
-    .await
+    match opensolar_sys::check_ota_update(&state.data_dir, &manifest_url, key.as_deref(), wd).await
     {
         Ok(res) => Json(res).into_response(),
         Err(e) => (
@@ -359,7 +353,13 @@ pub async fn post_sys_ota_apply(
     // must never overlap another one.
     let _ota_guard = state.ota_lock.lock().await;
     // Strictly verify ONLY against the configured appliance OTA key; fail closed if unset.
-    let cfg_key = state.config.read().await.appliance.ota_mldsa87_public_key_hex.clone();
+    let cfg_key = state
+        .config
+        .read()
+        .await
+        .appliance
+        .ota_mldsa87_public_key_hex
+        .clone();
     let allow_offline_file = std::env::var("OPENSOLAR_OTA_ALLOW_OFFLINE_FILE")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
@@ -387,7 +387,13 @@ pub async fn post_sys_ota_apply(
 pub async fn post_sys_ota_rollback(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
     // F3: same serialization as apply — see `post_sys_ota_apply`.
     let _ota_guard = state.ota_lock.lock().await;
-    let cfg_key = state.config.read().await.appliance.ota_mldsa87_public_key_hex.clone();
+    let cfg_key = state
+        .config
+        .read()
+        .await
+        .appliance
+        .ota_mldsa87_public_key_hex
+        .clone();
     match rollback_ota_version(&state.data_dir, cfg_key.as_deref()) {
         Ok(res) => Json(res).into_response(),
         Err(e) => (
@@ -523,7 +529,12 @@ pub async fn post_sys_ota_rotate_key(
     }
 
     if state.auth.totp_enabled().await {
-        match body.totp_code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        match body
+            .totp_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(code) if state.auth.verify_totp_code(code).await => {}
             Some(_) => {
                 state.auth.rate_limiter.record_failure(&keys);
@@ -695,8 +706,14 @@ mod tests {
         let existing = token_plugins(Some("amber-live-token"), Some("shelly-token"));
         let mut incoming = token_plugins(Some("***"), Some("***"));
         preserve_redacted_plugin_tokens(&mut incoming, &existing);
-        assert_eq!(incoming.spot_tariff.api_token.as_deref(), Some("amber-live-token"));
-        assert_eq!(incoming.smart_meter.api_token.as_deref(), Some("shelly-token"));
+        assert_eq!(
+            incoming.spot_tariff.api_token.as_deref(),
+            Some("amber-live-token")
+        );
+        assert_eq!(
+            incoming.smart_meter.api_token.as_deref(),
+            Some("shelly-token")
+        );
     }
 
     #[test]

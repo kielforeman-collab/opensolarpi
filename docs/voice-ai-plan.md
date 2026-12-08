@@ -1,6 +1,8 @@
 # OpenSolarPi Voice AI — Plan (read-only, on-device)
 
 **Status:** Phase A done (Dec 7, 2026 — read-only MCP server, `edge/crates/opensolar-mcp-server`, 8 tools, no write tools exist). Phase B1 done (Dec 7, 2026 — `edge/crates/opensolar-voice`: wake word + Whisper Tiny adapter + zero-LLM classifier over the §10 list + Piper adapter; proof is `--text` mode + integration test against the real MCP server, since no whisper/openWakeWord/Piper install or model exists in the build VM and no mic on a Pi yet). Wake word decided Dec 7, 2026: default is **"hey jarvis"** (openWakeWord's built-in hey_jarvis model — verified to load, no custom training needed); "Hey Open Solar" remains a possible custom-trained model later, not the default. Phase B2 done (Dec 7, 2026 — hybrid brain: B1 classifier first, real Needle 2 CLI only for what it can't match; bench `edge/crates/opensolar-voice/tests/needle_bench.rs` against the real model: raw Needle 24/40 (60%) on the §10 list + synonyms + out-of-list, with high-confidence wrong calls and confidence that doesn't separate right from wrong — so the hybrid ships and scores 40/40; write-verb guard is final before any model, since Needle maps "turn the generator on" to the status tool at 0.96. Needle proven on x86 in the VM only; on-Pi latency/RAM still hardware-gated). Phase B3 done (Dec 7, 2026 — cloud LLM brain with local Needle fallback + cloud TTS with local Piper fallback + Wyoming glue, in `edge/crates/opensolar-voice`: `cloud.rs` with provider presets openai/grok/gemini/mistral/deepseek/openrouter/ollama — Claude via the openrouter preset since its API is not OpenAI-compatible — plus cloud TTS presets elevenlabs/openai/google/speechify/grok; transport is `curl` as a subprocess, keys via a mode-0600 `curl -K` config file deleted right after, never on argv; connectivity cached 30 s, two failures = offline; hybrid order guard → classifier → cloud-if-online (Err falls through) → Needle; `LOCAL/CLOUD` chip in the audit log and `--text`/listen output; Wyoming server on `--wyoming-serve` handles describe/info/transcribe/synthesize. Integration proof in `tests/cloud_fallback.rs` against mock OpenAI-compatible + mock MCP servers: cloud answers novel phrasing, a dead cloud falls back to local without a restart, and the same command gets the same reply online (cloud) then offline (local). Cloud proven against mocks only — no real API key exists, so no live provider call has ever been made; Grok TTS uses the documented OpenAI-shaped path, unproven against the live API; on-Pi latency/RAM still hardware-gated). Phase C done (Dec 7, 2026 — 8 GB tier + GUI chat panel: first-boot `opensolar-voice-models` script + oneshot service download the Whisper model matching the board's RAM (tiny < 6 GiB, base >= 6 GiB) into `/usr/share/opensolarpi/voice/models` — the image is built once for every board, so the pick happens on first boot, not at image-build time; voice binaries ride in the image + OTA tarball via CI; web Chat view (`web/src/lib/chat.ts` + `ChatPanel.svelte`, cloud only, BYO key in localStorage, off by default — the model only picks the tool, the answer is formatted locally with the same one-sentence rules as `answer.rs`) and egui Chat view (`pi-native-egui/src/chat.rs`, `--view chat`, runs `opensolarpi-voice --cloud --no-tts --text` on a worker thread). Proven: model script downloaded ggml-base.en.bin (142 MB) for a 7.7 GiB board and the service's `--check` reports it; web chat tests + egui chat tests green. Chat is cloud-only in both GUIs — no live provider call has ever been made (no real API key), and the egui panel has no nav button in the Studio layouts yet, so it is reachable via `--view chat` until the designer gains one). Phase D done (Dec 7, 2026 — hardening: `MemoryMax=20%` cgroup cap + `Nice=5`/`CPUWeight=10` in `opensolarpi-voice.service`, installed and enabled by the image and `install-pi.sh`, `opensolar` in group `audio`; idle timeout 300 s recycles the MCP client; audit log rotates at 1 MiB keeping 500 lines; `--check` reports the resource budget and the resolved TTS voice; sustained load test `tests/load_sustained.rs` — 120 commands, peak tree RSS 15 MiB against the 4 GB cap of 819 MiB, 0 MiB growth, p95 latency 2.9 ms, all daemon requests GETs; wake-word detector stdin writes moved to a writer thread so a wedged detector can't stall the deadline. Mic and Piper voice still Kiel's picks — USB mic recommended now, lessac-medium the provisional default voice — and the on-Pi listen loop + live cloud call are still hardware-gated). Written Dec 5, 2026, at Kiel's request.
+
+**Offline-only rework (Dec 7–8, 2026 — REMOVES Phase B3's cloud half and Phase C's chat panels):** Kiel's direction Dec 7: "the voice stuff is a complete mess. We have to go completely offline LLM only." Removed: `cloud.rs` + `tests/cloud_fallback.rs`, all `cloud_*` config/env/flags, cloud TTS, the web Chat view (`chat.ts`/`ChatPanel.svelte`) and the egui Chat view (`--view chat`). What replaced them: a persistent title-bar voice listener on every page — web (`web/src/lib/voice.ts` + `TitleBarVoice.svelte`, mic push-to-talk via `getUserMedia` + typed questions) and egui (`pi-native-egui/src/chat.rs`, TALK/STOP via `arecord` + typed questions) — backed by new daemon routes `POST /api/v1/voice/turn` (WAV), `POST /api/v1/voice/text`, `GET /api/v1/voice/status`, all admin-gated. Wyoming serving stays, fully local (local Whisper + local Piper, no egress). `tests/offline_only.rs` asserts a real `--text` turn makes no network call (hostile `curl` shim on PATH). §11/§12 below describe the removed design and are kept as history, not as current behaviour.
 **Goal:** Talk directly to the Raspberry Pi — mic on the Pi, voice activates the AI — and ask it about the solar system. Basic commands only: report status, answer questions, switch views. Never change anything.
 
 ## 1. The rules that shape everything
@@ -11,8 +13,8 @@
    - 8 GB Pi: ≤1.6 GB RAM hard cap, ≤800 MB target. Idle (just listening) ≤~60 MB.
    - CPU: idle ≤5% total; a single command may burst to ~1 core for a few seconds, but the sustained average stays under 10%.
    - Consequence: only the wake-word detector stays resident. STT and LLM load when the wake word fires and unload after an idle timeout. Nothing sits in RAM "just in case".
-3. **Offline-first.** The default path sends nothing off the Pi — no audio, no text, no telemetry leaves the machine. Cloud is an opt-in escalation (§11), never the default.
-4. **Fixed command list, short replies.** The on-device brain does intent matching over ~10–20 commands, not open-ended chat. Anything outside the list gets a plain "I can't do that" (or cloud escalation if enabled). Replies are kept short: at 10–30 tokens/sec, a 30-token answer takes 1–3 seconds.
+3. **Offline-only (Dec 7–8, 2026 rework — supersedes the old rule).** Nothing leaves the Pi — no audio, no text, no telemetry, ever. The cloud escalation in §11/§12 was removed entirely: no provider presets, no BYO keys, no cloud fallback chain. The default path is the only path.
+4. **Fixed command list, short replies.** The on-device brain does intent matching over ~10–20 commands, not open-ended chat. Anything outside the list gets a plain "I can't do that". Replies are kept short: at 10–30 tokens/sec, a 30-token answer takes 1–3 seconds.
 
 ## 2. Architecture
 
@@ -28,8 +30,8 @@ Mic (USB mic / array on the Pi)
 
 - **MCP server (Phase A, prerequisite):** a small stdio sidecar that wraps the daemon's existing `/api/v1/*` routes as read-only MCP tools. One fixed *tool set*: `get_metrics`, `get_totals`, `get_history`, `get_forecast`, `get_settings` (read), `get_alerts`, `get_sys_status`, `switch_view`. No write tools exist in the server at all, so no client can smuggle one in. This is also what lets Claude / Grok / ChatGPT / Muse talk to the system from outside.
 - **Voice service (Phase B):** a small on-Pi service owning mic → wake → STT → LLM → TTS. Talks to the MCP server over stdio (same machine). Owns the audio devices; nothing else touches the mic.
-- **Hybrid routing (decided, §11):** the voice service routes the LLM step to a cloud provider's model when the Pi has internet, and falls back to local Needle automatically when it doesn't — same commands, same voice, no restart. Wake word and speech-to-text stay local in both modes unless cloud STT is explicitly enabled (default: never).
-- **GUI chat panel (Phase C, optional):** text chat in the web GUI / egui app using the same read-only tools. Cloud provider only here, with a bring-your-own API key, and only if Kiel enables it.
+- **Hybrid routing (decided, §11 — REMOVED Dec 7, 2026):** the voice service used to route the LLM step to a cloud provider's model when the Pi had internet, falling back to local Needle when it didn't. Deleted in the offline-only rework: local Needle only, always.
+- **GUI voice bar (Phase C, reworked Dec 7–8, 2026):** a persistent title-bar listener in the web GUI / egui app using the same read-only tools — mic push-to-talk + typed questions, local only. (Was: a cloud-only chat panel with a bring-your-own API key — removed.)
 - **Staleness rule (carried over from the Phase 6 live-preview work):** if the daemon hasn't polled recently, the voice answer says the data is stale or shows "—". Never reads a frozen number out loud as if it were live.
 
 ## 3. Voice model options (speech-to-text — the ears)
@@ -54,13 +56,13 @@ All four are fully offline. The wake-word detector is the same in every option (
 ### Option V4 — faster-whisper (Wyoming protocol)
 - Same Whisper weights as V1/V2 (`tiny` or `base`), different runtime: Python + CTranslate2, spoken over Home Assistant's Wyoming protocol.
 - Pick this if OpenSolarPi ever wants Home Assistant's voice ecosystem (their Assist pipeline, their mic/satellite hardware) instead of a bespoke glue layer. Costs a little more RAM than whisper.cpp for the same weights; easier to wire up.
-- **This is the recommended glue for the hybrid design (§11):** Wyoming is the standard protocol for splitting cheap on-device stages (wake, STT) from a brain that can live locally or remotely, so the cloud/local switch is a config change, not a rewrite.
+- **This is the glue for the local design:** Wyoming is the standard protocol for splitting cheap on-device stages (wake, STT) from a brain — here the brain is local Needle, reached over the same protocol, so the pipeline can later talk to Home Assistant's voice ecosystem too.
 - Licence: MIT (weights) / Apache-2.0 (Wyoming glue).
 
 ## 4. Supporting pieces (not one of the four — same in every option)
 
 - **Wake word:** openWakeWord — 4.2 ms per audio chunk, ~128 ms detection latency, ~3.8% of one core, 52 MB RAM, <0.5 false activations per day. Open source, custom wake word trainable. Kiel's pick (Dec 7, 2026): **"hey jarvis"** — openWakeWord's built-in hey_jarvis model, verified to load, no custom training needed. "Hey Open Solar" would need a custom-trained model and remains a possible later option, not the default. **Configurable:** the wake word is a setting, not a hardcoded string — changeable in the GUI (Settings → Voice) and in the config file, no rebuild. Changing it selects/trains the matching openWakeWord model for the new phrase and restarts just the listener. Porcupine is the closed alternative with a free tier; openWakeWord is the default because OpenSolarPi is fully open source.
-- **Text-to-speech (replies):** Piper — small VITS voices, several times faster than real time on a Pi 5, ~100 MB RSS while speaking. MIT licence. **Yes, male and female, with options:** dozens of English voices, US and British. Female (US): Amy, Lessac, LJSpeech, Kristin; male (US): Ryan, Joe, Bryce, Danny, John, Norman, Sam; British: Alan (male), Cori and Alba and Jenny Dioco (female). Quality tiers x-low / low / medium / high — medium models are ~60 MB and answer in 1–2 s on ARM; high models are ~110 MB and take 2–4 s. **The voice is a setting** (Settings → Voice, pick by voice ID), plus speed/pitch tweaks — Kiel picks after hearing samples. Multi-speaker models (LibriTTS, VCTK) bundle many speakers in one file. Piper does no voice cloning — the cloud options in §12 cover that. Local Piper is the default voice and the offline fallback for cloud TTS.
+- **Text-to-speech (replies):** Piper — small VITS voices, several times faster than real time on a Pi 5, ~100 MB RSS while speaking. MIT licence. **Yes, male and female, with options:** dozens of English voices, US and British. Female (US): Amy, Lessac, LJSpeech, Kristin; male (US): Ryan, Joe, Bryce, Danny, John, Norman, Sam; British: Alan (male), Cori and Alba and Jenny Dioco (female). Quality tiers x-low / low / medium / high — medium models are ~60 MB and answer in 1–2 s on ARM; high models are ~110 MB and take 2–4 s. **The voice is a setting** (Settings → Voice, pick by voice ID), plus speed/pitch tweaks — Kiel picks after hearing samples. Multi-speaker models (LibriTTS, VCTK) bundle many speakers in one file. Piper does no voice cloning. Local Piper is the only voice — there is no cloud TTS any more (§12, removed).
 - **Mic hardware (open item):** the Pi has no built-in mic. Needs a USB mic or mic array on the Pi (e.g. a ReSpeaker-style array if far-field listening matters). Not chosen yet.
 
 ## 5. LLM options (the brain — intent matching + short answers)
@@ -117,9 +119,9 @@ All four are small, quantized (Q4_K_M unless noted), run on CPU via llama.cpp / 
 
 ## 7. Safety and privacy
 
-- **Read-only tools only.** The MCP server exposes no write tools, so no model — local or cloud — can change the system through it. View-switching is a UI action, not a system change.
-- **Audio never leaves the Pi** on the default path. Wake word, STT, LLM and TTS all run on-device.
-- **Cloud escalation (opt-in, decided in principle — see §11):** when online, the LLM step may go to a cloud provider for a better model, with automatic fallback to local Needle when offline. A GUI chat panel with a bring-your-own API key (Claude / Grok / OpenAI) is the same idea for typed questions. Off by default; Kiel enables it explicitly if he wants it. No key is ever shipped in the repo or the image.
+- **Read-only tools only.** The MCP server exposes no write tools, so no model — local only, there is no cloud model any more — can change the system through it. View-switching is a UI action, not a system change.
+- **Audio never leaves the Pi.** Wake word, STT, LLM and TTS all run on-device.
+- **Cloud escalation — REMOVED Dec 7, 2026 (was §11, opt-in in principle):** the LLM step no longer goes to any cloud provider; there is no key anywhere in the repo or the image, because there is nothing to key.
 - **Wake word is not speaker verification.** Anyone in the room who says the wake word can ask it things — but all it can do is read status and switch views. Kiel's separate voice-lock idea (voiceprint + spatial tracking) is a later, separate project; do not conflate it with this one.
 - **Audit:** every voice command is logged locally (transcript + tool called + timestamp) so a misheard command can be reviewed. No audio is stored by default.
 
@@ -143,31 +145,29 @@ All four are small, quantized (Q4_K_M unless noted), run on CPU via llama.cpp / 
 - **Proof:** accuracy over the command list including synonyms; every out-of-list command refused; end-to-end latency and RAM/CPU per command measured on a real Pi.
 - **Stop here and you have:** the full local voice assistant.
 
-### Phase B3 — Wyoming + cloud fallbacks (~1 session)
-- **Goal:** better models when online, same voice when offline.
-- **Steps:** Wyoming glue; cloud LLM when online (any provider, §11 — BYO key) with per-request fallback to local Needle; cloud TTS (§12) with fallback to Piper; LOCAL/CLOUD chip on the on-screen transcript.
-- **Proof:** online → cloud answers; pull the network → same commands answered locally, no restart.
-- **Stop here and you have:** the hybrid design, done.
+### Phase B3 — Wyoming + cloud fallbacks (~1 session) — REMOVED Dec 7, 2026
 
-### Phase C — 8 GB tier + GUI chat panel (~1 session)
-- **Goal:** the 8 GB board gets the better ears, and typed chat for when you don't want to talk.
-- **Steps:** installer detects board RAM and picks the stack — Whisper base on 8 GB, tiny on 4 GB (brain stays Needle in both tiers; the other LLMs remain documented alternates only). Add the optional BYO-key chat panel in the web GUI / egui app — cloud only, off by default.
+- **Was:** better models when online, same voice when offline — Wyoming glue; cloud LLM when online (any provider, §11 — BYO key) with per-request fallback to local Needle; cloud TTS (§12) with fallback to Piper; LOCAL/CLOUD chip on the on-screen transcript. **Now:** Wyoming glue stays, fully local; the cloud half is deleted (see the status line). The phase's surviving work is the Wyoming server on `--wyoming-serve`.
+
+### Phase C — 8 GB tier + GUI voice bar (~1 session)
+- **Goal:** the 8 GB board gets the better ears, and a persistent title-bar listener for when you don't want to talk.
+- **Steps:** installer detects board RAM and picks the stack — Whisper base on 8 GB, tiny on 4 GB (brain stays Needle in both tiers; the other LLMs remain documented alternates only). Add the title-bar voice listener in the web GUI / egui app — mic push-to-talk + typed questions, local only. (Was: a cloud-only BYO-key chat panel — removed Dec 7–8, 2026.)
 - **Proof:** 8 GB board answers with base accuracy; 4 GB board unchanged.
 
 ### Phase D — Hardening (~1 session)
 - **Goal:** it can't take the monitor down.
 - **Steps:** cgroup memory cap at the 20% ceiling; unload/idle-timeout tuning; mic hardware decision (USB mic vs far-field array); wake-word final; Piper voice pick.
 - **Proof:** sustained load test — voice never starves the daemon; the resource budget holds.
-- **Done Dec 7, 2026:** see the status line at the top of this file. The sustained load test is `edge/crates/opensolar-voice/tests/load_sustained.rs`. Mic and Piper voice remain Kiel's picks (recommendation recorded in §9); the on-Pi listen loop and the first live cloud call are still hardware-gated.
+- **Done Dec 7, 2026:** see the status line at the top of this file. The sustained load test is `edge/crates/opensolar-voice/tests/load_sustained.rs`. Mic and Piper voice remain Kiel's picks (recommendation recorded in §9); the on-Pi listen loop is still hardware-gated.
 - **Estimated effort (Dec 5, 2026 — estimate, not a promise):** A ~1, B1 ~1, B2 ~1, B3 ~1, C ~1, D ~1 — about 6 sessions total. Spoken fixed commands after A+B1 (~2 sessions); full local voice after A+B2 (~3); whole plan 2–3 weeks of sessions. Wall-clock stretches with the go-ahead taps on flagged build/push steps and with the real-Pi proof, which needs Kiel's board and a mic choice.
 
 ## 9. Open decisions (Kiel's calls)
 
 1. **Wake word** — decided Dec 7, 2026: "hey jarvis" (openWakeWord's built-in hey_jarvis model; no custom training needed). "Hey Open Solar" remains a possible custom-trained model later, not the default. **Final in Phase D (Dec 7, 2026)** — hey jarvis is the shipped default. **Configurable:** a setting in the GUI (Settings → Voice) and the config file — changeable without rebuilding; changing it retrains/selects the matching openWakeWord model and restarts just the listener.
 2. **Which Pi is the target?** Decided: both tiers ship; the installer detects board RAM and picks the stack (tiny on 4 GB, base on 8 GB).
-3. **Cloud escalation** — decided in principle: yes, as an option — cloud model when online, local Needle fallback when offline (§11). Still open: which provider(s) to list.
+3. **Cloud escalation** — decided Dec 7, 2026: no. The offline-only rework removed it (§11, deleted). Nothing to list.
 4. **Mic hardware** — USB mic now, or a far-field array for across-the-room use. **Recommendation (Phase D, Dec 7, 2026): USB mic now** — simplest, works with the ffmpeg ALSA default capture already configured; a far-field array is the later step if across-the-room listening matters. Still Kiel's pick, and needs a real Pi to prove.
-5. **Voice (TTS)** — Piper voice is a setting (male/female, US/GB — see §4); Kiel picks after hearing samples. **Provisional default (Phase D, Dec 7, 2026): `en_US-lessac-medium`** — verified speaking in the VM; the setting is configurable (`service.tts_voice_name`, default voice file `voices/en_US-lessac-medium.onnx` next to the model dir), and with no voice file installed replies stay text-only. Cloud TTS provider (§12) still open — Kiel asked about Grok; Grok TTS is now option 5 in §12.
+5. **Voice (TTS)** — Piper voice is a setting (male/female, US/GB — see §4); Kiel picks after hearing samples. **Provisional default (Phase D, Dec 7, 2026): `en_US-lessac-medium`** — verified speaking in the VM; the setting is configurable (`service.tts_voice_name`, default voice file `voices/en_US-lessac-medium.onnx` next to the model dir), and with no voice file installed replies stay text-only. (Cloud TTS, §12, was removed Dec 7, 2026 — Piper only.)
 6. **Command list** — decided, see §10 Command vocabulary.
 
 ## 10. Command vocabulary (decided Dec 5, 2026 — Kiel: "you decide, make it logical")
@@ -194,7 +194,9 @@ All four are small, quantized (Q4_K_M unless noted), run on CPU via llama.cpp / 
 | Show a view | "show power flow" | "show energy / devices / alerts / settings" | Switches the screen, confirms: "Showing Energy." |
 | Status summary | "how's the system" | "give me a status", "system status" | "Solar 10.4 kilowatts, battery 75 percent, load 3.2 kilowatts, generator standby." |
 
-## 11. Cloud model with local fallback (decided Dec 5, 2026)
+## 11. Cloud model with local fallback (decided Dec 5, 2026 — REMOVED Dec 7, 2026)
+
+> Removed in the offline-only rework (see the status line at the top). Everything below describes the deleted design and is kept as history only. There is no cloud path in the code any more: `cloud.rs` is deleted, cloud config keys are load errors, and `tests/offline_only.rs` asserts no network call happens.
 
 Kiel: "If we have internet we can access a better model. But fall back to the local LLM if we lose the internet." This is a designed option in the plan, not a separate project.
 
@@ -206,7 +208,9 @@ Kiel: "If we have internet we can access a better model. But fall back to the lo
 - **Scope guard (unchanged):** cloud or local, the tools are the same read-only set. A better model can answer better; it cannot do more.
 - **Any cloud LLM:** yes — the provider is a setting, not a hardcoded choice. It speaks the OpenAI-compatible chat API, which nearly every cloud provider offers, so effectively any cloud LLM works: Claude, Grok, OpenAI, Gemini, Mistral, DeepSeek — or OpenRouter as a gateway to dozens of them — plus Ollama or llama.cpp on the LAN over the same interface, no cloud at all. BYO key for the cloud ones. Still open: which providers to list as ready-made presets, and whether cloud STT is ever enabled (default no).
 
-## 12. Cloud voices (TTS) with local fallback (decided Dec 5, 2026)
+## 12. Cloud voices (TTS) with local fallback (decided Dec 5, 2026 — REMOVED Dec 7, 2026)
+
+> Removed in the offline-only rework (see the status line at the top). Everything below describes the deleted design and is kept as history only. TTS is local Piper only.
 
 Same pattern as the cloud LLM (§11): when online, spoken replies may use a cloud voice — much more natural than Piper; when offline, Piper speaks instead. Per-request failover, no restart. Only the reply *text* goes to the provider — never audio of Kiel. Bring-your-own API key, off by default until a key is configured.
 

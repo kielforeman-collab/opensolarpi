@@ -11,10 +11,10 @@ use opensolar_offgrid::{
     actuate_circuit_relay, compute_autonomy_forecast, create_encrypted_backup,
     device_download_passphrase, dispatch_gpio_pin, dispatch_shelly_relay,
     evaluate_offgrid_diagnostics, evaluate_parallel_stack, list_backups, poll_homestead_sensors,
-    read_live_shunt, resolve_backup_passphrase, restore_encrypted_backup,
-    verify_encrypted_backup, AgsPersistedStats, AgsStatus, AutonomyForecast, BackupInventory,
-    HardwareGuardStatus, HomesteadSensorSnapshot, LoadManagerStatus, LocalAlertingStatus,
-    OffGridHealthReport, ParallelStackReport, VirtualCanBmsStatus,
+    read_live_shunt, resolve_backup_passphrase, restore_encrypted_backup, verify_encrypted_backup,
+    AgsPersistedStats, AgsStatus, AutonomyForecast, BackupInventory, HardwareGuardStatus,
+    HomesteadSensorSnapshot, LoadManagerStatus, LocalAlertingStatus, OffGridHealthReport,
+    ParallelStackReport, VirtualCanBmsStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -118,11 +118,9 @@ pub(crate) async fn run_ags_actuation_tick(
 
     let (ok, detail) = match cfg.offgrid.ags.relay_mode {
         AgsRelayMode::ShellyRelay => {
-            let ok = dispatch_shelly_relay(
-                &cfg.offgrid.ags.relay_target,
-                ags_status.relay_energized,
-            )
-            .await;
+            let ok =
+                dispatch_shelly_relay(&cfg.offgrid.ags.relay_target, ags_status.relay_energized)
+                    .await;
             (
                 ok,
                 format!(
@@ -378,7 +376,10 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                                 value: if energized { 1.0 } else { 0.0 },
                                 source: WriteSource::Automation,
                                 dry_run: false,
-                                reason: Some(format!("LoadShed tier `{}`: {}", tier.id, tier.reason)),
+                                reason: Some(format!(
+                                    "LoadShed tier `{}`: {}",
+                                    tier.id, tier.reason
+                                )),
                             };
                             let res = execute_audited_write(&state, req).await;
                             matches!(
@@ -409,7 +410,8 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                             );
                             if *cnt == ACTUATION_ALERT_FAILURE_THRESHOLD {
                                 let storage = Arc::clone(&state.storage);
-                                let msg = format!("Tier `{}` failed actuation {cnt} times", tier.id);
+                                let msg =
+                                    format!("Tier `{}` failed actuation {cnt} times", tier.id);
                                 let _ = tokio::task::spawn_blocking(move || {
                                     storage.record_alert(
                                         "warning",
@@ -462,8 +464,9 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
             // Persist AGS runtime/fuel/oil counters every 60s (12 ticks)
             if tick_count.is_multiple_of(12) {
                 let storage = Arc::clone(&state.storage);
-                let _ = tokio::task::spawn_blocking(move || save_ags_stats(&storage, &stats_snapshot))
-                    .await;
+                let _ =
+                    tokio::task::spawn_blocking(move || save_ags_stats(&storage, &stats_snapshot))
+                        .await;
             }
         }
     })
@@ -497,12 +500,19 @@ pub async fn get_offgrid_status(State(state): State<Arc<SharedState>>) -> impl I
     let data_dir = state.data_dir.clone();
     let backup_cfg = cfg.offgrid.backup.clone();
     let (history, backups) = tokio::task::spawn_blocking(move || {
-        let hist = storage.query_history(from_24h, to_now, 60).unwrap_or_default();
+        let hist = storage
+            .query_history(from_24h, to_now, 60)
+            .unwrap_or_default();
         let bks = list_backups(&data_dir, &backup_cfg);
         (hist, bks)
     })
     .await
-    .unwrap_or_else(|_| (Vec::new(), list_backups(&state.data_dir, &cfg.offgrid.backup)));
+    .unwrap_or_else(|_| {
+        (
+            Vec::new(),
+            list_backups(&state.data_dir, &cfg.offgrid.backup),
+        )
+    });
 
     let ags = {
         let a = state.offgrid_ags.read().await;
@@ -516,12 +526,8 @@ pub async fn get_offgrid_status(State(state): State<Arc<SharedState>>) -> impl I
         let l = state.offgrid_loads.read().await;
         l.status(&cfg.offgrid.load_shedding, snap.as_ref(), now)
     };
-    let autonomy = compute_autonomy_forecast(
-        &cfg.offgrid,
-        snap.as_ref(),
-        &history,
-        forecast.as_ref(),
-    );
+    let autonomy =
+        compute_autonomy_forecast(&cfg.offgrid, snap.as_ref(), &history, forecast.as_ref());
     let diagnostics = evaluate_offgrid_diagnostics(snap.as_ref(), &history, now);
     // VE.Direct shunt (item #27): when a shunt port is configured and attached,
     // read one live block from it and feed the parsed reading into telemetry.
@@ -640,8 +646,7 @@ pub async fn post_ags_command(
 
     let homestead =
         poll_homestead_sensors(&cfg.offgrid.homestead, &cfg.offgrid.ags, None, None).await;
-    let (fuel_pct, gen_temp_c, interlock_warnings) =
-        resolve_ags_interlock_inputs(&cfg, &homestead);
+    let (fuel_pct, gen_temp_c, interlock_warnings) = resolve_ags_interlock_inputs(&cfg, &homestead);
 
     let (message, status, stats) = {
         let mut ags = state.offgrid_ags.write().await;
@@ -765,7 +770,10 @@ pub async fn get_offgrid_backup_download(
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "opensolarpi-backup.ospbak".to_string());
             let mut headers = header::HeaderMap::new();
-            headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static("application/octet-stream"));
+            headers.insert(
+                header::CONTENT_TYPE,
+                header::HeaderValue::from_static("application/octet-stream"),
+            );
             headers.insert(
                 header::CONTENT_DISPOSITION,
                 header::HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
@@ -823,7 +831,8 @@ pub async fn post_offgrid_backup_verify(
         let resolved = resolve_backup_passphrase(&passphrase, &data_dir)?;
         verify_encrypted_backup(&path, &resolved)
     })
-    .await {
+    .await
+    {
         Ok(Ok(res)) => Json(res).into_response(),
         Ok(Err(e)) => (
             StatusCode::BAD_REQUEST,
@@ -1022,7 +1031,9 @@ pub fn validate_custom_profile_id(id: &str) -> Result<(), String> {
         || id.contains('/')
         || id.contains('\\')
         || id.contains("..")
-        || id.chars().any(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        || id
+            .chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
     {
         return Err(format!("Invalid custom profile id '{id}'"));
     }
@@ -1047,9 +1058,7 @@ pub struct CustomProfileEntry {
 /// they come from GET /api/v1/profiles. The in-memory registry only loads
 /// custom profiles at daemon startup, so a profile deleted here (or saved
 /// in Studio) takes effect after a restart.
-pub async fn list_custom_profiles(
-    State(state): State<Arc<SharedState>>,
-) -> impl IntoResponse {
+pub async fn list_custom_profiles(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
     let dir = state.data_dir.join("profiles");
     let mut entries: Vec<CustomProfileEntry> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&dir) {

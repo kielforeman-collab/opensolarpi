@@ -85,14 +85,7 @@
           "code": "06-09",
           "color": "muted",
           "active": true
-        },
-        {
-          "id": "n7",
-          "label": "CHAT",
-          "code": "07-23",
-          "color": "accent"
-        }
-      ]
+        }      ]
     },
     {
       "id": "hh-sections",

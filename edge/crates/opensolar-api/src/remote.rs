@@ -132,13 +132,17 @@ pub async fn post_tailscale_login_start(
     Json(login_status_json(&status))
 }
 
-pub async fn get_tailscale_login_status(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+pub async fn get_tailscale_login_status(
+    State(state): State<Arc<SharedState>>,
+) -> impl IntoResponse {
     let status = state.tailscale_login.status();
     sync_tailscale_config_if_connected(&state).await;
     Json(login_status_json(&status))
 }
 
-pub async fn post_tailscale_login_cancel(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+pub async fn post_tailscale_login_cancel(
+    State(state): State<Arc<SharedState>>,
+) -> impl IntoResponse {
     state.tailscale_login.cancel().await;
     Json(login_status_json(&state.tailscale_login.status()))
 }

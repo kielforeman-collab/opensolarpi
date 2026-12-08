@@ -2,6 +2,7 @@
 // run node:test against them. No test framework dependency.
 // Usage: npm test (from web/)
 import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,7 +17,7 @@ execFileSync(
     'src/lib/detection.ts',
     'src/lib/homestead.ts',
     'src/lib/layoutConfig.ts',
-    'src/lib/chat.ts',
+    'src/lib/voice.ts',
     '--outDir',
     'tests/.compiled',
     '--module',
@@ -30,7 +31,17 @@ execFileSync(
   { cwd: webDir, stdio: 'inherit' }
 );
 
-const res = spawnSync('node', ['--test', 'tests/onboarding.test.mjs', 'tests/detection.test.mjs', 'tests/homestead.test.mjs', 'tests/layout-config.test.mjs', 'tests/chat.test.mjs'], {
+// tsc preserves voice.ts's extensionless './connection' import, which
+// Node ESM cannot resolve — point the compiled output at the compiled
+// file. (connection.ts has only `import type` imports, so its own
+// compiled output needs no fix.)
+const voiceJsPath = path.join(testsDir, '.compiled', 'voice.js');
+fs.writeFileSync(
+  voiceJsPath,
+  fs.readFileSync(voiceJsPath, 'utf8').replace("from './connection'", "from './connection.js'")
+);
+
+const res = spawnSync('node', ['--test', 'tests/onboarding.test.mjs', 'tests/detection.test.mjs', 'tests/homestead.test.mjs', 'tests/layout-config.test.mjs', 'tests/voice.test.mjs'], {
   cwd: webDir,
   stdio: 'inherit'
 });

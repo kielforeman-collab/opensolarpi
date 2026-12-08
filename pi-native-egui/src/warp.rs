@@ -86,13 +86,37 @@ fn rounded_rect_path(rect: Rect, nw: f32, ne: f32, se: f32, sw: f32) -> Vec<Pos2
     use std::f32::consts::PI;
     let mut pts = Vec::new();
     // NW corner: left point -> top point.
-    arc_pts(&mut pts, Pos2::new(rect.min.x + nw, rect.min.y + nw), nw, PI, 3.0 * PI / 2.0);
+    arc_pts(
+        &mut pts,
+        Pos2::new(rect.min.x + nw, rect.min.y + nw),
+        nw,
+        PI,
+        3.0 * PI / 2.0,
+    );
     // NE corner: top point -> right point.
-    arc_pts(&mut pts, Pos2::new(rect.max.x - ne, rect.min.y + ne), ne, -PI / 2.0, 0.0);
+    arc_pts(
+        &mut pts,
+        Pos2::new(rect.max.x - ne, rect.min.y + ne),
+        ne,
+        -PI / 2.0,
+        0.0,
+    );
     // SE corner: right point -> bottom point.
-    arc_pts(&mut pts, Pos2::new(rect.max.x - se, rect.max.y - se), se, 0.0, PI / 2.0);
+    arc_pts(
+        &mut pts,
+        Pos2::new(rect.max.x - se, rect.max.y - se),
+        se,
+        0.0,
+        PI / 2.0,
+    );
     // SW corner: bottom point -> left point.
-    arc_pts(&mut pts, Pos2::new(rect.min.x + sw, rect.max.y - sw), sw, PI / 2.0, PI);
+    arc_pts(
+        &mut pts,
+        Pos2::new(rect.min.x + sw, rect.max.y - sw),
+        sw,
+        PI / 2.0,
+        PI,
+    );
     pts
 }
 
@@ -103,9 +127,21 @@ fn pill_path(rect: Rect) -> Vec<Pos2> {
     let r = rect.height() / 2.0;
     let mut pts = Vec::new();
     // Right end: top -> bottom through +x.
-    arc_pts(&mut pts, Pos2::new(rect.max.x - r, rect.center().y), r, -PI / 2.0, PI / 2.0);
+    arc_pts(
+        &mut pts,
+        Pos2::new(rect.max.x - r, rect.center().y),
+        r,
+        -PI / 2.0,
+        PI / 2.0,
+    );
     // Left end: bottom -> top through -x.
-    arc_pts(&mut pts, Pos2::new(rect.min.x + r, rect.center().y), r, PI / 2.0, 3.0 * PI / 2.0);
+    arc_pts(
+        &mut pts,
+        Pos2::new(rect.min.x + r, rect.center().y),
+        r,
+        PI / 2.0,
+        3.0 * PI / 2.0,
+    );
     pts
 }
 
@@ -119,15 +155,25 @@ fn seg_left_path(rect: Rect) -> Vec<Pos2> {
         Pos2::new(rect.max.x, rect.min.y),
         Pos2::new(rect.max.x, rect.max.y),
     ];
-    arc_pts(&mut pts, Pos2::new(rect.min.x + r, rect.center().y), r, PI / 2.0, 3.0 * PI / 2.0);
+    arc_pts(
+        &mut pts,
+        Pos2::new(rect.min.x + r, rect.center().y),
+        r,
+        PI / 2.0,
+        3.0 * PI / 2.0,
+    );
     pts
 }
-
 
 /// Scale a path's points about a centre (for hover glow / tap bounce).
 fn scale_pts(pts: Vec<Pos2>, center: Pos2, f: f32) -> Vec<Pos2> {
     pts.into_iter()
-        .map(|pt| Pos2::new(center.x + (pt.x - center.x) * f, center.y + (pt.y - center.y) * f))
+        .map(|pt| {
+            Pos2::new(
+                center.x + (pt.x - center.x) * f,
+                center.y + (pt.y - center.y) * f,
+            )
+        })
         .collect()
 }
 
@@ -224,13 +270,14 @@ pub(crate) fn shape_static(
     font_size: f32,
     text_color: Color32,
 ) {
-    shape_draw_bar(p, rect, base, bar_color, shape, label, font_size, text_color);
+    shape_draw_bar(
+        p, rect, base, bar_color, shape, label, font_size, text_color,
+    );
 }
 
 fn pill(p: &Painter, rect: Rect, color: Color32) {
     path_fill(p, shape_path(BtnShape::Pill, rect), color);
 }
-
 
 /// Draw a button from an explicit path shape and return true when clicked.
 /// Feedback follows LCARdS §1.8: glow on hover, bounce on tap, a small
@@ -262,7 +309,8 @@ pub(crate) fn shape_btn(
     if resp.hovered() && was_hovered != Some(true) {
         crate::sound::play(lcars::SoundEvent::CardHover);
     }
-    ui.ctx().memory_mut(|m| m.data.insert_temp(id, resp.hovered()));
+    ui.ctx()
+        .memory_mut(|m| m.data.insert_temp(id, resp.hovered()));
     // Tap bounce: 400 ms from the stored click time.
     let tap_t = ui
         .ctx()
@@ -294,7 +342,6 @@ pub(crate) fn shape_btn(
     shape_draw_bar(p, vis, base, bar, shape, label, font_size, text_color);
     resp.clicked()
 }
-
 
 /// Antonio label text.
 fn text(p: &Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32) {
@@ -379,10 +426,7 @@ fn flow_pipe(
         let d0 = x.max(x0);
         let d1 = (x + dash).min(x1);
         if d1 > d0 {
-            let r = Rect::from_min_size(
-                Pos2::new(d0, y - 3.0 * s),
-                Vec2::new(d1 - d0, 6.0 * s),
-            );
+            let r = Rect::from_min_size(Pos2::new(d0, y - 3.0 * s), Vec2::new(d1 - d0, 6.0 * s));
             p.rect_filled(r, 3.0 * s, bright);
         }
         x += spacing;
@@ -633,7 +677,11 @@ pub fn draw_shell_top_frame(
         (
             "PV ARRAY",
             fmt_w(sample.pv_w),
-            if sample.pv_w > 50.0 { "NOMINAL" } else { "IDLE" },
+            if sample.pv_w > 50.0 {
+                "NOMINAL"
+            } else {
+                "IDLE"
+            },
             pal.text_on_dark,
         ),
         (
@@ -645,7 +693,11 @@ pub fn draw_shell_top_frame(
         (
             "RX-12K INVERTER",
             "97.2% EFF".to_string(),
-            if sample.inv_online { "ONLINE" } else { "OFFLINE" },
+            if sample.inv_online {
+                "ONLINE"
+            } else {
+                "OFFLINE"
+            },
             if sample.inv_online {
                 pal.text_on_dark
             } else {
@@ -1018,7 +1070,10 @@ fn stat_pill(
     );
     let galley = p.layout_no_wrap(
         num.to_string(),
-        FontId::new(m.fs(22.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())),
+        FontId::new(
+            m.fs(22.0),
+            FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into()),
+        ),
         pal.text_on_light,
     );
     p.galley(
@@ -1028,7 +1083,10 @@ fn stat_pill(
     );
     text_bold(
         &p,
-        Pos2::new(tx + galley.size().x + 3.0 * m.s, rect.min.y + 16.0 * m.s + 7.0 * m.s),
+        Pos2::new(
+            tx + galley.size().x + 3.0 * m.s,
+            rect.min.y + 16.0 * m.s + 7.0 * m.s,
+        ),
         Align2::LEFT_TOP,
         unit,
         m.fs(11.0),
@@ -1457,7 +1515,11 @@ pub fn draw_warp_core(
         );
         iy += 12.0;
     }
-    let mode_short = sample.mode.split(" (").next().unwrap_or(sample.mode.as_str());
+    let mode_short = sample
+        .mode
+        .split(" (")
+        .next()
+        .unwrap_or(sample.mode.as_str());
     text(
         &p,
         m.p(inv_x, iy),
@@ -1640,7 +1702,11 @@ pub fn draw_warp_core(
         Align2::RIGHT_TOP,
         if sample.fault { "FAULT" } else { "ALL NOMINAL" },
         m.fs(11.0),
-        if sample.fault { lcars::orange_red() } else { pal.sky },
+        if sample.fault {
+            lcars::orange_red()
+        } else {
+            pal.sky
+        },
     );
     let subs: [(&str, Color32, &str, String, &str, Color32); 4] = [
         (
@@ -1679,7 +1745,11 @@ pub fn draw_warp_core(
             pal.brick,
             "RX-12K INVERTER",
             "11.4 kW max".to_string(),
-            if sample.inv_online { "ONLINE" } else { "OFFLINE" },
+            if sample.inv_online {
+                "ONLINE"
+            } else {
+                "OFFLINE"
+            },
             if sample.inv_online {
                 pal.text_on_dark
             } else {

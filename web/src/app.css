@@ -833,10 +833,6 @@ pre.codebox {
   color: var(--text-muted);
 }
 
-.top-spacer {
-  flex: 1;
-}
-
 .conn {
   display: inline-flex;
   align-items: center;

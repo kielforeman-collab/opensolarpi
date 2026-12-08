@@ -7,6 +7,7 @@ mod poller;
 mod remote;
 mod setup;
 mod system;
+mod voice;
 
 use anyhow::Result;
 use auth::{
@@ -15,27 +16,10 @@ use auth::{
     post_auth_totp_setup, post_totp_recovery_codes_regenerate, post_totp_recovery_codes_revoke,
     require_edge_auth, EdgeAuthManager,
 };
-use ecosystem::{
-    get_ev_charger_status, get_smart_meter_status, get_spot_tariffs, get_sys_ota,
-    get_sys_ota_check, get_sys_status, post_ev_charger_control, post_refresh_spot_tariffs,
-    post_sys_hdmi, post_sys_hotspot_password, post_sys_os_password, post_sys_ota_apply,
-    post_sys_ota_rollback, post_sys_ota_rotate_key, post_sys_wifi_provision, put_plugins_config,
-    run_ota_boot_watchdog_check, spawn_ota_boot_watchdog,
-};
-use offgrid::{
-    delete_custom_profile, get_offgrid_backup_download, get_offgrid_status, list_custom_profiles,
-    load_ags_stats, post_ags_command, post_load_override, post_local_alert_dispatch,
-    post_local_alert_silence, post_offgrid_backup_restore, post_offgrid_backup_run,
-    post_offgrid_backup_verify, post_save_custom_profile, post_validate_profile_yaml,
-    put_offgrid_config, spawn_offgrid_supervisor,
-};
-use opensolar_offgrid::{
-    AgsController, HardwareGuardEngine, LocalAlertManager, OffGridLoadManager, VirtualCanBmsEngine,
-};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
-use axum::middleware::Next;
 use axum::http::{header, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -44,8 +28,24 @@ use clap::Parser;
 use control::{
     execute_audited_write, spawn_automation_loop, spawn_forecast_loop, spawn_mqtt_set_handler,
 };
-use detection::{get_detection_scan, get_profile_verifications, post_detection_confirm, post_detection_scan};
+use detection::{
+    get_detection_scan, get_profile_verifications, post_detection_confirm, post_detection_scan,
+};
+use ecosystem::{
+    get_ev_charger_status, get_smart_meter_status, get_spot_tariffs, get_sys_ota,
+    get_sys_ota_check, get_sys_status, post_ev_charger_control, post_refresh_spot_tariffs,
+    post_sys_hdmi, post_sys_hotspot_password, post_sys_os_password, post_sys_ota_apply,
+    post_sys_ota_rollback, post_sys_ota_rotate_key, post_sys_wifi_provision, put_plugins_config,
+    run_ota_boot_watchdog_check, spawn_ota_boot_watchdog,
+};
 use futures_util::{SinkExt, StreamExt};
+use offgrid::{
+    delete_custom_profile, get_offgrid_backup_download, get_offgrid_status, list_custom_profiles,
+    load_ags_stats, post_ags_command, post_load_override, post_local_alert_dispatch,
+    post_local_alert_silence, post_offgrid_backup_restore, post_offgrid_backup_run,
+    post_offgrid_backup_verify, post_save_custom_profile, post_validate_profile_yaml,
+    put_offgrid_config, spawn_offgrid_supervisor,
+};
 use opensolar_alerts::send_alert;
 use opensolar_automation::{default_demo_rules, fetch_pv_forecast, AutomationEngine};
 use opensolar_core::{
@@ -54,30 +54,30 @@ use opensolar_core::{
     DeviceSettingState, RegisterSpace, SiteSnapshot, TariffConfig, TransportConfig, WriteRequest,
     WriteSource, WriteStatus,
 };
+use opensolar_core::{generate_claim_code, DeviceIdentity, TailscaleLoginManager};
 use opensolar_drivers::{ProfileRegistry, WritePipeline};
 use opensolar_hal::{discover_serial_ports, scan_registers, BusArbitrator};
 use opensolar_mqtt::{
     generate_mosquitto_bridge_config, spawn_mqtt_publisher, MqttPublishCommand, MqttSetCommand,
     MqttSettingMeta,
 };
-use opensolar_storage::{HistoryPoint, Storage};
-use opensolar_core::{
-    generate_claim_code, DeviceIdentity, TailscaleLoginManager,
+use opensolar_offgrid::{
+    AgsController, HardwareGuardEngine, LocalAlertManager, OffGridLoadManager, VirtualCanBmsEngine,
 };
+use opensolar_storage::{HistoryPoint, Storage};
 use poller::{
     refresh_settings_cache, spawn_poller, spawn_settings_cache_refresher,
     spawn_telemetry_retention_loop, SharedState,
 };
 use remote::{
-    get_remote_status, get_tailscale_login_status, post_rotate_claim_code,
-    post_tailscale_connect, post_tailscale_login_cancel, post_tailscale_login_start,
-    post_tailscale_logout,
+    get_remote_status, get_tailscale_login_status, post_rotate_claim_code, post_tailscale_connect,
+    post_tailscale_login_cancel, post_tailscale_login_start, post_tailscale_logout,
 };
+use serde::{Deserialize, Serialize};
 use setup::{
     delete_paired_device, get_onboarding_qr_svg, get_paired_devices, get_setup_state,
     post_setup_claim,
 };
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -85,6 +85,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
+use voice::{get_voice_status, post_voice_text, post_voice_turn};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -111,7 +112,6 @@ struct Args {
     #[arg(long, env = "OPENSOLAR_SIM_RIG", default_value_t = false)]
     sim_rig: bool,
 }
-
 
 /// The PWA shell (`/` / `index.html`, any SPA fallback returning `text/html`)
 /// and the service worker itself must never be served stale: browsers + the SW
@@ -164,9 +164,7 @@ async fn main() -> Result<()> {
             // devices), unless the developer explicitly opted into the
             // localhost simulator rig with --sim-rig / OPENSOLAR_SIM_RIG=1.
             let default_cfg = if args.sim_rig {
-                tracing::info!(
-                    "No stored config: seeding developer simulator rig (--sim-rig)"
-                );
+                tracing::info!("No stored config: seeding developer simulator rig (--sim-rig)");
                 AppConfig::sim_rig()
             } else {
                 AppConfig::default()
@@ -288,6 +286,7 @@ async fn main() -> Result<()> {
         detection_scans: RwLock::new(HashMap::new()),
         tailscale_login: Arc::new(TailscaleLoginManager::new()),
         ota_lock: tokio::sync::Mutex::new(()),
+        voice_turn_lock: tokio::sync::Mutex::new(()),
     });
 
     // Phase 1 #1: first-boot kiosk — an unclaimed Pi boots into the kiosk
@@ -330,11 +329,10 @@ async fn main() -> Result<()> {
                 res.active_version,
                 res.message
             );
-            let _ = state.storage.record_alert(
-                "critical",
-                "OTA Boot Watchdog Rollback",
-                &res.message,
-            );
+            let _ =
+                state
+                    .storage
+                    .record_alert("critical", "OTA Boot Watchdog Rollback", &res.message);
         }
         Ok(None) => {}
         Err(e) => {
@@ -370,9 +368,7 @@ async fn main() -> Result<()> {
             args.web_dir.display()
         );
         let web_router = Router::new()
-            .fallback_service(
-                ServeDir::new(&args.web_dir).fallback(ServeFile::new(index_file)),
-            )
+            .fallback_service(ServeDir::new(&args.web_dir).fallback(ServeFile::new(index_file)))
             .layer(axum::middleware::from_fn(no_cache_shell));
         api_router.fallback_service(web_router)
     } else {
@@ -441,10 +437,7 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         .route("/api/v1/forecast/refresh", post(post_refresh_forecast))
         .route("/api/v1/settings", get(get_settings))
         .route("/api/v1/settings/write", post(post_write_setting))
-        .route(
-            "/api/v1/settings/:device_id/:key",
-            put(put_device_setting),
-        )
+        .route("/api/v1/settings/:device_id/:key", put(put_device_setting))
         .route("/api/v1/settings/audit", get(get_settings_audit))
         .route(
             "/api/v1/automations",
@@ -454,11 +447,20 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
             "/api/v1/automations/:id",
             put(put_automation).delete(delete_automation),
         )
-        .route("/api/v1/automations/evaluate", post(post_evaluate_automations))
+        .route(
+            "/api/v1/automations/evaluate",
+            post(post_evaluate_automations),
+        )
         .route("/api/v1/automations/audit", get(get_automations_audit))
         .route("/api/v1/remote/status", get(get_remote_status))
-        .route("/api/v1/remote/pairing/rotate", post(post_rotate_claim_code))
-        .route("/api/v1/remote/tailscale/connect", post(post_tailscale_connect))
+        .route(
+            "/api/v1/remote/pairing/rotate",
+            post(post_rotate_claim_code),
+        )
+        .route(
+            "/api/v1/remote/tailscale/connect",
+            post(post_tailscale_connect),
+        )
         .route(
             "/api/v1/remote/tailscale/login/start",
             post(post_tailscale_login_start),
@@ -471,9 +473,15 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
             "/api/v1/remote/tailscale/login/cancel",
             post(post_tailscale_login_cancel),
         )
-        .route("/api/v1/remote/tailscale/logout", post(post_tailscale_logout))
+        .route(
+            "/api/v1/remote/tailscale/logout",
+            post(post_tailscale_logout),
+        )
         .route("/api/v1/setup/state", get(get_setup_state))
-        .route("/api/v1/setup/onboarding-qr.svg", get(get_onboarding_qr_svg))
+        .route(
+            "/api/v1/setup/onboarding-qr.svg",
+            get(get_onboarding_qr_svg),
+        )
         .route("/api/v1/setup/claim", post(post_setup_claim))
         .route("/api/v1/setup/devices", get(get_paired_devices))
         .route("/api/v1/setup/devices/:id", delete(delete_paired_device))
@@ -555,6 +563,9 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         )
         .route("/api/v1/alerts/test", post(post_test_alert))
         .route("/api/v1/ws/stream", get(ws_stream))
+        .route("/api/v1/voice/turn", post(post_voice_turn))
+        .route("/api/v1/voice/text", post(post_voice_text))
+        .route("/api/v1/voice/status", get(get_voice_status))
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state),
             require_edge_auth,
@@ -656,7 +667,12 @@ struct HistoryQuery {
 const MAX_HISTORY_SPAN_S: i64 = 7 * 86_400;
 const MAX_HISTORY_POINTS: usize = 5_000;
 
-fn clamp_history_window(q_from: Option<i64>, q_to: Option<i64>, q_step: Option<i64>, default_span_s: i64) -> (i64, i64, i64) {
+fn clamp_history_window(
+    q_from: Option<i64>,
+    q_to: Option<i64>,
+    q_step: Option<i64>,
+    default_span_s: i64,
+) -> (i64, i64, i64) {
     let now = Utc::now().timestamp();
     let to = q_to.unwrap_or(now);
     let mut from = q_from.unwrap_or(to - default_span_s);
@@ -675,10 +691,7 @@ fn clamp_history_window(q_from: Option<i64>, q_to: Option<i64>, q_step: Option<i
         900
     };
     let min_step_for_cap = (span + MAX_HISTORY_POINTS as i64 - 1) / MAX_HISTORY_POINTS as i64;
-    let step = q_step
-        .unwrap_or(default_step)
-        .max(min_step_for_cap)
-        .max(1);
+    let step = q_step.unwrap_or(default_step).max(min_step_for_cap).max(1);
     (from, to, step)
 }
 
@@ -768,12 +781,12 @@ async fn export_history_csv(
 async fn get_totals(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
     let cfg = state.config.read().await.clone();
     let storage = Arc::clone(&state.storage);
-    let all_days = tokio::task::spawn_blocking(move || {
-        storage.query_daily_totals(400).unwrap_or_default()
-    })
-    .await
-    .unwrap_or_default();
-    let analytics = compute_totals_analytics(&all_days, Utc::now(), cfg.tz_offset_hours, &cfg.tariff);
+    let all_days =
+        tokio::task::spawn_blocking(move || storage.query_daily_totals(400).unwrap_or_default())
+            .await
+            .unwrap_or_default();
+    let analytics =
+        compute_totals_analytics(&all_days, Utc::now(), cfg.tz_offset_hours, &cfg.tariff);
     Json(analytics)
 }
 
@@ -789,10 +802,7 @@ async fn post_resample_totals(
 ) -> Response {
     let req = body.map(|b| b.0).unwrap_or_default();
     let cfg = state.config.read().await.clone();
-    let samples = match state
-        .storage
-        .query_telemetry_for_resample(req.from, req.to)
-    {
+    let samples = match state.storage.query_telemetry_for_resample(req.from, req.to) {
         Ok(s) => s,
         Err(e) => {
             return (
@@ -916,7 +926,9 @@ async fn post_write_setting(
     let status_code = match res.status {
         WriteStatus::Applied | WriteStatus::Unchanged | WriteStatus::DryRun => StatusCode::OK,
         WriteStatus::Rejected => StatusCode::FORBIDDEN,
-        WriteStatus::CooldownBlocked | WriteStatus::DailyCapBlocked => StatusCode::TOO_MANY_REQUESTS,
+        WriteStatus::CooldownBlocked | WriteStatus::DailyCapBlocked => {
+            StatusCode::TOO_MANY_REQUESTS
+        }
         WriteStatus::Mismatch | WriteStatus::TransportError => StatusCode::BAD_GATEWAY,
     };
     (status_code, Json(res)).into_response()
@@ -951,11 +963,10 @@ async fn put_device_setting(
 
 async fn get_settings_audit(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
     let storage = Arc::clone(&state.storage);
-    let audits = tokio::task::spawn_blocking(move || {
-        storage.recent_write_audits(100).unwrap_or_default()
-    })
-    .await
-    .unwrap_or_default();
+    let audits =
+        tokio::task::spawn_blocking(move || storage.recent_write_audits(100).unwrap_or_default())
+            .await
+            .unwrap_or_default();
     Json(audits)
 }
 
@@ -1102,13 +1113,15 @@ fn validate_and_clamp_config(
             TransportConfig::ModbusTcp { host, port, .. }
             | TransportConfig::RtuOverTcp { host, port, .. } => {
                 if host.trim().is_empty() || *port == 0 {
-                    return Err(format!(
-                        "Device '{id}' has invalid TCP transport host/port"
-                    ));
+                    return Err(format!("Device '{id}' has invalid TCP transport host/port"));
                 }
             }
-            TransportConfig::ModbusRtu { port, baud_rate, .. }
-            | TransportConfig::PassiveRs485 { port, baud_rate, .. } => {
+            TransportConfig::ModbusRtu {
+                port, baud_rate, ..
+            }
+            | TransportConfig::PassiveRs485 {
+                port, baud_rate, ..
+            } => {
                 if port.trim().is_empty() || *baud_rate == 0 {
                     return Err(format!(
                         "Device '{id}' has invalid serial transport port/baud"
@@ -1119,12 +1132,10 @@ fn validate_and_clamp_config(
     }
 
     // Clamp control caps and polling/storage intervals to safe bounds
-    new_cfg.control.default_daily_write_cap =
-        new_cfg.control.default_daily_write_cap.clamp(1, 500);
+    new_cfg.control.default_daily_write_cap = new_cfg.control.default_daily_write_cap.clamp(1, 500);
     new_cfg.poll_interval_ms = new_cfg.poll_interval_ms.clamp(500, 30_000);
     new_cfg.storage_flush_interval_s = new_cfg.storage_flush_interval_s.clamp(5, 300);
-    new_cfg.appliance.ota_watchdog_seconds =
-        new_cfg.appliance.ota_watchdog_seconds.clamp(15, 600);
+    new_cfg.appliance.ota_watchdog_seconds = new_cfg.appliance.ota_watchdog_seconds.clamp(15, 600);
 
     Ok(())
 }
@@ -1558,6 +1569,7 @@ mod tests {
             detection_scans: RwLock::new(HashMap::new()),
             tailscale_login: Arc::new(TailscaleLoginManager::new()),
             ota_lock: tokio::sync::Mutex::new(()),
+            voice_turn_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -1640,7 +1652,13 @@ mod tests {
         let (mut ws_cookie, _) = tokio_tungstenite::connect_async(cookie_req)
             .await
             .expect("Authenticated cookie WS must upgrade");
-        let snap_txt = ws_cookie.next().await.unwrap().unwrap().into_text().unwrap();
+        let snap_txt = ws_cookie
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap();
         let snap_json: serde_json::Value = serde_json::from_str(&snap_txt).unwrap();
         assert_eq!(snap_json["kind"], "snapshot");
         let _ = ws_cookie.close(None).await;
@@ -1817,7 +1835,10 @@ mod tests {
         // Hardware guard must send ZERO CAN frames and NOT arm LVD from GET
         assert_eq!(r1["hardware_guard"]["can_tx_count"], 0);
         assert_eq!(r2["hardware_guard"]["can_tx_count"], 0);
-        assert!(r2["hardware_guard"]["sniffer_frames"].as_array().unwrap().is_empty());
+        assert!(r2["hardware_guard"]["sniffer_frames"]
+            .as_array()
+            .unwrap()
+            .is_empty());
         assert!(r2["hardware_guard"]["low_voltage_countdown_s"].is_null());
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1829,7 +1850,12 @@ mod tests {
         let state = make_test_state(&dir);
         // Pin the key to None: release builds bake a default key in, and this
         // test must exercise the fail-closed path regardless of build env.
-        state.config.write().await.appliance.ota_mldsa87_public_key_hex = None;
+        state
+            .config
+            .write()
+            .await
+            .appliance
+            .ota_mldsa87_public_key_hex = None;
         let addr = spawn_test_server(Arc::clone(&state)).await;
         let (session_tok, _) = state.auth.issue_session_token().unwrap();
         let client = reqwest::Client::new();
@@ -2192,8 +2218,7 @@ mod tests {
             .unwrap();
         assert_eq!(resp_wide.status(), StatusCode::OK);
         let wide_json: serde_json::Value = resp_wide.json().await.unwrap();
-        let wide_span =
-            wide_json["to"].as_i64().unwrap() - wide_json["from"].as_i64().unwrap();
+        let wide_span = wide_json["to"].as_i64().unwrap() - wide_json["from"].as_i64().unwrap();
         assert!(
             wide_span <= 7 * 86_400,
             "GET /history must clamp span to <= 7 days, got {wide_span}s"
@@ -2313,16 +2338,26 @@ mod tests {
 
         // Install v0.1.0 and confirm it healthy
         let m1 = sign_manifest("0.1.0", &p1, bin_v1);
-        opensolar_sys::apply_signed_ota_update_with_options(&dir, &m1, Some(&pub_hex), &offline_opts)
-            .await
-            .unwrap();
+        opensolar_sys::apply_signed_ota_update_with_options(
+            &dir,
+            &m1,
+            Some(&pub_hex),
+            &offline_opts,
+        )
+        .await
+        .unwrap();
         opensolar_sys::confirm_ota_boot_health(&dir).unwrap();
 
         // Install v0.2.0 and do NOT confirm healthy (simulating crash-looping bad upgrade)
         let m2 = sign_manifest("0.2.0", &p2, bin_v2);
-        opensolar_sys::apply_signed_ota_update_with_options(&dir, &m2, Some(&pub_hex), &offline_opts)
-            .await
-            .unwrap();
+        opensolar_sys::apply_signed_ota_update_with_options(
+            &dir,
+            &m2,
+            Some(&pub_hex),
+            &offline_opts,
+        )
+        .await
+        .unwrap();
 
         let appliance = opensolar_core::ApplianceConfig {
             ota_mldsa87_public_key_hex: Some(pub_hex),
@@ -2331,14 +2366,22 @@ mod tests {
         };
 
         // Before deadline (+10s): must NOT roll back yet
-        let before = run_ota_boot_watchdog_check(&dir, &appliance, Utc::now() + chrono::Duration::seconds(10))
-            .unwrap();
+        let before = run_ota_boot_watchdog_check(
+            &dir,
+            &appliance,
+            Utc::now() + chrono::Duration::seconds(10),
+        )
+        .unwrap();
         assert!(before.is_none());
 
         // Past watchdog deadline (+90s) with no confirm: must roll back to verified 0.1.0
-        let rolled = run_ota_boot_watchdog_check(&dir, &appliance, Utc::now() + chrono::Duration::seconds(90))
-            .unwrap()
-            .expect("Expired unconfirmed OTA slot must roll back");
+        let rolled = run_ota_boot_watchdog_check(
+            &dir,
+            &appliance,
+            Utc::now() + chrono::Duration::seconds(90),
+        )
+        .unwrap()
+        .expect("Expired unconfirmed OTA slot must roll back");
         assert_eq!(rolled.active_version, "0.1.0");
         assert!(rolled.verified_signature);
 
@@ -3079,11 +3122,26 @@ mod tests {
             .unwrap();
         assert_eq!(st.status(), StatusCode::OK);
         let st_body: serde_json::Value = st.json().await.unwrap();
-        assert_eq!(st_body["homestead"]["cistern_source"], "simulated-homestead");
-        assert_eq!(st_body["homestead"]["fuel_tank_source"], "simulated-homestead");
-        assert_eq!(st_body["homestead"]["battery_room_source"], "simulated-ds18b20");
-        assert_eq!(st_body["homestead"]["barometric_source"], "simulated-homestead");
-        assert_eq!(st_body["homestead"]["outdoor_source"], "simulated-homestead");
+        assert_eq!(
+            st_body["homestead"]["cistern_source"],
+            "simulated-homestead"
+        );
+        assert_eq!(
+            st_body["homestead"]["fuel_tank_source"],
+            "simulated-homestead"
+        );
+        assert_eq!(
+            st_body["homestead"]["battery_room_source"],
+            "simulated-ds18b20"
+        );
+        assert_eq!(
+            st_body["homestead"]["barometric_source"],
+            "simulated-homestead"
+        );
+        assert_eq!(
+            st_body["homestead"]["outdoor_source"],
+            "simulated-homestead"
+        );
         assert_eq!(st_body["local_alerts"]["cabin_beacon_gpio_ok"], false);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -3481,10 +3539,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(revoke_one.status(), StatusCode::OK);
-        assert_eq!(revoke_one.json::<serde_json::Value>().await.unwrap()["remaining"], 9);
+        assert_eq!(
+            revoke_one.json::<serde_json::Value>().await.unwrap()["remaining"],
+            9
+        );
         let revoked_dead = client
             .post(format!("http://{addr}/api/v1/auth/login"))
-            .json(&serde_json::json!({"password": "RecoveryHttp2026!", "totp_code": fresh_codes[2]}))
+            .json(
+                &serde_json::json!({"password": "RecoveryHttp2026!", "totp_code": fresh_codes[2]}),
+            )
             .send()
             .await
             .unwrap();
@@ -3499,7 +3562,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(revoke_all.status(), StatusCode::OK);
-        assert_eq!(revoke_all.json::<serde_json::Value>().await.unwrap()["remaining"], 0);
+        assert_eq!(
+            revoke_all.json::<serde_json::Value>().await.unwrap()["remaining"],
+            0
+        );
 
         // With no codes left, a normal TOTP code still logs in.
         let code_now = totp_code_for_step(&secret, now_step()).unwrap();
@@ -3521,7 +3587,12 @@ mod tests {
         let state = make_test_state(&dir);
         // Pin the key to None: release builds bake a default key in, and this
         // test asserts the key starts unset regardless of build env.
-        state.config.write().await.appliance.ota_mldsa87_public_key_hex = None;
+        state
+            .config
+            .write()
+            .await
+            .appliance
+            .ota_mldsa87_public_key_hex = None;
         state
             .auth
             .set_password(&state.storage, "OtaAdminPass2026!")
@@ -3554,7 +3625,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(wrong_pw.status(), StatusCode::UNAUTHORIZED);
-        assert!(state.config.read().await.appliance.ota_mldsa87_public_key_hex.is_none());
+        assert!(state
+            .config
+            .read()
+            .await
+            .appliance
+            .ota_mldsa87_public_key_hex
+            .is_none());
 
         // 3. Enable TOTP (step - 1) -> password alone returns 401 with totp_required=true
         let (secret, _, _) = state.auth.start_totp_enrolment().await.unwrap();
@@ -3585,8 +3662,8 @@ mod tests {
         );
 
         // 4. Valid password + next TOTP step rotates key
-        let code_now = totp_code_for_step(&secret, (Utc::now().timestamp().max(0) as u64) / 30)
-            .unwrap();
+        let code_now =
+            totp_code_for_step(&secret, (Utc::now().timestamp().max(0) as u64) / 30).unwrap();
         let ok = client
             .post(format!("http://{addr}/api/v1/sys/ota/key"))
             .bearer_auth(&tok2)
@@ -3644,8 +3721,11 @@ mod tests {
     async fn no_cache_shell_marks_spa_subroutes_and_sw_uncacheable_but_leaves_hashed_assets() {
         let dir = std::env::temp_dir().join(format!("osp_nocache_{}", Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("assets")).unwrap();
-        std::fs::write(dir.join("index.html"), "<!doctype html><html><body>app</body></html>")
-            .unwrap();
+        std::fs::write(
+            dir.join("index.html"),
+            "<!doctype html><html><body>app</body></html>",
+        )
+        .unwrap();
         std::fs::write(dir.join("sw.js"), "// service worker").unwrap();
         std::fs::write(dir.join("assets/index-abc123.js"), "console.log(1);").unwrap();
 
@@ -3879,7 +3959,9 @@ mod tests {
         let client = reqwest::Client::new();
 
         let status: serde_json::Value = client
-            .get(format!("http://{addr}/api/v1/remote/tailscale/login/status"))
+            .get(format!(
+                "http://{addr}/api/v1/remote/tailscale/login/status"
+            ))
             .header("Authorization", format!("Bearer {session_tok}"))
             .send()
             .await
@@ -3992,7 +4074,9 @@ mod tests {
 
         // 2. Unknown scan id -> 404.
         let missing = client
-            .get(format!("http://{addr}/api/v1/detection/scan/does-not-exist"))
+            .get(format!(
+                "http://{addr}/api/v1/detection/scan/does-not-exist"
+            ))
             .bearer_auth(&tok)
             .send()
             .await
@@ -4267,5 +4351,140 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
 
+    #[tokio::test]
+    async fn voice_routes_are_auth_gated() {
+        let dir = std::env::temp_dir().join(format!("osp_voice_auth_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let client = reqwest::Client::new();
+
+        // GET status without a token → 401.
+        let unauth_status = client
+            .get(format!("http://{addr}/api/v1/voice/status"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_status.status(), StatusCode::UNAUTHORIZED);
+
+        // POST turn without a token → 401 (never runs the voice binary).
+        let unauth_turn = client
+            .post(format!("http://{addr}/api/v1/voice/turn"))
+            .body(b"RIFF\x00\x00\x00\x00WAVE".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_turn.status(), StatusCode::UNAUTHORIZED);
+
+        // POST text without a token → 401.
+        let unauth_text = client
+            .post(format!("http://{addr}/api/v1/voice/text"))
+            .json(&serde_json::json!({ "text": "what is the battery at" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_text.status(), StatusCode::UNAUTHORIZED);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn voice_status_returns_last_audit_entry() {
+        let dir = std::env::temp_dir().join(format!("osp_voice_status_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("voice-audit.jsonl");
+        std::fs::write(
+            &log_path,
+            "{\"ts\":\"2026-12-07T10:00:00Z\",\"transcript\":\"what is the battery at\",\"reply\":\"Battery is at 74 percent.\"}\n",
+        )
+        .unwrap();
+        // Point the status handler at the test log (no other test reads
+        // this var).
+        std::env::set_var("OPENSOLAR_VOICE_AUDIT_LOG", &log_path);
+        let state = make_test_state(&dir);
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (session_tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+
+        let resp = client
+            .get(format!("http://{addr}/api/v1/voice/status"))
+            .bearer_auth(&session_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["wake_word"], "hey jarvis");
+        assert_eq!(body["offline_only"], true);
+        assert_eq!(body["last"]["transcript"], "what is the battery at");
+        assert_eq!(body["last"]["reply"], "Battery is at 74 percent.");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn voice_turn_rejects_non_wav_and_reports_missing_binary() {
+        let dir = std::env::temp_dir().join(format!("osp_voice_turn_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (session_tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+
+        // Non-WAV bytes → 400, before any binary is spawned.
+        let bad = client
+            .post(format!("http://{addr}/api/v1/voice/turn"))
+            .bearer_auth(&session_tok)
+            .body(b"not a wav file at all".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+        // A RIFF/WAVE header with a voice binary that does not exist →
+        // 503 (spawn failure), not a fake turn result.
+        std::env::set_var("OPENSOLAR_VOICE_BINARY", "/nonexistent/opensolarpi-voice");
+        let missing = client
+            .post(format!("http://{addr}/api/v1/voice/turn"))
+            .bearer_auth(&session_tok)
+            .body(b"RIFF\x00\x00\x00\x00WAVE".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn voice_text_rejects_empty_and_reports_missing_binary() {
+        let dir = std::env::temp_dir().join(format!("osp_voice_text_{}", Uuid::new_v4()));
+        let state = make_test_state(&dir);
+        let addr = spawn_test_server(Arc::clone(&state)).await;
+        let (session_tok, _) = state.auth.issue_session_token().unwrap();
+        let client = reqwest::Client::new();
+
+        // Empty text → 400, before any binary is spawned.
+        let empty = client
+            .post(format!("http://{addr}/api/v1/voice/text"))
+            .bearer_auth(&session_tok)
+            .json(&serde_json::json!({ "text": "   " }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+
+        // A real question with a voice binary that does not exist →
+        // 503 (spawn failure), not a fake answer.
+        std::env::set_var("OPENSOLAR_VOICE_BINARY", "/nonexistent/opensolarpi-voice");
+        let missing = client
+            .post(format!("http://{addr}/api/v1/voice/text"))
+            .bearer_auth(&session_tok)
+            .json(&serde_json::json!({ "text": "what is the battery at" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

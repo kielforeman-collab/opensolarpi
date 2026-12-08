@@ -17,7 +17,7 @@
   import TailnetScreen from './lib/components/TailnetScreen.svelte';
   import EcosystemAndSystem from './lib/components/EcosystemAndSystem.svelte';
   import Settings from './lib/components/Settings.svelte';
-  import ChatPanel from './lib/components/ChatPanel.svelte';
+  import TitleBarVoice from './lib/components/TitleBarVoice.svelte';
   import LayoutView from './lib/components/LayoutView.svelte';
   import TotpSetup from './lib/components/TotpSetup.svelte';
   import {
@@ -60,12 +60,12 @@
     TotalsResponse
   } from './lib/types';
 
-  // Seven views (audit §8 item 2 + voice AI Phase C): the mockup's
-  // Overview / Energy / Devices / Controls, plus Alerts and Settings as
-  // the System group, plus Chat — the typed twin of the voice pipeline
-  // (cloud brain only, off by default until a BYO key is added). The old
-  // 11 tabs live on as sections inside these views — nothing was deleted.
-  type View = 'overview' | 'energy' | 'devices' | 'controls' | 'alerts' | 'settings' | 'chat';
+  // Six views: the mockup's Overview / Energy / Devices / Controls,
+  // plus Alerts and Settings as the System group. The old 11 tabs live
+  // on as sections inside these views — nothing was deleted. Chat is
+  // not a view any more: the offline voice listener lives in the
+  // title bar (TitleBarVoice) on every page.
+  type View = 'overview' | 'energy' | 'devices' | 'controls' | 'alerts' | 'settings';
   type SettingsSection = 'settings' | 'remote' | 'ecosystem' | 'kiosk';
 
   // Kiosk mode (?kiosk=1): glanceable Victron-style power-flow screen for
@@ -87,7 +87,7 @@
   // wizard's "View it in Devices" link after a device is confirmed.
   const initialView: View = ((): View => {
     const v = params?.get('view');
-    return v === 'overview' || v === 'energy' || v === 'devices' || v === 'controls' || v === 'alerts' || v === 'settings' || v === 'chat'
+    return v === 'overview' || v === 'energy' || v === 'devices' || v === 'controls' || v === 'alerts' || v === 'settings'
       ? v
       : 'overview';
   })();
@@ -291,10 +291,6 @@
   // AudioContext may start here). Preserves each view's refresh behaviour.
   function goView(view: View, section?: SettingsSection) {
     activeView = view;
-    // Chat has no Studio layout doc — it always renders in the
-    // hand-coded shell — so leaving layout mode here covers the
-    // sidebar/topbar chat buttons as well as the layout nav's CHAT.
-    if (view === 'chat') layoutMode = false;
     if (view === 'settings' && section) settingsSection = section;
     playUiSound('view');
     if (view === 'energy') loadHistory(historyHours);
@@ -775,10 +771,6 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.9 2.9l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.9-2.9l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.9-2.9l.1.1a1.7 1.7 0 0 0 1.9.3h0a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5h0a1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.9 2.9l-.1.1a1.7 1.7 0 0 0-.3 1.9v0a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.4 1z" /></svg>
         Settings
       </button>
-      <button class="nav-btn side-btn" class:active={activeView === 'chat'} onclick={() => goView('chat')} title="Chat with the system — cloud brain only, off until you add your own API key">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4c-1.5 0-3-.4-4.2-1.1L3 20l1.2-5.3A8.4 8.4 0 1 1 21 11.5z" /></svg>
-        Chat
-      </button>
       <button class="nav-btn side-btn" class:active={layoutMode} onclick={() => { layoutMode = !layoutMode; playUiSound('view'); }} title="LCARdS Studio layout screens (same JSONs as the native apps)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18M9 21V9" /></svg>
         Layouts
@@ -837,7 +829,11 @@
           </span>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 9l6 6 6-6" /></svg>
         </button>
-        <div class="top-spacer"></div>
+        <!-- Title-bar voice listener: sits between the site name and the
+             LAN/Tailscale chip, on every page. Push-to-talk mic + inline
+             answer; the Pi's always-on hey-Jarvis listener state polls
+             in the background (see TitleBarVoice). -->
+        <TitleBarVoice />
         <button
           class="conn"
           onclick={() => goView('settings', 'remote')}
@@ -869,9 +865,6 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8" /><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0" /></svg>
           {#if alertCount > 0}<span class="pip"></span>{/if}
         </button>
-        <button class="icon-btn" onclick={() => goView('chat')} aria-label="Chat" title="Chat — type a question, same answers as voice">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4c-1.5 0-3-.4-4.2-1.1L3 20l1.2-5.3A8.4 8.4 0 1 1 21 11.5z" /></svg>
-        </button>
         <div class="clock">
           <div class="t mono">{clockTime}</div>
           <div class="d">{clockDate}</div>
@@ -892,6 +885,11 @@
             <div class="brand-sub">{hardwareLine}</div>
           </div>
         </div>
+
+        <!-- Title-bar voice listener (same component as the mockup
+             topbar): mic + inline answer, between the site name and
+             the LAN/Tailscale chip, on every page. -->
+        <TitleBarVoice />
 
         <div class="topbar-meta">
           <button
@@ -1080,7 +1078,6 @@
           history={historyPoints}
           {alertEvents}
           onViewChange={(v) => goView(v)}
-          onOpenChat={() => goView('chat')}
         />
       {:else if activeView === 'energy'}
         <EnergyView
@@ -1646,7 +1643,6 @@
             {theme}
             onThemeSelect={selectTheme}
             onConfigUpdated={refreshAuxData}
-            onOpenChat={() => goView('chat')}
             onShowView={(view) => goView(view)}
           />
         {:else}
@@ -1666,20 +1662,6 @@
             {/if}
           </section>
         {/if}
-      {:else if activeView === 'chat'}
-        <div class="pagehead">
-          <div>
-            <h1>Chat</h1>
-            <p>Type a question — the same read-only answers as voice, from the cloud brain. Off until you add your own API key.</p>
-          </div>
-        </div>
-        <ChatPanel
-          onShowView={(view) => {
-            if (view === 'overview' || view === 'energy' || view === 'devices' || view === 'controls' || view === 'alerts' || view === 'settings') {
-              goView(view);
-            }
-          }}
-        />
       {:else}
         <section class="panel">
           <h2 class="panel-title">This Section Isn't Available Right Now</h2>
