@@ -418,7 +418,6 @@ fn main() -> anyhow::Result<()> {
     );
 
     // --- main event loop ---
-    let mut flow_pos = 0.0f32;
     let mut last_tick = Instant::now();
     let mut last_push = Instant::now();
     // Last state pushed to the UI, for the change-driven push below.
@@ -477,14 +476,12 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        // 100 ms UI tick: Cylon slide, clock, CPU. The slide advances
-        // only on the flow screen (it is invisible elsewhere) and at
-        // half the old rate — same 2.5 s sweep, half the redraws.
+        // 100 ms UI tick: clock, CPU.
         if last_tick.elapsed() >= Duration::from_millis(100) {
             last_tick = Instant::now();
             activity = true;
             let g = shared.lock().unwrap();
-            tick_ui(&ui, &g.state, &mut flow_pos);
+            tick_ui(&ui, &g.state);
         }
 
         // Push state at most 4x/s, and only when something visible
