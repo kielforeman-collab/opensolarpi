@@ -82,7 +82,7 @@ impl Screen {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pack {
     pub soc: f32,    // percent
     pub volts: f32,  // V
@@ -108,7 +108,7 @@ impl Pack {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PvString {
     pub kw: f32,
     pub volts: f32,
@@ -116,7 +116,7 @@ pub struct PvString {
     pub mppt: u8, // 1 or 2
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NetworkSettings {
     pub dhcp: bool,
     pub ip: [u8; 4],
@@ -137,7 +137,7 @@ impl Default for NetworkSettings {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GeneratorSettings {
     pub auto_start: bool,
     pub start_soc: u8, // 10..=50, default 30
@@ -173,7 +173,11 @@ impl GeneratorSettings {
 }
 
 /// The whole system, as the UI sees it.
-#[derive(Clone, Debug)]
+/// `PartialEq` lets the firmware push to the UI only when something
+/// visible changed (change-driven `push_state` in `main.rs`); all fields
+/// are plain comparable values, and a NaN reading would simply compare
+/// unequal and push every time — safe, never stale.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SystemState {
     pub screen: Screen,
     /// true at 640x480 (essentials-only layout, charts dropped).
@@ -588,6 +592,46 @@ pub fn crc16_modbus(data: &[u8]) -> u16 {
     crc
 }
 
+/// A pointer event the UI should dispatch for one touch poll result.
+/// Pure logic (no Slint types) so it is unit-testable on the host.
+/// The caller owns the lock discipline: snapshot the press state, drop
+/// the lock, dispatch, re-lock — dispatch runs the tapped callback
+/// synchronously and the callback locks the same shared state, so
+/// holding the lock across the dispatch deadlocks (Dec 8, 2026 tap
+/// test: I2C stops, frames stop, watchdog fires).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TouchEvent {
+    Pressed { x: f32, y: f32 },
+    Moved { x: f32, y: f32 },
+    Released { x: f32, y: f32 },
+}
+
+/// Given the previous press state and one `Touch::poll()` result, decide
+/// which pointer event to dispatch (if any) and the new press state.
+/// `None` (no poll result) means nothing changed.
+pub fn touch_transition(
+    prev_pressed: bool,
+    poll: Option<(f32, f32, bool)>,
+) -> (Option<TouchEvent>, bool) {
+    match poll {
+        None => (None, prev_pressed),
+        Some((x, y, true)) => {
+            if prev_pressed {
+                (Some(TouchEvent::Moved { x, y }), true)
+            } else {
+                (Some(TouchEvent::Pressed { x, y }), true)
+            }
+        }
+        Some((x, y, false)) => {
+            if prev_pressed {
+                (Some(TouchEvent::Released { x, y }), false)
+            } else {
+                (None, false)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -706,5 +750,33 @@ mod tests {
         assert!(s.gen_locked);
         assert_eq!(s.packs.iter().filter(|p| p.is_some()).count(), 10);
         assert_eq!(s.strings.iter().filter(|p| p.is_some()).count(), 4);
+    }
+
+    #[test]
+    fn touch_transition_press_move_release() {
+        // Finger down: press event, now pressed.
+        let (ev, pressed) = touch_transition(false, Some((100.0, 200.0, true)));
+        assert_eq!(ev, Some(TouchEvent::Pressed { x: 100.0, y: 200.0 }));
+        assert!(pressed);
+        // Finger moves while down: move event, stays pressed.
+        let (ev, pressed) = touch_transition(pressed, Some((110.0, 210.0, true)));
+        assert_eq!(ev, Some(TouchEvent::Moved { x: 110.0, y: 210.0 }));
+        assert!(pressed);
+        // Finger up: release event at the last position, no longer pressed.
+        let (ev, pressed) = touch_transition(pressed, Some((110.0, 210.0, false)));
+        assert_eq!(ev, Some(TouchEvent::Released { x: 110.0, y: 210.0 }));
+        assert!(!pressed);
+    }
+
+    #[test]
+    fn touch_transition_no_change_is_silent() {
+        // No poll result: nothing to dispatch, state unchanged either way.
+        assert_eq!(touch_transition(false, None), (None, false));
+        assert_eq!(touch_transition(true, None), (None, true));
+        // A "not pressed" poll while already up: no release event.
+        assert_eq!(
+            touch_transition(false, Some((0.0, 0.0, false))),
+            (None, false)
+        );
     }
 }
