@@ -73,25 +73,36 @@ impl CpuMeter {
 }
 
 /// ESP32-P4 internal temperature sensor (°C).
+///
+/// Uses the IDF `temperature_sensor_*` driver (the old `temp_sensor_*`
+/// API is deprecated and its symbols are not in the esp-idf-svc 0.54
+/// bindings). On the host build this returns a fixed sample value so
+/// the renderer can be exercised without hardware.
 pub struct CpuTemp {
     #[cfg(target_os = "espidf")]
-    ready: bool,
+    handle: Option<esp_idf_svc::sys::temperature_sensor_handle_t>,
     last: f32,
 }
 
 impl CpuTemp {
     #[cfg(target_os = "espidf")]
     pub fn new() -> Self {
-        // IDF temperature sensor driver: install with defaults, start it.
+        // Install with a -10..80 °C range (covers the P4's operating
+        // range with margin) and the default clock source, then enable.
         // A failure here is not fatal — the readout just stays unset.
+        let mut handle: esp_idf_svc::sys::temperature_sensor_handle_t =
+            std::ptr::null_mut();
         let mut ready = false;
         unsafe {
-            let cfg = esp_idf_svc::sys::temp_sensor_config_t {
-                dac_offset: esp_idf_svc::sys::temp_sensor_dac_offset_t_TEMP_SENSOR_DAC_OFFSET_MAX,
-                clk_div: 6,
+            let cfg = esp_idf_svc::sys::temperature_sensor_config_t {
+                range_min: -10,
+                range_max: 80,
+                clk_src: esp_idf_svc::sys::temperature_sensor_clk_src_t_TEMPERATURE_SENSOR_CLK_SRC_DEFAULT,
             };
-            if esp_idf_svc::sys::temp_sensor_install(&cfg) == esp_idf_svc::sys::ESP_OK
-                && esp_idf_svc::sys::temp_sensor_start() == esp_idf_svc::sys::ESP_OK
+            if esp_idf_svc::sys::temperature_sensor_install(&cfg, &mut handle)
+                == esp_idf_svc::sys::ESP_OK
+                && esp_idf_svc::sys::temperature_sensor_enable(handle)
+                    == esp_idf_svc::sys::ESP_OK
             {
                 ready = true;
             }
@@ -99,7 +110,10 @@ impl CpuTemp {
         if !ready {
             log::warn!("cpu_temp: internal temp sensor unavailable");
         }
-        Self { ready, last: 0.0 }
+        Self {
+            handle: if ready { Some(handle) } else { None },
+            last: 0.0,
+        }
     }
 
     #[cfg(not(target_os = "espidf"))]
@@ -110,11 +124,9 @@ impl CpuTemp {
     /// Read once. Returns `None` until the first good reading.
     #[cfg(target_os = "espidf")]
     pub fn sample(&mut self) -> Option<f32> {
-        if !self.ready {
-            return None;
-        }
+        let handle = self.handle?;
         let mut c: f32 = 0.0;
-        let r = unsafe { esp_idf_svc::sys::temp_sensor_read_celsius(&mut c) };
+        let r = unsafe { esp_idf_svc::sys::temperature_sensor_get_celsius(handle, &mut c) };
         if r == esp_idf_svc::sys::ESP_OK {
             self.last = c;
             Some(c)

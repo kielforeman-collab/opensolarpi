@@ -69,6 +69,8 @@ impl<'d> Touch<'d> {
 
     /// Poll once. Returns `Some((x, y, pressed))` in display pixels when
     /// the press state changed, else `None`. Call every event-loop pass.
+    /// Same semantics as muse's proven poll (Dec 8 tap test): a lift shows
+    /// up as an empty status after the last point.
     pub fn poll(&mut self) -> Option<(f32, f32, bool)> {
         let i2c = self.i2c.as_mut()?;
         let mut status = [0u8; 1];
@@ -76,30 +78,43 @@ impl<'d> Touch<'d> {
             return None;
         }
         if status[0] & 0x80 == 0 {
-            if self.pressed {
+            // No new data. If we were pressed and the buffer is empty,
+            // the finger lifted — treat "no data, was pressed" as a
+            // release only when the count is 0.
+            if self.pressed && status[0] & 0x0F == 0 {
                 self.pressed = false;
                 return Some((self.last_x, self.last_y, false));
             }
             return None;
         }
         let count = status[0] & 0x0F;
-        // Clear the buffer either way so the next poll is fresh.
-        let _ = i2c.write(self.addr, &REG_STATUS, &[0u8]);
+        // Clear the buffer first so the next read is fresh.
+        let _ = i2c.write(self.addr, &[REG_STATUS[0], REG_STATUS[1], 0x00], 100);
         if count == 0 {
+            if self.pressed {
+                self.pressed = false;
+                return Some((self.last_x, self.last_y, false));
+            }
             return None;
         }
-        let mut point = [0u8; 8];
-        if i2c.write_read(self.addr, &REG_POINT1, &mut point, 100).is_err() {
+        let mut buf = [0u8; 7];
+        if i2c.write_read(self.addr, &REG_POINT1, &mut buf, 100).is_err() {
             return None;
         }
-        let x = ((point[1] as u16) << 8 | point[0] as u16) as f32;
-        let y = ((point[3] as u16) << 8 | point[2] as u16) as f32;
-        // GT911 reports in its own resolution; scale to display pixels.
-        let x = x * 1280.0 / TOUCH_W;
-        let y = y * 800.0 / TOUCH_H;
+        let x_raw = (buf[1] as u16 | ((buf[2] as u16) << 8)) as f32;
+        let y_raw = (buf[3] as u16 | ((buf[4] as u16) << 8)) as f32;
+        // Scale from the touch IC's coordinate range to display pixels.
+        let x = (x_raw / TOUCH_W * 1280.0).clamp(0.0, 1279.0);
+        let y = (y_raw / TOUCH_H * 800.0).clamp(0.0, 799.0);
+        let was_pressed = self.pressed;
         self.pressed = true;
         self.last_x = x;
         self.last_y = y;
-        Some((x, y, true))
+        if !was_pressed {
+            Some((x, y, true))
+        } else {
+            // Move while pressed.
+            Some((x, y, true))
+        }
     }
 }
