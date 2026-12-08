@@ -577,17 +577,38 @@ pub fn opt_or_dash(v: Option<f32>, f: impl Fn(f32) -> String) -> String {
 
 /// Modbus CRC-16 (poly 0xA001, init 0xFFFF). Lives here (not in the
 /// firmware's `modbus.rs`) so the shared test suite covers it.
+/// Table-driven: one lookup per byte instead of eight shifts. The table
+/// is generated at compile time from the same polynomial, so there is no
+/// data to keep in sync.
 pub fn crc16_modbus(data: &[u8]) -> u16 {
-    let mut crc: u16 = 0xFFFF;
-    for &b in data {
-        crc ^= b as u16;
-        for _ in 0..8 {
+    const fn table_entry(i: u16) -> u16 {
+        let mut crc = i;
+        let mut n = 0;
+        while n < 8 {
             let lsb = crc & 1;
             crc >>= 1;
             if lsb != 0 {
                 crc ^= 0xA001;
             }
+            n += 1;
         }
+        crc
+    }
+    const fn build_table() -> [u16; 256] {
+        let mut t = [0u16; 256];
+        let mut i = 0;
+        while i < 256 {
+            t[i] = table_entry(i as u16);
+            i += 1;
+        }
+        t
+    }
+    static TABLE: [u16; 256] = build_table();
+
+    let mut crc: u16 = 0xFFFF;
+    for &b in data {
+        let idx = (crc ^ b as u16) & 0xFF;
+        crc = (crc >> 8) ^ TABLE[idx as usize];
     }
     crc
 }
@@ -643,6 +664,39 @@ mod tests {
         assert_eq!(crc16_modbus(&[0x01, 0x03, 0x00, 0x00, 0x00, 0x01]), 0x0A84);
         // Empty frame: CRC of nothing is the init value.
         assert_eq!(crc16_modbus(&[]), 0xFFFF);
+    }
+
+    #[test]
+    fn crc16_table_matches_bitwise() {
+        /// Bit-by-bit reference (the pre-Dec-2026 implementation), kept only
+        /// for the test: the table must agree with it on every input.
+        fn crc16_bitwise(data: &[u8]) -> u16 {
+            let mut crc: u16 = 0xFFFF;
+            for &b in data {
+                crc ^= b as u16;
+                for _ in 0..8 {
+                    let lsb = crc & 1;
+                    crc >>= 1;
+                    if lsb != 0 {
+                        crc ^= 0xA001;
+                    }
+                }
+            }
+            crc
+        }
+        let frames: &[&[u8]] = &[
+            &[],
+            &[0x01],
+            &[0x01, 0x03, 0x00, 0x00, 0x00, 0x01],
+            &[0x01, 0x04, 0x00, 0x10, 0x00, 0x0A],
+            &[0x02, 0x03, 0x00, 0x64, 0x00, 0x08],
+            &[0x11, 0x06, 0x00, 0x01, 0x00, 0x03],
+            &[0xFF; 32],
+            &[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B],
+        ];
+        for f in frames {
+            assert_eq!(crc16_modbus(f), crc16_bitwise(f), "frame {f:02x?}");
+        }
     }
 
     #[test]
