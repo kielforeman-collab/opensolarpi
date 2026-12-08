@@ -126,6 +126,17 @@ impl<'d> Touch<'d> {
         }
         let x_raw = (buf[1] as u16 | ((buf[2] as u16) << 8)) as f32;
         let y_raw = (buf[3] as u16 | ((buf[4] as u16) << 8)) as f32;
+        // Race guard: the lift can land between the status read above and
+        // this point read, in which case the part returns (0,0) for a
+        // finger that was really at the last point. A (0,0) read must not
+        // clobber last_x/last_y, or the following release fires at (0,0)
+        // and misses every tap target (the menu tap hit exactly this).
+        // No UI target lives at the extreme corner, so (0,0) is never a
+        // real tap. Ignore the stale read; the next poll delivers the
+        // release at the last valid point.
+        if x_raw == 0.0 && y_raw == 0.0 {
+            return None;
+        }
         // Scale from the touch IC's coordinate range to display pixels.
         let x = (x_raw / TOUCH_W * 1280.0).clamp(0.0, 1279.0);
         let y = (y_raw / TOUCH_H * 800.0).clamp(0.0, 799.0);
