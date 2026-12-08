@@ -2,7 +2,6 @@
   import { onMount } from 'svelte';
   import ThemePicker from './ThemePicker.svelte';
   import TotpSetup from './TotpSetup.svelte';
-  import ChatPanel from './ChatPanel.svelte';
   import { saveEdgeToken } from '../connection';
   import type { ThemePlugin } from '../themes';
   import {
@@ -45,9 +44,7 @@
     snap,
     theme,
     onThemeSelect,
-    onConfigUpdated,
-    onOpenChat,
-    onShowView
+    onConfigUpdated
   }: {
     config: AppConfig | null;
     profiles: DeviceProfileSummary[];
@@ -55,8 +52,6 @@
     theme: ThemePlugin;
     onThemeSelect: (id: string) => void;
     onConfigUpdated: () => void;
-    onOpenChat: () => void;
-    onShowView: (view: 'overview' | 'energy' | 'devices' | 'controls' | 'alerts' | 'settings') => void;
   } = $props();
 
   type Section =
@@ -84,7 +79,7 @@
     { id: 'battery', label: 'Battery & CAN-BMS' },
     { id: 'loads', label: 'Load Shedding' },
     { id: 'alerts', label: 'Alerts' },
-    { id: 'voice', label: 'Voice & Chat' },
+    { id: 'voice', label: 'Voice' },
     { id: 'homestead', label: 'Homestead & Hardware' },
     { id: 'mqtt', label: 'MQTT' },
     { id: 'plugins', label: 'Plugins' },
@@ -1662,24 +1657,23 @@
   {:else if section === 'voice'}
     <div class="pagehead" style="margin-bottom:14px;">
       <div>
-        <h1 style="font-size:18px; margin:0;">Voice &amp; Chat</h1>
+        <h1 style="font-size:18px; margin:0;">Voice</h1>
         <p style="margin:3px 0 0;">
-          The chat panel — the typed twin of the voice pipeline — and the cloud-brain
-          key it runs on. Cloud only, off by default until you add your own API key;
-          nothing is sent to any provider until you do.
+          Offline only — no cloud provider, no API key. Voice lives in the
+          title bar on every page: the mic button talks to the Pi
+          (push-to-talk), and the bar shows whether the Pi's always-on
+          "hey Jarvis" listener is running. The browser itself never
+          wake-word listens; that is the Pi-side
+          <span class="mono">opensolarpi-voice listen</span> process.
         </p>
-      </div>
-      <div style="margin-left:auto;">
-        <button class="btn sm primary" onclick={onOpenChat}>Open Chat</button>
       </div>
     </div>
     <p class="kpi-meta" style="margin-bottom:12px;">
-      Voice answers and chat answers are the same read-only answers from the same
-      cloud brain. The key below stays in this browser's local storage and is never
-      sent to the Pi or stored anywhere else. Voice itself (wake word, microphone,
-      speaker) is configured on the Pi in <span class="mono">voice.toml</span>.
+      Voice itself (wake word, microphone, speaker, Piper voice) is
+      configured on the Pi in <span class="mono">voice.toml</span>.
+      Typed questions in the title bar need a daemon text route — the
+      turn endpoint only accepts audio today.
     </p>
-    <ChatPanel onShowView={onShowView} />
   {:else if section === 'homestead'}
     <section class="panel">
       <div class="panel-header">

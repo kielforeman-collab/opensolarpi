@@ -2,9 +2,8 @@
 //!
 //! Modes:
 //! * `listen` (default): mic → wake word → capture → Whisper → hybrid
-//!   brain (classifier first; cloud LLM when online, Needle when
-//!   offline, for novel phrasing) → read-only MCP tools → spoken
-//!   reply (cloud TTS when online, Piper when offline), on repeat.
+//!   brain (classifier first, local Needle for novel phrasing) →
+//!   read-only MCP tools → spoken reply (local Piper), on repeat.
 //! * `--text "..."`: handle one transcript with no audio at all (proof /
 //!   debugging path — no mic, no wake word, no STT).
 //! * `--wav <file>`: transcribe one .wav file, then handle it.
@@ -12,21 +11,24 @@
 //! * `--wyoming-serve <addr>`: serve STT + TTS over the Wyoming
 //!   protocol on a TCP address instead of listening on the mic.
 //!
-//! Nothing here writes to the system. The only data source is the Phase A
-//! read-only MCP server over stdio. The opt-in cloud path (off by
-//! default) sends only the transcript (brain) or the reply text (TTS)
-//! to the configured provider — never audio.
+//! Offline-only (Dec 2026): no cloud brain, no cloud TTS, no network
+//! egress. The only data source is the Phase A read-only MCP server
+//! over stdio, talking to the daemon on loopback.
+//!
+//! `--audio-out <path>` (with `--text` / `--wav`): instead of playing
+//! the reply on the Pi speaker, synthesize it with Piper and write the
+//! .wav there — so the daemon's voice-turn endpoint can hand the spoken
+//! reply back to the browser's title-bar listener.
 
 use anyhow::{anyhow, Result};
 use clap::Parser;
 use opensolar_voice::audio::{CommandAudioSource, WavFileSource};
 use opensolar_voice::brain::{ensure_needle_tools, ClassifierBrain, HybridBrain, NeedleBrain};
-use opensolar_voice::cloud::{cloud_provider, cloud_tts_provider, CloudBrain, ConnectivityMonitor};
-use opensolar_voice::config::{SecretString, VoiceConfig};
+use opensolar_voice::config::VoiceConfig;
 use opensolar_voice::mcp::McpClient;
 use opensolar_voice::pipeline::{CheckReport, VoiceService};
 use opensolar_voice::stt::{SttEngine, StubStt, WhisperCppEngine};
-use opensolar_voice::tts::{CloudTts, LogTts, PiperEngine, TtsEngine, WavSynth};
+use opensolar_voice::tts::{LogTts, PiperEngine, TtsEngine, WavSynth};
 use opensolar_voice::wake::{ImmediateDetector, OpenWakeWordDetector, WakeWordDetector};
 use opensolar_voice::wyoming::WyomingServer;
 use std::net::TcpListener;
@@ -74,24 +76,13 @@ struct Args {
     #[arg(long)]
     needle_confidence: Option<f64>,
 
-    /// Enable the cloud brain + cloud TTS (also
-    /// OPENSOLAR_VOICE_CLOUD_ENABLED). Off by default.
+    /// With `--text` / `--wav`: write the spoken reply as a .wav file
+    /// here (Piper) instead of playing it on the Pi speaker. Used by
+    /// the daemon's voice-turn endpoint so the browser listener can
+    /// play the reply. (Cloud flags used to live here — removed Dec
+    /// 2026, voice is offline-only; a `--cloud` flag is now an error.)
     #[arg(long)]
-    cloud: bool,
-
-    /// Cloud LLM provider preset: openai, grok, gemini, mistral,
-    /// deepseek, openrouter, ollama (also OPENSOLAR_VOICE_CLOUD_PROVIDER).
-    #[arg(long)]
-    cloud_provider: Option<String>,
-
-    /// Cloud LLM model override (also OPENSOLAR_VOICE_CLOUD_MODEL).
-    #[arg(long)]
-    cloud_model: Option<String>,
-
-    /// Cloud TTS provider: elevenlabs, openai, google, speechify,
-    /// grok (also OPENSOLAR_VOICE_CLOUD_TTS_PROVIDER).
-    #[arg(long)]
-    cloud_tts: Option<String>,
+    audio_out: Option<PathBuf>,
 
     /// Serve STT + TTS over the Wyoming protocol on this TCP address
     /// (e.g. 127.0.0.1:10700) instead of listening on the mic.
@@ -147,19 +138,6 @@ async fn main() -> Result<()> {
     if let Some(c) = args.needle_confidence {
         config.brain_confidence_threshold = c;
     }
-    if args.cloud {
-        config.cloud_enabled = true;
-    }
-    if let Some(p) = &args.cloud_provider {
-        config.cloud_provider = p.clone();
-    }
-    if let Some(m) = &args.cloud_model {
-        config.cloud_model = Some(m.clone());
-    }
-    if let Some(t) = &args.cloud_tts {
-        config.cloud_tts_provider = Some(t.clone());
-    }
-
     if args.print_config {
         println!("{config:#?}");
         return Ok(());
@@ -219,50 +197,16 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    // Connectivity monitor (Phase B3): one shared check serves the
-    // cloud brain and cloud TTS. Built whenever either is configured.
-    let monitor: Option<ConnectivityMonitor> = if config.cloud_enabled
-        || config.cloud_tts_provider.is_some()
-    {
-        let check_url = if config.cloud_enabled {
-            let preset = cloud_provider(&config.cloud_provider).ok_or_else(|| {
-                anyhow!(
-                    "unknown cloud provider {:?} (want openai, grok, gemini, mistral, deepseek, openrouter, or ollama)",
-                    config.cloud_provider
-                )
-            })?;
-            config
-                .cloud_base_url
-                .clone()
-                .unwrap_or_else(|| preset.base_url.to_string())
-        } else if let Some(name) = &config.cloud_tts_provider {
-            let preset = cloud_tts_provider(name).ok_or_else(|| {
-                anyhow!(
-                    "unknown cloud TTS provider {name:?} (want elevenlabs, openai, google, speechify, or grok)"
-                )
-            })?;
-            config
-                .cloud_tts_base_url
-                .clone()
-                .unwrap_or_else(|| preset.base_url.to_string())
-        } else {
-            unreachable!()
-        };
-        Some(ConnectivityMonitor::new(
-            check_url,
-            config.cloud_check_interval_secs,
-        ))
-    } else {
-        None
-    };
-
     // TTS: Piper when a voice model is configured, else log-and-print.
-    // A configured cloud TTS provider wraps it: cloud voice when
-    // online, Piper when offline or the call fails. The voice is the
+    // The voice is the
     // explicit model, or the installed default voice (Phase D:
     // en_US-lessac-medium, provisional until Kiel picks after hearing
     // samples) — a missing default file stays text-only, as before.
-    let mut tts_box: Box<dyn TtsEngine> = if args.no_tts {
+    // With --audio-out in a one-shot mode the reply goes to the file,
+    // not the Pi speaker — so the service logs instead of speaking.
+    let one_shot_audio_out =
+        args.audio_out.is_some() && (args.text.is_some() || args.wav.is_some());
+    let tts_box: Box<dyn TtsEngine> = if args.no_tts || one_shot_audio_out {
         Box::new(LogTts)
     } else if let Some(voice) = config.resolved_tts_voice_model() {
         Box::new(PiperEngine {
@@ -278,42 +222,6 @@ async fn main() -> Result<()> {
         );
         Box::new(LogTts)
     };
-    if let Some(tts_name) = &config.cloud_tts_provider {
-        let preset = cloud_tts_provider(tts_name).ok_or_else(|| {
-            anyhow!(
-                "unknown cloud TTS provider {tts_name:?} (want elevenlabs, openai, google, speechify, or grok)"
-            )
-        })?;
-        let voice = config
-            .cloud_tts_voice
-            .clone()
-            .or_else(|| preset.default_voice.map(str::to_string));
-        match voice {
-            Some(voice) => {
-                let base = config
-                    .cloud_tts_base_url
-                    .clone()
-                    .unwrap_or_else(|| preset.base_url.to_string());
-                tts_box = Box::new(CloudTts::new(
-                    preset,
-                    base,
-                    voice,
-                    config.resolved_cloud_tts_api_key().cloned(),
-                    config.cloud_llm_timeout_secs,
-                    monitor
-                        .clone()
-                        .expect("monitor built when cloud TTS is configured"),
-                    tts_box,
-                    config.tts_player.clone(),
-                ));
-            }
-            None => {
-                eprintln!(
-                    "voice: cloud TTS provider {tts_name} needs a voice — set cloud.tts_voice; using local TTS"
-                );
-            }
-        }
-    }
     let tts: &dyn TtsEngine = tts_box.as_ref();
 
     let mcp = McpClient::spawn(
@@ -323,9 +231,8 @@ async fn main() -> Result<()> {
     )
     .await?;
 
-    // Brain (Phase B2 + B3): hybrid by default — the classifier first,
-    // then the LLM step. The LLM step is the cloud model when online
-    // (and enabled), local Needle when offline or the call fails.
+    // Brain (Phase B2): hybrid by default — the classifier first,
+    // then the LLM step, which is always local Needle (offline-only).
     // Pure "needle" fails loudly when the binary is missing (explicit
     // choice); hybrid warns once and runs classifier-only.
     let needle = NeedleBrain::new(
@@ -356,48 +263,7 @@ async fn main() -> Result<()> {
                     );
                 None
             };
-            if config.cloud_enabled {
-                let preset = cloud_provider(&config.cloud_provider).ok_or_else(|| {
-                    anyhow!(
-                        "unknown cloud provider {:?} (want openai, grok, gemini, mistral, deepseek, openrouter, or ollama)",
-                        config.cloud_provider
-                    )
-                })?;
-                let base = config
-                    .cloud_base_url
-                    .clone()
-                    .unwrap_or_else(|| preset.base_url.to_string());
-                let model = config
-                    .cloud_model
-                    .clone()
-                    .unwrap_or_else(|| preset.default_model.to_string());
-                let api_key = config.cloud_api_key.clone().or_else(|| {
-                    if preset.key_env.is_empty() {
-                        None
-                    } else {
-                        std::env::var(preset.key_env)
-                            .ok()
-                            .filter(|v| !v.is_empty())
-                            .map(SecretString::new)
-                    }
-                });
-                let cloud = CloudBrain::new(
-                    &config.cloud_provider,
-                    &base,
-                    &model,
-                    api_key,
-                    config.cloud_llm_timeout_secs,
-                );
-                Box::new(HybridBrain::with_cloud(
-                    needle_opt,
-                    Box::new(cloud),
-                    monitor
-                        .clone()
-                        .expect("monitor built when cloud is enabled"),
-                ))
-            } else {
-                Box::new(HybridBrain::new(needle_opt))
-            }
+            Box::new(HybridBrain::new(needle_opt))
         }
         other => {
             return Err(anyhow!(
@@ -414,11 +280,10 @@ async fn main() -> Result<()> {
         };
         let mut svc = VoiceService::new(&config, mcp, brain.as_ref(), &stub, tts);
         let outcome = svc.handle_text(text).await?;
-        eprintln!(
-            "voice: [{}] brain {}",
-            if outcome.cloud { "CLOUD" } else { "LOCAL" },
-            outcome.brain
-        );
+        eprintln!("voice: [LOCAL] brain {}", outcome.brain);
+        if let Some(path) = &args.audio_out {
+            write_reply_wav(&config, &outcome.reply, path)?;
+        }
         println!("{}", outcome.reply);
         return Ok(());
     }
@@ -431,6 +296,9 @@ async fn main() -> Result<()> {
         eprintln!("voice: transcribed: {transcript}");
         let mut svc = VoiceService::new(&config, mcp, brain.as_ref(), &stt, tts);
         let outcome = svc.handle_text(&transcript).await?;
+        if let Some(path) = &args.audio_out {
+            write_reply_wav(&config, &outcome.reply, path)?;
+        }
         println!("{}", outcome.reply);
         return Ok(());
     }
@@ -453,5 +321,30 @@ async fn main() -> Result<()> {
     let mut audio = CommandAudioSource::spawn(&config.audio_source_command)?;
     svc.run_listen(&mut wake, &mut audio).await?;
     let _ = ImmediateDetector;
+    Ok(())
+}
+
+/// Synthesize `reply` with local Piper and write the .wav to `path`
+/// (for `--audio-out`). Fails plainly when no Piper voice model is
+/// installed — the daemon's voice-turn endpoint then returns the reply
+/// as text only.
+fn write_reply_wav(config: &VoiceConfig, reply: &str, path: &PathBuf) -> Result<()> {
+    let voice = config.resolved_tts_voice_model().ok_or_else(|| {
+        anyhow!(
+            "no Piper voice model installed — cannot write reply audio (install {} to {})",
+            opensolar_voice::config::DEFAULT_TTS_VOICE_NAME,
+            config.default_tts_voice_path().display()
+        )
+    })?;
+    let synth = PiperEngine {
+        binary: config.tts_binary.clone(),
+        voice_model: voice,
+        player: config.tts_player.clone(),
+    };
+    let bytes = synth.synthesize(reply)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, bytes)?;
     Ok(())
 }

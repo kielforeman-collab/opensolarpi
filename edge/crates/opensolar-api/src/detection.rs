@@ -145,11 +145,7 @@ pub fn ags_dry_contact_prefill(profile: &DeviceProfile, device_id: &str) -> Opti
 }
 
 fn err(status: StatusCode, msg: impl Into<String>) -> Response {
-    (
-        status,
-        Json(serde_json::json!({ "error": msg.into() })),
-    )
-        .into_response()
+    (status, Json(serde_json::json!({ "error": msg.into() }))).into_response()
 }
 
 /// TCP endpoints of already-configured devices (deduped), used as the
@@ -242,10 +238,7 @@ pub async fn post_detection_scan(
     }
     if let Some(timeout) = req.timeout_ms {
         if !(200..=5000).contains(&timeout) {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "timeout_ms must be in 200..=5000",
-            );
+            return err(StatusCode::BAD_REQUEST, "timeout_ms must be in 200..=5000");
         }
     }
     if let Some(hosts) = &req.tcp_hosts {
@@ -328,7 +321,10 @@ pub async fn get_detection_scan(
 ) -> Response {
     match state.detection_scans.read().await.get(&scan_id) {
         Some(rec) => Json(rec).into_response(),
-        None => err(StatusCode::NOT_FOUND, format!("unknown scan_id '{scan_id}'")),
+        None => err(
+            StatusCode::NOT_FOUND,
+            format!("unknown scan_id '{scan_id}'"),
+        ),
     }
 }
 
@@ -390,11 +386,9 @@ pub async fn post_detection_confirm(
     // transport+unit (double-confirm / double-click guard).
     {
         let cfg = state.config.read().await;
-        if cfg
-            .devices
-            .iter()
-            .any(|d| d.profile_id == candidate.profile_id && same_transport(&d.transport, transport))
-        {
+        if cfg.devices.iter().any(|d| {
+            d.profile_id == candidate.profile_id && same_transport(&d.transport, transport)
+        }) {
             return err(
                 StatusCode::CONFLICT,
                 format!(
@@ -432,8 +426,7 @@ pub async fn post_detection_confirm(
     // fields sane, caps clamped) before persisting.
     {
         let existing = state.config.read().await;
-        if let Err(msg) =
-            crate::validate_and_clamp_config(&mut new_cfg, &existing, &state.profiles)
+        if let Err(msg) = crate::validate_and_clamp_config(&mut new_cfg, &existing, &state.profiles)
         {
             return err(StatusCode::BAD_REQUEST, msg);
         }

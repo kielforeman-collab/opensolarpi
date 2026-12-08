@@ -1,16 +1,17 @@
-//! Wyoming protocol glue (plan §8 Phase B3, §3 V4, §11).
+//! Wyoming protocol glue (plan §8 Phase B3, §3 V4).
 //!
 //! Wyoming is the standard protocol for splitting cheap on-device
-//! stages (wake word, STT) from a brain that can live locally or
-//! remotely — which is exactly the cloud/local split B3 builds. This
-//! module implements the wire format and a small server that exposes
-//! the Pi's ears and voice to Wyoming clients (e.g. Home Assistant):
-//! `describe`/`info`, `transcribe` (audio chunks → transcript) and
-//! `synthesize` (text → audio chunks). The brain step itself stays in
-//! `cloud.rs`/`brain.rs`; Wyoming is the glue that lets the same
-//! stages be reached from outside the voice service, and later lets
-//! the pipeline talk to Home Assistant's voice ecosystem instead of
-//! its own mic.
+//! stages (wake word, STT) from a brain — this module implements the
+//! wire format and a small server that exposes the Pi's ears and voice
+//! to Wyoming clients (e.g. Home Assistant): `describe`/`info`,
+//! `transcribe` (audio chunks → transcript) and `synthesize` (text →
+//! audio chunks). Fully local: Whisper STT + Piper TTS only, no
+//! network egress — the Wyoming server binds the address the operator
+//! passes (`--wyoming-serve`, typically loopback) and talks to local
+//! subprocesses only. The brain step itself stays in `brain.rs`;
+//! Wyoming is the glue that lets the same stages be reached from
+//! outside the voice service, and later lets the pipeline talk to
+//! Home Assistant's voice ecosystem instead of its own mic.
 //!
 //! Wire format (wyoming protocol): one JSON line per event —
 //! `{"type": "<event>", "data": {...}, "data_length": N}` — followed

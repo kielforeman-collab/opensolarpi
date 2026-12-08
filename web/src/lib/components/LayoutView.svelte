@@ -44,8 +44,7 @@
     snapshotAt = null,
     history = [],
     alertEvents = null,
-    onViewChange,
-    onOpenChat
+    onViewChange
   }: {
     view: ViewKey;
     snap: SiteSnapshot | null;
@@ -53,7 +52,6 @@
     history?: HistoryPoint[];
     alertEvents?: AlertEventRecord[] | null;
     onViewChange: (view: ViewKey) => void;
-    onOpenChat: () => void;
   } = $props();
 
   const layouts = loadAllLayouts();
@@ -193,8 +191,8 @@
 </script>
 
 {#if doc}
-  <!-- Chat is not one of the Studio layout screens — it lives in the
-       hand-coded shell — and the layout nav's CHAT item opens it. -->
+  <!-- The layout nav has no CHAT item any more — voice lives in the
+       title bar (TitleBarVoice) on every page. -->
   <LayoutRenderer
     {doc}
     {snap}
@@ -223,7 +221,6 @@
     onSave={handleSave}
     onAgsCommand={handleAgsCommand}
     onOtaRollback={handleOtaRollback}
-    {onOpenChat}
   />
 {:else}
   <div class="layout-missing">

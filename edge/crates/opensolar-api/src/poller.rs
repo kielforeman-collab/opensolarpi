@@ -3,6 +3,7 @@ use crate::system::read_system_metrics;
 use chrono::Utc;
 use futures_util::future::join_all;
 use opensolar_automation::AutomationEngine;
+use opensolar_core::TailscaleLoginManager;
 use opensolar_core::{
     active_tou_rate, AppConfig, AutomationRule, BatteryBankMetrics, BatteryPackMetrics,
     DeviceConfig, DeviceKind, DeviceSettingState, EnergyIntegrator, ForecastReport,
@@ -18,7 +19,6 @@ use opensolar_offgrid::{
 };
 use opensolar_plugins::SpotTariffSchedule;
 use opensolar_storage::Storage;
-use opensolar_core::TailscaleLoginManager;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,6 +61,11 @@ pub struct SharedState {
     /// apply racing a rollback) cannot clobber the shared `current`
     /// symlink or `ota-state.json`.
     pub ota_lock: tokio::sync::Mutex<()>,
+    /// Voice (offline-only): serializes `POST /api/v1/voice/turn`
+    /// turns — the voice binary, the MCP server and the microphone
+    /// are single-user resources, and concurrent turns would
+    /// interleave audio.
+    pub voice_turn_lock: tokio::sync::Mutex<()>,
 }
 
 /// Group enabled devices by physical bus key and poll distinct buses concurrently.
@@ -71,15 +76,21 @@ pub(crate) async fn poll_devices_concurrent_by_bus(
     profiles: &ProfileRegistry,
     arb: &BusArbitrator,
 ) -> (Vec<InverterMetrics>, Vec<BatteryPackMetrics>, Option<f64>) {
-    let mut bus_groups: BTreeMap<String, Vec<(usize, &DeviceConfig, &opensolar_core::DeviceProfile)>> =
-        BTreeMap::new();
+    let mut bus_groups: BTreeMap<
+        String,
+        Vec<(usize, &DeviceConfig, &opensolar_core::DeviceProfile)>,
+    > = BTreeMap::new();
 
     for (idx, dev) in devices.iter().enumerate() {
         if !dev.enabled {
             continue;
         }
         let Some(profile) = profiles.get(&dev.profile_id) else {
-            tracing::warn!("Unknown profile '{}' for device '{}'", dev.profile_id, dev.id);
+            tracing::warn!(
+                "Unknown profile '{}' for device '{}'",
+                dev.profile_id,
+                dev.id
+            );
             continue;
         };
         let key = BusArbitrator::bus_key(&dev.transport);
@@ -163,22 +174,23 @@ pub async fn refresh_settings_cache(state: &SharedState) -> Vec<DeviceSettingSta
             .and_then(|r| r.ok())
             .unwrap_or_default()
     };
-    let prev_map: std::collections::HashMap<(String, String), (Option<f64>, Option<String>)> = state
-        .settings_cache
-        .read()
-        .await
-        .as_ref()
-        .map(|list| {
-            list.iter()
-                .map(|s| {
-                    (
-                        (s.device_id.clone(), s.key.clone()),
-                        (s.current_value, s.current_label.clone()),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let prev_map: std::collections::HashMap<(String, String), (Option<f64>, Option<String>)> =
+        state
+            .settings_cache
+            .read()
+            .await
+            .as_ref()
+            .map(|list| {
+                list.iter()
+                    .map(|s| {
+                        (
+                            (s.device_id.clone(), s.key.clone()),
+                            (s.current_value, s.current_label.clone()),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
 
     let mut all_settings: Vec<DeviceSettingState> = Vec::new();
     for dev in &cfg.devices {
@@ -296,11 +308,8 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
                 poll_devices_concurrent_by_bus(&cfg.devices, &state.profiles, arb).await;
 
             let ts = Utc::now();
-            let battery_bank = fuse_battery_bank(
-                &inverters,
-                bms_packs,
-                cfg.offgrid.battery_bank_capacity_kwh,
-            );
+            let battery_bank =
+                fuse_battery_bank(&inverters, bms_packs, cfg.offgrid.battery_bank_capacity_kwh);
 
             let pv_w: f64 = inverters.iter().map(|i| i.pv_total_power_w).sum();
             let inv_grid_w: f64 = inverters.iter().map(|i| i.grid_power_w).sum();
@@ -456,12 +465,12 @@ fn fuse_battery_bank(
 
     let (source, soc_pct, soh_pct, voltage_v, current_a, power_w, full_kwh, rem_kwh, max_temp) =
         if !online_packs.is_empty() {
-            let avg_soc = online_packs.iter().map(|p| p.soc_pct).sum::<f64>()
-                / online_packs.len() as f64;
-            let avg_soh = online_packs.iter().map(|p| p.soh_pct).sum::<f64>()
-                / online_packs.len() as f64;
-            let avg_v = online_packs.iter().map(|p| p.voltage_v).sum::<f64>()
-                / online_packs.len() as f64;
+            let avg_soc =
+                online_packs.iter().map(|p| p.soc_pct).sum::<f64>() / online_packs.len() as f64;
+            let avg_soh =
+                online_packs.iter().map(|p| p.soh_pct).sum::<f64>() / online_packs.len() as f64;
+            let avg_v =
+                online_packs.iter().map(|p| p.voltage_v).sum::<f64>() / online_packs.len() as f64;
             let pack_max_t = online_packs
                 .iter()
                 .flat_map(|p| p.temperatures_c.iter().copied())
@@ -741,6 +750,7 @@ mod tests {
             detection_scans: RwLock::new(HashMap::new()),
             tailscale_login: Arc::new(TailscaleLoginManager::new()),
             ota_lock: tokio::sync::Mutex::new(()),
+            voice_turn_lock: tokio::sync::Mutex::new(()),
         };
 
         let refreshed = refresh_settings_cache(&state).await;

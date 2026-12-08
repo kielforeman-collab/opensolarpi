@@ -33,10 +33,7 @@ fn host_from_lan_hint(lan_hint: &Option<String>) -> String {
     let Some(hint) = lan_hint.as_deref().filter(|s| !s.trim().is_empty()) else {
         return "opensolar.local".into();
     };
-    let no_scheme = hint
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(hint);
+    let no_scheme = hint.split_once("://").map(|(_, rest)| rest).unwrap_or(hint);
     let host = no_scheme.split([':', '/']).next().unwrap_or("");
     if host.is_empty() {
         "opensolar.local".into()
@@ -94,7 +91,11 @@ pub async fn get_onboarding_qr_svg(State(state): State<Arc<SharedState>>) -> Res
     }
     let payload = build_onboarding_payload(&cfg);
     match render_onboarding_qr_svg(&payload) {
-        Ok(svg) => ([(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")], svg).into_response(),
+        Ok(svg) => (
+            [(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")],
+            svg,
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),

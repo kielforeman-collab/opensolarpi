@@ -42,7 +42,11 @@ pub fn qr_image_with_level(payload: &str, level: EcLevel) -> Option<ColorImage> 
             }
         }
     }
-    Some(ColorImage { size: [size, size], source_size: egui::Vec2::new(size as f32, size as f32), pixels })
+    Some(ColorImage {
+        size: [size, size],
+        source_size: egui::Vec2::new(size as f32, size as f32),
+        pixels,
+    })
 }
 
 /// Render a QR code (from the otpauth URI) as an egui image with a white
@@ -69,7 +73,11 @@ pub fn load_emblem() -> Option<LogoImage> {
     let bytes = include_bytes!("../assets/starfleet-emblem.png");
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (width, height) = (img.width() as usize, img.height() as usize);
-    Some(LogoImage { rgba: img.into_raw(), width, height })
+    Some(LogoImage {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
 }
 
 /// Pixel rect (in image pixels; 1 px = 1 module) the emblem + white
@@ -81,11 +89,11 @@ pub fn logo_rect(code_width: usize) -> (usize, usize, usize, usize) {
     let size = code_width + 2 * QR_QUIET_ZONE;
     let side = ((size as f32 * LOGO_FRACTION) as usize).max(1);
     let mut backing = side + 2; // +1 module of white on each side
-    // Never cover a finder separator: the safe central square is
-    // modules 8..w-8 (finders + separators occupy the outer 8 on each
-    // side). For tiny symbols (version 1) this shrinks the emblem
-    // below 20%; real onboarding payloads encode at version 8+ where
-    // the full 20% fits.
+                                // Never cover a finder separator: the safe central square is
+                                // modules 8..w-8 (finders + separators occupy the outer 8 on each
+                                // side). For tiny symbols (version 1) this shrinks the emblem
+                                // below 20%; real onboarding payloads encode at version 8+ where
+                                // the full 20% fits.
     let safe = code_width.saturating_sub(16);
     if safe > 0 {
         backing = backing.min(safe);
@@ -106,7 +114,7 @@ pub fn logo_covers_finder(code_width: usize) -> bool {
     let y1 = y0 + h;
     // Finder patterns + separators, in module coords.
     let finders = [
-        (0usize, 0usize, 8usize, 8usize), // top-left (+ separator)
+        (0usize, 0usize, 8usize, 8usize),   // top-left (+ separator)
         (code_width - 8, 0, code_width, 8), // top-right
         (0, code_width - 8, 8, code_width), // bottom-left
     ];
@@ -177,11 +185,7 @@ pub fn overlay_logo(pixels: &mut [Color32], size: usize, logo: &LogoImage) {
             if n == 0 {
                 continue;
             }
-            let (r, g, b) = (
-                (sr / n) as u8,
-                (sg / n) as u8,
-                (sb / n) as u8,
-            );
+            let (r, g, b) = ((sr / n) as u8, (sg / n) as u8, (sb / n) as u8);
             // Key out the emblem's black background; keep anything
             // with real blue content (the delta + rim text).
             if r < 48 && g < 48 && b < 48 {
@@ -241,8 +245,11 @@ mod tests {
         // must not carry a logo: qr_image never overlays one.
         let img = qr_image("otpauth://totp/OpenSolarPi?secret=JBSWY3DPEHPK3PXP", 0)
             .expect("TOTP QR must render");
-        let img_h = qr_image_with_level("otpauth://totp/OpenSolarPi?secret=JBSWY3DPEHPK3PXP", EcLevel::H)
-            .expect("H render must work");
+        let img_h = qr_image_with_level(
+            "otpauth://totp/OpenSolarPi?secret=JBSWY3DPEHPK3PXP",
+            EcLevel::H,
+        )
+        .expect("H render must work");
         assert!(img.size[0] <= img_h.size[0]);
     }
 
@@ -254,12 +261,17 @@ mod tests {
             assert_eq!(w, h);
             assert_eq!(x, y, "logo rect must be centred");
             // Centred to within one pixel (odd symbol, even backing).
-            assert!((x * 2 + w) as i64 - size as i64 == 0 || (x * 2 + w) as i64 - size as i64 == -1);
+            assert!(
+                (x * 2 + w) as i64 - size as i64 == 0 || (x * 2 + w) as i64 - size as i64 == -1
+            );
             assert!(
                 (w as f32) <= 0.25 * size as f32 + 2.0,
                 "backing {w} exceeds 25% of symbol {size}"
             );
-            assert!(!logo_covers_finder(code_width), "logo covers a finder/timing pattern at width {code_width}");
+            assert!(
+                !logo_covers_finder(code_width),
+                "logo covers a finder/timing pattern at width {code_width}"
+            );
         }
     }
 
@@ -278,14 +290,26 @@ mod tests {
         // dark border ring (row 0 and col 0 of the code area).
         let qz = QR_QUIET_ZONE;
         for i in 0..7 {
-            assert_eq!(img.pixels[(qz) * w + (qz + i)], Color32::BLACK, "top finder row");
-            assert_eq!(img.pixels[(qz + i) * w + qz], Color32::BLACK, "left finder col");
+            assert_eq!(
+                img.pixels[(qz) * w + (qz + i)],
+                Color32::BLACK,
+                "top finder row"
+            );
+            assert_eq!(
+                img.pixels[(qz + i) * w + qz],
+                Color32::BLACK,
+                "left finder col"
+            );
         }
         // The centre is no longer pure QR: the white backing + emblem
         // replaced the middle modules.
         let (bx, by, bw, _) = logo_rect(w - 2 * QR_QUIET_ZONE);
         let centre = img.pixels[(by + bw / 2) * w + (bx + bw / 2)];
-        assert_ne!(centre, Color32::BLACK, "emblem centre must not be a dark module");
+        assert_ne!(
+            centre,
+            Color32::BLACK,
+            "emblem centre must not be a dark module"
+        );
     }
 
     /// Decode a rendered QR image (upscaled 4x, greyscale) back to
@@ -340,6 +364,9 @@ mod tests {
             .chunks_exact(4)
             .filter(|p| p[2] > 100 && p[2] as i16 > p[0] as i16 + 30)
             .count();
-        assert!(light_blue > 10_000, "emblem must carry light-blue artwork, got {light_blue}");
+        assert!(
+            light_blue > 10_000,
+            "emblem must carry light-blue artwork, got {light_blue}"
+        );
     }
 }

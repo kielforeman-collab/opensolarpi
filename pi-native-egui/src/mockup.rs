@@ -11,8 +11,8 @@
 //! two-tap arm pattern as the hand-coded Controls view and needs an
 //! Edge Admin sign-in, like every other write.
 
-use crate::View;
 use crate::Sample;
+use crate::View;
 use egui::{Align, Color32, Layout, Pos2, Rect, RichText, Stroke, UiBuilder, Vec2};
 use serde_json::Value;
 
@@ -137,7 +137,12 @@ pub fn draw_mockup_flow(
                 .max_rect(rect)
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        top.label(RichText::new("OpenSolarPi").size(20.0 * s).strong().color(INK));
+        top.label(
+            RichText::new("OpenSolarPi")
+                .size(20.0 * s)
+                .strong()
+                .color(INK),
+        );
         top.label(
             RichText::new(format!("  ·  {}", smp.site_name))
                 .size(14.0 * s)
@@ -158,7 +163,12 @@ pub fn draw_mockup_flow(
     {
         let rect = r(16.0, 48.0, 992.0, 34.0);
         p.rect_filled(rect, 8.0 * s, PANEL);
-        p.rect_stroke(rect, 8.0 * s, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
+        p.rect_stroke(
+            rect,
+            8.0 * s,
+            Stroke::new(1.0, BORDER),
+            egui::StrokeKind::Outside,
+        );
         let mut strip = ui.new_child(
             UiBuilder::new()
                 .max_rect(rect.shrink(12.0 * s))
@@ -173,9 +183,14 @@ pub fn draw_mockup_flow(
         // Alarm pill → Alerts view.
         if strip
             .add(
-                egui::Button::new(RichText::new(alarm_text).size(12.0 * s).strong().color(Color32::WHITE))
-                    .fill(alarm_color)
-                    .corner_radius(999.0),
+                egui::Button::new(
+                    RichText::new(alarm_text)
+                        .size(12.0 * s)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(alarm_color)
+                .corner_radius(999.0),
             )
             .clicked()
         {
@@ -194,23 +209,35 @@ pub fn draw_mockup_flow(
     let wire_w = |watts: f64| ((2.0 + 5.0 * (watts.max(0.0) / 12000.0).sqrt()) * s as f64) as f32;
     // Solar → inverter.
     p.line_segment(
-        [Pos2::new(ox + 256.0 * s, oy + 167.0 * s), Pos2::new(ox + 392.0 * s, oy + 167.0 * s)],
+        [
+            Pos2::new(ox + 256.0 * s, oy + 167.0 * s),
+            Pos2::new(ox + 392.0 * s, oy + 167.0 * s),
+        ],
         Stroke::new(wire_w(smp.pv_w), AMBER),
     );
     // Inverter → home.
     p.line_segment(
-        [Pos2::new(ox + 632.0 * s, oy + 167.0 * s), Pos2::new(ox + 768.0 * s, oy + 167.0 * s)],
+        [
+            Pos2::new(ox + 632.0 * s, oy + 167.0 * s),
+            Pos2::new(ox + 768.0 * s, oy + 167.0 * s),
+        ],
         Stroke::new(wire_w(smp.load_w), BLUE),
     );
     // Generator → inverter (diagonal, like the web schematic).
     p.line_segment(
-        [Pos2::new(ox + 200.0 * s, oy + 280.0 * s), Pos2::new(ox + 460.0 * s, oy + 242.0 * s)],
+        [
+            Pos2::new(ox + 200.0 * s, oy + 280.0 * s),
+            Pos2::new(ox + 460.0 * s, oy + 242.0 * s),
+        ],
         Stroke::new(wire_w(smp.generator_w), RED),
     );
     // Inverter → battery.
     let batt_color = if charging { GREEN } else { BLUE };
     p.line_segment(
-        [Pos2::new(ox + 512.0 * s, oy + 242.0 * s), Pos2::new(ox + 560.0 * s, oy + 280.0 * s)],
+        [
+            Pos2::new(ox + 512.0 * s, oy + 242.0 * s),
+            Pos2::new(ox + 560.0 * s, oy + 280.0 * s),
+        ],
         Stroke::new(wire_w(smp.batt_w.abs()), batt_color),
     );
 
@@ -219,34 +246,71 @@ pub fn draw_mockup_flow(
     let load_today = tot(data.snapshot, "load_energy_today_kwh");
     let gen_today = tot(data.snapshot, "generator_energy_today_kwh");
 
-    node_card(ui, r(16.0, 92.0, 240.0, 150.0), s, "SOLAR", AMBER, &fmt_kw(smp.pv_w), &[
-        (format!("{pv_today:.1} kWh today"), MUTED),
-        (
-            if smp.strings.is_empty() {
-                if smp.inv_name.is_empty() { "—".to_string() } else { smp.inv_name.clone() }
-            } else {
-                format!("{} strings", smp.strings.len())
-            },
-            MUTED,
-        ),
-    ]);
-    node_card(ui, r(392.0, 92.0, 240.0, 150.0), s, "INVERTER · RX-12K", BLUE, &fmt_kw(smp.load_w), &[
-        (format!("PV in {}", fmt_kw(smp.pv_w)), MUTED),
-        (
-            if smp.mode.is_empty() { "—".to_string() } else { smp.mode.clone() },
-            MUTED,
-        ),
-    ]);
-    node_card(ui, r(768.0, 92.0, 240.0, 150.0), s, "HOME", BLUE, &fmt_kw(smp.load_w), &[
-        (format!("{load_today:.1} kWh today"), MUTED),
-        (format!("{:.1} Hz", smp.grid_freq_hz), MUTED),
-    ]);
+    node_card(
+        ui,
+        r(16.0, 92.0, 240.0, 150.0),
+        s,
+        "SOLAR",
+        AMBER,
+        &fmt_kw(smp.pv_w),
+        &[
+            (format!("{pv_today:.1} kWh today"), MUTED),
+            (
+                if smp.strings.is_empty() {
+                    if smp.inv_name.is_empty() {
+                        "—".to_string()
+                    } else {
+                        smp.inv_name.clone()
+                    }
+                } else {
+                    format!("{} strings", smp.strings.len())
+                },
+                MUTED,
+            ),
+        ],
+    );
+    node_card(
+        ui,
+        r(392.0, 92.0, 240.0, 150.0),
+        s,
+        "INVERTER · RX-12K",
+        BLUE,
+        &fmt_kw(smp.load_w),
+        &[
+            (format!("PV in {}", fmt_kw(smp.pv_w)), MUTED),
+            (
+                if smp.mode.is_empty() {
+                    "—".to_string()
+                } else {
+                    smp.mode.clone()
+                },
+                MUTED,
+            ),
+        ],
+    );
+    node_card(
+        ui,
+        r(768.0, 92.0, 240.0, 150.0),
+        s,
+        "HOME",
+        BLUE,
+        &fmt_kw(smp.load_w),
+        &[
+            (format!("{load_today:.1} kWh today"), MUTED),
+            (format!("{:.1} Hz", smp.grid_freq_hz), MUTED),
+        ],
+    );
 
     // Generator node with Start/Stop (two-tap, admin only).
     {
         let rect = r(16.0, 280.0, 240.0, 132.0);
         p.rect_filled(rect, 10.0 * s, PANEL);
-        p.rect_stroke(rect, 10.0 * s, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
+        p.rect_stroke(
+            rect,
+            10.0 * s,
+            Stroke::new(1.0, BORDER),
+            egui::StrokeKind::Outside,
+        );
         let mut card = ui.new_child(
             UiBuilder::new()
                 .max_rect(rect.shrink2(Vec2::new(12.0 * s, 10.0 * s)))
@@ -287,15 +351,28 @@ pub fn draw_mockup_flow(
             "Start generator".to_string()
         };
         let enabled = data.authed;
-        let btn = egui::Button::new(RichText::new(label).size(13.0 * s).strong().color(Color32::WHITE))
-            .fill(if armed { RED } else if gen_running { RED } else { TEAL });
+        let btn = egui::Button::new(
+            RichText::new(label)
+                .size(13.0 * s)
+                .strong()
+                .color(Color32::WHITE),
+        )
+        .fill(if armed {
+            RED
+        } else if gen_running {
+            RED
+        } else {
+            TEAL
+        });
         if card.add_enabled(enabled, btn).clicked() {
             if armed {
                 *ags_armed = None;
                 action = MockupAction::Ags(cmd);
             } else {
                 *ags_armed = Some(cmd.to_string());
-                *msg = format!("{cmd} is armed — press again to confirm. Generator commands always ask twice.");
+                *msg = format!(
+                    "{cmd} is armed — press again to confirm. Generator commands always ask twice."
+                );
             }
         }
         if !data.authed {
@@ -312,7 +389,12 @@ pub fn draw_mockup_flow(
     {
         let rect = r(392.0, 280.0, 616.0, 132.0);
         p.rect_filled(rect, 10.0 * s, PANEL);
-        p.rect_stroke(rect, 10.0 * s, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
+        p.rect_stroke(
+            rect,
+            10.0 * s,
+            Stroke::new(1.0, BORDER),
+            egui::StrokeKind::Outside,
+        );
         let inner = rect.shrink2(Vec2::new(14.0 * s, 10.0 * s));
         let div_x = inner.left() + 170.0 * s;
         p.vline(
@@ -401,7 +483,12 @@ pub fn draw_mockup_flow(
     {
         let rect = r(16.0, 424.0, 992.0, 42.0);
         p.rect_filled(rect, 8.0 * s, PANEL);
-        p.rect_stroke(rect, 8.0 * s, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
+        p.rect_stroke(
+            rect,
+            8.0 * s,
+            Stroke::new(1.0, BORDER),
+            egui::StrokeKind::Outside,
+        );
         let mut sb = ui.new_child(
             UiBuilder::new()
                 .max_rect(rect.shrink(12.0 * s))
@@ -431,13 +518,12 @@ pub fn draw_mockup_flow(
             ),
         ] {
             sb.separator();
-            sb.label(RichText::new(format!("{label} ")).size(13.0 * s).color(MUTED));
             sb.label(
-                RichText::new(value)
+                RichText::new(format!("{label} "))
                     .size(13.0 * s)
-                    .strong()
-                    .color(INK),
+                    .color(MUTED),
             );
+            sb.label(RichText::new(value).size(13.0 * s).strong().color(INK));
         }
     }
 
@@ -459,14 +545,13 @@ pub fn draw_mockup_flow(
                 .max_rect(rect)
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        let items: [(View, &str); 7] = [
+        let items: [(View, &str); 6] = [
             (View::WarpCore, "Power Flow"),
             (View::Energy, "Energy"),
             (View::Devices, "Devices"),
             (View::Controls, "Controls"),
             (View::Alerts, "Alerts"),
             (View::Settings, "Settings"),
-            (View::Chat, "Chat"),
         ];
         for (v, label) in items {
             let active = v == View::WarpCore;
@@ -508,19 +593,19 @@ fn node_card(
 ) {
     let p = ui.painter().clone();
     p.rect_filled(rect, 10.0 * s, PANEL);
-    p.rect_stroke(rect, 10.0 * s, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
+    p.rect_stroke(
+        rect,
+        10.0 * s,
+        Stroke::new(1.0, BORDER),
+        egui::StrokeKind::Outside,
+    );
     let mut card = ui.new_child(
         UiBuilder::new()
             .max_rect(rect.shrink2(Vec2::new(12.0 * s, 10.0 * s)))
             .layout(Layout::top_down(Align::LEFT)),
     );
     card.label(RichText::new(label).size(12.0 * s).strong().color(color));
-    card.label(
-        RichText::new(big)
-            .size(28.0 * s)
-            .strong()
-            .color(INK),
-    );
+    card.label(RichText::new(big).size(28.0 * s).strong().color(INK));
     for (text, c) in subs {
         card.label(RichText::new(text).size(12.0 * s).color(*c));
     }

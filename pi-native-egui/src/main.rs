@@ -30,10 +30,10 @@ mod sound;
 mod warp;
 
 use api::{Api, GuiMode};
-use daemon::{DaemonHandle, DaemonState};
-use lcars::{AlertMode, Palette};
 use chrono::Local;
+use daemon::{DaemonHandle, DaemonState};
 use egui::{Color32, FontFamily, FontId, RichText};
+use lcars::{AlertMode, Palette};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
@@ -47,10 +47,6 @@ pub enum View {
     Controls,
     Alerts,
     Settings,
-    /// Chat panel (voice AI Phase C): the typed twin of the voice
-    /// pipeline. No layout doc exists for it — it always renders in the
-    /// hand-coded shell (see `stem_for_view`).
-    Chat,
 }
 
 impl View {
@@ -62,7 +58,6 @@ impl View {
             View::Controls => "Controls",
             View::Alerts => "Alerts",
             View::Settings => "Settings",
-            View::Chat => "Chat",
         }
     }
 }
@@ -300,14 +295,20 @@ enum Msg {
     Auth(bool),
     Daemon(DaemonState),
     FirstRun(first_run::SetupPoll, first_run::TsPoll),
-    /// Chat answer from the voice-service worker thread (see chat.rs):
-    /// the reply text, whether the cloud brain answered, and an error
-    /// string when the turn failed instead of answering.
-    Chat {
+    /// Voice-bar answer from a worker thread (see chat.rs): the
+    /// transcript (spoken words, or the typed question), the reply
+    /// text, and an error string when the turn failed instead of
+    /// answering.
+    Voice {
+        transcript: String,
         reply: String,
-        cloud: bool,
         error: Option<String>,
     },
+    /// Pi wake-word listener state from a worker thread that polled
+    /// `GET /api/v1/voice/status`: `Some(true)` = listening for
+    /// "hey Jarvis", `Some(false)` = listener off, `None` =
+    /// unreachable / not signed in.
+    VoiceStatus(Option<bool>),
 }
 
 struct App {
@@ -324,11 +325,14 @@ struct App {
     sample: Sample,
     snapshot: Option<Value>,
     rx: Receiver<Msg>,
-    /// Kept so the chat panel can spawn a worker thread per question
-    /// and send the answer back as `Msg::Chat` (see chat.rs).
+    /// Kept so the voice bar can spawn a worker thread per turn and
+    /// send the answer back as `Msg::Voice` (see chat.rs).
     tx: Sender<Msg>,
-    /// Chat panel state (voice AI Phase C).
-    chat: chat::ChatState,
+    /// Persistent voice-bar state (offline-only voice rework).
+    voice: chat::VoiceBarState,
+    /// Stop signal for the in-flight `arecord` worker thread, if the
+    /// mic is recording right now.
+    voice_stop_tx: Option<Sender<()>>,
     authed: bool,
     show_login: bool,
     login_password: String,
@@ -483,7 +487,12 @@ fn setup_fonts(ctx: &egui::Context) {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, base: String, force_first_run: bool, demo_first_run: bool) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        base: String,
+        force_first_run: bool,
+        demo_first_run: bool,
+    ) -> Self {
         let token = api::load_token();
         let api = Api::new(base.clone(), token);
         let (tx, rx): (Sender<Msg>, Receiver<Msg>) = std::sync::mpsc::channel();
@@ -494,7 +503,11 @@ impl App {
             std::thread::spawn(move || {
                 let ok = api2
                     .auth_status()
-                    .map(|v| v.get("authenticated").and_then(|b| b.as_bool()).unwrap_or(false))
+                    .map(|v| {
+                        v.get("authenticated")
+                            .and_then(|b| b.as_bool())
+                            .unwrap_or(false)
+                    })
                     .unwrap_or(false);
                 let _ = tx2.send(Msg::Auth(ok));
             });
@@ -527,7 +540,8 @@ impl App {
         // demo mode. Never spawns a second daemon when one is already
         // running (e.g. the laptop's warp-core daemon on 8080).
         let daemon = daemon::manage(base.clone(), api.clone(), tx.clone());
-        let theme = lcars::Theme::from_id(&api::load_theme().unwrap_or_else(|| "picard".to_string()));
+        let theme =
+            lcars::Theme::from_id(&api::load_theme().unwrap_or_else(|| "picard".to_string()));
         lcars::set_theme(theme);
         let sounds_enabled = api::load_sounds_enabled().unwrap_or(false);
         sound::set_enabled(sounds_enabled);
@@ -555,7 +569,8 @@ impl App {
             snapshot: None,
             rx,
             tx,
-            chat: chat::ChatState::new(),
+            voice: chat::VoiceBarState::new(),
+            voice_stop_tx: None,
             authed: false,
             show_login: false,
             login_password: String::new(),
@@ -659,7 +674,8 @@ impl App {
         self.settings_loaded = true;
         self.drafts.clear();
         if self.config.is_none() {
-            self.settings_msg = "Could not load settings — sign in as Edge Admin first.".to_string();
+            self.settings_msg =
+                "Could not load settings — sign in as Edge Admin first.".to_string();
         } else {
             self.settings_msg = String::new();
         }
@@ -768,13 +784,9 @@ impl App {
                     if self.layout_armed.as_deref() == Some(command.as_str()) {
                         match self.api.ags_command(&command, None) {
                             Ok(v) => self.set_layout_notice(
-                                v.get("message")
-                                    .and_then(|m| m.as_str())
-                                    .unwrap_or("OK"),
+                                v.get("message").and_then(|m| m.as_str()).unwrap_or("OK"),
                             ),
-                            Err(e) => {
-                                self.set_layout_notice(format!("AGS {command} failed: {e}"))
-                            }
+                            Err(e) => self.set_layout_notice(format!("AGS {command} failed: {e}")),
                         }
                         self.layout_armed = None;
                     } else {
@@ -793,12 +805,8 @@ impl App {
                     }
                     if self.layout_armed.as_deref() == Some("ota:rollback") {
                         match self.api.rollback_ota() {
-                            Ok(_) => {
-                                self.set_layout_notice("Rolling back to the previous image.")
-                            }
-                            Err(e) => {
-                                self.set_layout_notice(format!("OTA rollback failed: {e}"))
-                            }
+                            Ok(_) => self.set_layout_notice("Rolling back to the previous image."),
+                            Err(e) => self.set_layout_notice(format!("OTA rollback failed: {e}")),
                         }
                         self.layout_armed = None;
                     } else {
@@ -872,7 +880,14 @@ fn lcars_button(ui: &mut egui::Ui, label: &str, color: Color32, w: f32, h: f32) 
 /// Same, but greyed out and unclickable when disabled — drawn directly,
 /// never through `shape_btn`, so a disabled button can neither sound
 /// nor fire.
-fn lcars_button_enabled(ui: &mut egui::Ui, label: &str, color: Color32, w: f32, h: f32, enabled: bool) -> bool {
+fn lcars_button_enabled(
+    ui: &mut egui::Ui,
+    label: &str,
+    color: Color32,
+    w: f32,
+    h: f32,
+    enabled: bool,
+) -> bool {
     if !enabled {
         // Disabled: the same Standard shape, desaturated fill + bar —
         // drawn directly (shape_static), never through shape_btn, so a
@@ -924,7 +939,10 @@ fn bar_label(ui: &mut egui::Ui, text: &str, color: Color32, s: f32) {
         egui::Pos2::new(rect.max.x - 8.0 * s, rect.max.y - 3.0 * s),
         egui::Align2::RIGHT_BOTTOM,
         text,
-        FontId::new((12.0 * s).max(9.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())),
+        FontId::new(
+            (12.0 * s).max(9.0),
+            FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into()),
+        ),
         lcars::TEXT_ON_LIGHT,
     );
     ui.add_space(4.0 * s);
@@ -935,13 +953,19 @@ fn readings_row(ui: &mut egui::Ui, label: &str, value: &str, s: f32) {
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(label)
-                .font(FontId::new((12.0 * s).max(9.0), FontFamily::Name(lcars::FONT_ANTONIO.into())))
+                .font(FontId::new(
+                    (12.0 * s).max(9.0),
+                    FontFamily::Name(lcars::FONT_ANTONIO.into()),
+                ))
                 .color(lcars::text()),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
                 RichText::new(value)
-                    .font(FontId::new((12.0 * s).max(9.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())))
+                    .font(FontId::new(
+                        (12.0 * s).max(9.0),
+                        FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into()),
+                    ))
                     .color(lcars::text_number()),
             );
         });
@@ -968,7 +992,10 @@ fn gauge_bar(ui: &mut egui::Ui, frac: f32, text: &str, color: Color32, s: f32) {
         egui::Pos2::new(rect.max.x - 8.0 * s, rect.center().y),
         egui::Align2::RIGHT_CENTER,
         text,
-        FontId::new((12.0 * s).max(9.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())),
+        FontId::new(
+            (12.0 * s).max(9.0),
+            FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into()),
+        ),
         lcars::TEXT_ON_LIGHT,
     );
 }
@@ -979,12 +1006,20 @@ fn lcars_text_edit(ui: &mut egui::Ui, text: &mut String, width: f32, s: f32) -> 
     let resp = ui.add(
         egui::TextEdit::singleline(text)
             .desired_width(width)
-            .font(FontId::new((13.0 * s).max(9.0), FontFamily::Name(lcars::FONT_ANTONIO.into())))
+            .font(FontId::new(
+                (13.0 * s).max(9.0),
+                FontFamily::Name(lcars::FONT_ANTONIO.into()),
+            ))
             .text_color(lcars::text()),
     );
     if resp.has_focus() {
         let p = ui.painter().clone();
-        p.rect_stroke(resp.rect, 0.0, egui::Stroke::new(1.0 * s, lcars::primary_gray()), egui::StrokeKind::Middle);
+        p.rect_stroke(
+            resp.rect,
+            0.0,
+            egui::Stroke::new(1.0 * s, lcars::primary_gray()),
+            egui::StrokeKind::Middle,
+        );
     }
     resp
 }
@@ -1023,26 +1058,31 @@ impl eframe::App for App {
                 Msg::Daemon(s) => {
                     let _ = s;
                 }
-                Msg::Chat {
+                Msg::Voice {
+                    transcript,
                     reply,
-                    cloud,
                     error,
                 } => {
-                    self.chat.busy = false;
+                    self.voice.busy = false;
+                    self.voice.recording = false;
+                    self.voice_stop_tx = None;
                     if let Some(err) = error {
-                        self.chat.notice = err;
-                        self.chat.messages.push(chat::ChatMessage {
-                            from: chat::ChatRole::Assistant,
-                            text: "I couldn't answer that.".to_string(),
-                            cloud: false,
-                        });
+                        self.voice.notice = err;
+                        self.voice.last_line = "I couldn't answer that.".to_string();
+                    } else if transcript.is_empty() {
+                        self.voice.last_line = reply;
                     } else {
-                        self.chat.messages.push(chat::ChatMessage {
-                            from: chat::ChatRole::Assistant,
-                            text: reply,
-                            cloud,
-                        });
+                        self.voice.last_line = format!("“{transcript}” — {reply}");
                     }
+                }
+                Msg::VoiceStatus(listening) => {
+                    self.voice.polling = false;
+                    self.voice.status_at = Some(Instant::now());
+                    self.voice.listener = match listening {
+                        Some(true) => chat::ListenerState::Listening,
+                        Some(false) => chat::ListenerState::Off,
+                        None => chat::ListenerState::Unavailable,
+                    };
                 }
             }
         }
@@ -1068,6 +1108,16 @@ impl eframe::App for App {
                 });
             return;
         }
+        // ---- Persistent voice bar (offline-only voice rework) ----
+        // A top strip on every screen except first-run: mic
+        // push-to-talk + typed questions + the Pi listener state.
+        // Panels are added before any CentralPanel in the frame, so
+        // the layout / warp / shell screens below shrink to fit.
+        egui::Panel::top("voice_bar")
+            .frame(egui::Frame::new().fill(Color32::BLACK).inner_margin(0.0))
+            .show(ui, |ui| {
+                self.voice_bar(ui);
+            });
         // Alert mode from live data: fault = red, grid down = yellow,
         // else nominal green. A mode change recolours the whole shell
         // (palette shift) and plays the alert sound.
@@ -1112,9 +1162,10 @@ impl eframe::App for App {
             }
             let mut style = (**ui.style()).clone();
             for (k, base) in &self.base_text {
-                style
-                    .text_styles
-                    .insert(k.clone(), egui::FontId::new(base.size * s, base.family.clone()));
+                style.text_styles.insert(
+                    k.clone(),
+                    egui::FontId::new(base.size * s, base.family.clone()),
+                );
             }
             let sp = style.spacing.item_spacing;
             style.spacing.item_spacing = egui::Vec2::new(sp.x * s, sp.y * s);
@@ -1166,19 +1217,17 @@ impl eframe::App for App {
                     self.gui_mode = GuiMode::Lcars;
                     api::save_gui_mode(GuiMode::Lcars);
                 }
-                mockup::MockupAction::Ags(cmd) => {
-                    match self.api.ags_command(cmd, None) {
-                        Ok(v) => {
-                            self.mockup_msg = v
-                                .get("message")
-                                .and_then(|m| m.as_str())
-                                .unwrap_or("OK")
-                                .to_string();
-                            self.load_control_state();
-                        }
-                        Err(e) => self.mockup_msg = format!("AGS {cmd} failed: {e}"),
+                mockup::MockupAction::Ags(cmd) => match self.api.ags_command(cmd, None) {
+                    Ok(v) => {
+                        self.mockup_msg = v
+                            .get("message")
+                            .and_then(|m| m.as_str())
+                            .unwrap_or("OK")
+                            .to_string();
+                        self.load_control_state();
                     }
-                }
+                    Err(e) => self.mockup_msg = format!("AGS {cmd} failed: {e}"),
+                },
             }
             return;
         }
@@ -1311,17 +1360,18 @@ impl eframe::App for App {
                 let (origin, s) = warp::shell_scale(avail);
                 let p = ui.painter().clone();
                 p.rect_filled(avail, 0.0, lcars::BLACK);
-                warp::draw_shell_top_frame(&p, origin, s, &self.sample, &self.sample.site_name, &pal);
-                if let Some(v) = warp::draw_shell_nav(&p, ui, origin, s, self.view, &pal) {
-                    self.on_navigate(v);
-                }
-                warp::draw_shell_separator(
+                warp::draw_shell_top_frame(
                     &p,
                     origin,
                     s,
-                    &self.view.label().to_uppercase(),
+                    &self.sample,
+                    &self.sample.site_name,
                     &pal,
                 );
+                if let Some(v) = warp::draw_shell_nav(&p, ui, origin, s, self.view, &pal) {
+                    self.on_navigate(v);
+                }
+                warp::draw_shell_separator(&p, origin, s, &self.view.label().to_uppercase(), &pal);
                 warp::draw_shell_bottom(
                     &p,
                     origin,
@@ -1352,7 +1402,6 @@ impl eframe::App for App {
                     View::Controls => self.controls_view(ui),
                     View::Alerts => self.alerts_view(ui),
                     View::Settings => self.settings_view(ui),
-                    View::Chat => self.chat_view(ui),
                 });
             });
     }
@@ -1414,10 +1463,7 @@ impl App {
                 continue;
             };
             let cap = demo.len().max(1);
-            let entry = self
-                .layout_chart
-                .entry(key)
-                .or_insert_with(|| demo.clone());
+            let entry = self.layout_chart.entry(key).or_insert_with(|| demo.clone());
             entry.push(num);
             while entry.len() > cap {
                 entry.remove(0);
@@ -1446,7 +1492,11 @@ impl App {
     /// the live numbers — no daemon bookkeeping on screen.
     fn status_row(&mut self, ui: &mut egui::Ui, s: f32) {
         ui.horizontal(|ui| {
-            let status = if self.sample.live { "● Live" } else { "○ Waiting" };
+            let status = if self.sample.live {
+                "● Live"
+            } else {
+                "○ Waiting"
+            };
             ui.label(RichText::new(status).color(if self.sample.live {
                 Color32::from_rgb(0x40, 0xD0, 0x80)
             } else {
@@ -1490,7 +1540,10 @@ impl App {
                 egui::TextEdit::singleline(&mut self.login_password)
                     .password(true)
                     .desired_width(160.0 * s)
-                    .font(FontId::new((13.0 * s).max(9.0), FontFamily::Name(lcars::FONT_ANTONIO.into())))
+                    .font(FontId::new(
+                        (13.0 * s).max(9.0),
+                        FontFamily::Name(lcars::FONT_ANTONIO.into()),
+                    ))
                     .text_color(lcars::text()),
             );
             ui.label("TOTP (if enabled):");
@@ -1590,11 +1643,20 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(label)
-                        .font(FontId::new((12.0 * self.scale).max(9.0), FontFamily::Name(lcars::FONT_ANTONIO.into())))
+                        .font(FontId::new(
+                            (12.0 * self.scale).max(9.0),
+                            FontFamily::Name(lcars::FONT_ANTONIO.into()),
+                        ))
                         .color(lcars::text()),
                 );
                 let frac = (*pw / 3000.0).clamp(0.0, 1.0) as f32;
-                gauge_bar(ui, frac, &format!("{} · {:.0} V", fmt_w(*pw), v), lcars::accent(), self.scale);
+                gauge_bar(
+                    ui,
+                    frac,
+                    &format!("{} · {:.0} V", fmt_w(*pw), v),
+                    lcars::accent(),
+                    self.scale,
+                );
             });
         }
         ui.add_space(4.0 * self.scale);
@@ -1606,7 +1668,13 @@ impl App {
         } else {
             "HISTORY ▸"
         };
-        if lcars_button(ui, hist_label, lcars::bright_blue(), 110.0 * self.scale, 20.0 * self.scale) {
+        if lcars_button(
+            ui,
+            hist_label,
+            lcars::bright_blue(),
+            110.0 * self.scale,
+            20.0 * self.scale,
+        ) {
             self.show_history = !self.show_history;
         }
         if !self.show_history {
@@ -1615,7 +1683,13 @@ impl App {
         ui.add_space(4.0 * self.scale);
         // 24 h history chart.
         ui.horizontal(|ui| {
-            if lcars_button(ui, "Refresh", lcars::bright_blue(), 90.0 * self.scale, 20.0 * self.scale) {
+            if lcars_button(
+                ui,
+                "Refresh",
+                lcars::bright_blue(),
+                90.0 * self.scale,
+                20.0 * self.scale,
+            ) {
                 self.history = None;
             }
             bar_label(ui, "LAST 24 H", lcars::bright_blue(), self.scale);
@@ -1634,25 +1708,38 @@ impl App {
         }
         if let Some(f) = &self.forecast {
             if let Some(pv) = f.get("tomorrow_pv_kwh").and_then(|v| v.as_f64()) {
-                readings_row(ui, "FORECAST — TOMORROW SOLAR", &format!("≈ {:.1} kWh", pv), self.scale);
+                readings_row(
+                    ui,
+                    "FORECAST — TOMORROW SOLAR",
+                    &format!("≈ {:.1} kWh", pv),
+                    self.scale,
+                );
             }
         }
         if let Some(t) = &self.totals {
-            if let Some(days) = t.get("days").and_then(|d| d.as_array()).and_then(|d| d.last()) {
+            if let Some(days) = t
+                .get("days")
+                .and_then(|d| d.as_array())
+                .and_then(|d| d.last())
+            {
                 readings_row(
                     ui,
                     "TODAY — PV",
-                    &format!("{:.1} kWh", days.get("pv_kwh").and_then(|v| v.as_f64()).unwrap_or(0.0)),
+                    &format!(
+                        "{:.1} kWh",
+                        days.get("pv_kwh").and_then(|v| v.as_f64()).unwrap_or(0.0)
+                    ),
                     self.scale,
                 );
                 readings_row(
                     ui,
                     "TODAY — LOAD",
-                    &format!("{:.1} kWh", days.get("load_kwh").and_then(|v| v.as_f64()).unwrap_or(0.0)),
+                    &format!(
+                        "{:.1} kWh",
+                        days.get("load_kwh").and_then(|v| v.as_f64()).unwrap_or(0.0)
+                    ),
                     self.scale,
                 );
-                
-                
             }
         }
     }
@@ -1695,7 +1782,11 @@ impl App {
             egui::Pos2::new(x, y)
         };
         painter.rect_filled(rect, 0.0, lcars::dark());
-        for (color, idx) in [(lcars::accent(), 1usize), (lcars::pale(), 2), (lcars::blue(), 3)] {
+        for (color, idx) in [
+            (lcars::accent(), 1usize),
+            (lcars::pale(), 2),
+            (lcars::blue(), 3),
+        ] {
             let line: Vec<egui::Pos2> = pts
                 .iter()
                 .map(|p| {
@@ -1707,9 +1798,16 @@ impl App {
                     map(p.0, w)
                 })
                 .collect();
-            painter.add(egui::Shape::line(line, egui::Stroke::new(1.5 * self.scale, color)));
+            painter.add(egui::Shape::line(
+                line,
+                egui::Stroke::new(1.5 * self.scale, color),
+            ));
         }
-        ui.label(RichText::new("— solar    — load    — battery").small().color(lcars::text()));
+        ui.label(
+            RichText::new("— solar    — load    — battery")
+                .small()
+                .color(lcars::text()),
+        );
     }
 
     fn devices_view(&mut self, ui: &mut egui::Ui) {
@@ -1722,24 +1820,39 @@ impl App {
             for inv in invs {
                 let name = inv.get("name").and_then(|v| v.as_str()).unwrap_or("?");
                 let model = inv.get("model").and_then(|v| v.as_str()).unwrap_or("?");
-                let mode = inv.get("device_mode").and_then(|v| v.as_str()).unwrap_or("—");
+                let mode = inv
+                    .get("device_mode")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("—");
                 let online = inv.get("online").and_then(|v| v.as_bool()).unwrap_or(false);
                 let temp = inv.get("inverter_temp_c").and_then(|v| v.as_f64());
-                let load = inv.get("load_percentage").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let faults = inv.get("fault_codes").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+                let load = inv
+                    .get("load_percentage")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let faults = inv
+                    .get("fault_codes")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
                 egui::Frame::new()
                     .fill(lcars::dark())
                     .inner_margin(egui::Margin::same((10.0 * self.scale) as i8))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(if online { "●" } else { "○" }).color(if online {
-                                Color32::from_rgb(0x40, 0xD0, 0x80)
-                            } else {
-                                lcars::orange_red()
-                            }));
+                            ui.label(RichText::new(if online { "●" } else { "○" }).color(
+                                if online {
+                                    Color32::from_rgb(0x40, 0xD0, 0x80)
+                                } else {
+                                    lcars::orange_red()
+                                },
+                            ));
                             ui.label(
                                 RichText::new(format!("{name} — {model}"))
-                                    .font(FontId::new((14.0 * self.scale).max(10.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())))
+                                    .font(FontId::new(
+                                        (14.0 * self.scale).max(10.0),
+                                        FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into()),
+                                    ))
                                     .color(lcars::text()),
                             );
                         });
@@ -1762,134 +1875,149 @@ impl App {
         egui::CollapsingHeader::new("INVERTER DETAIL")
             .default_open(false)
             .show(ui, |ui| {
-        // Manual limits (RX-12K only), live readings, and the status-LED
-        // states (manual §2.8) as text. The overview shows the inverter
-        // as one node; this is the detail.
-        if s.inv_name.contains("RX-12K") {
-            readings_row(ui, "AC OUTPUT", "11.4 kW", self.scale);
-            readings_row(ui, "PV MAX", "17.1 kWp", self.scale);
-            readings_row(ui, "MPPT", "4 × 16 A", self.scale);
-            readings_row(ui, "BATTERY", "228 A", self.scale);
-        }
-        readings_row(ui, "PV", &fmt_w(s.pv_w), self.scale);
-        readings_row(ui, "LOAD", &format!("{:.0}%", s.load_pct), self.scale);
-        readings_row(
-            ui,
-            "DC BUS",
-            &format!("{:.0} V", s.dc_bus_v.unwrap_or(0.0)),
-            self.scale,
-        );
-        readings_row(
-            ui,
-            "TEMP",
-            &s.inv_temp_c
-                .map(|t| format!("{t:.0} °C"))
-                .unwrap_or_else(|| "—".to_string()),
-            self.scale,
-        );
-        readings_row(
-            ui,
-            "MODE",
-            s.mode.split(" (").next().unwrap_or(s.mode.as_str()),
-            self.scale,
-        );
-        let led = |on: bool, fast: bool| {
-            if on {
-                if fast { "BLINK" } else { "ON" }
-            } else {
-                "OFF"
-            }
-        };
-        readings_row(ui, "LED — SYSTEM", led(s.live, false), self.scale);
-        readings_row(
-            ui,
-            "LED — BATTERY",
-            if s.batt_w > 50.0 {
-                "CHARGING"
-            } else if s.batt_w < -50.0 {
-                "ON"
-            } else if s.packs.is_empty() {
-                "OFF"
-            } else {
-                "STANDBY"
-            },
-            self.scale,
-        );
-        readings_row(
-            ui,
-            "LED — GEN",
-            led(s.generator_w > 50.0, false),
-            self.scale,
-        );
-        readings_row(
-            ui,
-            "LED — PV",
-            if s.fault {
-                "BLINK"
-            } else {
-                led(s.pv_w > 50.0, false)
-            },
-            self.scale,
-        );
-        readings_row(
-            ui,
-            "LED — BACKUP",
-            if s.load_pct > 100.0 {
-                "BLINK"
-            } else {
-                led(s.load_w > 50.0, false)
-            },
-            self.scale,
-        );
-        });
+                // Manual limits (RX-12K only), live readings, and the status-LED
+                // states (manual §2.8) as text. The overview shows the inverter
+                // as one node; this is the detail.
+                if s.inv_name.contains("RX-12K") {
+                    readings_row(ui, "AC OUTPUT", "11.4 kW", self.scale);
+                    readings_row(ui, "PV MAX", "17.1 kWp", self.scale);
+                    readings_row(ui, "MPPT", "4 × 16 A", self.scale);
+                    readings_row(ui, "BATTERY", "228 A", self.scale);
+                }
+                readings_row(ui, "PV", &fmt_w(s.pv_w), self.scale);
+                readings_row(ui, "LOAD", &format!("{:.0}%", s.load_pct), self.scale);
+                readings_row(
+                    ui,
+                    "DC BUS",
+                    &format!("{:.0} V", s.dc_bus_v.unwrap_or(0.0)),
+                    self.scale,
+                );
+                readings_row(
+                    ui,
+                    "TEMP",
+                    &s.inv_temp_c
+                        .map(|t| format!("{t:.0} °C"))
+                        .unwrap_or_else(|| "—".to_string()),
+                    self.scale,
+                );
+                readings_row(
+                    ui,
+                    "MODE",
+                    s.mode.split(" (").next().unwrap_or(s.mode.as_str()),
+                    self.scale,
+                );
+                let led = |on: bool, fast: bool| {
+                    if on {
+                        if fast {
+                            "BLINK"
+                        } else {
+                            "ON"
+                        }
+                    } else {
+                        "OFF"
+                    }
+                };
+                readings_row(ui, "LED — SYSTEM", led(s.live, false), self.scale);
+                readings_row(
+                    ui,
+                    "LED — BATTERY",
+                    if s.batt_w > 50.0 {
+                        "CHARGING"
+                    } else if s.batt_w < -50.0 {
+                        "ON"
+                    } else if s.packs.is_empty() {
+                        "OFF"
+                    } else {
+                        "STANDBY"
+                    },
+                    self.scale,
+                );
+                readings_row(
+                    ui,
+                    "LED — GEN",
+                    led(s.generator_w > 50.0, false),
+                    self.scale,
+                );
+                readings_row(
+                    ui,
+                    "LED — PV",
+                    if s.fault {
+                        "BLINK"
+                    } else {
+                        led(s.pv_w > 50.0, false)
+                    },
+                    self.scale,
+                );
+                readings_row(
+                    ui,
+                    "LED — BACKUP",
+                    if s.load_pct > 100.0 {
+                        "BLINK"
+                    } else {
+                        led(s.load_w > 50.0, false)
+                    },
+                    self.scale,
+                );
+            });
         ui.add_space(4.0 * self.scale);
         egui::CollapsingHeader::new("SOLAR STRINGS — MPPT DETAIL")
             .default_open(false)
             .show(ui, |ui| {
-        // Per-string MPPT detail (RX-12K has 4 MPPTs): power + voltage
-        // per string. The overview shows solar as one node.
-        if s.strings.is_empty() {
-            ui.label("No per-string data — live snapshot only.");
-        }
-        for (label, pw, v) in &s.strings {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(label)
-                        .font(FontId::new((12.0 * self.scale).max(9.0), FontFamily::Name(lcars::FONT_ANTONIO.into())))
-                        .color(lcars::text()),
-                );
-                let frac = (*pw / 3000.0).clamp(0.0, 1.0) as f32;
-                gauge_bar(ui, frac, &format!("{} · {:.0} V", fmt_w(*pw), v), lcars::accent(), self.scale);
+                // Per-string MPPT detail (RX-12K has 4 MPPTs): power + voltage
+                // per string. The overview shows solar as one node.
+                if s.strings.is_empty() {
+                    ui.label("No per-string data — live snapshot only.");
+                }
+                for (label, pw, v) in &s.strings {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(label)
+                                .font(FontId::new(
+                                    (12.0 * self.scale).max(9.0),
+                                    FontFamily::Name(lcars::FONT_ANTONIO.into()),
+                                ))
+                                .color(lcars::text()),
+                        );
+                        let frac = (*pw / 3000.0).clamp(0.0, 1.0) as f32;
+                        gauge_bar(
+                            ui,
+                            frac,
+                            &format!("{} · {:.0} V", fmt_w(*pw), v),
+                            lcars::accent(),
+                            self.scale,
+                        );
+                    });
+                }
             });
-        }
-        });
         ui.add_space(4.0 * self.scale);
         egui::CollapsingHeader::new("BATTERY PACKS")
             .default_open(false)
             .show(ui, |ui| {
-        if let Some(packs) = snap
-            .get("battery_bank")
-            .and_then(|b| b.get("packs"))
-            .and_then(|p| p.as_array())
-        {
-            for (i, p) in packs.iter().enumerate() {
-                readings_row(
-                    ui,
-                    &format!("PACK {}", i + 1),
-                    &format!(
-                        "SOC {:.0}% · SOH {:.0}% · {:.1} V · {:.1} A · {:.0} Ah",
-                        p.get("soc_pct").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                        p.get("soh_pct").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                        p.get("voltage_v").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                        p.get("current_a").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                        p.get("remaining_ah").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                    ),
-                    self.scale,
-                );
-            }
-        } else {
-            ui.label("No per-pack data.");
-        }
+                if let Some(packs) = snap
+                    .get("battery_bank")
+                    .and_then(|b| b.get("packs"))
+                    .and_then(|p| p.as_array())
+                {
+                    for (i, p) in packs.iter().enumerate() {
+                        readings_row(
+                            ui,
+                            &format!("PACK {}", i + 1),
+                            &format!(
+                                "SOC {:.0}% · SOH {:.0}% · {:.1} V · {:.1} A · {:.0} Ah",
+                                p.get("soc_pct").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                                p.get("soh_pct").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                                p.get("voltage_v").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                                p.get("current_a").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                                p.get("remaining_ah")
+                                    .and_then(|v| v.as_f64())
+                                    .unwrap_or(0.0),
+                            ),
+                            self.scale,
+                        );
+                    }
+                } else {
+                    ui.label("No per-pack data.");
+                }
             });
         ui.add_space(4.0 * self.scale);
         if let Ok(sys) = self.api.sys_status() {
@@ -1921,7 +2049,13 @@ impl App {
             );
         }
         self.need_auth_note(ui);
-        if lcars_button(ui, "Reload control state", lcars::bright_blue(), 170.0 * self.scale, 26.0 * self.scale) {
+        if lcars_button(
+            ui,
+            "Reload control state",
+            lcars::bright_blue(),
+            170.0 * self.scale,
+            26.0 * self.scale,
+        ) {
             self.load_control_state();
         }
         if !self.ctl_msg.is_empty() {
@@ -1952,10 +2086,23 @@ impl App {
         ui.horizontal(|ui| {
             ui.label("Fuel added (units):");
             lcars_text_edit(ui, &mut self.ags_fuel, 60.0 * self.scale, self.scale);
-            if lcars_button_enabled(ui, "Log fuel", lcars::accent(), 90.0 * self.scale, 26.0 * self.scale, enabled) {
+            if lcars_button_enabled(
+                ui,
+                "Log fuel",
+                lcars::accent(),
+                90.0 * self.scale,
+                26.0 * self.scale,
+                enabled,
+            ) {
                 let fuel = self.ags_fuel.trim().parse::<f64>().ok();
                 match self.api.ags_command("log_fuel", fuel) {
-                    Ok(v) => self.ctl_msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("OK").to_string(),
+                    Ok(v) => {
+                        self.ctl_msg = v
+                            .get("message")
+                            .and_then(|m| m.as_str())
+                            .unwrap_or("OK")
+                            .to_string()
+                    }
                     Err(e) => self.ctl_msg = format!("Log fuel failed: {e}"),
                 }
             }
@@ -1973,14 +2120,32 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(format!("{name} ({kind}): {state}"))
-                                    .font(FontId::new((12.0 * self.scale).max(9.0), FontFamily::Name(lcars::FONT_ANTONIO.into())))
+                                    .font(FontId::new(
+                                        (12.0 * self.scale).max(9.0),
+                                        FontFamily::Name(lcars::FONT_ANTONIO.into()),
+                                    ))
                                     .color(lcars::text()),
                             );
                             for mode in ["auto", "shed", "restore", "force_on", "force_off"] {
-                                if lcars_button_enabled(ui, mode, lcars::bright_blue(), 80.0 * self.scale, 26.0 * self.scale, enabled) {
+                                if lcars_button_enabled(
+                                    ui,
+                                    mode,
+                                    lcars::bright_blue(),
+                                    80.0 * self.scale,
+                                    26.0 * self.scale,
+                                    enabled,
+                                ) {
                                     match self.api.load_override(kind, id, mode) {
-                                        Ok(v) => self.ctl_msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("OK").to_string(),
-                                        Err(e) => self.ctl_msg = format!("Load override failed: {e}"),
+                                        Ok(v) => {
+                                            self.ctl_msg = v
+                                                .get("message")
+                                                .and_then(|m| m.as_str())
+                                                .unwrap_or("OK")
+                                                .to_string()
+                                        }
+                                        Err(e) => {
+                                            self.ctl_msg = format!("Load override failed: {e}")
+                                        }
                                     }
                                     self.load_control_state();
                                 }
@@ -2008,17 +2173,35 @@ impl App {
             ui.label("Amps:");
             lcars_text_edit(ui, &mut self.ev_amps, 50.0 * self.scale, self.scale);
             for mode in ["auto_solar", "charge", "pause"] {
-                if lcars_button_enabled(ui, mode, lcars::bright_blue(), 90.0 * self.scale, 26.0 * self.scale, enabled) {
+                if lcars_button_enabled(
+                    ui,
+                    mode,
+                    lcars::bright_blue(),
+                    90.0 * self.scale,
+                    26.0 * self.scale,
+                    enabled,
+                ) {
                     let amps = self.ev_amps.trim().parse::<f64>().ok();
                     match self.api.ev_control(mode, amps) {
-                        Ok(v) => self.ctl_msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("OK").to_string(),
+                        Ok(v) => {
+                            self.ctl_msg = v
+                                .get("message")
+                                .and_then(|m| m.as_str())
+                                .unwrap_or("OK")
+                                .to_string()
+                        }
                         Err(e) => self.ctl_msg = format!("EV control failed: {e}"),
                     }
                 }
             }
         });
         ui.add_space(8.0 * self.scale);
-        bar_label(ui, "WRITE A DEVICE SETTING", lcars::bright_blue(), self.scale);
+        bar_label(
+            ui,
+            "WRITE A DEVICE SETTING",
+            lcars::bright_blue(),
+            self.scale,
+        );
         ui.label("Writes are capped by the daemon (daily cap, cooldown) and audited. Dry-run first is recommended.");
         ui.horizontal(|ui| {
             ui.label("Device:");
@@ -2028,10 +2211,27 @@ impl App {
             ui.label("Value:");
             lcars_text_edit(ui, &mut self.ws_value, 80.0 * self.scale, self.scale);
             ui.checkbox(&mut self.ws_dry_run, "Dry run");
-            if lcars_button_enabled(ui, "Write", lcars::accent(), 80.0 * self.scale, 26.0 * self.scale, enabled) {
+            if lcars_button_enabled(
+                ui,
+                "Write",
+                lcars::accent(),
+                80.0 * self.scale,
+                26.0 * self.scale,
+                enabled,
+            ) {
                 if let Ok(v) = self.ws_value.trim().parse::<f64>() {
-                    match self.api.write_setting(&self.ws_device.clone(), &self.ws_key.clone(), v, self.ws_dry_run) {
-                        Ok(r) => self.ctl_msg = format!("Write result: {}", r.get("status").and_then(|s| s.as_str()).unwrap_or("?")),
+                    match self.api.write_setting(
+                        &self.ws_device.clone(),
+                        &self.ws_key.clone(),
+                        v,
+                        self.ws_dry_run,
+                    ) {
+                        Ok(r) => {
+                            self.ctl_msg = format!(
+                                "Write result: {}",
+                                r.get("status").and_then(|s| s.as_str()).unwrap_or("?")
+                            )
+                        }
                         Err(e) => self.ctl_msg = format!("Write failed: {e}"),
                     }
                 } else {
@@ -2041,79 +2241,168 @@ impl App {
         });
     }
 
-    /// Chat panel (voice AI Phase C): the typed twin of the voice
-    /// pipeline — same read-only tools, same one-sentence answers.
-    /// Cloud ONLY, off by default: each question runs
-    /// `opensolarpi-voice --cloud --no-tts --text "<q>"` on a worker
-    /// thread (see chat.rs), so the cloud brain and bring-your-own key
-    /// live in voice.toml / env exactly as for voice. No local fallback
-    /// in this panel; a failed turn shows its error instead of guessing.
-    /// Reachable via `--view chat` (and, once the Studio layouts gain a
-    /// Chat button, via the layout nav — see `view_for_label`).
-    fn chat_view(&mut self, ui: &mut egui::Ui) {
-        bar_label(ui, "CHAT", lcars::orange_red(), self.scale);
-        ui.label("Type a question — the same read-only answers as voice, from the cloud brain.");
-        if !self.chat.notice.is_empty() {
-            ui.label(RichText::new(&self.chat.notice).color(lcars::bright_blue()));
-        }
-        for m in &self.chat.messages {
-            let (who, color) = match m.from {
-                chat::ChatRole::You => ("YOU", lcars::accent()),
-                chat::ChatRole::Assistant => ("SOLARPI", lcars::orange_red()),
-            };
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(who).strong().color(color));
-                ui.label(&m.text);
-                if m.from == chat::ChatRole::Assistant && m.cloud {
-                    ui.label(RichText::new("CLOUD").small().color(lcars::bright_blue()));
-                }
+    /// Persistent voice bar (offline-only voice rework): the top
+    /// strip on every screen — mic push-to-talk, the last exchange,
+    /// typed questions, and the Pi wake-word listener state. The bar
+    /// never blocks: turns run on worker threads, status polls run on
+    /// a worker thread, and the mic records on a worker thread.
+    /// Wake-word split, stated plainly: this app does not listen for
+    /// "hey Jarvis" — the always-on listener is the Pi-side
+    /// `opensolarpi-voice listen` process; the bar only reports
+    /// whether it is running (GET /api/v1/voice/status).
+    fn voice_bar(&mut self, ui: &mut egui::Ui) {
+        let s = self.scale;
+        // Poll the Pi listener state (throttled, worker thread).
+        if self.voice.poll_due() {
+            self.voice.polling = true;
+            let tx = self.tx.clone();
+            let api = self.api.clone();
+            std::thread::spawn(move || {
+                let listening = api
+                    .get("/api/v1/voice/status")
+                    .ok()
+                    .and_then(|v| v.get("listening").and_then(|b| b.as_bool()));
+                let _ = tx.send(Msg::VoiceStatus(listening));
             });
         }
-        if self.chat.busy {
-            ui.label("Thinking…");
-            // Keep repainting while the worker thread runs so the
-            // answer appears the moment it lands.
-            ui.ctx().request_repaint();
-        }
+        let (status_text, status_color) = match self.voice.listener {
+            chat::ListenerState::Listening => ("HEY JARVIS: ON", lcars::accent()),
+            chat::ListenerState::Off => ("LISTENER OFF", lcars::orange_red()),
+            chat::ListenerState::Unavailable => ("VOICE UNAVAILABLE", lcars::orange_red()),
+            chat::ListenerState::Unknown => ("VOICE…", lcars::bright_blue()),
+        };
         let mut send = false;
         let mut enter = false;
         ui.horizontal(|ui| {
+            // Mic button: TALK starts `arecord` on a worker thread,
+            // STOP ends it and runs the turn.
+            let mic_label = if self.voice.recording { "STOP" } else { "TALK" };
+            let mic_color = if self.voice.recording {
+                lcars::orange_red()
+            } else {
+                lcars::bright_blue()
+            };
+            if lcars_button(ui, mic_label, mic_color, 64.0 * s, 26.0 * s) {
+                self.voice_mic_toggle();
+            }
+            ui.label(RichText::new(status_text).strong().color(status_color));
             let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.chat.input)
-                    .hint_text("Ask about the solar system…")
-                    .desired_width(ui.available_width() - 110.0 * self.scale),
+                egui::TextEdit::singleline(&mut self.voice.input)
+                    .hint_text("Ask Jarvis…")
+                    .desired_width(180.0 * s),
             );
-            if lcars_button(ui, "Send", lcars::bright_blue(), 90.0 * self.scale, 26.0 * self.scale) {
+            if lcars_button(ui, "Send", lcars::bright_blue(), 64.0 * s, 26.0 * s) {
                 send = true;
             }
             // Enter submits when the input has focus.
             enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            // Last exchange, last in the row so truncate() measures
+            // exactly the space left.
+            let last = self.voice.last_line.clone();
+            ui.add(egui::Label::new(RichText::new(last).color(lcars::text())).truncate());
+            if self.voice.busy {
+                ui.label("Thinking…");
+                // Keep repainting while the worker thread runs so the
+                // answer appears the moment it lands.
+                ui.ctx().request_repaint();
+            }
         });
-        if (send || enter) && !self.chat.busy {
-            let question = std::mem::take(&mut self.chat.input);
+        if (send || enter) && !self.voice.busy && !self.voice.recording {
+            let question = std::mem::take(&mut self.voice.input);
             if !question.trim().is_empty() {
-                self.chat.messages.push(chat::ChatMessage {
-                    from: chat::ChatRole::You,
-                    text: question.clone(),
-                    cloud: false,
-                });
-                self.chat.busy = true;
+                self.voice.busy = true;
+                self.voice.notice.clear();
                 let tx = self.tx.clone();
                 std::thread::spawn(move || {
-                    let (reply, cloud, error) = match chat::run_voice_text("opensolarpi-voice", &question) {
-                        Ok((reply, cloud)) => (reply, cloud, None),
-                        Err(e) => (String::new(), false, Some(e)),
-                    };
-                    let _ = tx.send(Msg::Chat { reply, cloud, error });
+                    let (transcript, reply, error) =
+                        match chat::run_voice_text(chat::VOICE_BINARY, &question) {
+                            Ok(reply) => (question.clone(), reply, None),
+                            Err(e) => (question.clone(), String::new(), Some(e)),
+                        };
+                    let _ = tx.send(Msg::Voice {
+                        transcript,
+                        reply,
+                        error,
+                    });
                 });
             }
         }
+        if !self.voice.notice.is_empty() {
+            ui.label(RichText::new(&self.voice.notice).color(lcars::orange_red()));
+        }
+    }
+
+    /// Mic button: start `arecord` on a worker thread, or stop it
+    /// (which runs the turn). A missing `arecord` is a plain notice,
+    /// not a crash — typing still works.
+    fn voice_mic_toggle(&mut self) {
+        if self.voice.recording {
+            self.voice.recording = false;
+            if let Some(stop_tx) = self.voice_stop_tx.take() {
+                let _ = stop_tx.send(());
+            }
+            return;
+        }
+        if self.voice.busy {
+            return;
+        }
+        if !chat::arecord_available() {
+            self.voice.notice = "No microphone capture on this device (`arecord` not found) — type the question instead."
+                .to_string();
+            return;
+        }
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        self.voice_stop_tx = Some(stop_tx);
+        self.voice.recording = true;
+        self.voice.busy = true;
+        self.voice.notice.clear();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let dir = chat::temp_turn_dir();
+            let in_wav = dir.join("in.wav");
+            let out_wav = dir.join("out.wav");
+            let run = (|| {
+                let mut child = chat::spawn_arecord(&in_wav)?;
+                // Wait for the stop tap, then stop the recorder.
+                // `arecord` finalizes the WAV header on exit.
+                let _ = stop_rx.recv();
+                let _ = child.kill();
+                let _ = child.wait();
+                chat::run_voice_wav(chat::VOICE_BINARY, &in_wav, &out_wav)
+            })();
+            match run {
+                Ok((transcript, reply, audio)) => {
+                    if audio {
+                        chat::play_wav_file(&out_wav);
+                    }
+                    let _ = tx.send(Msg::Voice {
+                        transcript,
+                        reply,
+                        error: None,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Voice {
+                        transcript: String::new(),
+                        reply: String::new(),
+                        error: Some(e),
+                    });
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        });
     }
 
     fn alerts_view(&mut self, ui: &mut egui::Ui) {
         bar_label(ui, "ALERTS", lcars::orange_red(), self.scale);
         ui.horizontal(|ui| {
-            if lcars_button(ui, "Refresh", lcars::bright_blue(), 90.0 * self.scale, 26.0 * self.scale) {
+            if lcars_button(
+                ui,
+                "Refresh",
+                lcars::bright_blue(),
+                90.0 * self.scale,
+                26.0 * self.scale,
+            ) {
                 self.load_alerts();
             }
             if !self.alerts_msg.is_empty() {
@@ -2127,8 +2416,15 @@ impl App {
                 ui.label("No alert events.");
             }
             for ev in events.iter().take(50) {
-                let id = ev.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let sev = ev.get("severity").and_then(|v| v.as_str()).unwrap_or("info");
+                let id = ev
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let sev = ev
+                    .get("severity")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("info");
                 let msg = ev.get("message").and_then(|v| v.as_str()).unwrap_or("?");
                 let ts = ev.get("timestamp").and_then(|v| v.as_str()).unwrap_or("");
                 let acked = self.acked.contains(&id);
@@ -2139,25 +2435,44 @@ impl App {
                         _ => lcars::bright_blue(),
                     };
                     // Severity as a small coloured pill, not a bare tag.
-                    let (tag_rect, _) = ui.allocate_exact_size(egui::Vec2::new(76.0 * self.scale, 20.0 * self.scale), egui::Sense::hover());
+                    let (tag_rect, _) = ui.allocate_exact_size(
+                        egui::Vec2::new(76.0 * self.scale, 20.0 * self.scale),
+                        egui::Sense::hover(),
+                    );
                     let p = ui.painter().clone();
                     p.rect_filled(tag_rect, tag_rect.height() / 2.0, color);
                     p.text(
                         tag_rect.center(),
                         egui::Align2::CENTER_CENTER,
                         sev.to_uppercase(),
-                        FontId::new((10.0 * self.scale).max(8.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())),
+                        FontId::new(
+                            (10.0 * self.scale).max(8.0),
+                            FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into()),
+                        ),
                         lcars::TEXT_ON_LIGHT,
                     );
                     ui.label(
                         RichText::new(msg)
-                            .font(FontId::new((12.0 * self.scale).max(9.0), FontFamily::Name(lcars::FONT_ANTONIO.into())))
+                            .font(FontId::new(
+                                (12.0 * self.scale).max(9.0),
+                                FontFamily::Name(lcars::FONT_ANTONIO.into()),
+                            ))
                             .color(lcars::text()),
                     );
                     ui.label(RichText::new(ts).small().color(lcars::text()));
                     if acked {
-                        ui.label(RichText::new("acked (local)").small().color(Color32::from_rgb(0x40, 0xD0, 0x80)));
-                    } else if lcars_button(ui, "Ack", lcars::bright_blue(), 50.0 * self.scale, 22.0 * self.scale) {
+                        ui.label(
+                            RichText::new("acked (local)")
+                                .small()
+                                .color(Color32::from_rgb(0x40, 0xD0, 0x80)),
+                        );
+                    } else if lcars_button(
+                        ui,
+                        "Ack",
+                        lcars::bright_blue(),
+                        50.0 * self.scale,
+                        22.0 * self.scale,
+                    ) {
                         self.acked.insert(id);
                     }
                 });
@@ -2171,68 +2486,98 @@ impl App {
         egui::CollapsingHeader::new("TEST AN ALERT CHANNEL")
             .default_open(false)
             .show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Kind:");
-            egui::ComboBox::from_id_salt("test_kind")
-                .selected_text(&self.test_kind)
-                .show_ui(ui, |ui| {
-                    for k in ["ntfy", "gotify", "telegram", "discord", "webhook"] {
-                        ui.selectable_value(&mut self.test_kind, k.to_string(), k);
+                ui.horizontal(|ui| {
+                    ui.label("Kind:");
+                    egui::ComboBox::from_id_salt("test_kind")
+                        .selected_text(&self.test_kind)
+                        .show_ui(ui, |ui| {
+                            for k in ["ntfy", "gotify", "telegram", "discord", "webhook"] {
+                                ui.selectable_value(&mut self.test_kind, k.to_string(), k);
+                            }
+                        });
+                    ui.label("Endpoint:");
+                    lcars_text_edit(ui, &mut self.test_endpoint, 260.0 * self.scale, self.scale);
+                    if lcars_button(
+                        ui,
+                        "Send test",
+                        lcars::bright_blue(),
+                        90.0 * self.scale,
+                        26.0 * self.scale,
+                    ) {
+                        let ch = serde_json::json!({
+                            "id": "test", "name": "test", "kind": self.test_kind,
+                            "endpoint": self.test_endpoint, "enabled": true
+                        });
+                        match self.api.test_alert_channel(&ch) {
+                            Ok(v) => {
+                                self.test_msg = format!(
+                                    "Test: {}",
+                                    v.get("ok")
+                                        .and_then(|o| o.as_bool())
+                                        .map(|b| if b { "ok" } else { "failed" })
+                                        .unwrap_or("?")
+                                )
+                            }
+                            Err(e) => self.test_msg = format!("Test failed: {e}"),
+                        }
+                    }
+                    if !self.test_msg.is_empty() {
+                        ui.label(&self.test_msg);
                     }
                 });
-            ui.label("Endpoint:");
-            lcars_text_edit(ui, &mut self.test_endpoint, 260.0 * self.scale, self.scale);
-            if lcars_button(ui, "Send test", lcars::bright_blue(), 90.0 * self.scale, 26.0 * self.scale) {
-                let ch = serde_json::json!({
-                    "id": "test", "name": "test", "kind": self.test_kind,
-                    "endpoint": self.test_endpoint, "enabled": true
-                });
-                match self.api.test_alert_channel(&ch) {
-                    Ok(v) => self.test_msg = format!("Test: {}", v.get("ok").and_then(|o| o.as_bool()).map(|b| if b { "ok" } else { "failed" }).unwrap_or("?")),
-                    Err(e) => self.test_msg = format!("Test failed: {e}"),
-                }
-            }
-            if !self.test_msg.is_empty() {
-                ui.label(&self.test_msg);
-            }
-        });
             });
         ui.add_space(10.0 * self.scale);
         egui::CollapsingHeader::new("LOCAL ALERT (NO INTERNET NEEDED)")
             .default_open(false)
             .show(ui, |ui| {
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("dispatch_ch")
-                .selected_text(&self.dispatch_channel)
-                .show_ui(ui, |ui| {
-                    for k in ["meshtastic_lora", "usb_gsm_sms", "cabin_beacon"] {
-                        ui.selectable_value(&mut self.dispatch_channel, k.to_string(), k);
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("dispatch_ch")
+                        .selected_text(&self.dispatch_channel)
+                        .show_ui(ui, |ui| {
+                            for k in ["meshtastic_lora", "usb_gsm_sms", "cabin_beacon"] {
+                                ui.selectable_value(&mut self.dispatch_channel, k.to_string(), k);
+                            }
+                        });
+                    egui::ComboBox::from_id_salt("dispatch_sev")
+                        .selected_text(&self.dispatch_severity)
+                        .show_ui(ui, |ui| {
+                            for k in ["info", "warning", "critical"] {
+                                ui.selectable_value(&mut self.dispatch_severity, k.to_string(), k);
+                            }
+                        });
+                    lcars_text_edit(ui, &mut self.dispatch_text, 220.0 * self.scale, self.scale);
+                    if lcars_button(
+                        ui,
+                        "Dispatch",
+                        lcars::accent(),
+                        90.0 * self.scale,
+                        26.0 * self.scale,
+                    ) {
+                        match self.api.dispatch_local_alert(
+                            &self.dispatch_channel.clone(),
+                            &self.dispatch_severity.clone(),
+                            &self.dispatch_text.clone(),
+                        ) {
+                            Ok(_) => self.dispatch_result = "Dispatched.".to_string(),
+                            Err(e) => self.dispatch_result = format!("Dispatch failed: {e}"),
+                        }
+                    }
+                    if lcars_button(
+                        ui,
+                        "Silence beacon",
+                        lcars::orange_red(),
+                        120.0 * self.scale,
+                        26.0 * self.scale,
+                    ) {
+                        match self.api.silence_beacon() {
+                            Ok(_) => self.dispatch_result = "Beacon silenced.".to_string(),
+                            Err(e) => self.dispatch_result = format!("Silence failed: {e}"),
+                        }
+                    }
+                    if !self.dispatch_result.is_empty() {
+                        ui.label(&self.dispatch_result);
                     }
                 });
-            egui::ComboBox::from_id_salt("dispatch_sev")
-                .selected_text(&self.dispatch_severity)
-                .show_ui(ui, |ui| {
-                    for k in ["info", "warning", "critical"] {
-                        ui.selectable_value(&mut self.dispatch_severity, k.to_string(), k);
-                    }
-                });
-            lcars_text_edit(ui, &mut self.dispatch_text, 220.0 * self.scale, self.scale);
-            if lcars_button(ui, "Dispatch", lcars::accent(), 90.0 * self.scale, 26.0 * self.scale) {
-                match self.api.dispatch_local_alert(&self.dispatch_channel.clone(), &self.dispatch_severity.clone(), &self.dispatch_text.clone()) {
-                    Ok(_) => self.dispatch_result = "Dispatched.".to_string(),
-                    Err(e) => self.dispatch_result = format!("Dispatch failed: {e}"),
-                }
-            }
-            if lcars_button(ui, "Silence beacon", lcars::orange_red(), 120.0 * self.scale, 26.0 * self.scale) {
-                match self.api.silence_beacon() {
-                    Ok(_) => self.dispatch_result = "Beacon silenced.".to_string(),
-                    Err(e) => self.dispatch_result = format!("Silence failed: {e}"),
-                }
-            }
-            if !self.dispatch_result.is_empty() {
-                ui.label(&self.dispatch_result);
-            }
-        });
             });
     }
 }
@@ -2243,7 +2588,13 @@ impl App {
         // Reload + sign-in note share one row so the toggles below get
         // the vertical room.
         ui.horizontal(|ui| {
-            if lcars_button(ui, "Reload from daemon", lcars::bright_blue(), 170.0 * self.scale, 20.0 * self.scale) {
+            if lcars_button(
+                ui,
+                "Reload from daemon",
+                lcars::bright_blue(),
+                170.0 * self.scale,
+                20.0 * self.scale,
+            ) {
                 self.refresh_settings();
             }
             self.need_auth_note(ui);
@@ -2264,8 +2615,13 @@ impl App {
                             .take(7)
                         {
                             let active = self.settings_section == i;
-                            let color = if active { lcars::accent() } else { lcars::desaturate(lcars::bright_blue(), 0.7) };
-                            if lcars_button(ui, title, color, 170.0 * self.scale, 20.0 * self.scale) {
+                            let color = if active {
+                                lcars::accent()
+                            } else {
+                                lcars::desaturate(lcars::bright_blue(), 0.7)
+                            };
+                            if lcars_button(ui, title, color, 170.0 * self.scale, 20.0 * self.scale)
+                            {
                                 self.settings_section = i;
                                 self.show_all_fields = false;
                             }
@@ -2280,7 +2636,12 @@ impl App {
             ui.separator();
             ui.vertical(|ui| {
                 let section = self.settings_section;
-                bar_label(ui, settings::SECTION_TITLES[section].to_uppercase().as_str(), lcars::accent(), self.scale);
+                bar_label(
+                    ui,
+                    settings::SECTION_TITLES[section].to_uppercase().as_str(),
+                    lcars::accent(),
+                    self.scale,
+                );
                 match section {
                     1 => self.settings_devices(ui),
                     11 => self.settings_profiles(ui),
@@ -2334,12 +2695,24 @@ impl App {
             } else {
                 format!("Show all {} fields ▾", total)
             };
-            if lcars_button(ui, &label, lcars::bright_blue(), 220.0 * self.scale, 20.0 * self.scale) {
+            if lcars_button(
+                ui,
+                &label,
+                lcars::bright_blue(),
+                220.0 * self.scale,
+                20.0 * self.scale,
+            ) {
                 self.show_all_fields = !self.show_all_fields;
             }
         }
         ui.add_space(6.0 * self.scale);
-        if lcars_button(ui, &format!("Save {}", settings::SECTION_TITLES[section]), lcars::accent(), 220.0 * self.scale, 22.0 * self.scale) {
+        if lcars_button(
+            ui,
+            &format!("Save {}", settings::SECTION_TITLES[section]),
+            lcars::accent(),
+            220.0 * self.scale,
+            22.0 * self.scale,
+        ) {
             self.save_settings_section(section);
         }
     }
@@ -2353,7 +2726,9 @@ impl App {
                         "{} — {} · {} · {}",
                         d.get("id").and_then(|v| v.as_str()).unwrap_or("?"),
                         d.get("name").and_then(|v| v.as_str()).unwrap_or("?"),
-                        d.get("transport_type").and_then(|v| v.as_str()).unwrap_or("?"),
+                        d.get("transport_type")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("?"),
                         d.get("host").and_then(|v| v.as_str()).unwrap_or("")
                     ));
                 }
@@ -2379,7 +2754,13 @@ impl App {
             ui.label("Unit:");
             lcars_text_edit(ui, &mut self.dev_unit, 40.0 * self.scale, self.scale);
         });
-        if lcars_button(ui, "Add device", lcars::accent(), 120.0 * self.scale, 30.0 * self.scale) {
+        if lcars_button(
+            ui,
+            "Add device",
+            lcars::accent(),
+            120.0 * self.scale,
+            30.0 * self.scale,
+        ) {
             let mut dev = serde_json::json!({
                 "id": self.dev_name.trim(),
                 "name": self.dev_name.trim(),
@@ -2427,7 +2808,10 @@ impl App {
         }
         if let Some(p) = &self.profiles {
             if let Some(arr) = p.as_array() {
-                ui.label(format!("{} shipped profiles (all register_map_verified: false until a live scan).", arr.len()));
+                ui.label(format!(
+                    "{} shipped profiles (all register_map_verified: false until a live scan).",
+                    arr.len()
+                ));
             }
         }
         if let Some(cp) = self.custom_profiles.clone() {
@@ -2436,7 +2820,13 @@ impl App {
                     let id = pr.get("id").and_then(|v| v.as_str()).unwrap_or("?");
                     ui.horizontal(|ui| {
                         ui.label(format!("Custom: {id}"));
-                        if lcars_button(ui, "Delete", lcars::orange_red(), 70.0 * self.scale, 24.0 * self.scale) {
+                        if lcars_button(
+                            ui,
+                            "Delete",
+                            lcars::orange_red(),
+                            70.0 * self.scale,
+                            24.0 * self.scale,
+                        ) {
                             match self.api.delete_custom_profile(id) {
                                 Ok(_) => {
                                     self.profile_msg = format!("Deleted {id}.");
@@ -2455,20 +2845,46 @@ impl App {
             egui::TextEdit::multiline(&mut self.profile_yaml)
                 .desired_width(560.0 * self.scale)
                 .desired_rows(8)
-                .font(FontId::new((13.0 * self.scale).max(9.0), FontFamily::Name(lcars::FONT_ANTONIO.into())))
+                .font(FontId::new(
+                    (13.0 * self.scale).max(9.0),
+                    FontFamily::Name(lcars::FONT_ANTONIO.into()),
+                ))
                 .text_color(lcars::text()),
         );
         ui.horizontal(|ui| {
-            if lcars_button(ui, "Validate YAML", lcars::bright_blue(), 120.0 * self.scale, 26.0 * self.scale) {
+            if lcars_button(
+                ui,
+                "Validate YAML",
+                lcars::bright_blue(),
+                120.0 * self.scale,
+                26.0 * self.scale,
+            ) {
                 match self.api.validate_profile_yaml(&self.profile_yaml.clone()) {
-                    Ok(v) => self.profile_msg = format!("Validate: {}", v.get("message").and_then(|m| m.as_str()).unwrap_or("ok")),
+                    Ok(v) => {
+                        self.profile_msg = format!(
+                            "Validate: {}",
+                            v.get("message").and_then(|m| m.as_str()).unwrap_or("ok")
+                        )
+                    }
                     Err(e) => self.profile_msg = format!("Validate failed: {e}"),
                 }
             }
-            if lcars_button(ui, "Save custom profile", lcars::accent(), 160.0 * self.scale, 26.0 * self.scale) {
-                match self.api.save_custom_profile_yaml(&self.profile_yaml.clone()) {
+            if lcars_button(
+                ui,
+                "Save custom profile",
+                lcars::accent(),
+                160.0 * self.scale,
+                26.0 * self.scale,
+            ) {
+                match self
+                    .api
+                    .save_custom_profile_yaml(&self.profile_yaml.clone())
+                {
                     Ok(v) => {
-                        self.profile_msg = format!("Saved: {}", v.get("message").and_then(|m| m.as_str()).unwrap_or("ok"));
+                        self.profile_msg = format!(
+                            "Saved: {}",
+                            v.get("message").and_then(|m| m.as_str()).unwrap_or("ok")
+                        );
                         self.custom_profiles = self.api.custom_profiles().ok();
                     }
                     Err(e) => self.profile_msg = format!("Save failed: {e}"),
@@ -2488,7 +2904,11 @@ impl App {
             ui.horizontal(|ui| {
                 for t in row.iter().copied() {
                     let active = self.theme == t;
-                    let color = if active { lcars::accent() } else { lcars::desaturate(lcars::bright_blue(), 0.7) };
+                    let color = if active {
+                        lcars::accent()
+                    } else {
+                        lcars::desaturate(lcars::bright_blue(), 0.7)
+                    };
                     if lcars_button(ui, t.label(), color, 180.0 * self.scale, 28.0 * self.scale) {
                         self.theme = t;
                         lcars::set_theme(t);
@@ -2500,7 +2920,12 @@ impl App {
             ui.add_space(6.0 * self.scale);
         }
         ui.add_space(10.0 * self.scale);
-        bar_label(ui, "HOME SCREEN (GUI MODE)", lcars::bright_blue(), self.scale);
+        bar_label(
+            ui,
+            "HOME SCREEN (GUI MODE)",
+            lcars::bright_blue(),
+            self.scale,
+        );
         ui.label("LCARS is the default on first boot. The mockup is the reworked light power-flow schematic — five nodes, SoC the biggest number, generator Start/Stop on the home screen — desktop 1024x600 only. Saved on this device only.");
         ui.horizontal(|ui| {
             for (mode, label) in [
@@ -2522,9 +2947,23 @@ impl App {
         ui.add_space(10.0 * self.scale);
         bar_label(ui, "INTERFACE SOUNDS", lcars::bright_blue(), self.scale);
         ui.horizontal(|ui| {
-            ui.label(if self.sounds_enabled { "Sounds: on" } else { "Sounds: off (default)" });
-            let label = if self.sounds_enabled { "Turn sounds off" } else { "Turn sounds on" };
-            if lcars_button(ui, label, lcars::accent(), 150.0 * self.scale, 28.0 * self.scale) {
+            ui.label(if self.sounds_enabled {
+                "Sounds: on"
+            } else {
+                "Sounds: off (default)"
+            });
+            let label = if self.sounds_enabled {
+                "Turn sounds off"
+            } else {
+                "Turn sounds on"
+            };
+            if lcars_button(
+                ui,
+                label,
+                lcars::accent(),
+                150.0 * self.scale,
+                28.0 * self.scale,
+            ) {
                 self.sounds_enabled = !self.sounds_enabled;
                 sound::set_enabled(self.sounds_enabled);
                 api::save_sounds_enabled(self.sounds_enabled);
@@ -2539,8 +2978,20 @@ impl App {
     fn settings_security(&mut self, ui: &mut egui::Ui) {
         ui.label("Edge admin sign-in and two-factor sign-in. Read-only data stays public — only writes and settings need a sign-in.");
         ui.horizontal(|ui| {
-            ui.label(if self.authed { "Signed in as Edge Admin." } else { "Not signed in." });
-            if self.authed && lcars_button(ui, "Sign out", lcars::bright_blue(), 90.0 * self.scale, 26.0 * self.scale) {
+            ui.label(if self.authed {
+                "Signed in as Edge Admin."
+            } else {
+                "Not signed in."
+            });
+            if self.authed
+                && lcars_button(
+                    ui,
+                    "Sign out",
+                    lcars::bright_blue(),
+                    90.0 * self.scale,
+                    26.0 * self.scale,
+                )
+            {
                 let _ = self.api.logout();
                 api::clear_token();
                 self.api.token = None;
@@ -2554,12 +3005,26 @@ impl App {
             return;
         }
         if self.totp_uri.is_none() {
-            if lcars_button(ui, "Set up TOTP (get secret + QR)", lcars::accent(), 230.0 * self.scale, 28.0 * self.scale) {
+            if lcars_button(
+                ui,
+                "Set up TOTP (get secret + QR)",
+                lcars::accent(),
+                230.0 * self.scale,
+                28.0 * self.scale,
+            ) {
                 match self.api.setup_totp() {
                     Ok(v) => {
-                        self.totp_secret = v.get("secret").and_then(|s| s.as_str()).map(|s| s.to_string());
-                        self.totp_uri = v.get("otpauth_uri").and_then(|s| s.as_str()).map(|s| s.to_string());
-                        self.totp_msg = "Scan the QR with your authenticator app, then enter a code to enable.".to_string();
+                        self.totp_secret = v
+                            .get("secret")
+                            .and_then(|s| s.as_str())
+                            .map(|s| s.to_string());
+                        self.totp_uri = v
+                            .get("otpauth_uri")
+                            .and_then(|s| s.as_str())
+                            .map(|s| s.to_string());
+                        self.totp_msg =
+                            "Scan the QR with your authenticator app, then enter a code to enable."
+                                .to_string();
                     }
                     Err(e) => self.totp_msg = format!("TOTP setup failed: {e}"),
                 }
@@ -2568,12 +3033,19 @@ impl App {
         if let Some(uri) = self.totp_uri.clone() {
             if self.totp_tex.is_none() || self.totp_tex_uri != uri {
                 if let Some(img) = auth::qr_image(&uri, 0) {
-                    self.totp_tex = Some(ui.ctx().load_texture("totp-qr", img, egui::TextureOptions::NEAREST));
+                    self.totp_tex = Some(ui.ctx().load_texture(
+                        "totp-qr",
+                        img,
+                        egui::TextureOptions::NEAREST,
+                    ));
                     self.totp_tex_uri = uri.clone();
                 }
             }
             if let Some(tex) = &self.totp_tex {
-                ui.image((tex.id(), egui::Vec2::new(180.0 * self.scale, 180.0 * self.scale)));
+                ui.image((
+                    tex.id(),
+                    egui::Vec2::new(180.0 * self.scale, 180.0 * self.scale),
+                ));
             }
             if let Some(secret) = &self.totp_secret {
                 ui.label(format!("Secret (type it in if you cannot scan): {secret}"));
@@ -2581,7 +3053,13 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label("Code:");
                 lcars_text_edit(ui, &mut self.totp_code, 100.0 * self.scale, self.scale);
-                if lcars_button(ui, "Enable TOTP", lcars::accent(), 120.0 * self.scale, 28.0 * self.scale) {
+                if lcars_button(
+                    ui,
+                    "Enable TOTP",
+                    lcars::accent(),
+                    120.0 * self.scale,
+                    28.0 * self.scale,
+                ) {
                     match self.api.enable_totp(&self.totp_code.clone()) {
                         Ok(_) => {
                             self.totp_msg = "TOTP enabled.".to_string();
@@ -2625,7 +3103,8 @@ fn main() -> eframe::Result<()> {
     if std::env::var_os("WGPU_BACKEND").is_none() {
         std::env::set_var("WGPU_BACKEND", "dx12");
     }
-    let mut base = std::env::var("OPENSOLAR_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".to_string());
+    let mut base =
+        std::env::var("OPENSOLAR_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".to_string());
     let mut initial_view = View::WarpCore;
     let mut initial_subpage: Option<String> = None;
     let mut force_first_run = false;
@@ -2649,7 +3128,6 @@ fn main() -> eframe::Result<()> {
                         "controls" => View::Controls,
                         "alerts" => View::Alerts,
                         "settings" => View::Settings,
-                        "chat" => View::Chat,
                         "firstrun" => {
                             force_first_run = true;
                             View::WarpCore

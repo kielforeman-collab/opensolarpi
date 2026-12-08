@@ -187,7 +187,10 @@ pub fn manage(base: String, api: Api, tx: Sender<Msg>) -> DaemonHandle {
         // empty device list and the bundled simulator would have nothing
         // to poll, so the live snapshot would stay at zero.
         let port = port_of(&base);
-        let data_dir = bin.parent().unwrap_or_else(|| std::path::Path::new(".")).join("data");
+        let data_dir = bin
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("data");
         let db_path = data_dir.join("opensolarpi.db");
         let spawned = Command::new(&bin)
             .arg("--seed-demo-history")

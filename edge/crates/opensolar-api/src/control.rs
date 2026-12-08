@@ -2,9 +2,7 @@ use crate::poller::SharedState;
 use chrono::Utc;
 use opensolar_alerts::send_alert;
 use opensolar_automation::{fetch_pv_forecast, TriggerEvent};
-use opensolar_core::{
-    RuleAction, WriteRequest, WriteResult, WriteSource, WriteStatus,
-};
+use opensolar_core::{RuleAction, WriteRequest, WriteResult, WriteSource, WriteStatus};
 use opensolar_mqtt::{MqttPublishCommand, MqttSetCommand};
 use std::sync::Arc;
 use std::time::Duration;
@@ -160,7 +158,9 @@ pub fn spawn_mqtt_set_handler(
                     };
                     let storage = Arc::clone(&state.storage);
                     let r_clone = r.clone();
-                    let _ = tokio::task::spawn_blocking(move || storage.record_write_audit(&r_clone)).await;
+                    let _ =
+                        tokio::task::spawn_blocking(move || storage.record_write_audit(&r_clone))
+                            .await;
                     r
                 }
             };
@@ -176,7 +176,10 @@ pub fn spawn_mqtt_set_handler(
     })
 }
 
-async fn parse_mqtt_setting_payload(state: &SharedState, cmd: &MqttSetCommand) -> Result<f64, String> {
+async fn parse_mqtt_setting_payload(
+    state: &SharedState,
+    cmd: &MqttSetCommand,
+) -> Result<f64, String> {
     let trimmed = cmd.payload.trim();
     // 1. Direct numeric value
     if let Ok(v) = trimmed.parse::<f64>() {
@@ -256,7 +259,9 @@ pub fn spawn_automation_loop(state: Arc<SharedState>) -> tokio::task::JoinHandle
                     } => {
                         let mut outcomes = Vec::new();
                         for action in actions {
-                            let out = execute_rule_action(&state, &cfg, &rule_name, dry_run, action).await;
+                            let out =
+                                execute_rule_action(&state, &cfg, &rule_name, dry_run, action)
+                                    .await;
                             outcomes.push(out);
                         }
                         let summary = format!("{reason} => {}", outcomes.join("; "));
@@ -285,7 +290,8 @@ pub fn spawn_automation_loop(state: Arc<SharedState>) -> tokio::task::JoinHandle
                     } => {
                         if !dry_run {
                             for (severity, title, message) in clear_alerts {
-                                dispatch_to_channels(&state, &cfg, &severity, &title, &message).await;
+                                dispatch_to_channels(&state, &cfg, &severity, &title, &message)
+                                    .await;
                             }
                         }
                         let storage = Arc::clone(&state.storage);

@@ -748,9 +748,8 @@ impl LayoutDoc {
 /// so a broken file can be fixed in one pass. The parsed document is
 /// stamped to v2 (a v1 input loads unchanged, per the schema).
 pub fn parse_layout(json: &str) -> LayoutResult<LayoutDoc> {
-    let doc: LayoutDoc = serde_json::from_str(json).map_err(|e| {
-        LayoutError::single(format!("JSON parse error: {e}"))
-    })?;
+    let doc: LayoutDoc = serde_json::from_str(json)
+        .map_err(|e| LayoutError::single(format!("JSON parse error: {e}")))?;
     let issues = validate(&doc);
     if issues.is_empty() {
         Ok(doc)
@@ -786,7 +785,13 @@ pub fn validate(doc: &LayoutDoc) -> Vec<String> {
     let c = &doc.config;
     check_range(&mut issues, "config.columns", c.columns as f64, 1.0, 64.0);
     check_range(&mut issues, "config.rows", c.rows as f64, 1.0, 64.0);
-    check_range(&mut issues, "config.rowHeight", c.row_height as f64, 8.0, 256.0);
+    check_range(
+        &mut issues,
+        "config.rowHeight",
+        c.row_height as f64,
+        8.0,
+        256.0,
+    );
     check_range(&mut issues, "config.gap", c.gap as f64, 0.0, 64.0);
     if let Some(w) = c.target_width {
         check_range(&mut issues, "config.targetWidth", w as f64, 320.0, 3840.0);
@@ -799,13 +804,16 @@ pub fn validate(doc: &LayoutDoc) -> Vec<String> {
         check(
             &mut issues,
             ts.ratio == 1.2 || ts.ratio == 1.25,
-            format!("config.typeScale.ratio: {} (expected 1.2 or 1.25)", ts.ratio),
+            format!(
+                "config.typeScale.ratio: {} (expected 1.2 or 1.25)",
+                ts.ratio
+            ),
         );
     }
     match (c.theme_id, &c.custom_theme) {
-        (ThemeId::Custom, None) => issues.push(
-            "config: themeId is 'custom' but no customTheme is present".to_string(),
-        ),
+        (ThemeId::Custom, None) => {
+            issues.push("config: themeId is 'custom' but no customTheme is present".to_string())
+        }
         (_, Some(t)) => {
             for (name, hex) in [
                 ("customTheme.background", &t.background),
@@ -942,11 +950,19 @@ pub fn validate(doc: &LayoutDoc) -> Vec<String> {
         }
         if let Some(f) = w.font_size {
             check_range(&mut issues, &format!("{here}.fontSize"), f, 0.0, 500.0);
-            check(&mut issues, f > 0.0, format!("{here}: fontSize must be positive"));
+            check(
+                &mut issues,
+                f > 0.0,
+                format!("{here}: fontSize must be positive"),
+            );
         }
         if let Some(f) = w.label_size {
             check_range(&mut issues, &format!("{here}.labelSize"), f, 0.0, 500.0);
-            check(&mut issues, f > 0.0, format!("{here}: labelSize must be positive"));
+            check(
+                &mut issues,
+                f > 0.0,
+                format!("{here}: labelSize must be positive"),
+            );
         }
         if let Some(f) = w.sublabel_size {
             check_range(&mut issues, &format!("{here}.sublabelSize"), f, 0.0, 500.0);
@@ -957,7 +973,13 @@ pub fn validate(doc: &LayoutDoc) -> Vec<String> {
             );
         }
         if let Some(v) = w.font_size_percent {
-            check_range(&mut issues, &format!("{here}.fontSizePercent"), v, 1.0, 100.0);
+            check_range(
+                &mut issues,
+                &format!("{here}.fontSizePercent"),
+                v,
+                1.0,
+                100.0,
+            );
         }
         if let Some(v) = w.stretch {
             check_range(&mut issues, &format!("{here}.stretch"), v, 1.0, 100.0);
@@ -976,25 +998,59 @@ pub fn validate(doc: &LayoutDoc) -> Vec<String> {
             );
         }
         if let Some(v) = w.elbow_outer_curve {
-            check_range(&mut issues, &format!("{here}.elbowOuterCurve"), v, 0.0, 500.0);
+            check_range(
+                &mut issues,
+                &format!("{here}.elbowOuterCurve"),
+                v,
+                0.0,
+                500.0,
+            );
         }
         if let Some(v) = w.elbow_inner_curve {
-            check_range(&mut issues, &format!("{here}.elbowInnerCurve"), v, 0.0, 500.0);
+            check_range(
+                &mut issues,
+                &format!("{here}.elbowInnerCurve"),
+                v,
+                0.0,
+                500.0,
+            );
         }
         if let Some(v) = w.elbow_gap {
-            check(&mut issues, v <= 50, format!("{here}: elbowGap {v} out of range 0–50"));
+            check(
+                &mut issues,
+                v <= 50,
+                format!("{here}: elbowGap {v} out of range 0–50"),
+            );
         }
         if let Some(v) = w.elbow_diagonal_angle {
-            check_range(&mut issues, &format!("{here}.elbowDiagonalAngle"), v, 0.0, 90.0);
+            check_range(
+                &mut issues,
+                &format!("{here}.elbowDiagonalAngle"),
+                v,
+                0.0,
+                90.0,
+            );
         }
         if let Some(v) = w.flow_width_extra {
             check_range(&mut issues, &format!("{here}.flowWidthExtra"), v, 0.0, 32.0);
         }
         if let Some(v) = w.flow_line_width_extra {
-            check_range(&mut issues, &format!("{here}.flowLineWidthExtra"), v, 0.0, 32.0);
+            check_range(
+                &mut issues,
+                &format!("{here}.flowLineWidthExtra"),
+                v,
+                0.0,
+                32.0,
+            );
         }
         if let Some(v) = w.flow_line_duration {
-            check_range(&mut issues, &format!("{here}.flowLineDuration"), v, 0.2, 10.0);
+            check_range(
+                &mut issues,
+                &format!("{here}.flowLineDuration"),
+                v,
+                0.2,
+                10.0,
+            );
         }
         if let Some(v) = w.flow_line_speed {
             check_range(&mut issues, &format!("{here}.flowLineSpeed"), v, 0.25, 4.0);
@@ -1006,11 +1062,19 @@ pub fn validate(doc: &LayoutDoc) -> Vec<String> {
             check_range(&mut issues, &format!("{here}.alertBandGrow"), v, 1.0, 4.0);
         }
         if let Some(v) = w.cascade_cols {
-            check(&mut issues, v >= 1, format!("{here}: cascadeCols must be >= 1"));
+            check(
+                &mut issues,
+                v >= 1,
+                format!("{here}: cascadeCols must be >= 1"),
+            );
         }
         if let Some(v) = &w.hidden_strings {
             for s in v {
-                check(&mut issues, *s <= 15, format!("{here}: hiddenStrings entry {s} out of range 0–15"));
+                check(
+                    &mut issues,
+                    *s <= 15,
+                    format!("{here}: hiddenStrings entry {s} out of range 0–15"),
+                );
             }
         }
         if let Some(items) = &w.strip_items {
@@ -1039,7 +1103,11 @@ pub fn validate(doc: &LayoutDoc) -> Vec<String> {
                     check(
                         &mut issues,
                         vals.len() <= 288,
-                        format!("{here}: chart series '{}' has {} values (max 288)", s.id, vals.len()),
+                        format!(
+                            "{here}: chart series '{}' has {} values (max 288)",
+                            s.id,
+                            vals.len()
+                        ),
                     );
                 }
                 if let Some(b) = &s.binding {
@@ -1058,10 +1126,26 @@ pub fn validate(doc: &LayoutDoc) -> Vec<String> {
         if let Some(nodes) = &w.nodes {
             let node_ids: HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
             for n in nodes {
-                check_range(&mut issues, &format!("{here}.node '{}' x", n.id), n.x, 0.0, 1.0);
-                check_range(&mut issues, &format!("{here}.node '{}' y", n.id), n.y, 0.0, 1.0);
+                check_range(
+                    &mut issues,
+                    &format!("{here}.node '{}' x", n.id),
+                    n.x,
+                    0.0,
+                    1.0,
+                );
+                check_range(
+                    &mut issues,
+                    &format!("{here}.node '{}' y", n.id),
+                    n.y,
+                    0.0,
+                    1.0,
+                );
                 if let Some(b) = &n.binding {
-                    validate_binding(&mut issues, &format!("{here}.node '{}'", n.id), &b.as_binding());
+                    validate_binding(
+                        &mut issues,
+                        &format!("{here}.node '{}'", n.id),
+                        &b.as_binding(),
+                    );
                 }
             }
             if let Some(edges) = &w.edges {
@@ -1081,14 +1165,19 @@ pub fn validate(doc: &LayoutDoc) -> Vec<String> {
         }
         // Flow-line endpoints must name widgets in this document.
         if w.flow_line_from.is_some() || w.flow_line_to.is_some() {
-            for (name, end) in [("flowLineFrom", &w.flow_line_from), ("flowLineTo", &w.flow_line_to)] {
+            for (name, end) in [
+                ("flowLineFrom", &w.flow_line_from),
+                ("flowLineTo", &w.flow_line_to),
+            ] {
                 match end {
                     Some(id) => check(
                         &mut issues,
                         doc.widgets.iter().any(|x| &x.id == id),
                         format!("{here}: {name} '{id}' — no such widget"),
                     ),
-                    None => issues.push(format!("{here}: {name} is missing (a flow-line needs both ends)")),
+                    None => issues.push(format!(
+                        "{here}: {name} is missing (a flow-line needs both ends)"
+                    )),
                 }
             }
         }
@@ -1204,22 +1293,50 @@ pub fn resolve_binding(snapshot: &Value, b: &Binding) -> Option<ResolvedBinding>
         BindingFormat::Number => {
             let raw = v.as_f64()?;
             let d = raw * scale;
-            (format!("{:.*} {}", decimals, d, unit).trim_end().to_string(), Some(d), Some(raw))
+            (
+                format!("{:.*} {}", decimals, d, unit)
+                    .trim_end()
+                    .to_string(),
+                Some(d),
+                Some(raw),
+            )
         }
         BindingFormat::Percent => {
             let raw = v.as_f64()?;
             let d = raw * scale;
-            let u = if unit.is_empty() { "%".to_string() } else { unit };
-            (format!("{:.*} {}", decimals, d, u).trim_end().to_string(), Some(d), Some(raw))
+            let u = if unit.is_empty() {
+                "%".to_string()
+            } else {
+                unit
+            };
+            (
+                format!("{:.*} {}", decimals, d, u).trim_end().to_string(),
+                Some(d),
+                Some(raw),
+            )
         }
         BindingFormat::Word => {
             if let Some(s) = v.as_str() {
                 (s.to_string(), None, None)
             } else if let Some(n) = v.as_f64() {
                 let d = n * scale;
-                (format!("{:.*} {}", decimals, d, unit).trim_end().to_string(), Some(d), Some(n))
+                (
+                    format!("{:.*} {}", decimals, d, unit)
+                        .trim_end()
+                        .to_string(),
+                    Some(d),
+                    Some(n),
+                )
             } else if let Some(flag) = v.as_bool() {
-                (if flag { "ON".to_string() } else { "OFF".to_string() }, None, None)
+                (
+                    if flag {
+                        "ON".to_string()
+                    } else {
+                        "OFF".to_string()
+                    },
+                    None,
+                    None,
+                )
             } else {
                 return None;
             }
@@ -1259,11 +1376,15 @@ pub fn format_demo_value(value: f64, binding: Option<&Binding>, unit: Option<&st
         Some(b) => (
             b.decimals.unwrap_or(2) as usize,
             b.scale.unwrap_or(1.0),
-            b.unit.clone().unwrap_or_else(|| unit.unwrap_or("").to_string()),
+            b.unit
+                .clone()
+                .unwrap_or_else(|| unit.unwrap_or("").to_string()),
         ),
         None => (2, 1.0, unit.unwrap_or("").to_string()),
     };
-    format!("{:.*} {}", decimals, value * scale, u).trim_end().to_string()
+    format!("{:.*} {}", decimals, value * scale, u)
+        .trim_end()
+        .to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -1378,8 +1499,13 @@ pub fn theme_palette(config: &CanvasConfig) -> ThemePalette {
     }
     match config.theme_id {
         ThemeId::Custom => palette_from_hexes(
-            ("#6d748c", "#9ea5ba", "#ff977b", "#37a6d1", "#d2d5df", "#52596e", "#41c4f7", "#e7442a"),
-            "#000000", "#9ea5ba", "#000000",
+            (
+                "#6d748c", "#9ea5ba", "#ff977b", "#37a6d1", "#d2d5df", "#52596e", "#41c4f7",
+                "#e7442a",
+            ),
+            "#000000",
+            "#9ea5ba",
+            "#000000",
         ),
         other => theme_palette_for_id(other),
     }
@@ -1390,36 +1516,76 @@ pub fn theme_palette(config: &CanvasConfig) -> ThemePalette {
 pub fn theme_palette_for_id(id: ThemeId) -> ThemePalette {
     match id {
         ThemeId::Classic => palette_from_hexes(
-            ("#eb943a", "#baa4e5", "#ea9c72", "#8899ff", "#edb378", "#c47d69", "#fcc19f", "#cf4f4f"),
-            "#000000", "#baa4e5", "#000000",
+            (
+                "#eb943a", "#baa4e5", "#ea9c72", "#8899ff", "#edb378", "#c47d69", "#fcc19f",
+                "#cf4f4f",
+            ),
+            "#000000",
+            "#baa4e5",
+            "#000000",
         ),
         ThemeId::Picard => palette_from_hexes(
-            ("#6d748c", "#9ea5ba", "#ff977b", "#37a6d1", "#d2d5df", "#52596e", "#41c4f7", "#e7442a"),
-            "#000000", "#9ea5ba", "#000000",
+            (
+                "#6d748c", "#9ea5ba", "#ff977b", "#37a6d1", "#d2d5df", "#52596e", "#41c4f7",
+                "#e7442a",
+            ),
+            "#000000",
+            "#9ea5ba",
+            "#000000",
         ),
         ThemeId::Voyager => palette_from_hexes(
-            ("#ffbb33", "#828cad", "#ffe1ca", "#2288ff", "#fb9004", "#74788b", "#99ccff", "#ff3300"),
-            "#000000", "#70b5ff", "#000000",
+            (
+                "#ffbb33", "#828cad", "#ffe1ca", "#2288ff", "#fb9004", "#74788b", "#99ccff",
+                "#ff3300",
+            ),
+            "#000000",
+            "#70b5ff",
+            "#000000",
         ),
         ThemeId::LowerDecks => palette_from_hexes(
-            ("#ff7700", "#ff4400", "#ffaa44", "#ffcc99", "#ff9911", "#cc5500", "#ffeecc", "#ff3300"),
-            "#000000", "#ff9911", "#000000",
+            (
+                "#ff7700", "#ff4400", "#ffaa44", "#ffcc99", "#ff9911", "#cc5500", "#ffeecc",
+                "#ff3300",
+            ),
+            "#000000",
+            "#ff9911",
+            "#000000",
         ),
         ThemeId::LowerDecksPadd => palette_from_hexes(
-            ("#5588ee", "#7799dd", "#66ccff", "#88eeff", "#99ccff", "#455580", "#f3f3fc", "#ff3300"),
-            "#000000", "#7799dd", "#000000",
+            (
+                "#5588ee", "#7799dd", "#66ccff", "#88eeff", "#99ccff", "#455580", "#f3f3fc",
+                "#ff3300",
+            ),
+            "#000000",
+            "#7799dd",
+            "#000000",
         ),
         ThemeId::NemesisBlue => palette_from_hexes(
-            ("#2266ff", "#6699ff", "#d29270", "#88bbff", "#ff8833", "#52526a", "#ebf0ff", "#da2537"),
-            "#000000", "#6699ff", "#000000",
+            (
+                "#2266ff", "#6699ff", "#d29270", "#88bbff", "#ff8833", "#52526a", "#ebf0ff",
+                "#da2537",
+            ),
+            "#000000",
+            "#6699ff",
+            "#000000",
         ),
         ThemeId::RedAlert => palette_from_hexes(
-            ("#ee2222", "#aa1111", "#ff6655", "#cc3322", "#ff9988", "#881111", "#ffbbbb", "#ff0000"),
-            "#080000", "#ff4433", "#000000",
+            (
+                "#ee2222", "#aa1111", "#ff6655", "#cc3322", "#ff9988", "#881111", "#ffbbbb",
+                "#ff0000",
+            ),
+            "#080000",
+            "#ff4433",
+            "#000000",
         ),
         ThemeId::Custom => palette_from_hexes(
-            ("#6d748c", "#9ea5ba", "#ff977b", "#37a6d1", "#d2d5df", "#52596e", "#41c4f7", "#e7442a"),
-            "#000000", "#9ea5ba", "#000000",
+            (
+                "#6d748c", "#9ea5ba", "#ff977b", "#37a6d1", "#d2d5df", "#52596e", "#41c4f7",
+                "#e7442a",
+            ),
+            "#000000",
+            "#9ea5ba",
+            "#000000",
         ),
     }
 }
@@ -1484,30 +1650,90 @@ impl GridGeom {
 
 /// (file stem, embedded JSON) for the six screens.
 pub const SCREENS: [(&str, &str); 6] = [
-    ("opensolarpi-power-flow", include_str!("../layouts/opensolarpi-power-flow.lcars.json")),
-    ("opensolarpi-energy", include_str!("../layouts/opensolarpi-energy.lcars.json")),
-    ("opensolarpi-devices", include_str!("../layouts/opensolarpi-devices.lcars.json")),
-    ("opensolarpi-controls", include_str!("../layouts/opensolarpi-controls.lcars.json")),
-    ("opensolarpi-alerts", include_str!("../layouts/opensolarpi-alerts.lcars.json")),
-    ("opensolarpi-settings", include_str!("../layouts/opensolarpi-settings.lcars.json")),
+    (
+        "opensolarpi-power-flow",
+        include_str!("../layouts/opensolarpi-power-flow.lcars.json"),
+    ),
+    (
+        "opensolarpi-energy",
+        include_str!("../layouts/opensolarpi-energy.lcars.json"),
+    ),
+    (
+        "opensolarpi-devices",
+        include_str!("../layouts/opensolarpi-devices.lcars.json"),
+    ),
+    (
+        "opensolarpi-controls",
+        include_str!("../layouts/opensolarpi-controls.lcars.json"),
+    ),
+    (
+        "opensolarpi-alerts",
+        include_str!("../layouts/opensolarpi-alerts.lcars.json"),
+    ),
+    (
+        "opensolarpi-settings",
+        include_str!("../layouts/opensolarpi-settings.lcars.json"),
+    ),
 ];
 
 /// (file stem, embedded JSON) for the 14 settings subpages.
 pub const SETTING_SUBPAGES: [(&str, &str); 14] = [
-    ("opensolarpi-settings-site-and-polling", include_str!("../layouts/opensolarpi-settings-site-and-polling.lcars.json")),
-    ("opensolarpi-settings-devices", include_str!("../layouts/opensolarpi-settings-devices.lcars.json")),
-    ("opensolarpi-settings-write-safety", include_str!("../layouts/opensolarpi-settings-write-safety.lcars.json")),
-    ("opensolarpi-settings-generator-ags", include_str!("../layouts/opensolarpi-settings-generator-ags.lcars.json")),
-    ("opensolarpi-settings-battery-and-can-bms", include_str!("../layouts/opensolarpi-settings-battery-and-can-bms.lcars.json")),
-    ("opensolarpi-settings-load-shedding", include_str!("../layouts/opensolarpi-settings-load-shedding.lcars.json")),
-    ("opensolarpi-settings-alerts", include_str!("../layouts/opensolarpi-settings-alerts.lcars.json")),
-    ("opensolarpi-settings-homestead-and-hardware", include_str!("../layouts/opensolarpi-settings-homestead-and-hardware.lcars.json")),
-    ("opensolarpi-settings-mqtt", include_str!("../layouts/opensolarpi-settings-mqtt.lcars.json")),
-    ("opensolarpi-settings-plugins", include_str!("../layouts/opensolarpi-settings-plugins.lcars.json")),
-    ("opensolarpi-settings-ota-and-appliance", include_str!("../layouts/opensolarpi-settings-ota-and-appliance.lcars.json")),
-    ("opensolarpi-settings-profiles", include_str!("../layouts/opensolarpi-settings-profiles.lcars.json")),
-    ("opensolarpi-settings-appearance", include_str!("../layouts/opensolarpi-settings-appearance.lcars.json")),
-    ("opensolarpi-settings-security-and-2fa", include_str!("../layouts/opensolarpi-settings-security-and-2fa.lcars.json")),
+    (
+        "opensolarpi-settings-site-and-polling",
+        include_str!("../layouts/opensolarpi-settings-site-and-polling.lcars.json"),
+    ),
+    (
+        "opensolarpi-settings-devices",
+        include_str!("../layouts/opensolarpi-settings-devices.lcars.json"),
+    ),
+    (
+        "opensolarpi-settings-write-safety",
+        include_str!("../layouts/opensolarpi-settings-write-safety.lcars.json"),
+    ),
+    (
+        "opensolarpi-settings-generator-ags",
+        include_str!("../layouts/opensolarpi-settings-generator-ags.lcars.json"),
+    ),
+    (
+        "opensolarpi-settings-battery-and-can-bms",
+        include_str!("../layouts/opensolarpi-settings-battery-and-can-bms.lcars.json"),
+    ),
+    (
+        "opensolarpi-settings-load-shedding",
+        include_str!("../layouts/opensolarpi-settings-load-shedding.lcars.json"),
+    ),
+    (
+        "opensolarpi-settings-alerts",
+        include_str!("../layouts/opensolarpi-settings-alerts.lcars.json"),
+    ),
+    (
+        "opensolarpi-settings-homestead-and-hardware",
+        include_str!("../layouts/opensolarpi-settings-homestead-and-hardware.lcars.json"),
+    ),
+    (
+        "opensolarpi-settings-mqtt",
+        include_str!("../layouts/opensolarpi-settings-mqtt.lcars.json"),
+    ),
+    (
+        "opensolarpi-settings-plugins",
+        include_str!("../layouts/opensolarpi-settings-plugins.lcars.json"),
+    ),
+    (
+        "opensolarpi-settings-ota-and-appliance",
+        include_str!("../layouts/opensolarpi-settings-ota-and-appliance.lcars.json"),
+    ),
+    (
+        "opensolarpi-settings-profiles",
+        include_str!("../layouts/opensolarpi-settings-profiles.lcars.json"),
+    ),
+    (
+        "opensolarpi-settings-appearance",
+        include_str!("../layouts/opensolarpi-settings-appearance.lcars.json"),
+    ),
+    (
+        "opensolarpi-settings-security-and-2fa",
+        include_str!("../layouts/opensolarpi-settings-security-and-2fa.lcars.json"),
+    ),
 ];
 
 /// Section label (as shown in the settings `status-list`) → subpage
@@ -1517,10 +1743,16 @@ pub const SETTING_SECTIONS: [(&str, &str); 14] = [
     ("Devices", "opensolarpi-settings-devices"),
     ("Write Safety", "opensolarpi-settings-write-safety"),
     ("Generator (AGS)", "opensolarpi-settings-generator-ags"),
-    ("Battery & CAN-BMS", "opensolarpi-settings-battery-and-can-bms"),
+    (
+        "Battery & CAN-BMS",
+        "opensolarpi-settings-battery-and-can-bms",
+    ),
     ("Load Shedding", "opensolarpi-settings-load-shedding"),
     ("Alerts", "opensolarpi-settings-alerts"),
-    ("Homestead & Hardware", "opensolarpi-settings-homestead-and-hardware"),
+    (
+        "Homestead & Hardware",
+        "opensolarpi-settings-homestead-and-hardware",
+    ),
     ("MQTT", "opensolarpi-settings-mqtt"),
     ("Plugins", "opensolarpi-settings-plugins"),
     ("OTA & Appliance", "opensolarpi-settings-ota-and-appliance"),
@@ -1547,14 +1779,17 @@ pub fn load_screen(stem: &str) -> LayoutResult<LayoutDoc> {
                 LayoutError::single(format!("{}: cannot read {}: {e}", stem, path.display()))
             })?;
             return parse_layout(&text).map_err(|mut err| {
-                err.issues.insert(0, format!("{}: {}", stem, path.display()));
+                err.issues
+                    .insert(0, format!("{}: {}", stem, path.display()));
                 err
             });
         }
     }
     match embedded {
         Some(json) => parse_layout(json),
-        None => Err(LayoutError::single(format!("{stem}: unknown layout screen"))),
+        None => Err(LayoutError::single(format!(
+            "{stem}: unknown layout screen"
+        ))),
     }
 }
 
@@ -1610,7 +1845,8 @@ mod tests {
 
     #[test]
     fn unknown_color_token_rejected() {
-        let bad = power_flow_json().replacen("\"color\": \"primary\"", "\"color\": \"ultraviolet\"", 1);
+        let bad =
+            power_flow_json().replacen("\"color\": \"primary\"", "\"color\": \"ultraviolet\"", 1);
         assert!(parse_layout(&bad).is_err());
     }
 
@@ -1639,7 +1875,13 @@ mod tests {
         doc.widgets[0].flow_line_from = Some("no-such-widget".to_string());
         doc.widgets[0].flow_line_to = Some("also-missing".to_string());
         let issues = validate(&doc);
-        assert_eq!(issues.iter().filter(|i| i.contains("no such widget")).count(), 2);
+        assert_eq!(
+            issues
+                .iter()
+                .filter(|i| i.contains("no such widget"))
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -1689,13 +1931,19 @@ mod tests {
             unit: Some("kW".to_string()),
             decimals: Some(2),
             scale: Some(0.001),
-            thresholds: Some(Thresholds { warn: Some(8.0), alert: Some(12.0) }),
+            thresholds: Some(Thresholds {
+                warn: Some(8.0),
+                alert: Some(12.0),
+            }),
         };
         let r = resolve_binding(&snap, &b).unwrap();
         assert_eq!(r.text, "10.40 kW");
         assert_eq!(r.status, BindingStatus::Warn);
         // Missing path -> None (caller renders "—").
-        let missing = Binding { path: "totals.nope".to_string(), ..b.clone() };
+        let missing = Binding {
+            path: "totals.nope".to_string(),
+            ..b.clone()
+        };
         assert!(resolve_binding(&snap, &missing).is_none());
     }
 

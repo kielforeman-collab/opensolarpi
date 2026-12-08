@@ -96,7 +96,11 @@ pub enum TsState {
     /// Scanned + signed in; the tailnet admin must approve the device.
     WaitingApproval,
     /// Joined a tailnet.
-    Connected { tailnet_ip: String, magic_dns: String, tailnet: String },
+    Connected {
+        tailnet_ip: String,
+        magic_dns: String,
+        tailnet: String,
+    },
     /// The login URL expired before anyone scanned it.
     Expired,
     /// `tailscale up` exited non-zero (Tailnet Lock, no network,
@@ -179,7 +183,12 @@ fn split_lan_hint(hint: &str) -> (String, String) {
     let no_scheme = hint.split("://").nth(1).unwrap_or(hint);
     let hostport = no_scheme.split('/').next().unwrap_or(no_scheme);
     let host = hostport.split(':').next().unwrap_or(hostport).to_string();
-    let ip = if host.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+    let ip = if host
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_digit())
+        .unwrap_or(false)
+    {
         host.clone()
     } else {
         String::new()
@@ -298,8 +307,9 @@ pub fn poll_setup(api: &Api) -> SetupPoll {
 pub fn ts_state_from_str(s: &str, v: &Value) -> TsState {
     match s {
         "waiting_login" | "waiting" => TsState::Waiting,
-        "waiting_for_approval" | "waiting-approval" | "pending_approval"
-        | "waiting_approval" => TsState::WaitingApproval,
+        "waiting_for_approval" | "waiting-approval" | "pending_approval" | "waiting_approval" => {
+            TsState::WaitingApproval
+        }
         "connected" => TsState::Connected {
             tailnet_ip: v
                 .get("ip_addresses")
@@ -537,7 +547,10 @@ pub fn poll_loop(api: Api, tx: std::sync::mpsc::Sender<crate::Msg>) {
 fn heading(ui: &mut egui::Ui, text: &str, color: Color32, s: f32) {
     ui.label(
         RichText::new(text)
-            .font(FontId::new((20.0 * s).max(12.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())))
+            .font(FontId::new(
+                (20.0 * s).max(12.0),
+                FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into()),
+            ))
             .color(color),
     );
 }
@@ -545,7 +558,10 @@ fn heading(ui: &mut egui::Ui, text: &str, color: Color32, s: f32) {
 fn body(ui: &mut egui::Ui, text: &str, s: f32) {
     ui.label(
         RichText::new(text)
-            .font(FontId::new((15.0 * s).max(10.0), FontFamily::Name(lcars::FONT_ANTONIO.into())))
+            .font(FontId::new(
+                (15.0 * s).max(10.0),
+                FontFamily::Name(lcars::FONT_ANTONIO.into()),
+            ))
             .color(lcars::text()),
     );
 }
@@ -578,7 +594,10 @@ impl crate::App {
             egui::Pos2::new(bar.min.x + 14.0 * s, bar.center().y),
             egui::Align2::LEFT_CENTER,
             "OPENSOLARPI  •  FIRST RUN SETUP",
-            FontId::new((22.0 * s).max(13.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())),
+            FontId::new(
+                (22.0 * s).max(13.0),
+                FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into()),
+            ),
             lcars::TEXT_ON_LIGHT,
         );
         p.text(
@@ -589,7 +608,10 @@ impl crate::App {
             } else {
                 phase_text.to_string()
             },
-            FontId::new((16.0 * s).max(10.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())),
+            FontId::new(
+                (16.0 * s).max(10.0),
+                FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into()),
+            ),
             lcars::TEXT_ON_LIGHT,
         );
 
@@ -619,17 +641,23 @@ impl crate::App {
         } else {
             // No payload yet (daemon unreachable or no claim code):
             // a waiting box, never a blank hole.
-            let (rect, _) = left.allocate_exact_size(
-                egui::Vec2::splat(qr_side),
-                egui::Sense::hover(),
-            );
+            let (rect, _) =
+                left.allocate_exact_size(egui::Vec2::splat(qr_side), egui::Sense::hover());
             p.rect_filled(rect, 0.0, lcars::dark());
-            p.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, lcars::accent()), egui::StrokeKind::Middle);
+            p.rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0, lcars::accent()),
+                egui::StrokeKind::Middle,
+            );
             p.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "WAITING FOR THE PI…",
-                FontId::new((16.0 * s).max(10.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())),
+                FontId::new(
+                    (16.0 * s).max(10.0),
+                    FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into()),
+                ),
                 lcars::text(),
             );
         }
@@ -638,10 +666,17 @@ impl crate::App {
             Some(code) => {
                 left.label(
                     RichText::new(&code)
-                        .font(FontId::new((34.0 * s).max(18.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())))
+                        .font(FontId::new(
+                            (34.0 * s).max(18.0),
+                            FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into()),
+                        ))
                         .color(lcars::text_number()),
                 );
-                body(&mut left, "No camera? Type this code in the app instead.", s);
+                body(
+                    &mut left,
+                    "No camera? Type this code in the app instead.",
+                    s,
+                );
             }
             None => {
                 body(&mut left, "Waiting for the Pi to issue a claim code…", s);
@@ -658,19 +693,26 @@ impl crate::App {
                 .layout(egui::Layout::top_down(egui::Align::Center)),
         );
         right.add_space(4.0 * s);
-        heading(&mut right, "2 · REMOTE ACCESS — TAILSCALE", lcars::bright_blue(), s);
+        heading(
+            &mut right,
+            "2 · REMOTE ACCESS — TAILSCALE",
+            lcars::bright_blue(),
+            s,
+        );
         let ts_state = self.first_run.ts.clone();
         match &ts_state {
             TsState::Waiting | TsState::Unknown => {
-                body(&mut right, "Scan to sign in with Google — the Pi joins your tailnet.", s);
+                body(
+                    &mut right,
+                    "Scan to sign in with Google — the Pi joins your tailnet.",
+                    s,
+                );
                 right.add_space(8.0 * s);
                 if let Some(tex) = self.first_run.ts_texture(ui.ctx()) {
                     right.image((tex.id(), egui::Vec2::splat(qr_side)));
                 } else {
-                    let (rect, _) = right.allocate_exact_size(
-                        egui::Vec2::splat(qr_side),
-                        egui::Sense::hover(),
-                    );
+                    let (rect, _) =
+                        right.allocate_exact_size(egui::Vec2::splat(qr_side), egui::Sense::hover());
                     p.rect_filled(rect, 0.0, lcars::dark());
                     p.rect_stroke(
                         rect,
@@ -686,12 +728,19 @@ impl crate::App {
                         } else {
                             "WAITING FOR THE PI…"
                         },
-                        FontId::new((16.0 * s).max(10.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())),
+                        FontId::new(
+                            (16.0 * s).max(10.0),
+                            FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into()),
+                        ),
                         lcars::text(),
                     );
                 }
                 right.add_space(8.0 * s);
-                body(&mut right, "One Google tap creates your free private network.", s);
+                body(
+                    &mut right,
+                    "One Google tap creates your free private network.",
+                    s,
+                );
             }
             TsState::WaitingApproval => {
                 right.add_space(8.0 * s);
@@ -712,7 +761,10 @@ impl crate::App {
                 if !tailnet.is_empty() {
                     right.label(
                         RichText::new(format!("Tailnet: {tailnet}"))
-                            .font(FontId::new((18.0 * s).max(11.0), FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into())))
+                            .font(FontId::new(
+                                (18.0 * s).max(11.0),
+                                FontFamily::Name(lcars::FONT_ANTONIO_BOLD.into()),
+                            ))
                             .color(lcars::text_number()),
                     );
                 }
@@ -736,7 +788,11 @@ impl crate::App {
                         body(&mut right, detail, s);
                     }
                     _ => {
-                        body(&mut right, "This login link expired before anyone scanned it.", s);
+                        body(
+                            &mut right,
+                            "This login link expired before anyone scanned it.",
+                            s,
+                        );
                     }
                 }
                 right.add_space(8.0 * s);
@@ -772,7 +828,11 @@ impl crate::App {
             }
             TsState::Unavailable => {
                 right.add_space(8.0 * s);
-                body(&mut right, "Tailscale login is not available on this build yet.", s);
+                body(
+                    &mut right,
+                    "Tailscale login is not available on this build yet.",
+                    s,
+                );
                 body(
                     &mut right,
                     "Pair the phone first — remote access can be set up from Settings later.",
@@ -781,9 +841,7 @@ impl crate::App {
             }
         }
         if !self.first_run.note.is_empty() {
-            right.label(
-                RichText::new(&self.first_run.note.clone()).color(lcars::orange_red()),
-            );
+            right.label(RichText::new(&self.first_run.note.clone()).color(lcars::orange_red()));
         }
 
         // ---- Bottom strip ----
@@ -797,7 +855,10 @@ impl crate::App {
             foot,
             egui::Align2::LEFT_BOTTOM,
             foot_text,
-            FontId::new((13.0 * s).max(9.0), FontFamily::Name(lcars::FONT_ANTONIO.into())),
+            FontId::new(
+                (13.0 * s).max(9.0),
+                FontFamily::Name(lcars::FONT_ANTONIO.into()),
+            ),
             lcars::text(),
         );
     }
@@ -820,9 +881,9 @@ mod tests {
         assert!(p.starts_with("osp://onboard?v=1&"));
         // Canonical param order (daemon OnboardingPayload::to_uri):
         // v, host, site, pub, claim, exp, then &ip=.
-        assert!(p.starts_with(
-            "osp://onboard?v=1&host=opensolar.local&site=osp-home&pub=ed25519%3A"
-        ));
+        assert!(
+            p.starts_with("osp://onboard?v=1&host=opensolar.local&site=osp-home&pub=ed25519%3A")
+        );
         assert!(p.ends_with("&ip=192.168.1.42"));
         for kv in [
             "host=opensolar.local",
@@ -912,10 +973,7 @@ mod tests {
         let net = serde_json::json!({"error_kind": "network", "detail": "no route"});
         assert_eq!(ts_state_from_str("failed", &net), TsState::NoInternet);
         let appr = serde_json::json!({"error_kind": "needs_approval", "detail": "x"});
-        assert_eq!(
-            ts_state_from_str("failed", &appr),
-            TsState::WaitingApproval
-        );
+        assert_eq!(ts_state_from_str("failed", &appr), TsState::WaitingApproval);
         let lock = serde_json::json!({
             "error_kind": "tailnet_lock",
             "detail": "Tailnet Lock: needs signing from a trusted node.",
@@ -933,10 +991,7 @@ mod tests {
         let fr = FirstRun::new(true, true);
         assert!(fr.active);
         assert!(fr.setup.payload.is_some());
-        assert_eq!(
-            fr.setup.claim_code.as_deref(),
-            Some("OSP-AB12-CD34")
-        );
+        assert_eq!(fr.setup.claim_code.as_deref(), Some("OSP-AB12-CD34"));
         assert_eq!(fr.ts, TsState::Waiting);
         assert!(fr.ts_url.is_some());
         assert_eq!(fr.phase(), OnboardPhase::Waiting);

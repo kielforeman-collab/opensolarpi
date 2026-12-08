@@ -1,25 +1,29 @@
 //! `opensolar-voice` — on-device voice service for OpenSolarPi.
 //!
-//! Voice AI plan (`docs/voice-ai-plan.md`), Phase B3: wake word
-//! ("hey jarvis", configurable — openWakeWord's built-in hey_jarvis
-//! model) → Whisper Tiny STT → the hybrid brain (B1's deterministic
-//! classifier first, cloud LLM when online or Needle when offline for
-//! what the classifier can't match) → a spoken reply (cloud TTS when
-//! online, Piper when offline). The bench in `tests/needle_bench.rs` is
-//! why the brain is a hybrid: raw Needle scores 25/41 (61%) on our
-//! exact tool set, with high-confidence wrong calls, so the classifier
-//! keeps the §10 list exact and Needle handles novel phrasings.
+//! Voice AI plan (`docs/voice-ai-plan.md`): wake word ("hey jarvis",
+//! configurable — openWakeWord's built-in hey_jarvis model) → Whisper
+//! STT → the hybrid brain (B1's deterministic classifier first, local
+//! Needle for what the classifier can't match) → a spoken reply from
+//! local Piper. The bench in `tests/needle_bench.rs` is why the brain
+//! is a hybrid: raw Needle scores 25/41 (61%) on our exact tool set,
+//! with high-confidence wrong calls, so the classifier keeps the §10
+//! list exact and Needle handles novel phrasings.
+//!
+//! Offline-only (Dec 2026, Kiel's direction): there is no cloud path
+//! anywhere in this crate any more. Phase B3's cloud brain (OpenAI-
+//! compatible presets, BYO keys), cloud TTS providers, and the
+//! connectivity monitor were deleted — the voice pipeline makes no
+//! network calls at all. Its only data source is the Phase A read-only
+//! MCP server (`opensolarpi-mcp-server` over stdio), and the only
+//! network traffic is that MCP client talking to the daemon on
+//! loopback.
 //!
 //! Read-only by construction, same rule as Phase A: the service's only
 //! data source is the Phase A read-only MCP server (`opensolarpi-mcp-server`
 //! over stdio). There is no write path anywhere in this crate — no
 //! POST/PUT/DELETE to the daemon, no settings or inverter writes. The
 //! MCP client also refuses to start if the server ever advertises a
-//! tool outside the eight read-only tools Phase A pins. The opt-in
-//! cloud path (off by default, `cloud.enabled`) POSTs only to the
-//! configured provider: the transcript for the brain, the reply text
-//! for TTS — never audio, never anything else — and the cloud model
-//! only ever sees the same 11 read-only intent tools.
+//! tool outside the eight read-only tools Phase A pins.
 //!
 //! Resource rule (plan §1): only the wake-word detector stays resident.
 //! STT and TTS run as short-lived subprocesses per utterance and exit
@@ -34,7 +38,6 @@
 pub mod answer;
 pub mod audio;
 pub mod brain;
-pub mod cloud;
 pub mod config;
 pub mod intent;
 pub mod mcp;
