@@ -1,0 +1,327 @@
+//! Headless simulator: renders the shared Slint UI (same `.slint` files
+//! the firmware uses, same `ui_glue.rs` copy) to PNG screenshots, so the
+//! six screens can be verified at 1280x800 and 640x480 without hardware.
+//!
+//! Usage:
+//!   cargo run --release [-- --out DIR] [--all | --screen N] [--small] [--light]
+//! Defaults: --all into `out/` next to this binary's crate dir.
+//! Renders every screen at 1280x800 dark, every screen at 640x480 dark,
+//! the flow screen in light mode, plus interaction shots (menu open,
+//! settings with DHCP off and the keypad typing).
+
+mod ui_glue;
+
+slint::include_modules!();
+
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use open_solar_esp32_model as m;
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
+use slint::platform::{Platform, WindowAdapter};
+use slint::ComponentHandle;
+use ui_glue::{push_state, tick_ui, wire_callbacks, UiActions};
+
+/// Minimal headless platform (same shape as the firmware's `EspPlatform`).
+struct SimPlatform {
+    window: Rc<MinimalSoftwareWindow>,
+    start: Instant,
+}
+
+impl SimPlatform {
+    fn new() -> Self {
+        Self {
+            window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+            start: Instant::now(),
+        }
+    }
+}
+
+impl Platform for SimPlatform {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.window.clone())
+    }
+    fn duration_since_start(&self) -> core::time::Duration {
+        self.start.elapsed()
+    }
+}
+
+/// Actions for the simulator — same behaviour as the firmware's, minus NVS.
+struct Sim {
+    state: Mutex<m::SystemState>,
+    menu_open: Mutex<bool>,
+}
+
+impl Sim {
+    fn with_state(&self, f: impl FnOnce(&mut m::SystemState)) {
+        f(&mut self.state.lock().unwrap());
+    }
+}
+
+impl UiActions for Sim {
+    fn navigate(&self, screen: i32) {
+        self.with_state(|s| s.screen = m::Screen::from_index(screen));
+        *self.menu_open.lock().unwrap() = false;
+    }
+    fn toggle_theme(&self) {
+        self.with_state(|s| s.light_theme = !s.light_theme);
+    }
+    fn toggle_sound(&self) {
+        self.with_state(|s| s.sound_on = !s.sound_on);
+    }
+    fn toggle_menu(&self) {
+        let mut m = self.menu_open.lock().unwrap();
+        *m = !*m;
+    }
+    fn toggle_dhcp(&self) {
+        self.with_state(|s| {
+            s.net.dhcp = !s.net.dhcp;
+            s.net_edit = [
+                m::fmt_ip(s.net.ip),
+                m::fmt_ip(s.net.mask),
+                m::fmt_ip(s.net.gateway),
+                m::fmt_ip(s.net.dns),
+            ];
+        });
+    }
+    fn keypad_press(&self, key: slint::SharedString) {
+        self.with_state(|s| {
+            let field = s.keypad_field as usize;
+            let cur = &mut s.net_edit[field];
+            match key.as_str() {
+                "⌫" => {
+                    cur.pop();
+                }
+                "." => {
+                    if cur.len() < 15 && !cur.ends_with('.') && cur.matches('.').count() < 3 {
+                        cur.push('.');
+                    }
+                }
+                d if d.len() == 1 && d.chars().all(|c| c.is_ascii_digit()) => {
+                    if cur.len() < 15 {
+                        cur.push_str(d);
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
+    fn next_field(&self) {
+        self.with_state(|s| s.keypad_field = (s.keypad_field + 1) % 4);
+    }
+    fn select_field(&self, field: i32) {
+        self.with_state(|s| s.keypad_field = field.clamp(0, 3) as u8);
+    }
+    fn set_start_soc(&self, v: i32) {
+        self.with_state(|s| {
+            s.gen.start_soc = v.clamp(10, 50) as u8;
+            s.gen.clamp();
+        });
+    }
+    fn set_stop_soc(&self, v: i32) {
+        self.with_state(|s| {
+            s.gen.stop_soc = v.clamp(60, 100) as u8;
+            s.gen.clamp();
+        });
+    }
+    fn set_min_run(&self, v: i32) {
+        self.with_state(|s| s.gen.min_run_h = v.clamp(1, 4) as u8);
+    }
+    fn gen_start(&self) {
+        // Locked while unverified (PLAN.md §7): refuse, log, stay locked.
+        eprintln!("sim: generator start refused — Modbus link not verified");
+    }
+    fn gen_stop(&self) {
+        eprintln!("sim: generator stop refused — Modbus link not verified");
+    }
+}
+
+fn rgb565_to_rgb8(px: Rgb565Pixel) -> [u8; 3] {
+    let v = px.0;
+    let r = ((v >> 11) & 0x1F) as u8;
+    let g = ((v >> 5) & 0x3F) as u8;
+    let b = (v & 0x1F) as u8;
+    [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)]
+}
+
+/// Render the current state to a PNG at (w, h).
+fn render(ui: &MainWindow, window: &MinimalSoftwareWindow, state: &m::SystemState, w: usize, h: usize, path: &str) {
+    push_state(ui, state);
+    window.set_size(slint::PhysicalSize::new(w as u32, h as u32));
+    let mut flow_pos = 0.0f32;
+    tick_ui(ui, state, &mut flow_pos);
+    slint::platform::update_timers_and_animations();
+    window.request_redraw();
+    let mut fb = vec![Rgb565Pixel(0); w * h];
+    window.draw_if_needed(|renderer| {
+        renderer.render(&mut fb, w);
+    });
+    let mut img = image::RgbImage::new(w as u32, h as u32);
+    for (i, px) in fb.iter().enumerate() {
+        let [r, g, b] = rgb565_to_rgb8(*px);
+        img.put_pixel((i % w) as u32, (i / w) as u32, image::Rgb([r, g, b]));
+    }
+    img.save(path).expect("save PNG");
+    println!("wrote {} ({}x{})", path, w, h);
+}
+
+fn screen_name(screen: m::Screen) -> &'static str {
+    match screen {
+        m::Screen::PowerFlow => "flow",
+        m::Screen::Battery => "battery",
+        m::Screen::Solar => "solar",
+        m::Screen::Generator => "generator",
+        m::Screen::HomeLoad => "load",
+        m::Screen::Settings => "settings",
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut out_dir = std::env::current_dir()
+        .unwrap()
+        .join("out");
+    let mut only_screen: Option<i32> = None;
+    let mut small_only = false;
+    let mut light_only = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                i += 1;
+                out_dir = args[i].clone().into();
+            }
+            "--screen" => {
+                i += 1;
+                only_screen = Some(args[i].parse().expect("--screen N"));
+            }
+            "--small" => small_only = true,
+            "--light" => light_only = true,
+            _ => {}
+        }
+        i += 1;
+    }
+    std::fs::create_dir_all(&out_dir).expect("create out dir");
+
+    let platform = SimPlatform::new();
+    let window = platform.window.clone();
+    slint::platform::set_platform(Box::new(platform)).unwrap();
+    let ui = MainWindow::new().unwrap();
+    let sim = Arc::new(Sim {
+        state: Mutex::new(m::sample_state()),
+        menu_open: Mutex::new(false),
+    });
+    wire_callbacks(&ui, sim.clone());
+
+    let screens: Vec<m::Screen> = match only_screen {
+        Some(n) => vec![m::Screen::from_index(n)],
+        None => vec![
+            m::Screen::PowerFlow,
+            m::Screen::Battery,
+            m::Screen::Solar,
+            m::Screen::Generator,
+            m::Screen::HomeLoad,
+            m::Screen::Settings,
+        ],
+    };
+
+    // --- primary: every screen, 1280x800 dark ---
+    if !small_only && !light_only {
+        for &screen in &screens {
+            sim.with_state(|s| {
+                s.screen = screen;
+                s.small_layout = false;
+                s.light_theme = false;
+            });
+            let state = sim.state.lock().unwrap().clone();
+            let path = out_dir.join(format!("{}-1280x800-dark.png", screen_name(screen)));
+            render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
+        }
+    }
+
+    // --- small layout: every screen, 640x480 dark ---
+    if !light_only {
+        for &screen in &screens {
+            sim.with_state(|s| {
+                s.screen = screen;
+                s.small_layout = true;
+                s.light_theme = false;
+            });
+            let state = sim.state.lock().unwrap().clone();
+            let path = out_dir.join(format!("{}-640x480-dark.png", screen_name(screen)));
+            render(&ui, &window, &state, 640, 480, path.to_str().unwrap());
+        }
+    }
+
+    // --- light theme: flow screen, 1280x800 ---
+    if !small_only {
+        sim.with_state(|s| {
+            s.screen = m::Screen::PowerFlow;
+            s.small_layout = false;
+            s.light_theme = true;
+        });
+        let state = sim.state.lock().unwrap().clone();
+        let path = out_dir.join("flow-1280x800-light.png");
+        render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
+    }
+
+    // --- interaction shots ---
+    // Menu open over the flow screen.
+    sim.with_state(|s| {
+        s.screen = m::Screen::PowerFlow;
+        s.small_layout = false;
+        s.light_theme = false;
+    });
+    *sim.menu_open.lock().unwrap() = true;
+    {
+        let state = sim.state.lock().unwrap().clone();
+        ui.global::<Model>().set_menu_open(true);
+        let path = out_dir.join("flow-menu-open-1280x800.png");
+        render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
+    }
+    *sim.menu_open.lock().unwrap() = false;
+    ui.global::<Model>().set_menu_open(false);
+
+    // Settings with DHCP off and the keypad mid-edit (typed 192.168.1.6).
+    sim.with_state(|s| {
+        s.screen = m::Screen::Settings;
+        s.small_layout = false;
+        s.light_theme = false;
+        s.net.dhcp = false;
+        s.net_edit = [
+            "192.168.1.6".to_string(),
+            "255.255.255.0".to_string(),
+            "192.168.1.1".to_string(),
+            "192.168.1.1".to_string(),
+        ];
+        s.keypad_field = 0;
+    });
+    {
+        let state = sim.state.lock().unwrap().clone();
+        let path = out_dir.join("settings-dhcp-off-1280x800.png");
+        render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
+    }
+
+    // Generator screen: exercise the slider callbacks end to end.
+    sim.with_state(|s| {
+        s.screen = m::Screen::Generator;
+        s.small_layout = false;
+        s.light_theme = false;
+    });
+    ui.global::<Model>().invoke_set_start_soc(20);
+    ui.global::<Model>().invoke_set_stop_soc(95);
+    ui.global::<Model>().invoke_set_min_run(4);
+    ui.global::<Model>().invoke_gen_start();
+    {
+        let state = sim.state.lock().unwrap().clone();
+        assert_eq!(state.gen.start_soc, 20, "start slider callback");
+        assert_eq!(state.gen.stop_soc, 95, "stop slider callback");
+        assert_eq!(state.gen.min_run_h, 4, "min-run slider callback");
+        assert!(state.gen_locked, "generator stays locked");
+        let path = out_dir.join("generator-sliders-1280x800.png");
+        render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
+    }
+
+    println!("done — screenshots in {}", out_dir.display());
+}

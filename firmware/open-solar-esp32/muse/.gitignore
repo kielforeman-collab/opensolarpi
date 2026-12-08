@@ -1,0 +1,10 @@
+# Rust target dirs and build outputs.
+/target/
+simulator/target/
+# ESP-IDF managed install (if embuild fetches it into the project).
+esp-idf/
+# Prebuilt flash image produced by build.sh (also shipped as a release asset).
+dist/
+# Local toolchain / env overrides.
+export-esp.sh
+*.log

@@ -1,0 +1,39 @@
+[package]
+name = "open-solar-esp32"
+version = "0.1.0"
+edition = "2021"
+resolver = "2"
+rust-version = "1.82"
+description = "OpenSolarPi ESP32 light monitor — touchscreen panel for the RX-12K + 10-pack bank (Waveshare ESP32-P4 ETH PoE + 10.1-inch DSI)"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "open-solar-esp32"
+path = "src/main.rs"
+harness = false # do not use the built-in cargo test harness
+
+[profile.release]
+opt-level = "s"
+
+[profile.dev]
+debug = true
+opt-level = "z"
+
+[dependencies]
+open-solar-esp32-model = { path = "model" }
+log = "0.4"
+anyhow = "1"
+esp-idf-svc = { version = "0.54", features = ["critical-section", "embassy-time-driver", "embassy-sync"] }
+# Remove `generic-queue-8` if you plan to use `embassy-time` WITH `embassy-executor`
+embassy-time = { version = "0.5", features = ["generic-queue-8"] }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
+
+[build-dependencies]
+embuild = "0.33.7"
+slint-build = "1.19"
+
+[workspace]
+# The simulator is a separate crate with its own lockfile (host target);
+# it is NOT a member of this workspace so the firmware target settings
+# in .cargo/config.toml never leak into a host build.
+exclude = ["simulator"]

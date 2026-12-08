@@ -1,0 +1,358 @@
+import { Model } from "model.slint";
+
+// Palette + shared components. Colours and sizes are the preview's
+// (`reference/gui-preview.html`), at 1280x800 (large) and 640x480 (small).
+// `small` is set by Rust from the display resolution; below 800x600 the
+// extra charts drop out and only essentials remain (preview media query).
+
+export global Palette {
+    in-out property <bool> light: false;
+    in-out property <bool> small: false;
+
+    // --- colours ---
+    out property <color> bg: light ? #ddd7c9 : #07070b;
+    out property <color> panel: light ? #f4f1e8 : #101017;
+    out property <color> panel2: light ? #e9e4d4 : #17171f;
+    out property <color> line: light ? #c2bba6 : #282833;
+    out property <color> ink: light ? #17130c : #f2ede4;
+    out property <color> dim: light ? #57503f : #b3ab9c;
+    out property <color> faint: light ? #8a8171 : #7d7668;
+    out property <color> solar: light ? #d97c00 : #ff9900;
+    out property <color> gen: light ? #9a63b8 : #cc99cc;
+    out property <color> inv: light ? #4d4dd8 : #9999ff;
+    out property <color> batt: light ? #2f9e44 : #66cc66;
+    out property <color> load: light ? #d43a2a : #ff6666;
+    out property <color> warn: light ? #b97e00 : #ffcc66;
+    out property <color> bad: light ? #b02a2a : #cc4444;
+    out property <color> peach: #ffcc99;
+    out property <color> btnbg: light ? #e0dac7 : #26262e;
+    out property <color> pagebg: light ? #b3ac9a : #000000;
+    // translucent chart fills (25% alpha of the line colour)
+    out property <color> gen_soft: light ? #9a63b840 : #cc99cc40;
+    out property <color> load_soft: light ? #d43a2a40 : #ff666640;
+    out property <color> knob: #ffffff;
+
+    // --- sizes (large / small) ---
+    out property <length> pad_x: small ? 14px : 22px;
+    out property <length> gap: small ? 10px : 16px;
+    out property <length> card_pad: small ? 10px : 16px;
+    out property <length> card_radius: small ? 16px : 22px;
+    out property <length> accent_w: 16px;
+    out property <length> big: small ? 31px : 76px;
+    out property <length> big_unit: small ? 14px : 32px;
+    out property <length> label: small ? 19px : 28px;
+    out property <length> sub: small ? 13px : 20px;
+    out property <length> foot: small ? 13px : 21px;
+    out property <length> title_h: small ? 46px : 56px;
+    out property <length> brand: small ? 20px : 34px;
+    out property <length> clock: small ? 22px : 32px;
+    out property <length> pill_font: small ? 14px : 21px;
+    out property <length> detail_title: small ? 24px : 36px;
+    out property <length> stat_v: small ? 28px : 46px;
+    out property <length> stat_k: small ? 13px : 17px;
+}
+
+// Card: 2px border, radius, left accent bar (16px, clipped to the radius).
+export component Card inherits Rectangle {
+    in property <color> accent: Palette.solar;
+    in property <color> bg: Palette.panel;
+    in property <length> accent_w: Palette.accent_w;
+    background: bg;
+    border-width: 2px;
+    border-color: Palette.line;
+    border-radius: Palette.card_radius;
+    clip: true;
+    Rectangle {
+        x: 0; y: 0; width: accent_w; height: 100%;
+        background: accent;
+    }
+    VerticalLayout {
+        padding-left: accent_w + Palette.card_pad;
+        padding-right: Palette.card_pad;
+        padding-top: Palette.card_pad;
+        padding-bottom: Palette.card_pad;
+        spacing: 4px;
+        @children
+    }
+}
+
+// Card header row: UPPERCASE label left, dim sub right.
+export component CardHead inherits HorizontalLayout {
+    in property <string> label: "";
+    in property <string> sub: "";
+    spacing: 10px;
+    alignment: space-between;
+    Text {
+        text: label;
+        font-size: Palette.label;
+        font-weight: 700;
+        color: Palette.ink;
+        vertical-alignment: center;
+    }
+    Text {
+        text: sub;
+        font-size: Palette.sub;
+        font-weight: 600;
+        color: Palette.dim;
+        vertical-alignment: center;
+    }
+}
+
+// Big number + small unit, e.g. "6.42" + "kW", "78" + "%".
+// Absolute layout: the unit sits at the value's baseline (bottom + 4px lift).
+export component BigNum inherits Rectangle {
+    in property <string> value: "—";
+    in property <string> unit: "";
+    in property <color> value_color: Palette.ink;
+    height: Palette.big * 1.1;
+    width: val.width + 6px + unt.width;
+    val := Text {
+        text: value;
+        font-size: Palette.big;
+        font-weight: 800;
+        color: value_color;
+        x: 0; y: 0;
+        height: parent.height;
+        vertical-alignment: center;
+    }
+    unt := Text {
+        text: unit;
+        font-size: Palette.big_unit;
+        font-weight: 700;
+        color: Palette.dim;
+        x: val.width + 6px;
+        y: parent.height - self.height - 4px;
+    }
+}
+
+// Horizontal fill bar (string bars, SOC bar, pack bars).
+export component Bar inherits Rectangle {
+    in property <float> pct: 0.0; // 0..1
+    in property <color> fill: Palette.solar;
+    background: Palette.line;
+    border-radius: self.height / 2;
+    clip: true;
+    Rectangle {
+        x: 0; y: 0;
+        width: parent.width * Math.max(0.0, Math.min(1.0, pct));
+        height: 100%;
+        background: fill;
+        border-radius: parent.height / 2;
+    }
+}
+
+// Round pill button (title-bar pills, back button, menu items).
+export component PillBtn inherits Rectangle {
+    in property <string> text: "";
+    in property <color> bg: Palette.btnbg;
+    in property <color> fg: Palette.peach;
+    in property <length> font_size: Palette.pill_font;
+    callback clicked();
+    height: Palette.title_h;
+    background: bg;
+    border-radius: self.height / 2;
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        alignment: center;
+        Text {
+            text: text;
+            font-size: font_size;
+            font-weight: 700;
+            color: fg;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// On/off switch (DHCP): 84x48, green when on.
+export component Switch inherits Rectangle {
+    in-out property <bool> on: false;
+    callback toggled(bool);
+    width: 84px;
+    height: 48px;
+    background: on ? Palette.batt : Palette.line;
+    border-radius: 999px;
+    Rectangle {
+        width: 38px; height: 38px;
+        x: on ? parent.width - self.width - 5px : 5px;
+        y: 5px;
+        background: Palette.knob;
+        border-radius: 19px;
+        animate x { duration: 150ms; easing: ease-in-out; }
+    }
+    TouchArea {
+        clicked => { on = !on; root.toggled(on); }
+    }
+}
+
+// LCARS pill slider: thick capsule track, wide pill thumb. Drag or tap.
+// (Preview: 34px track / 72x46 thumb; compact 24px / 54x34 on the gen screen.)
+export component PillSlider inherits Rectangle {
+    in property <int> minimum: 0;
+    in property <int> maximum: 100;
+    in-out property <int> value: 0;
+    in property <color> fill_color: Palette.gen;
+    in property <length> track_h: 34px;
+    in property <length> thumb_w: 72px;
+    in property <length> thumb_h: 46px;
+    callback changed(int);
+    height: 56px;
+    Rectangle { // track
+        width: 100%;
+        height: track_h;
+        y: (parent.height - self.height) / 2;
+        background: Palette.line;
+        border-radius: 999px;
+        clip: true;
+        Rectangle {
+            x: 0; y: 0;
+            width: parent.width * (value - minimum) / (maximum - minimum);
+            height: 100%;
+            background: fill_color;
+            border-radius: 999px;
+        }
+    }
+    Rectangle { // thumb
+        width: thumb_w;
+        height: thumb_h;
+        x: (value - minimum) / (maximum - minimum) * (parent.width - self.width);
+        y: (parent.height - self.height) / 2;
+        background: Palette.peach;
+        border-width: 4px;
+        border-color: Palette.bg;
+        border-radius: 999px;
+    }
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                value = Math.max(minimum, Math.min(maximum, Math.round(minimum + (self.mouse-x / self.width) * (maximum - minimum))));
+                root.changed(value);
+            }
+        }
+        moved => {
+            value = Math.max(minimum, Math.min(maximum, Math.round(minimum + (self.mouse-x / self.width) * (maximum - minimum))));
+            root.changed(value);
+        }
+    }
+}
+
+// Detail-screen stat tile: UPPERCASE key, big value + small unit.
+export component StatCard inherits Rectangle {
+    in property <string> k: "";
+    in property <string> v: "";
+    in property <string> unit: "";
+    in property <color> accent: Palette.inv;
+    background: Palette.panel;
+    border-width: 2px;
+    border-color: Palette.line;
+    border-radius: 12px;
+    clip: true;
+    Rectangle { x: 0; y: 0; width: 10px; height: 100%; background: accent; }
+    VerticalLayout {
+        padding-left: 10px + 16px;
+        padding-right: 16px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 2px;
+        Text {
+            text: k;
+            font-size: Palette.stat_k;
+            font-weight: 700;
+            color: Palette.faint;
+        }
+        Rectangle {
+            height: Palette.stat_v * 1.1;
+            sval := Text {
+                text: v;
+                font-size: Palette.stat_v;
+                font-weight: 800;
+                color: Palette.ink;
+                x: 0; y: 0;
+                height: parent.height;
+                vertical-alignment: center;
+            }
+            Text {
+                text: unit;
+                font-size: Palette.stat_v * 0.45;
+                font-weight: 700;
+                color: Palette.dim;
+                x: sval.width + 4px;
+                y: parent.height - self.height - 3px;
+            }
+        }
+    }
+}
+
+// Detail-screen header: back pill + title (+ subtitle in dim) + optional
+// runtime pill on the right (generator screen).
+export component DetailHead inherits Rectangle {
+    in property <string> title: "";
+    in property <string> subtitle: "";
+    in property <string> runtime: "";
+    background: Palette.panel;
+    height: Palette.small ? 56px : 76px;
+    back := PillBtn {
+        text: "← BACK";
+        font_size: Palette.small ? 16px : 24px;
+        x: Palette.pad_x;
+        y: (parent.height - self.height) / 2;
+        clicked => { Model.navigate(0); }
+    }
+    dtitle := Text {
+        text: title;
+        font-size: Palette.detail_title;
+        font-weight: 800;
+        color: Palette.ink;
+        x: back.x + back.width + 16px;
+        height: 100%;
+        vertical-alignment: center;
+    }
+    Text {
+        text: subtitle;
+        font-size: Palette.detail_title * 0.62;
+        font-weight: 600;
+        color: Palette.dim;
+        x: dtitle.x + dtitle.width + 10px;
+        height: 100%;
+        vertical-alignment: center;
+    }
+    Rectangle { // runtime pill (right): "TOTAL RUNTIME" dim + value in gen
+        visible: runtime != "";
+        height: Palette.small ? 36px : 48px;
+        background: Palette.btnbg;
+        border-radius: self.height / 2;
+        x: parent.width - self.width - Palette.pad_x;
+        y: (parent.height - self.height) / 2;
+        HorizontalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            spacing: 10px;
+            alignment: center;
+            Text {
+                text: "TOTAL RUNTIME";
+                font-size: Palette.small ? 14px : 21px;
+                font-weight: 700;
+                color: Palette.dim;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            Text {
+                text: runtime;
+                font-size: Palette.small ? 18px : 26px;
+                font-weight: 800;
+                color: Palette.gen;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+    Rectangle {
+        x: 0; y: parent.height - 2px; width: 100%; height: 2px;
+        background: Palette.line;
+    }
+}

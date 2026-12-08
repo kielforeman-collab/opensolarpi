@@ -1,0 +1,117 @@
+//! MIPI-DSI display driver for the 10.1-inch DSI panel (1280x800, RGB565).
+//!
+//! Uses the IDF `esp_lcd` DSI/DPI driver directly (no safe wrapper exists
+//! in esp-idf-hal). Slint renders into a PSRAM framebuffer; this module
+//! pushes it to the panel with `esp_lcd_panel_draw_bitmap` whenever Slint
+//! reports a redraw.
+//!
+//! **Panel timing is UNVERIFIED (PLAN.md Q1).** The porch / clock values
+//! below are placeholders computed for a generic 1280x800@60 panel
+//! (76 MHz pixel clock); the real values come from the Waveshare panel
+//! datasheet and must be confirmed before first flash. Wrong timing shows
+//! up as a shifted / torn image, not as a crash — it is safe to try.
+//! The reset and backlight GPIOs are likewise unknown for this board:
+//! `RESET_GPIO` / `BACKLIGHT_GPIO` are -1 (skipped) until confirmed.
+
+use esp_idf_hal::sys::EspError;
+use esp_idf_svc::sys::esp;
+use slint::platform::software_renderer::Rgb565Pixel;
+
+use open_solar_esp32_model as m;
+
+/// DSI bus id (the P4 has one DSI controller).
+pub const DSI_BUS_ID: i32 = 0;
+/// DSI data lanes (the board's 22-pin FPC is wired 2-lane).
+pub const DSI_LANES: u8 = 2;
+/// Lane bit rate (Mbps). 500 is the IDF example default for 2-lane 720p+.
+/// (The DPI pixel clock below is 76 MHz; the DSI link must carry
+/// 1280*800*16 bits * 60 fps ≈ 983 Mbps, i.e. ~500 Mbps/lane on 2 lanes.)
+pub const DSI_LANE_MBPS: f32 = 500.0;
+
+/// Pixel clock (MHz) for 1280x800@60 with the porch values below.
+/// UNVERIFIED — from the panel datasheet once known.
+pub const DPI_CLOCK_MHZ: f32 = 76.0;
+
+/// Video timing. UNVERIFIED placeholders (generic 1280x800 panel).
+pub const TIMING: esp_idf_svc::sys::esp_lcd_video_timing_t = esp_idf_svc::sys::esp_lcd_video_timing_t {
+    h_size: m::SCREEN_W_LARGE as u32,
+    v_size: m::SCREEN_H_LARGE as u32,
+    hsync_pulse_width: 40,
+    hsync_back_porch: 140,
+    hsync_front_porch: 40,
+    vsync_pulse_width: 5,
+    vsync_back_porch: 20,
+    vsync_front_porch: 20,
+};
+
+/// Panel reset GPIO. -1 = unknown / not wired (skip the reset pulse).
+pub const RESET_GPIO: i32 = -1;
+/// Backlight GPIO. -1 = unknown / panel handles it (skip).
+pub const BACKLIGHT_GPIO: i32 = -1;
+
+pub struct Display {
+    panel: esp_idf_svc::sys::esp_lcd_panel_handle_t,
+    pub width: usize,
+    pub height: usize,
+}
+
+impl Display {
+    pub fn new() -> Result<Self, EspError> {
+        unsafe {
+            let bus_config = esp_idf_svc::sys::esp_lcd_dsi_bus_config_t {
+                bus_id: DSI_BUS_ID,
+                num_data_lanes: DSI_LANES,
+                phy_clk_src: esp_idf_svc::sys::MIPI_DSI_PHY_CLK_SRC_DEFAULT,
+                lane_bit_rate_mbps: DSI_LANE_MBPS,
+                flags: Default::default(),
+            };
+            let mut bus: esp_idf_svc::sys::esp_lcd_dsi_bus_handle_t = std::ptr::null_mut();
+            esp!(esp_idf_svc::sys::esp_lcd_new_dsi_bus(&bus_config, &mut bus))?;
+
+            let panel_config = esp_idf_svc::sys::esp_lcd_dpi_panel_config_t {
+                virtual_channel: 0,
+                dpi_clk_src: esp_idf_svc::sys::MIPI_DSI_DPI_CLK_SRC_DEFAULT,
+                dpi_clock_freq_mhz: DPI_CLOCK_MHZ,
+                pixel_format: esp_idf_svc::sys::LCD_COLOR_PIXEL_FORMAT_RGB565,
+                in_color_format: esp_idf_svc::sys::LCD_COLOR_FMT_RGB565,
+                out_color_format: esp_idf_svc::sys::LCD_COLOR_FMT_RGB565,
+                num_fbs: 1,
+                video_timing: TIMING,
+                flags: Default::default(),
+            };
+            let mut panel: esp_idf_svc::sys::esp_lcd_panel_handle_t = std::ptr::null_mut();
+            esp!(esp_idf_svc::sys::esp_lcd_new_panel_dpi(bus, &panel_config, &mut panel))?;
+            esp!(esp_idf_svc::sys::esp_lcd_panel_reset(panel))?;
+            esp!(esp_idf_svc::sys::esp_lcd_panel_init(panel))?;
+            esp!(esp_idf_svc::sys::esp_lcd_panel_disp_on_off(panel, true))?;
+
+            log::info!(
+                "display: DSI panel up ({}x{}, {} MHz pixel clock, timing UNVERIFIED)",
+                m::SCREEN_W_LARGE,
+                m::SCREEN_H_LARGE,
+                DPI_CLOCK_MHZ
+            );
+            Ok(Self {
+                panel,
+                width: m::SCREEN_W_LARGE as usize,
+                height: m::SCREEN_H_LARGE as usize,
+            })
+        }
+    }
+
+    /// Push a full RGB565 framebuffer to the panel.
+    pub fn push(&self, fb: &[Rgb565Pixel]) -> Result<(), EspError> {
+        debug_assert_eq!(fb.len(), self.width * self.height);
+        unsafe {
+            esp!(esp_idf_svc::sys::esp_lcd_panel_draw_bitmap(
+                self.panel,
+                0,
+                0,
+                self.width as i32,
+                self.height as i32,
+                fb.as_ptr() as *const core::ffi::c_void,
+            ))?;
+        }
+        Ok(())
+    }
+}

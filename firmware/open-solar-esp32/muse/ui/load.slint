@@ -1,0 +1,92 @@
+// Home Load detail — full-screen 24 h graph (5-min samples).
+// 24-hour clock axis (Kiel's call); no red peak markers, no duplicate
+// peak label (both removed from the preview's version).
+import { StatCard, DetailHead, Palette } from "theme.slint";
+import { Model } from "model.slint";
+
+export component LoadScreen inherits Rectangle {
+    VerticalLayout {
+        DetailHead {
+            title: "Home Load";
+            subtitle: "· Today · 24 hours · 5-min samples";
+        }
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding-left: Palette.pad_x;
+            padding-right: Palette.pad_x;
+            padding-top: 16px;
+            padding-bottom: 20px;
+            spacing: 14px;
+        HorizontalLayout { // summary
+            spacing: 14px;
+            StatCard { k: "NOW"; v: Model.load_now; unit: " kW"; accent: Palette.load; horizontal-stretch: 1; }
+            StatCard { k: "TODAY"; v: Model.load_today2; unit: " kWh"; accent: Palette.load; horizontal-stretch: 1; }
+            StatCard { k: "PEAK"; v: Model.load_peak2; unit: Model.load_peak_unit; accent: Palette.load; horizontal-stretch: 1; }
+            StatCard { k: "DAY AVERAGE"; v: Model.load_avg; unit: " kW"; accent: Palette.load; horizontal-stretch: 1; }
+        }
+        Rectangle { // big chart
+            vertical-stretch: 1;
+            background: Palette.panel;
+            border-width: 2px;
+            border-color: Palette.line;
+            border-radius: 20px;
+            clip: true;
+            Rectangle { x: 0; y: 0; width: 16px; height: 100%; background: Palette.load; }
+            VerticalLayout {
+                padding-left: 16px + 22px;
+                padding-right: 22px;
+                padding-top: 18px;
+                padding-bottom: 18px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    vertical-stretch: 1;
+                    VerticalLayout { // y axis: 0..8 kW
+                        spacing: 0;
+                        alignment: space-between;
+                        Text { text: "8"; font-size: 15px; font-weight: 700; color: Palette.faint; horizontal-alignment: right; }
+                        Text { text: "6"; font-size: 15px; font-weight: 700; color: Palette.faint; horizontal-alignment: right; }
+                        Text { text: "4"; font-size: 15px; font-weight: 700; color: Palette.faint; horizontal-alignment: right; }
+                        Text { text: "2"; font-size: 15px; font-weight: 700; color: Palette.faint; horizontal-alignment: right; }
+                        Text { text: "0"; font-size: 15px; font-weight: 700; color: Palette.faint; horizontal-alignment: right; }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        Path {
+                            width: 100%; height: 100%;
+                            commands: Model.load_area;
+                            fill: Palette.load_soft;
+                            viewbox-x: 0; viewbox-y: 0;
+                            viewbox-width: 100; viewbox-height: 32;
+                            fit: fill;
+                        }
+                        Path {
+                            width: 100%; height: 100%;
+                            commands: Model.load_line;
+                            fill: #00000000;
+                            stroke: Palette.load;
+                            stroke-width: 2px;
+                            viewbox-x: 0; viewbox-y: 0;
+                            viewbox-width: 100; viewbox-height: 32;
+                            fit: fill;
+                        }
+                    }
+                }
+                HorizontalLayout { // 24-hour time axis
+                    spacing: 8px;
+                    alignment: space-between;
+                    Text { text: "00"; font-size: 15px; font-weight: 700; color: Palette.faint; }
+                    Text { text: "03"; font-size: 15px; font-weight: 700; color: Palette.faint; }
+                    Text { text: "06"; font-size: 15px; font-weight: 700; color: Palette.faint; }
+                    Text { text: "09"; font-size: 15px; font-weight: 700; color: Palette.faint; }
+                    Text { text: "12"; font-size: 15px; font-weight: 700; color: Palette.faint; }
+                    Text { text: "15"; font-size: 15px; font-weight: 700; color: Palette.faint; }
+                    Text { text: "18"; font-size: 15px; font-weight: 700; color: Palette.faint; }
+                    Text { text: "21"; font-size: 15px; font-weight: 700; color: Palette.faint; }
+                    Text { text: "NOW"; font-size: 15px; font-weight: 700; color: Palette.faint; }
+                }
+            }
+        }
+        }
+    }
+}

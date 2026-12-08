@@ -1,0 +1,19 @@
+[build]
+target = "riscv32imafc-esp-espidf"
+
+[target.'cfg(target_os = "espidf")']
+linker = "ldproxy"
+runner = "espflash flash --monitor"
+rustflags = [ "--cfg",  "espidf_time64"]
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[env]
+MCU = "esp32p4"
+# Pinned ESP-IDF release. embuild fetches this automatically on first build
+# if ESP_IDF_DIR is not set (managed install, global tools dir).
+# setup.sh pre-installs the same version at ~/esp/esp-idf-v5.5.5 so the
+# first build does not have to download it.
+ESP_IDF_VERSION = "v5.5.5"
+ESP_IDF_TOOLS_INSTALL_DIR = "global"

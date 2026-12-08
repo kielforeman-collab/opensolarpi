@@ -1,0 +1,86 @@
+// Solar detail — array totals + four strings in a 2x2 grid.
+import { StatCard, DetailHead, Bar, Palette } from "theme.slint";
+import { Model } from "model.slint";
+
+export component DCard inherits Rectangle {
+    in property <int> idx: 0;
+    background: Palette.panel;
+    border-width: 2px;
+    border-color: Palette.line;
+    border-radius: 12px;
+    clip: true;
+    Rectangle { x: 0; y: 0; width: 10px; height: 100%; background: Palette.solar; }
+    VerticalLayout {
+        padding-left: 10px + 20px;
+        padding-right: 20px;
+        padding-top: 18px;
+        padding-bottom: 18px;
+        spacing: 8px;
+        alignment: space-around;
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: space-between;
+            Text {
+                text: "String \{idx + 1}";
+                font-size: Palette.small ? 22px : 32px;
+                font-weight: 800;
+                color: Palette.ink;
+            }
+            Text {
+                text: Model.string_kw[idx] + " kW";
+                font-size: Palette.small ? 30px : 48px;
+                font-weight: 800;
+                color: Palette.solar;
+            }
+        }
+        Bar {
+            pct: Model.string_pct[idx];
+            fill: Palette.solar;
+            height: 18px;
+        }
+        Text {
+            text: Model.string_meta[idx];
+            font-size: Palette.small ? 17px : 24px;
+            color: Palette.dim;
+        }
+    }
+}
+
+export component SolarScreen inherits Rectangle {
+    VerticalLayout {
+        DetailHead {
+            title: "Solar";
+            subtitle: "· PV Array · MPPT 1 + 2";
+        }
+        HorizontalLayout { // array summary
+            padding-left: Palette.pad_x;
+            padding-right: Palette.pad_x;
+            padding-top: 16px;
+            spacing: 14px;
+            StatCard { k: "PRODUCING"; v: Model.solar_kw; unit: " kW"; accent: Palette.solar; horizontal-stretch: 1; }
+            StatCard { k: "TODAY"; v: Model.solar_today2; unit: " kWh"; accent: Palette.solar; horizontal-stretch: 1; }
+            StatCard { k: "PEAK TODAY"; v: Model.solar_peak; unit: " kW"; accent: Palette.solar; horizontal-stretch: 1; }
+            StatCard { k: "ARRAY SIZE"; v: Model.solar_kwp; unit: " kWp"; accent: Palette.solar; horizontal-stretch: 1; }
+        }
+        VerticalLayout { // strings, 2 x 2
+            vertical-stretch: 1;
+            padding-left: Palette.pad_x;
+            padding-right: Palette.pad_x;
+            padding-top: 14px;
+            padding-bottom: 20px;
+            spacing: 14px;
+            HorizontalLayout {
+                spacing: 14px;
+                vertical-stretch: 1;
+                DCard { idx: 0; horizontal-stretch: 1; }
+                DCard { idx: 1; horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: 14px;
+                vertical-stretch: 1;
+                DCard { idx: 2; horizontal-stretch: 1; }
+                DCard { idx: 3; horizontal-stretch: 1; }
+            }
+        }
+    }
+}

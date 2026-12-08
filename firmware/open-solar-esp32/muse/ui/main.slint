@@ -1,0 +1,250 @@
+// Root window: title bar + screens + hamburger menu.
+// The grid pylon is the preview's exact stroke tower, centred over the
+// inverter column (50% of the bar); status only, never a control.
+import { PillBtn, Palette } from "theme.slint";
+import { Model } from "model.slint";
+import { FlowScreen } from "flow.slint";
+import { BatteryScreen } from "battery.slint";
+import { SolarScreen } from "solar.slint";
+import { GeneratorScreen } from "generator.slint";
+import { LoadScreen } from "load.slint";
+import { SettingsScreen } from "settings.slint";
+// Re-exported for the Rust side (ui_glue.rs / main.rs use these types).
+export { Model, PackData } from "model.slint";
+export { Palette } from "theme.slint";
+
+export component MainWindow inherits Window {
+    width: Palette.small ? 640px : 1280px;
+    height: Palette.small ? 480px : 800px;
+    title: "OpenSolarPi ESP32";
+    background: Palette.bg;
+
+    Rectangle {
+        width: 100%; height: 100%;
+        background: Palette.bg;
+        VerticalLayout {
+            width: 100%; height: 100%;
+            Rectangle { // title bar
+                background: Palette.panel;
+                HorizontalLayout {
+                    width: 100%; height: 100%;
+                    padding-left: Palette.pad_x;
+                    padding-right: Palette.pad_x;
+                    padding-top: Palette.small ? 8px : 10px;
+                    padding-bottom: Palette.small ? 8px : 10px;
+                    spacing: Palette.small ? 10px : 22px;
+                    Rectangle { // hamburger
+                        width: Palette.small ? 48px : 56px;
+                        height: Palette.small ? 48px : 56px;
+                        background: Palette.btnbg;
+                        border-radius: 12px;
+                        Text {
+                            text: "☰";
+                            font-size: 26px;
+                            font-weight: 700;
+                            color: Palette.ink;
+                            width: 100%; height: 100%;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea { clicked => { Model.toggle_menu(); } }
+                    }
+                    HorizontalLayout { // brand
+                        spacing: 8px;
+                        Text {
+                            text: "OPENSOLARPI";
+                            font-size: Palette.brand;
+                            font-weight: 700;
+                            color: Palette.ink;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "ESP32";
+                            font-size: Palette.brand;
+                            font-weight: 600;
+                            color: Palette.inv;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    HorizontalLayout { // clock + system status
+                        spacing: 10px;
+                        Text {
+                            text: Model.clock;
+                            font-size: Palette.clock;
+                            font-weight: 700;
+                            color: Palette.ink;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { // System nominal pill (hidden on small panels)
+                            visible: !Palette.small;
+                            height: Palette.title_h;
+                            background: Palette.btnbg;
+                            border-radius: self.height / 2;
+                            HorizontalLayout {
+                                padding-left: 18px;
+                                padding-right: 18px;
+                                spacing: 8px;
+                                alignment: center;
+                                Rectangle {
+                                    width: 12px; height: 12px;
+                                    background: Palette.batt;
+                                    border-radius: 6px;
+                                }
+                                Text {
+                                    text: "SYSTEM NOMINAL";
+                                    font-size: Palette.pill_font;
+                                    font-weight: 700;
+                                    color: Palette.peach;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        Rectangle { // SAMPLE DATA badge (demo mode only)
+                            visible: Model.demo;
+                            height: Palette.title_h;
+                            background: Palette.warn;
+                            border-radius: self.height / 2;
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                alignment: center;
+                                Text {
+                                    text: "SAMPLE DATA";
+                                    font-size: Palette.small ? 12px : 16px;
+                                    font-weight: 800;
+                                    color: #17130c;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                    Rectangle { // CPU meter
+                        height: Palette.small ? 46px : 56px;
+                        background: Palette.btnbg;
+                        border-radius: 999px;
+                        HorizontalLayout {
+                            padding-left: Palette.small ? 12px : 16px;
+                            padding-right: Palette.small ? 12px : 16px;
+                            spacing: Palette.small ? 7px : 9px;
+                            alignment: center;
+                            Text {
+                                text: "CPU";
+                                font-size: Palette.small ? 14px : 20px;
+                                font-weight: 700;
+                                color: Palette.peach;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                width: Palette.small ? 40px : 56px;
+                                height: Palette.small ? 8px : 10px;
+                                background: Palette.line;
+                                border-radius: 5px;
+                                clip: true;
+                                Rectangle {
+                                    width: parent.width * Model.cpu / 100;
+                                    height: 100%;
+                                    background: Palette.inv;
+                                    border-radius: 5px;
+                                }
+                            }
+                            Text {
+                                text: "\{Model.cpu}%";
+                                font-size: Palette.small ? 14px : 20px;
+                                font-weight: 700;
+                                color: Palette.ink;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    PillBtn {
+                        text: Model.sound ? "SOUND: ON" : "SOUND: OFF";
+                        clicked => { Model.toggle_sound(); }
+                    }
+                    Rectangle { // theme pill (peach)
+                        width: Palette.small ? 72px : 96px;
+                        height: Palette.small ? 46px : 56px;
+                        background: Palette.peach;
+                        border-radius: 999px;
+                        Text {
+                            text: Palette.light ? "☾" : "☀";
+                            font-size: 22px;
+                            font-weight: 700;
+                            color: #17130c;
+                            width: 100%; height: 100%;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea { clicked => { Model.toggle_theme(); } }
+                    }
+                }
+                Path { // grid pylon, centred over the inverter column
+                    width: Palette.small ? 30px : 48px;
+                    height: Palette.small ? 30px : 48px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    commands: "M 24 4 L 24 10 M 5 14 L 43 14 M 9 22 L 39 22 M 19 10 L 12 44 M 29 10 L 36 44 M 12 44 L 36 44 M 15 34 L 33 34 M 17 27 L 31 27 M 15 34 L 33 27 M 33 34 L 15 27";
+                    fill: #00000000;
+                    stroke: Model.grid_on ? Palette.batt : Palette.faint;
+                    stroke-width: 2.4px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    viewbox-x: 0; viewbox-y: 0;
+                    viewbox-width: 48; viewbox-height: 48;
+                    fit: fill;
+                }
+                Rectangle {
+                    x: 0; y: parent.height - 2px; width: 100%; height: 2px;
+                    background: Palette.line;
+                }
+            }
+            Rectangle { // content
+                vertical-stretch: 1;
+                FlowScreen { visible: Model.screen == 0; width: 100%; height: 100%; }
+                BatteryScreen { visible: Model.screen == 1; width: 100%; height: 100%; }
+                SolarScreen { visible: Model.screen == 2; width: 100%; height: 100%; }
+                GeneratorScreen { visible: Model.screen == 3; width: 100%; height: 100%; }
+                LoadScreen { visible: Model.screen == 4; width: 100%; height: 100%; }
+                SettingsScreen { visible: Model.screen == 5; width: 100%; height: 100%; }
+            }
+        }
+        Rectangle { // menu backdrop (closes on tap outside)
+            visible: Model.menu_open;
+            x: 0; y: 0; width: 100%; height: 100%;
+            TouchArea { clicked => { Model.toggle_menu(); } }
+        }
+        Rectangle { // menu panel
+            visible: Model.menu_open;
+            x: Palette.pad_x;
+            y: 80px;
+            width: 260px;
+            background: Palette.panel;
+            border-width: 2px;
+            border-color: Palette.line;
+            border-radius: 16px;
+            clip: true;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                PillBtn {
+                    text: "POWER FLOW";
+                    bg: Model.screen == 0 ? Palette.inv : Palette.btnbg;
+                    fg: Model.screen == 0 ? #0b0b18 : Palette.peach;
+                    clicked => { Model.navigate(0); Model.toggle_menu(); }
+                }
+                PillBtn {
+                    text: "BATTERY";
+                    bg: Model.screen == 1 ? Palette.inv : Palette.btnbg;
+                    fg: Model.screen == 1 ? #0b0b18 : Palette.peach;
+                    clicked => { Model.navigate(1); Model.toggle_menu(); }
+                }
+                PillBtn {
+                    text: "SETTINGS";
+                    bg: Model.screen == 5 ? Palette.inv : Palette.btnbg;
+                    fg: Model.screen == 5 ? #0b0b18 : Palette.peach;
+                    clicked => { Model.navigate(5); Model.toggle_menu(); }
+                }
+            }
+        }
+    }
+}
