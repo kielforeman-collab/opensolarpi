@@ -14,11 +14,13 @@
 //! readings replace the ticker in Phase 3; the render path does not care
 //! where the numbers came from.
 //!
-//! Touch is DISABLED by default (pins unverified, PLAN.md Q1) — same
-//! policy as muse. The menu and card taps work once `Touch::new` is
-//! wired with confirmed pins. The single-threaded loop owns all state,
-//! so there is no shared mutex and the muse tap deadlock cannot occur
-//! here by construction.
+//! Touch is ENABLED (GT911 on I2C0, SDA GPIO7 / SCL GPIO8, 0x5D with
+//! 0x14 fallback — Waveshare docs, accepted by Kiel but still
+//! hardware-unverified against the real board, PLAN.md Q1). If the probe
+//! finds no device at either address, touch falls back to disabled and
+//! the UI renders with taps doing nothing. The single-threaded loop owns
+//! all state, so there is no shared mutex and the muse tap deadlock
+//! cannot occur here by construction.
 
 mod cpu;
 mod demo;
@@ -108,7 +110,21 @@ fn main() -> anyhow::Result<()> {
     let mut state = m::sample_state();
     let mut meter = CpuMeter::new();
     let mut temp = CpuTemp::new();
-    let mut touch = Touch::disabled();
+    // Touch (GT911 on I2C0, SDA GPIO7 / SCL GPIO8, 0x5D with 0x14
+    // fallback — Waveshare docs, hardware-unverified). If init or the
+    // probe fails, log and continue with touch disabled; never panic.
+    let peripherals = esp_idf_svc::hal::peripherals::Peripherals::take()?;
+    let mut touch = match Touch::new(
+        peripherals.i2c0,
+        peripherals.pins.gpio7.into(),
+        peripherals.pins.gpio8.into(),
+    ) {
+        Ok(t) => t,
+        Err(e) => {
+            log::error!("touch: init failed ({:?}) — continuing with touch disabled", e);
+            Touch::disabled()
+        }
+    };
     let mut touch_pressed = false;
     let mut screen = AgcScreen::Flow;
     let mut menu_open = false;

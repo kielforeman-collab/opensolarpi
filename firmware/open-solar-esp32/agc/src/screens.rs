@@ -838,6 +838,16 @@ mod tests {
             hit(pills.sound.x + 10, pills.sound.y + 10, &s, AgcScreen::Flow, false),
             Some(Action::ToggleSound)
         );
+        // Harness tap coordinates (esp-emulator-perf-harness): the
+        // SOUND tap must land in the sound pill, not the CPU pill.
+        assert_eq!(
+            hit(1195, 32, &s, AgcScreen::Flow, false),
+            Some(Action::ToggleSound)
+        );
+        assert_eq!(
+            hit(35, 30, &s, AgcScreen::Flow, false),
+            Some(Action::OpenMenu)
+        );
         // Flow cards navigate.
         assert_eq!(
             hit(100, 200, &s, AgcScreen::Flow, false),

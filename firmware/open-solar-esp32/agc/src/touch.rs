@@ -1,12 +1,12 @@
 //! Touch input: GT911 capacitive touch controller over I2C.
 //!
-//! Adapted from `muse/src/touch.rs` — same protocol, same UNVERIFIED
-//! wiring caveat (PLAN.md Q1): pins and address come from the Waveshare
-//! docs, not from the board schematic. `Touch::disabled()` is the safe
-//! default: the UI renders, taps do nothing. Enable with `Touch::new`
-//! once the SDA/SCL pins and 0x5D-vs-0x14 strapping are confirmed against
-//! the real board. A wrong I2C config fails safe (no link, no touch),
-//! never a crash.
+//! Adapted from `muse/src/touch.rs` — same protocol. Wiring (PLAN.md Q1):
+//! SDA GPIO7 / SCL GPIO8, address 0x5D default with 0x14 fallback —
+//! from the Waveshare docs, accepted by Kiel for this build but still
+//! UNVERIFIED against the real board's schematic/strapping. `Touch::new`
+//! probes both addresses at boot and falls back to `Touch::disabled()`
+//! (UI renders, taps do nothing) if neither answers, so a wrong config
+//! fails safe, never a crash.
 //!
 //! GT911 protocol: status register 0x814E bit 7 = data ready, low nibble
 //! = touch count; point 1 at 0x814F; write 0 to 0x814E to clear.
@@ -16,11 +16,13 @@ use esp_idf_hal::units::Hertz;
 use esp_idf_svc::hal::gpio::AnyIOPin;
 use esp_idf_svc::hal::i2c::I2c as HalI2c;
 
-/// I2C pins for the touch controller. -1 = unknown (touch disabled).
-pub const TOUCH_SDA_GPIO: i32 = -1;
-pub const TOUCH_SCL_GPIO: i32 = -1;
-/// GT911 I2C address: 0x5D (default) or 0x14 (alternate).
+/// I2C pins for the touch controller (Waveshare docs; hardware-unverified).
+pub const TOUCH_SDA_GPIO: i32 = 7;
+pub const TOUCH_SCL_GPIO: i32 = 8;
+/// GT911 I2C address: 0x5D (default) or 0x14 (alternate strapping).
 pub const TOUCH_ADDR: u8 = 0x5D;
+/// Alternate GT911 address, probed if 0x5D does not answer.
+pub const TOUCH_ADDR_ALT: u8 = 0x14;
 /// Touch panel resolution (the GT911 reports in these units).
 pub const TOUCH_W: f32 = 1280.0;
 pub const TOUCH_H: f32 = 800.0;
@@ -49,14 +51,35 @@ impl<'d> Touch<'d> {
         }
     }
 
+    /// Construct the driver and probe for the GT911: try 0x5D first,
+    /// then 0x14 (alternate strapping, as Waveshare's `bsp_touch_new`
+    /// does). A status read that ACKs proves the device is there.
+    /// Returns `Err` if neither address answers, so the caller can
+    /// fall back to `Touch::disabled()`.
     pub fn new<I: HalI2c + 'd>(
         i2c: I,
         sda: AnyIOPin<'d>,
         scl: AnyIOPin<'d>,
-        addr: u8,
     ) -> Result<Self, esp_idf_hal::sys::EspError> {
         let config = I2cConfig::new().baudrate(Hertz(400_000));
-        let driver = I2cDriver::new(i2c, sda, scl, &config)?;
+        let mut driver = I2cDriver::new(i2c, sda, scl, &config)?;
+        let mut status = [0u8; 1];
+        let addr = if driver
+            .write_read(TOUCH_ADDR, &REG_STATUS, &mut status, 100)
+            .is_ok()
+        {
+            TOUCH_ADDR
+        } else if driver
+            .write_read(TOUCH_ADDR_ALT, &REG_STATUS, &mut status, 100)
+            .is_ok()
+        {
+            TOUCH_ADDR_ALT
+        } else {
+            return Err(esp_idf_hal::sys::EspError::from(
+                esp_idf_svc::sys::ESP_ERR_NOT_FOUND,
+            )
+            .unwrap());
+        };
         log::info!("touch: GT911 on I2C addr 0x{:02x}", addr);
         Ok(Self {
             i2c: Some(driver),
