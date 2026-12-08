@@ -301,7 +301,7 @@ fn main() -> anyhow::Result<()> {
     let platform = EspPlatform::new(m::SCREEN_W_LARGE as u32, m::SCREEN_H_LARGE as u32);
     let window = platform.window();
     slint::platform::set_platform(Box::new(platform)).unwrap();
-    let ui = MainWindow::new()?;
+    let ui = MainWindow::new().map_err(|e| anyhow::anyhow!("slint window: {e:?}"))?;
     wire_callbacks(
         &ui,
         Arc::new(Actions {
