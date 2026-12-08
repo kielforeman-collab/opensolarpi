@@ -21,9 +21,15 @@ cargo build --release
 
 ELF="target/riscv32imafc-esp-espidf/release/open-solar-esp32-agc"
 BIN="dist/open-solar-esp32-agc.bin"
+# NOTE: --bootloader is REQUIRED. Without it espflash 4.7.0 silently
+# substitutes its bundled IDF v6.1 bootloader, whose image header is
+# stamped for silicon rev 1.0..1.99 — esp-emu (and a rev 3.x board)
+# then refuses the image. The project bootloader is stamped 3.01..3.99.
+BOOTLOADER="target/riscv32imafc-esp-espidf/release/bootloader.bin"
 
 echo "== merge flash image =="
-espflash save-image --chip esp32p4 --merge --flash-size 32mb "$ELF" "$BIN"
+espflash save-image --chip esp32p4 --merge --flash-size 32mb \
+    --bootloader "$BOOTLOADER" "$ELF" "$BIN"
 
 echo
 echo "== sizes =="
