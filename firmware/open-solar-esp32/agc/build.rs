@@ -4,9 +4,14 @@ fn main() {
     // Without this call the link step fails: rustc invokes ldproxy with
     // no `--ldproxy-linker` argument and ldproxy panics.
     //
-    // ESP target only: the host build renders screens to PPM files and
-    // has no IDF to configure, and `embuild::espidf` is cfg'd out for
-    // host targets. (`cfg` here is evaluated against the *target*.)
-    #[cfg(target_os = "espidf")]
-    embuild::espidf::sysenv::output();
+    // ESP targets only, decided at run time from TARGET: the host build
+    // renders screens to PPM files and has no IDF to configure. (A `cfg`
+    // would not work here — build scripts compile for the host, so
+    // `cfg(target_os)` is always the host OS.)
+    if std::env::var("TARGET")
+        .map(|t| t.contains("espidf"))
+        .unwrap_or(false)
+    {
+        embuild::espidf::sysenv::output();
+    }
 }

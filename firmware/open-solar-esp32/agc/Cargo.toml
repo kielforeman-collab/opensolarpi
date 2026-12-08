@@ -43,4 +43,8 @@ embassy-time = { version = "0.5", features = ["generic-queue-8"] }
 exclude = []
 
 [build-dependencies]
-embuild = "0.33.7"
+# The `espidf` feature is required explicitly: the `embuild::espidf`
+# module is cfg'd out without it. (muse gets it implicitly through
+# feature unification from esp-idf-sys; this crate's host build does
+# not pull in the ESP deps, so it must be named here.)
+embuild = { version = "0.33.7", features = ["espidf"] }
