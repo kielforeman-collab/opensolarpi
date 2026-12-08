@@ -16,7 +16,7 @@ export component PackCard inherits Rectangle {
         padding-top: 14px;
         padding-bottom: 14px;
         spacing: 4px;
-        alignment: center;
+        alignment: start;
         HorizontalLayout {
             spacing: 10px;
             alignment: space-between;
@@ -49,6 +49,11 @@ export component PackCard inherits Rectangle {
 
 export component BatteryScreen inherits Rectangle {
     VerticalLayout {
+        // A layout as a direct child of a Rectangle sizes to its
+        // preferred size, not to the parent — without this the screen's
+        // preferred height (~1000px) overflows the 800px window and the
+        // second pack row is clipped (PLAN §6: every screen fits).
+        width: 100%; height: 100%;
         DetailHead {
             title: "Battery Bank";
             subtitle: "· 10 × RUiXU RX-LFP48100 · 51.2 kWh · 1,000 Ah @ 51.2 V";
@@ -71,14 +76,14 @@ export component BatteryScreen inherits Rectangle {
             padding-bottom: 20px;
             spacing: 12px;
             HorizontalLayout {
+                height: Palette.pack_row_h;
                 spacing: 12px;
-                vertical-stretch: 1;
-                for p[i] in Model.packs: PackCard { idx: i; horizontal-stretch: 1; visible: i < 5; }
+                for p[i] in 5: PackCard { idx: i; horizontal-stretch: 1; }
             }
             HorizontalLayout {
+                height: Palette.pack_row_h;
                 spacing: 12px;
-                vertical-stretch: 1;
-                for p[i] in Model.packs: PackCard { idx: i; horizontal-stretch: 1; visible: i >= 5; }
+                for p[i] in 5: PackCard { idx: i + 5; horizontal-stretch: 1; }
             }
         }
     }

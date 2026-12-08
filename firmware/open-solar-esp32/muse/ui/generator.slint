@@ -27,6 +27,7 @@ export component GenBtn inherits Rectangle {
         vertical-alignment: center;
     }
     TouchArea {
+        width: 100%; height: 100%;
         enabled: !locked;
         clicked => { root.clicked(); }
     }
@@ -257,7 +258,7 @@ export component GeneratorScreen inherits Rectangle {
                             color: Palette.ink;
                         }
                         Text {
-                            text: "Modbus link not verified — controls locked";
+                            text: Model.gen_lock_banner;
                             font-size: Palette.small ? 14px : 19px;
                             font-weight: 700;
                             color: Palette.warn;

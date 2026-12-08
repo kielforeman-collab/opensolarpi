@@ -5,7 +5,8 @@ edition = "2021"
 resolver = "2"
 rust-version = "1.82"
 description = "OpenSolarPi ESP32 light monitor — touchscreen panel for the RX-12K + 10-pack bank (Waveshare ESP32-P4 ETH PoE + 10.1-inch DSI)"
-license = "MIT OR Apache-2.0"
+# GPL-3.0-only: the UI is Slint (GPLv3), so the whole firmware is GPL.
+license = "GPL-3.0-only"
 
 [[bin]]
 name = "open-solar-esp32"

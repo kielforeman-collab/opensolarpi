@@ -3,7 +3,8 @@ name = "open-solar-esp32-simulator"
 version = "0.1.0"
 edition = "2021"
 description = "Headless desktop simulator for the OpenSolarPi ESP32 light monitor: renders the shared Slint UI to PNG screenshots (1280x800 and 640x480, dark/light) so the screens can be verified without hardware."
-license = "MIT OR Apache-2.0"
+# GPL-3.0-only: the UI is Slint (GPLv3).
+license = "GPL-3.0-only"
 
 [[bin]]
 name = "open-solar-esp32-simulator"

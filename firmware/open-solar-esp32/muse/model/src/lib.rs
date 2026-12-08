@@ -6,10 +6,17 @@
 //! hands it; the firmware fills it from Modbus, the simulator from
 //! `sample_state()`.
 //!
-//! Staleness rule (PLAN.md §4): a reading is `Option`. `None` means no live
-//! data has been received for it and the UI must show "—", never a frozen
-//! number presented as live. `demo_mode` is the only exception: it shows
-//! sample data, and the UI labels the whole screen "SAMPLE DATA".
+//! Staleness rule (PLAN.md §4): every reading domain carries the monotonic
+//! timestamp (ms since boot) of its last valid Modbus poll. A reading is
+//! stale when its domain has never polled or its last poll is older than
+//! `STALE_AFTER_MS`; the UI must show "—", never a frozen number presented
+//! as live. `demo_mode` is the only exception: it shows sample data, and
+//! the UI labels the whole screen "SAMPLE DATA" — the simulator and the
+//! firmware's first-flash demo keep the timestamps fresh on purpose, so
+//! the demo never goes stale.
+
+pub mod ota;
+pub mod safety;
 
 pub const SCREEN_W_LARGE: u16 = 1280;
 pub const SCREEN_H_LARGE: u16 = 800;
@@ -37,6 +44,10 @@ pub const INVERTER_KW: f32 = 12.0;
 /// flagged under (yellow, left) or over (red, right). Kept for reference;
 /// the minis use PACK_MINI_NOMINAL_TOL_V (0.1 V) around 53.0 V.
 pub const PACK_NOMINAL_TOL_V: f32 = 0.3;
+
+/// Staleness threshold (PLAN.md §4): a reading domain is stale when its
+/// last valid poll is older than this (5 s for a 1 s Modbus poll loop).
+pub const STALE_AFTER_MS: u64 = 5_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -206,8 +217,26 @@ pub struct SystemState {
     /// true until a live Modbus scan verifies the link AND the register
     /// mapping is recorded in the repo and put into firmware. While locked,
     /// Start/Stop are disabled and auto-start stays a display-only setting.
+    /// Recomputed by housekeeping from `safety::evaluate_gen_lock` — never
+    /// set directly by the UI.
     pub gen_locked: bool,
     pub gen: GeneratorSettings,
+
+    // --- staleness (PLAN.md §4) ---
+    /// Monotonic ms since boot. Housekeeping refreshes this every second;
+    /// the simulator sets it per render.
+    pub now_ms: u64,
+    /// Monotonic ms of the last valid inverter-channel (RX-12K) poll.
+    /// `None` = never received. Inverter-domain readings (solar, strings,
+    /// load, generator, AC) are stale past `STALE_AFTER_MS`.
+    pub inverter_ts_ms: Option<u64>,
+    /// Monotonic ms of the last valid pack-bus poll. `None` = never
+    /// received. Pack-domain readings (bank, packs) are stale past
+    /// `STALE_AFTER_MS`.
+    pub packs_ts_ms: Option<u64>,
+    /// True while an RS485 channel is actively communicating without
+    /// errors. Drives the fail-safe generator re-lock (PLAN.md §7).
+    pub modbus_link_live: bool,
 
     // --- network ---
     pub net: NetworkSettings,
@@ -232,6 +261,47 @@ impl SystemState {
     /// Last-run duration as "1 h 24 min".
     pub fn gen_last_run_h_text(&self) -> String {
         fmt_h_min(self.gen_last_run_h)
+    }
+
+    /// True when the inverter-domain readings are missing or older than
+    /// `STALE_AFTER_MS` (PLAN.md §4). Callers must render "—" for them.
+    pub fn inverter_is_stale(&self) -> bool {
+        match self.inverter_ts_ms {
+            None => true,
+            Some(ts) => self.now_ms.saturating_sub(ts) > STALE_AFTER_MS,
+        }
+    }
+
+    /// True when the pack-domain readings are missing or older than
+    /// `STALE_AFTER_MS`.
+    pub fn packs_is_stale(&self) -> bool {
+        match self.packs_ts_ms {
+            None => true,
+            Some(ts) => self.now_ms.saturating_sub(ts) > STALE_AFTER_MS,
+        }
+    }
+
+    /// True when any live reading domain is stale.
+    pub fn any_stale(&self) -> bool {
+        self.inverter_is_stale() || self.packs_is_stale()
+    }
+
+    /// Record a valid inverter-channel poll at `now_ms`.
+    pub fn mark_inverter_live(&mut self) {
+        self.inverter_ts_ms = Some(self.now_ms);
+    }
+
+    /// Record a valid pack-bus poll at `now_ms`.
+    pub fn mark_packs_live(&mut self) {
+        self.packs_ts_ms = Some(self.now_ms);
+    }
+
+    /// Record a valid poll on both channels at `now_ms`. The simulator
+    /// and the firmware's first-flash demo call this so sample data never
+    /// goes stale; the live Modbus tasks call the per-channel versions.
+    pub fn mark_all_live(&mut self) {
+        self.mark_inverter_live();
+        self.mark_packs_live();
     }
 }
 
@@ -270,6 +340,10 @@ impl SystemState {
             inv_temp_c: None,
             gen_locked: true,
             gen: GeneratorSettings::default(),
+            now_ms: 0,
+            inverter_ts_ms: None,
+            packs_ts_ms: None,
+            modbus_link_live: false,
             net: NetworkSettings::default(),
             net_edit: [
                 "192.168.1.50".to_string(),
@@ -330,6 +404,12 @@ pub fn sample_state() -> SystemState {
     s.gen_locked = true;
     s.current_ip = Some([192, 168, 1, 142]);
     s.link_up = true;
+    // Sample data is "fresh" at boot; the simulator and the firmware demo
+    // keep it fresh via mark_all_live() so it never goes stale on screen.
+    s.now_ms = 0;
+    s.inverter_ts_ms = Some(0);
+    s.packs_ts_ms = Some(0);
+    s.modbus_link_live = false;
     s
 }
 
@@ -488,5 +568,143 @@ pub fn opt_or_dash(v: Option<f32>, f: impl Fn(f32) -> String) -> String {
     match v {
         Some(x) => f(x),
         None => "—".to_string(),
+    }
+}
+
+/// Modbus CRC-16 (poly 0xA001, init 0xFFFF). Lives here (not in the
+/// firmware's `modbus.rs`) so the shared test suite covers it.
+pub fn crc16_modbus(data: &[u8]) -> u16 {
+    let mut crc: u16 = 0xFFFF;
+    for &b in data {
+        crc ^= b as u16;
+        for _ in 0..8 {
+            let lsb = crc & 1;
+            crc >>= 1;
+            if lsb != 0 {
+                crc ^= 0xA001;
+            }
+        }
+    }
+    crc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crc16_known_vector() {
+        // Modbus RTU example: slave 1, read holding 0x0000 x1.
+        // Frame 01 03 00 00 00 01 -> CRC 84 0A.
+        assert_eq!(crc16_modbus(&[0x01, 0x03, 0x00, 0x00, 0x00, 0x01]), 0x0A84);
+        // Empty frame: CRC of nothing is the init value.
+        assert_eq!(crc16_modbus(&[]), 0xFFFF);
+    }
+
+    #[test]
+    fn staleness_watchdog_detects_missing_and_expired_readings() {
+        let mut s = SystemState::empty();
+        // Never polled: both domains stale from the start.
+        assert!(s.inverter_is_stale());
+        assert!(s.packs_is_stale());
+        assert!(s.any_stale());
+
+        // A poll at t=10_000 keeps readings live up to the threshold.
+        s.now_ms = 10_000;
+        s.mark_all_live();
+        assert!(!s.inverter_is_stale());
+        assert!(!s.packs_is_stale());
+        assert!(!s.any_stale());
+
+        // Exactly at the threshold: still live (stale only past it).
+        s.now_ms = 10_000 + STALE_AFTER_MS;
+        assert!(!s.inverter_is_stale());
+        assert!(!s.packs_is_stale());
+
+        // One millisecond past: stale on both domains.
+        s.now_ms = 10_000 + STALE_AFTER_MS + 1;
+        assert!(s.inverter_is_stale());
+        assert!(s.packs_is_stale());
+        assert!(s.any_stale());
+
+        // Domains age independently: a fresh inverter poll does not
+        // rescue stale pack readings.
+        s.mark_inverter_live();
+        assert!(!s.inverter_is_stale());
+        assert!(s.packs_is_stale());
+        assert!(s.any_stale());
+        s.mark_packs_live();
+        assert!(!s.any_stale());
+    }
+
+    #[test]
+    fn generator_sliders_enforce_bounds_and_20_pct_gap() {
+        let mut g = GeneratorSettings::default();
+        assert_eq!((g.start_soc, g.stop_soc, g.min_run_h), (30, 90, 1));
+
+        // Start 50 with stop 60 pushes stop up to 70 (gap preserved).
+        g.start_soc = 50;
+        g.stop_soc = 60;
+        g.clamp();
+        assert_eq!(g.start_soc, 50);
+        assert_eq!(g.stop_soc, 70);
+
+        // Stop 60 with start 50: stop is pushed up, start stays.
+        g.start_soc = 45;
+        g.stop_soc = 60;
+        g.clamp();
+        assert_eq!(g.stop_soc, 65);
+
+        // Out-of-range inputs clamp to the slider limits. (With start at
+        // 50, stop=0 first clamps to its 60 floor, then the 20% gap rule
+        // lifts it to 70 — the gap rule runs after the range clamp.)
+        g.start_soc = 0;
+        g.clamp();
+        assert_eq!(g.start_soc, 10);
+        g.start_soc = 99;
+        g.clamp();
+        assert_eq!(g.start_soc, 50);
+        g.stop_soc = 0;
+        g.clamp();
+        assert_eq!(g.stop_soc, 70);
+        // With start low, stop clamps to its floor and stays there.
+        g.start_soc = 30;
+        g.stop_soc = 0;
+        g.clamp();
+        assert_eq!(g.stop_soc, 60);
+        g.stop_soc = 200;
+        g.clamp();
+        assert_eq!(g.stop_soc, 100);
+
+        // Min run is whole hours only, 1..=4.
+        g.min_run_h = 0;
+        g.clamp();
+        assert_eq!(g.min_run_h, 1);
+        g.min_run_h = 12;
+        g.clamp();
+        assert_eq!(g.min_run_h, 4);
+    }
+
+    #[test]
+    fn pack_deviation_flags_under_and_over_nominal() {
+        let on = Pack { soc: 78.0, volts: 53.0, temp_c: 21.0, cycles: 212 };
+        assert_eq!(on.deviation(), 0);
+        let under = Pack { soc: 78.0, volts: 52.6, temp_c: 21.0, cycles: 212 };
+        assert_eq!(under.deviation(), -1);
+        let over = Pack { soc: 78.0, volts: 53.4, temp_c: 21.0, cycles: 212 };
+        assert_eq!(over.deviation(), 1);
+        // Inside the 0.1 V tolerance counts as nominal.
+        let edge = Pack { soc: 78.0, volts: 53.05, temp_c: 21.0, cycles: 212 };
+        assert_eq!(edge.deviation(), 0);
+    }
+
+    #[test]
+    fn sample_state_is_fresh_and_locked() {
+        let s = sample_state();
+        assert!(s.demo_mode);
+        assert!(!s.any_stale());
+        assert!(s.gen_locked);
+        assert_eq!(s.packs.iter().filter(|p| p.is_some()).count(), 10);
+        assert_eq!(s.strings.iter().filter(|p| p.is_some()).count(), 4);
     }
 }

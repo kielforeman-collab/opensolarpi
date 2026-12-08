@@ -14,3 +14,17 @@ monitor, built per `../PLAN.md`.
   approved preview. Match it exactly — screens, layout, labels, colours,
   sizes, and behaviour. The values in it are SAMPLE data, not real readings;
   reproduce the presentation, not the numbers.
+
+## Borrowed from Gemini (2026-12-08, branch `muse/borrow-gemini`)
+
+Kiel compared the two implementations, lifted the no-peeking rule above,
+and asked for Gemini's stronger ideas to be folded in here. The patterns
+were reimplemented fresh against our crates — no Gemini code was copied:
+timestamp staleness (`STALE_AFTER_MS`, per-domain poll timestamps),
+the compile-time generator lock + authorize gate + always-visible banner,
+the OTA signing policy (RSA-3072 only, no silent updates — policy only,
+no apply code), the test discipline (model-crate tests for staleness,
+slider clamps, lock refusal, CRC-16), and embedded subset fonts
+(DejaVu Sans subsets built for our exact glyph set, `assets/fonts/`).
+The Battery screen overflow at 1280x800 found in the same comparison
+was fixed in this branch too.

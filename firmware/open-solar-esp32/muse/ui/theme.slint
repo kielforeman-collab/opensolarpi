@@ -1,5 +1,16 @@
 import { Model } from "model.slint";
 
+// Embedded subset fonts: DejaVu Sans (Regular + Bold), subset to Basic
+// Latin, Latin-1 Supplement and the UI symbols this monitor uses
+// (U+2013/2014, U+2190, U+2192, U+232B, U+25A0, U+25B6, U+25C0, U+2600,
+// U+2630, U+263E) — 202 glyphs, ~33 KB / ~29 KB. Built with fontTools
+// from the system DejaVu fonts; see assets/fonts/LICENSE.txt. On the
+// ESP32 the software renderer embeds these instead of Slint's full
+// default font, saving flash; the simulator uses the same files so
+// screenshots match the device.
+import "../assets/fonts/DejaVuSans-Subset.ttf";
+import "../assets/fonts/DejaVuSans-Bold-Subset.ttf";
+
 // Palette + shared components. Colours and sizes are the preview's
 // (`reference/gui-preview.html`), at 1280x800 (large) and 640x480 (small).
 // `small` is set by Rust from the display resolution; below 800x600 the
@@ -44,6 +55,15 @@ export global Palette {
     out property <length> sub: small ? 13px : 20px;
     out property <length> foot: small ? 13px : 21px;
     out property <length> title_h: small ? 46px : 56px;
+    // Battery pack-row height, fixed per target size. The pack cards'
+    // preferred height is measured far taller than their content (the
+    // wrapped meta line is measured at minimum width), which pushes the
+    // second row off the screen — pin the rows to the budget instead.
+    // Large: content 724 - head 76 - bank (16 + 116) = 532, minus packs
+    // padding 34 and one 12px gap, split in two: (532 - 46) / 2 = 243.
+    // Small: content 416 - head 56 - bank (16 + 76) = 268, same padding:
+    // (268 - 46) / 2 = 111.
+    out property <length> pack_row_h: small ? 111px : 243px;
     out property <length> brand: small ? 20px : 34px;
     out property <length> clock: small ? 22px : 32px;
     out property <length> pill_font: small ? 14px : 21px;
@@ -142,29 +162,30 @@ export component Bar inherits Rectangle {
 }
 
 // Round pill button (title-bar pills, back button, menu items).
+// Sized to its label: a Rectangle with a layout child does not size to
+// content on its own, so the width comes from the text width + padding.
 export component PillBtn inherits Rectangle {
     in property <string> text: "";
     in property <color> bg: Palette.btnbg;
     in property <color> fg: Palette.peach;
     in property <length> font_size: Palette.pill_font;
     callback clicked();
+    width: btn_text.width + 36px;
     height: Palette.title_h;
     background: bg;
     border-radius: self.height / 2;
-    HorizontalLayout {
-        padding-left: 18px;
-        padding-right: 18px;
-        alignment: center;
-        Text {
-            text: text;
-            font-size: font_size;
-            font-weight: 700;
-            color: fg;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
+    btn_text := Text {
+        text: text;
+        font-size: font_size;
+        font-weight: 700;
+        color: fg;
+        x: 18px;
+        y: 0;
+        height: 100%;
+        vertical-alignment: center;
     }
     TouchArea {
+        width: 100%; height: 100%;
         clicked => { root.clicked(); }
     }
 }
@@ -186,6 +207,7 @@ export component Switch inherits Rectangle {
         animate x { duration: 150ms; easing: ease-in-out; }
     }
     TouchArea {
+        width: 100%; height: 100%;
         clicked => { on = !on; root.toggled(on); }
     }
 }
@@ -228,6 +250,7 @@ export component PillSlider inherits Rectangle {
         border-radius: 999px;
     }
     TouchArea {
+        width: 100%; height: 100%;
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down) {
                 value = Math.max(minimum, Math.min(maximum, Math.round(minimum + (self.mouse-x / self.width) * (maximum - minimum))));
@@ -242,11 +265,15 @@ export component PillSlider inherits Rectangle {
 }
 
 // Detail-screen stat tile: UPPERCASE key, big value + small unit.
+// Fixed height: the tile's preferred height is measured far taller than
+// its content (~316px vs ~100px of content), which pushes the pack rows
+// off the 800px screen — pin it to the content height instead.
 export component StatCard inherits Rectangle {
     in property <string> k: "";
     in property <string> v: "";
     in property <string> unit: "";
     in property <color> accent: Palette.inv;
+    height: Palette.small ? 76px : 116px;
     background: Palette.panel;
     border-width: 2px;
     border-color: Palette.line;
@@ -259,6 +286,7 @@ export component StatCard inherits Rectangle {
         padding-top: 14px;
         padding-bottom: 14px;
         spacing: 2px;
+        alignment: start;
         Text {
             text: k;
             font-size: Palette.stat_k;
@@ -326,29 +354,30 @@ export component DetailHead inherits Rectangle {
         height: Palette.small ? 36px : 48px;
         background: Palette.btnbg;
         border-radius: self.height / 2;
+        // Absolutely positioned, so the width must come from the labels:
+        // a Rectangle with a layout child does not size to content.
+        width: rt_value.x + rt_value.width + 18px;
         x: parent.width - self.width - Palette.pad_x;
         y: (parent.height - self.height) / 2;
-        HorizontalLayout {
-            padding-left: 18px;
-            padding-right: 18px;
-            spacing: 10px;
-            alignment: center;
-            Text {
-                text: "TOTAL RUNTIME";
-                font-size: Palette.small ? 14px : 21px;
-                font-weight: 700;
-                color: Palette.dim;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-            Text {
-                text: runtime;
-                font-size: Palette.small ? 18px : 26px;
-                font-weight: 800;
-                color: Palette.gen;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
+        rt_label := Text {
+            text: "TOTAL RUNTIME";
+            font-size: Palette.small ? 14px : 21px;
+            font-weight: 700;
+            color: Palette.dim;
+            x: 18px;
+            y: 0;
+            height: 100%;
+            vertical-alignment: center;
+        }
+        rt_value := Text {
+            text: runtime;
+            font-size: Palette.small ? 18px : 26px;
+            font-weight: 800;
+            color: Palette.gen;
+            x: rt_label.x + rt_label.width + 10px;
+            y: 0;
+            height: 100%;
+            vertical-alignment: center;
         }
     }
     Rectangle {
