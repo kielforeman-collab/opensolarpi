@@ -20,7 +20,9 @@ use esp_idf_hal::uart::{config::Config, Uart, UartDriver};
 use esp_idf_hal::units::Hertz;
 use esp_idf_svc::hal::gpio::AnyIOPin;
 
-use std::time::Duration;
+use open_solar_esp32_model as m;
+
+use std::time::{Duration, Instant};
 
 /// Modbus function codes we use.
 pub const FC_READ_HOLDING: u8 = 0x03;
@@ -59,6 +61,9 @@ pub struct Rs485Channel<'d> {
     pub verified: bool,
     /// Slave id to talk to (inverter: TBD by scan; packs: Pack 1 master).
     pub slave_id: u8,
+    /// Instant of the last successful read on this channel. Drives
+    /// `Modbus::link_live` and the fail-safe generator re-lock (PLAN.md §7).
+    pub last_ok: Option<Instant>,
 }
 
 impl<'d> Rs485Channel<'d> {
@@ -78,6 +83,7 @@ impl<'d> Rs485Channel<'d> {
             de_re,
             verified: false,
             slave_id: 1,
+            last_ok: None,
         })
     }
 
@@ -96,7 +102,7 @@ impl<'d> Rs485Channel<'d> {
         let mut frame = [0u8; 264];
         frame[0] = self.slave_id;
         frame[1..1 + request.len()].copy_from_slice(request);
-        let crc = crc16(&frame[..1 + request.len()]);
+        let crc = m::crc16_modbus(&frame[..1 + request.len()]);
         frame[1 + request.len()] = (crc & 0xff) as u8;
         frame[2 + request.len()] = (crc >> 8) as u8;
         let len = request.len() + 3;
@@ -137,7 +143,7 @@ impl<'d> Rs485Channel<'d> {
         if n < 5 || response[0] != self.slave_id {
             return Err(ModbusError::BadFrame);
         }
-        let crc = crc16(&response[..n - 2]);
+        let crc = m::crc16_modbus(&response[..n - 2]);
         if response[n - 2] as u16 | ((response[n - 1] as u16) << 8) != crc {
             return Err(ModbusError::BadCrc);
         }
@@ -168,6 +174,7 @@ impl<'d> Rs485Channel<'d> {
         for i in 0..got {
             out[i] = ((resp[2 + i * 2] as u16) << 8) | (resp[3 + i * 2] as u16);
         }
+        self.last_ok = Some(Instant::now());
         Ok(got)
     }
 
@@ -193,22 +200,6 @@ impl<'d> Rs485Channel<'d> {
     }
 }
 
-/// Modbus CRC-16 (poly 0xA001, init 0xFFFF).
-pub fn crc16(data: &[u8]) -> u16 {
-    let mut crc: u16 = 0xFFFF;
-    for &b in data {
-        crc ^= b as u16;
-        for _ in 0..8 {
-            let lsb = crc & 1;
-            crc >>= 1;
-            if lsb != 0 {
-                crc ^= 0xA001;
-            }
-        }
-    }
-    crc
-}
-
 /// The two channels. UART numbers / pins are placeholders (PLAN.md Q1):
 /// set them from the board schematic once the isolated RS485 transceivers
 /// are wired. Until then the tasks report "no link" and the UI stays stale.
@@ -223,6 +214,23 @@ impl Modbus {
             inverter: None,
             packs: None,
         }
+    }
+
+    /// True while a channel is actively communicating: a channel exists
+    /// and its last good read is within the staleness window. This is the
+    /// live-link half of the fail-safe generator re-lock (PLAN.md §7);
+    /// until the Phase 3 poll tasks exist it is always false, which is
+    /// the safe answer.
+    pub fn link_live(&self) -> bool {
+        let now = Instant::now();
+        let window = Duration::from_millis(m::STALE_AFTER_MS);
+        [&self.inverter, &self.packs].iter().any(|ch| match ch {
+            Some(c) => match c.last_ok {
+                Some(t) => now.duration_since(t) <= window,
+                None => false,
+            },
+            None => false,
+        })
     }
 }
 
@@ -246,15 +254,6 @@ pub fn scan_channel(ch: &mut Rs485Channel, slave_ids: std::ops::RangeInclusive<u
     }
     found
 }
-
-#[cfg(test)]
-mod tests {
-    use super::crc16;
-
-    #[test]
-    fn crc16_known_vector() {
-        // Modbus RTU example: slave 1, read holding 0x0000 x1.
-        // Frame 01 03 00 00 00 01 -> CRC 84 0A.
-        assert_eq!(crc16(&[0x01, 0x03, 0x00, 0x00, 0x00, 0x01]), 0x0A84);
-    }
-}
+// NOTE: the CRC-16 known-vector test moved to the model crate
+// (`model::crc16_modbus`) so `cargo test` covers it — the firmware bin
+// sets `harness = false` and its tests never run.

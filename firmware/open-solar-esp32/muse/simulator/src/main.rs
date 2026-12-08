@@ -129,11 +129,26 @@ impl UiActions for Sim {
         self.with_state(|s| s.gen.min_run_h = v.clamp(1, 4) as u8);
     }
     fn gen_start(&self) {
-        // Locked while unverified (PLAN.md §7): refuse, log, stay locked.
-        eprintln!("sim: generator start refused — Modbus link not verified");
+        // Locked while unverified (PLAN.md §7): refuse through the same
+        // safety gate the firmware uses, and log the lock reason.
+        let (link_live, inv_stale) = {
+            let s = self.state.lock().unwrap();
+            (s.modbus_link_live, s.inverter_is_stale())
+        };
+        match m::safety::authorize_gen_command(m::safety::GenCommand::Start, link_live, inv_stale) {
+            Ok(_) => eprintln!("sim: generator start requested"),
+            Err(reason) => eprintln!("sim: generator start refused — {}", reason.banner()),
+        }
     }
     fn gen_stop(&self) {
-        eprintln!("sim: generator stop refused — Modbus link not verified");
+        let (link_live, inv_stale) = {
+            let s = self.state.lock().unwrap();
+            (s.modbus_link_live, s.inverter_is_stale())
+        };
+        match m::safety::authorize_gen_command(m::safety::GenCommand::Stop, link_live, inv_stale) {
+            Ok(_) => eprintln!("sim: generator stop requested"),
+            Err(reason) => eprintln!("sim: generator stop refused — {}", reason.banner()),
+        }
     }
 }
 
@@ -320,6 +335,24 @@ fn main() {
         assert_eq!(state.gen.min_run_h, 4, "min-run slider callback");
         assert!(state.gen_locked, "generator stays locked");
         let path = out_dir.join("generator-sliders-1280x800.png");
+        render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
+    }
+
+    // Stale-data shot: no poll ever arrived — every live reading renders
+    // "—" and the STALE DATA badge shows (PLAN.md §4).
+    sim.with_state(|s| {
+        s.screen = m::Screen::PowerFlow;
+        s.small_layout = false;
+        s.light_theme = false;
+        s.demo_mode = false;
+        s.now_ms = 10_000;
+        s.inverter_ts_ms = None;
+        s.packs_ts_ms = None;
+    });
+    {
+        let state = sim.state.lock().unwrap().clone();
+        assert!(state.any_stale(), "stale shot must actually be stale");
+        let path = out_dir.join("flow-stale-1280x800.png");
         render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
     }
 

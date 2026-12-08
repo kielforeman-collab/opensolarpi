@@ -342,14 +342,17 @@ fn main() -> anyhow::Result<()> {
 
     // --- Modbus channels: not wired yet (Phase 3 scan). The tasks below
     // --- exist so the structure is in place; they report "no link".
-    let _modbus = modbus::Modbus::unconfigured();
+    // --- Shared with housekeeping so it can evaluate the fail-safe
+    // --- generator re-lock from live link state (PLAN.md §7).
+    let modbus = Arc::new(Mutex::new(modbus::Modbus::unconfigured()));
 
     // --- speaker: none fitted (SPEAKER_GPIO = -1) ---
     let mut chirp = Chirp::new(None);
 
-    // --- housekeeping: CPU meter + clock, 1 s ---
+    // --- housekeeping: CPU meter + clock + staleness + lock, 1 s ---
     let shared_hk = shared.clone();
     let network_hk = network.clone();
+    let modbus_hk = modbus.clone();
     std::thread::Builder::new()
         .name("housekeeping".into())
         .stack_size(4096)
@@ -369,6 +372,9 @@ fn main() -> anyhow::Result<()> {
                         None => (false, None),
                     }
                 };
+                // Live Modbus link state (false until the Phase 3 poll
+                // tasks exist — the safe answer until then).
+                let modbus_live = modbus_hk.lock().unwrap().link_live();
                 {
                     let mut g = shared_hk.lock().unwrap();
                     g.state.cpu_pct = pct;
@@ -376,6 +382,20 @@ fn main() -> anyhow::Result<()> {
                     // not a real wall clock yet.
                     let secs = uptime.as_secs();
                     g.state.clock_hhmm = format!("{:02}:{:02}", (secs / 3600) % 24, (secs / 60) % 60);
+                    // Staleness clock (PLAN.md §4).
+                    g.state.now_ms = uptime.as_millis() as u64;
+                    if g.state.demo_mode {
+                        // Sample data on screen: keep it fresh on purpose
+                        // so the demo never goes stale.
+                        g.state.mark_all_live();
+                    }
+                    g.state.modbus_link_live = modbus_live;
+                    // Fail-safe generator re-lock, re-evaluated every
+                    // second (PLAN.md §7): a dropped link or stale
+                    // inverter readings re-lock Start/Stop at once.
+                    let inv_stale = g.state.inverter_is_stale();
+                    g.state.gen_locked =
+                        !m::safety::evaluate_gen_lock(modbus_live, inv_stale).controls_unlocked();
                     if link_now != link || ip_now != ip {
                         g.state.link_up = link_now;
                         g.state.current_ip = ip_now;
@@ -449,7 +469,7 @@ fn main() -> anyhow::Result<()> {
                     None
                 };
                 let gen_req = if g.gen_start || g.gen_stop {
-                    let r = (g.gen_start, g.state.gen_locked);
+                    let r = g.gen_start;
                     g.gen_start = false;
                     g.gen_stop = false;
                     Some(r)
@@ -468,19 +488,33 @@ fn main() -> anyhow::Result<()> {
                 log::info!("settings: saved to NVS");
             }
 
-            // Generator requests: refused while locked (PLAN.md §7).
-            if let Some((want_start, locked)) = gen_req {
-                if locked {
-                    log::warn!(
-                        "generator: {} refused — Modbus link not verified (controls locked)",
-                        if want_start { "start" } else { "stop" }
-                    );
+            // Generator requests go through the safety gate (PLAN.md §7):
+            // compile-time lock + live link + fresh readings, or refused.
+            if let Some(want_start) = gen_req {
+                let cmd = if want_start {
+                    m::safety::GenCommand::Start
                 } else {
-                    log::info!(
-                        "generator: {} requested (mapping verified)",
-                        if want_start { "start" } else { "stop" }
-                    );
-                    // Phase 5: write the start/stop register via Modbus.
+                    m::safety::GenCommand::Stop
+                };
+                let (link_live, inv_stale) = {
+                    let g = shared.lock().unwrap();
+                    (g.state.modbus_link_live, g.state.inverter_is_stale())
+                };
+                match m::safety::authorize_gen_command(cmd, link_live, inv_stale) {
+                    Ok(_) => {
+                        log::info!(
+                            "generator: {} requested (mapping verified)",
+                            if want_start { "start" } else { "stop" }
+                        );
+                        // Phase 5: write the start/stop register via Modbus.
+                    }
+                    Err(reason) => {
+                        log::warn!(
+                            "generator: {} refused — {}",
+                            if want_start { "start" } else { "stop" },
+                            reason.banner()
+                        );
+                    }
                 }
             }
 

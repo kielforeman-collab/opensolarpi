@@ -26,6 +26,7 @@ export global Model {
     // --- navigation / chrome ---
     in-out property <int> screen: 0; // 0 flow, 1 battery, 2 solar, 3 gen, 4 load, 5 settings
     in-out property <bool> demo: false; // sample data on screen ("SAMPLE DATA" badge)
+    in-out property <bool> stale: false; // a reading domain is stale ("STALE DATA" badge)
     in-out property <string> clock: "--:--";
     in-out property <int> cpu: 0;
     in-out property <bool> grid_on: false;
@@ -87,6 +88,7 @@ export global Model {
     in-out property <string> min_run_text: "1 hour";
     in-out property <string> run_summary: "—";
     in-out property <string> gen_lock_note: "Start and stop unlock once the Modbus connection to the generator is verified. Until then, auto-start at 30% SOC stays in charge.";
+    in-out property <string> gen_lock_banner: "Modbus link not verified — controls locked"; // always-visible lock reason (PLAN.md §7)
 
     // --- home load detail ---
     in-out property <string> load_now: "—";

@@ -63,42 +63,62 @@ pub fn wire_callbacks(ui: &crate::MainWindow, actions: Arc<dyn UiActions>) {
     model.on_gen_stop(move || a.gen_stop());
 }
 
-/// Push a whole system state into the UI. Stale readings (`None`) become
-/// "—", never a frozen number presented as live.
+/// Push a whole system state into the UI. Stale readings (never polled,
+/// or older than `STALE_AFTER_MS`) become "—", never a frozen number
+/// presented as live (PLAN.md §4). The timestamp rule lives in the model;
+/// this function only applies it per domain.
 pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     let model = ui.global::<Model>();
     let palette = ui.global::<Palette>();
     palette.set_small(s.small_layout);
     palette.set_light(s.light_theme);
 
+    // --- staleness (PLAN.md §4) + generator lock (PLAN.md §7) ---
+    let inv_stale = s.inverter_is_stale();
+    let packs_stale = s.packs_is_stale();
+    let lock = m::safety::evaluate_gen_lock(s.modbus_link_live, inv_stale);
+    model.set_stale(s.any_stale());
+    model.set_gen_lock_banner(SharedString::from(lock.banner()));
+    model.set_gen_locked(!lock.controls_unlocked());
+
     model.set_screen(s.screen.index());
     model.set_demo(s.demo_mode);
     model.set_clock(SharedString::from(&s.clock_hhmm));
     model.set_cpu(s.cpu_pct as i32);
-    model.set_grid_on(s.grid_on);
+    model.set_grid_on(s.grid_on && !inv_stale);
     model.set_sound(s.sound_on);
 
     // --- power flow ---
-    model.set_solar_kw(SharedString::from(m::opt_or_dash(s.solar_kw, m::fmt_kw)));
-    model.set_solar_foot(SharedString::from(match (s.solar_today_kwh, s.solar_kw) {
+    let solar_kw = live(s.solar_kw, inv_stale);
+    let solar_today = live(s.solar_today_kwh, inv_stale);
+    let strings: [Option<m::PvString>; m::STRING_COUNT] =
+        s.strings.map(|p| live(p, inv_stale));
+    let gen_kw = live(s.gen_kw, inv_stale);
+    let batt_soc = live(s.batt_soc, packs_stale);
+    let batt_v = live(s.batt_v, packs_stale);
+    let batt_kw = live(s.batt_kw, packs_stale);
+    let load_kw = live(s.load_kw, inv_stale);
+
+    model.set_solar_kw(SharedString::from(m::opt_or_dash(solar_kw, m::fmt_kw)));
+    model.set_solar_foot(SharedString::from(match (solar_today, solar_kw) {
         (Some(t), Some(_)) => format!("Today {:.1} kWh · MPPT 1 + 2 active", t),
         _ => "—".to_string(),
     }));
-    model.set_string_kw(arr_str(s.strings.iter().map(|p| {
+    model.set_string_kw(arr_str(strings.iter().map(|p| {
         p.map(|x| m::fmt_kw(x.kw)).unwrap_or_else(|| "—".into())
     })));
-    model.set_string_pct(arr_f32(s.strings.iter().map(|p| {
+    model.set_string_pct(arr_f32(strings.iter().map(|p| {
         // Bar scale: 2.1 kWp per string (8.4 kWp array / 4 strings).
         p.map(|x| (x.kw / 2.1).clamp(0.0, 1.0)).unwrap_or(0.0)
     })));
-    model.set_string_v(arr_str(s.strings.iter().map(|p| {
+    model.set_string_v(arr_str(strings.iter().map(|p| {
         p.map(|x| m::fmt_v0(x.volts)).unwrap_or_else(|| "—".into())
     })));
-    model.set_string_a(arr_str(s.strings.iter().map(|p| {
+    model.set_string_a(arr_str(strings.iter().map(|p| {
         p.map(|x| m::fmt_v1(x.amps)).unwrap_or_else(|| "—".into())
     })));
-    model.set_string_mppt(arr_i32(s.strings.iter().map(|p| p.map(|x| x.mppt as i32).unwrap_or(0))));
-    model.set_string_meta(arr_str(s.strings.iter().map(|p| {
+    model.set_string_mppt(arr_i32(strings.iter().map(|p| p.map(|x| x.mppt as i32).unwrap_or(0))));
+    model.set_string_meta(arr_str(strings.iter().map(|p| {
         p.map(|x| {
             format!(
                 "{} V · {} A · MPPT {}",
@@ -110,21 +130,24 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
         .unwrap_or_else(|| "—".into())
     })));
 
-    model.set_gen_kw(SharedString::from(m::opt_or_dash(s.gen_kw, m::fmt_kw)));
-    model.set_gen_v(SharedString::from(m::opt_or_dash(s.gen_v, m::fmt_v1)));
-    model.set_gen_status(SharedString::from(&s.gen_status()));
+    model.set_gen_kw(SharedString::from(m::opt_or_dash(gen_kw, m::fmt_kw)));
+    model.set_gen_v(SharedString::from(m::opt_or_dash(live(s.gen_v, inv_stale), m::fmt_v1)));
+    model.set_gen_status(SharedString::from(match gen_kw {
+        Some(kw) if kw > 0.05 => "Running",
+        _ => "Standby",
+    }));
     model.set_gen_foot(SharedString::from(format!(
         "Auto-start at {}% SOC · Stops at {}% · Last run {}",
         s.gen.start_soc, s.gen.stop_soc, s.gen_last_run
     )));
-    model.set_inv_ac_v(SharedString::from(m::opt_or_dash(s.ac_v, m::fmt_v1)));
-    model.set_inv_hz(SharedString::from(m::opt_or_dash(s.ac_hz, m::fmt_v1)));
-    model.set_inv_temp(SharedString::from(m::opt_or_dash(s.inv_temp_c, |t| format!("{:.0}", t))));
+    model.set_inv_ac_v(SharedString::from(m::opt_or_dash(live(s.ac_v, inv_stale), m::fmt_v1)));
+    model.set_inv_hz(SharedString::from(m::opt_or_dash(live(s.ac_hz, inv_stale), m::fmt_v1)));
+    model.set_inv_temp(SharedString::from(m::opt_or_dash(live(s.inv_temp_c, inv_stale), |t| format!("{:.0}", t))));
 
-    model.set_batt_soc(SharedString::from(m::opt_or_dash(s.batt_soc, m::fmt_pct)));
-    model.set_batt_soc_num(s.batt_soc.unwrap_or(0.0));
+    model.set_batt_soc(SharedString::from(m::opt_or_dash(batt_soc, m::fmt_pct)));
+    model.set_batt_soc_num(batt_soc.unwrap_or(0.0));
     model.set_batt_nominal_v(SharedString::from(m::fmt_v1(m::NOMINAL_V)));
-    model.set_batt_foot(SharedString::from(match (s.batt_kw, s.batt_v) {
+    model.set_batt_foot(SharedString::from(match (batt_kw, batt_v) {
         (Some(kw), Some(v)) => format!(
             "{:.1} kWh bank · {:+.2} kW {} · {:.1} V",
             m::BANK_KWH,
@@ -134,15 +157,20 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
         ),
         _ => "—".to_string(),
     }));
-    model.set_pack_dev(arr_i32(s.packs.iter().map(|p| p.map(|x| x.deviation() as i32).unwrap_or(0))));
-    model.set_pack_dev_v(arr_f32(s.packs.iter().map(|p| p.map(|x| x.deviation_v()).unwrap_or(0.0))));
+    model.set_pack_dev(arr_i32(s.packs.iter().map(|p| {
+        live(*p, packs_stale).map(|x| x.deviation() as i32).unwrap_or(0)
+    })));
+    model.set_pack_dev_v(arr_f32(s.packs.iter().map(|p| {
+        live(*p, packs_stale).map(|x| x.deviation_v()).unwrap_or(0.0)
+    })));
 
-    model.set_load_kw(SharedString::from(m::opt_or_dash(s.load_kw, m::fmt_kw)));
-    model.set_load_foot(SharedString::from(match (s.load_today_kwh, s.load_peak_kw) {
+    model.set_load_kw(SharedString::from(m::opt_or_dash(load_kw, m::fmt_kw)));
+    model.set_load_foot(SharedString::from(match (live(s.load_today_kwh, inv_stale), live(s.load_peak_kw, inv_stale)) {
         (Some(t), Some(p)) => format!("Today {:.1} kWh · Peak {:.1} kW", t, p),
         _ => "—".to_string(),
     }));
-    let (load_line, load_area) = match &s.load_curve {
+    let load_curve = if inv_stale { None } else { s.load_curve.as_ref() };
+    let (load_line, load_area) = match load_curve {
         Some(samples) => m::load_curve_paths(samples),
         None => (String::new(), String::new()),
     };
@@ -160,16 +188,16 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     )));
 
     // --- battery detail ---
-    model.set_batt_v2(SharedString::from(m::opt_or_dash(s.batt_v, m::fmt_v1)));
-    model.set_batt_a(SharedString::from(match (s.batt_kw, s.batt_v) {
+    model.set_batt_v2(SharedString::from(m::opt_or_dash(batt_v, m::fmt_v1)));
+    model.set_batt_a(SharedString::from(match (batt_kw, batt_v) {
         (Some(kw), Some(v)) if v > 0.0 => format!("{:+.0}", kw * 1000.0 / v),
         _ => "—".to_string(),
     }));
-    model.set_batt_kwh(SharedString::from(m::opt_or_dash(s.batt_kwh, m::fmt_kw1)));
+    model.set_batt_kwh(SharedString::from(m::opt_or_dash(live(s.batt_kwh, packs_stale), m::fmt_kw1)));
     let packs: Vec<PackData> = s
         .packs
         .iter()
-        .map(|p| match p {
+        .map(|p| match live(*p, packs_stale) {
             Some(x) => PackData {
                 soc: SharedString::from(m::fmt_pct(x.soc)),
                 soc_num: x.soc,
@@ -193,8 +221,8 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     model.set_packs(ModelRc::new(VecModel::from(packs)));
 
     // --- solar detail ---
-    model.set_solar_today2(SharedString::from(m::opt_or_dash(s.solar_today_kwh, m::fmt_kw1)));
-    model.set_solar_peak(SharedString::from(match s.solar_kw {
+    model.set_solar_today2(SharedString::from(m::opt_or_dash(solar_today, m::fmt_kw1)));
+    model.set_solar_peak(SharedString::from(match solar_kw {
         // Peak today is not a live reading yet; the sample value is 7.6 kW.
         // Live peak tracking (PLAN.md Phase 4) will fill this from history.
         Some(_) if s.demo_mode => "7.6".to_string(),
@@ -211,7 +239,7 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
         "On — starts at {}% SOC, stops at {}%",
         s.gen.start_soc, s.gen.stop_soc
     )));
-    model.set_gen_locked(s.gen_locked);
+    // gen_locked is set from the safety evaluation at the top of push_state.
     model.set_start_soc(s.gen.start_soc as i32);
     model.set_stop_soc(s.gen.stop_soc as i32);
     model.set_min_run(s.gen.min_run_h as i32);
@@ -236,11 +264,11 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     )));
 
     // --- home load detail ---
-    model.set_load_now(SharedString::from(m::opt_or_dash(s.load_kw, m::fmt_kw)));
-    model.set_load_today2(SharedString::from(m::opt_or_dash(s.load_today_kwh, m::fmt_kw1)));
-    model.set_load_peak2(SharedString::from(m::opt_or_dash(s.load_peak_kw, m::fmt_kw1)));
+    model.set_load_now(SharedString::from(m::opt_or_dash(load_kw, m::fmt_kw)));
+    model.set_load_today2(SharedString::from(m::opt_or_dash(live(s.load_today_kwh, inv_stale), m::fmt_kw1)));
+    model.set_load_peak2(SharedString::from(m::opt_or_dash(live(s.load_peak_kw, inv_stale), m::fmt_kw1)));
     model.set_load_peak_unit(SharedString::from(" kW · 19:40"));
-    model.set_load_avg(SharedString::from(m::opt_or_dash(s.load_avg_kw, m::fmt_kw)));
+    model.set_load_avg(SharedString::from(m::opt_or_dash(live(s.load_avg_kw, inv_stale), m::fmt_kw)));
 
     // --- settings / network ---
     model.set_dhcp(s.net.dhcp);
@@ -273,6 +301,16 @@ pub fn tick_ui(ui: &crate::MainWindow, s: &m::SystemState, flow_pos: &mut f32) {
     model.set_flow_pos(*flow_pos);
     model.set_clock(SharedString::from(&s.clock_hhmm));
     model.set_cpu(s.cpu_pct as i32);
+}
+
+/// `None` when the reading's domain is stale, the value otherwise.
+/// Stale readings render as "—" (PLAN.md §4).
+fn live<T: Copy>(v: Option<T>, stale: bool) -> Option<T> {
+    if stale {
+        None
+    } else {
+        v
+    }
 }
 
 fn arr_str<I: Iterator<Item = String>>(it: I) -> ModelRc<SharedString> {
