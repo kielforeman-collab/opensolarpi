@@ -114,4 +114,31 @@ impl Display {
         }
         Ok(())
     }
+
+    /// Push one full-width band of the framebuffer to the panel — rows
+    /// `y0..y1` of a `width`-stride buffer.
+    ///
+    /// This is the partial-rendering companion to `push`: with
+    /// `ReusedBuffer` Slint reports the dirty region it just repainted,
+    /// and only that band needs to reach the panel. The band spans the
+    /// full width, so its pixels are contiguous rows in the framebuffer
+    /// — which is exactly what the DPI driver's `draw_bitmap` assumes
+    /// ("the user draw buffer should be 1D array, and contiguous in
+    /// memory, no stride"). A sub-rectangle at x > 0 would read the wrong
+    /// pixels; push the bounding box as a full-width band instead.
+    pub fn push_band(&self, fb: &[Rgb565Pixel], y0: usize, y1: usize) -> Result<(), EspError> {
+        debug_assert!(y0 < y1 && y1 <= self.height);
+        debug_assert_eq!(fb.len(), self.width * self.height);
+        unsafe {
+            esp!(esp_idf_svc::sys::esp_lcd_panel_draw_bitmap(
+                self.panel,
+                0,
+                y0 as i32,
+                self.width as i32,
+                y1 as i32,
+                fb.as_ptr().add(y0 * self.width) as *const core::ffi::c_void,
+            ))?;
+        }
+        Ok(())
+    }
 }

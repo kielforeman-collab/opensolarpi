@@ -570,14 +570,29 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        // Draw if Slint needs it, then push to the panel.
+        // Draw if Slint needs it, then push only the dirty band to the
+        // panel. With ReusedBuffer the framebuffer already holds the
+        // previous frame, so Slint repaints just the changed region and
+        // `render` returns it; a clock tick is a ~60 px band, not a
+        // 2 MB full frame.
         if let Some(display) = display.as_ref() {
+            let mut region = slint::platform::software_renderer::PhysicalRegion::default();
             let drew = window.draw_if_needed(|renderer| {
-                renderer.render(&mut fb, m::SCREEN_W_LARGE as usize);
+                region = renderer.render(&mut fb, m::SCREEN_W_LARGE as usize);
             });
             if drew {
-                if let Err(e) = display.push(&fb) {
-                    log::error!("display: push failed ({:?})", e);
+                activity = true;
+                let origin = region.bounding_box_origin();
+                let size = region.bounding_box_size();
+                if size.width > 0 && size.height > 0 {
+                    let y0 = origin.y as usize;
+                    let y1 = (y0 + size.height as usize).min(m::SCREEN_H_LARGE as usize);
+                    if let Err(e) = display.push_band(&fb, y0, y1) {
+                        // A band was lost: panel and framebuffer diverged.
+                        // Force a full repaint to resync.
+                        log::error!("display: push failed ({:?}) — requesting full redraw", e);
+                        window.request_redraw();
+                    }
                 }
             }
         } else {
