@@ -1,0 +1,1142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark light" />
+<link rel="icon" href="data:," />
+<title>Light Monitor GUI Preview</title>
+<style>
+  :root{
+    --bg:#07070b; --panel:#101017; --panel2:#17171f; --line:#282833;
+    --ink:#f2ede4; --dim:#b3ab9c; --faint:#7d7668;
+    --solar:#ff9900; --gen:#cc99cc; --inv:#9999ff; --batt:#66cc66; --load:#ff6666;
+    --warn:#ffcc66; --bad:#cc4444;
+    --peach:#ffcc99; --btnbg:#26262e; --pagebg:#000000;
+    --radius:14px;
+  }
+  body.light{
+    --bg:#ddd7c9; --panel:#f4f1e8; --panel2:#e9e4d4; --line:#c2bba6;
+    --ink:#17130c; --dim:#57503f; --faint:#8a8171;
+    --solar:#d97c00; --gen:#9a63b8; --inv:#4d4dd8; --batt:#2f9e44; --load:#d43a2a;
+    --warn:#b97e00; --bad:#b02a2a;
+    --pagebg:#b3ac9a;
+    color-scheme:light;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  html,body{height:100%;}
+  body{
+    margin:0; background:var(--pagebg); color:var(--ink); color-scheme:dark;
+    font-family:"Segoe UI", system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif;
+    padding-bottom:max(env(safe-area-inset-bottom,0px), var(--bottom-padding,0px));
+  }
+  button{min-height:44px; font-family:inherit; cursor:pointer;}
+  .num{font-variant-numeric:tabular-nums; font-feature-settings:"tnum";}
+
+  /* ---------- Device frame: fills the screen, never squashed ---------- */
+  .device{
+    height:100dvh; display:flex; flex-direction:column;
+    background:var(--bg); max-width:1600px; margin:0 auto;
+  }
+
+  /* ---------- Top bar ---------- */
+  .topbar{
+    display:flex; align-items:center; gap:22px; flex:0 0 auto; flex-wrap:nowrap;
+    padding:10px 22px; border-bottom:2px solid var(--line);
+    background:var(--panel); position:relative;
+  }
+  .topbar .brand{font-size:clamp(22px,3vw,34px); font-weight:700; letter-spacing:1.5px; text-transform:uppercase; white-space:nowrap;}
+  .topbar .brand span{color:var(--inv); font-weight:600;}
+  .pill{
+    display:inline-flex; align-items:center; gap:8px;
+    font-size:clamp(15px,1.8vw,21px); font-weight:700;
+    padding:8px 18px; border-radius:999px; border:none;
+    background:var(--btnbg); color:var(--peach); white-space:nowrap;
+    text-transform:uppercase; letter-spacing:.6px;
+  }
+  .pill .dot{width:12px;height:12px;border-radius:50%;background:var(--batt); flex:0 0 auto;}
+  /* CPU load meter: compact pill in the title bar, same style as the
+     other title-bar pills — label, small bar, and percentage. */
+  .cpu-meter{
+    display:inline-flex; align-items:center; gap:9px; flex:0 0 auto;
+    height:56px; padding:0 16px; border-radius:999px;
+    background:var(--btnbg); color:var(--peach); white-space:nowrap;
+    font-size:clamp(15px,1.7vw,20px); font-weight:700;
+    text-transform:uppercase; letter-spacing:.6px; line-height:1;
+  }
+  .cpu-meter .cpu-label{color:var(--peach);}
+  .cpu-meter .cpu-track{width:56px; height:10px; border-radius:5px; background:var(--line); overflow:hidden; flex:0 0 auto;}
+  .cpu-meter .cpu-track i{display:block; height:100%; background:var(--inv); border-radius:5px; transition:width .6s ease;}
+  .cpu-meter .cpu-val{color:var(--ink); min-width:3.2ch; text-align:right;}
+  /* Grid status: small pylon icon — status only, never a control.
+     Green with grid voltage present, gray with no grid voltage.
+     Tapping it does nothing. Centered over the inverter column:
+     the flow grid is symmetric (1fr / 1.25fr / 1fr), so the middle
+     column's centre is the device centre — the icon is taken out of
+     the flex row and pinned to left:50% of the top bar. */
+  .grid-icon{
+    position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+    display:inline-flex; align-items:center; justify-content:center;
+    width:48px; height:48px; min-width:48px; min-height:48px; padding:5px;
+    border-radius:12px; background:transparent; cursor:default;
+    color:var(--faint); flex:0 0 auto; transition:color .15s; z-index:1;
+  }
+  .grid-icon svg{width:36px; height:36px; display:block;}
+  .grid-icon.on{color:var(--batt);}
+  /* Light/dark toggle: a pill (not a circle) parked at the far right
+     end of the top bar, after the clock. */
+  #themeToggle{background:var(--peach); color:#241a08; width:auto; height:56px; min-width:96px; min-height:56px; padding:0 24px; justify-content:center; font-size:27px; line-height:1; border-radius:999px; flex:0 0 auto; margin-left:4px;}
+  /* Sound toggle: lives in the title bar, immediately left of the
+     light/dark pill, same 56px height so the two pills line up. */
+  #soundToggle{height:56px; min-height:56px; padding:0 22px; justify-content:center; font-size:clamp(15px,1.7vw,20px); flex:0 0 auto;}
+  /* Hamburger menu at the top left of the title bar — holds the
+     Power Flow / Battery / Settings navigation that used to be the
+     bottom nav bar (removed, to save vertical space). */
+  .menu-wrap{position:relative; flex:0 0 auto;}
+  #menuBtn{
+    display:inline-flex; align-items:center; justify-content:center;
+    width:56px; height:56px; min-width:56px; min-height:56px; padding:0;
+    border-radius:14px; border:2px solid var(--line);
+    background:var(--btnbg); color:var(--peach);
+    font-size:30px; line-height:1; font-weight:800;
+  }
+  #menuBtn:focus-visible{outline:3px solid var(--inv); outline-offset:2px;}
+  .menu{
+    position:absolute; top:calc(100% + 12px); left:0; z-index:60;
+    display:none; flex-direction:column; gap:10px; min-width:252px;
+    padding:14px; background:var(--panel2); border:2px solid var(--line);
+    border-radius:18px; box-shadow:0 18px 40px rgba(0,0,0,.45);
+  }
+  .menu.open{display:flex;}
+  .menu button{
+    font-size:clamp(18px,2.2vw,24px); font-weight:700; text-align:left;
+    padding:14px 18px; border-radius:999px; border:none;
+    background:var(--btnbg); color:var(--peach);
+    text-transform:uppercase; letter-spacing:.6px; white-space:nowrap;
+  }
+  .menu button.on{background:var(--inv); color:#0b0b18;}
+  body.light .menu button.on{color:#ffffff;}
+  .topbar .clock{margin-left:auto; display:flex; align-items:baseline; gap:10px; white-space:nowrap; line-height:1;}
+  .topbar .clock .t{font-size:clamp(22px,2.6vw,32px); font-weight:700;}
+  .topbar .clock .d{font-size:clamp(12px,1.3vw,15px); color:var(--dim); font-weight:600; letter-spacing:.2px;}
+
+  /* ---------- Views ---------- */
+  .view{flex:1 1 auto; min-height:0; display:none; flex-direction:column;}
+  .view.active{display:flex;}
+
+  /* ---------- Power flow layout ---------- */
+  .flow{
+    flex:1 1 auto; min-height:0;
+    display:grid; gap:16px; padding:18px 22px;
+    grid-template-columns:1fr 1.25fr 1fr;
+    grid-template-rows:1fr 1fr;
+    grid-template-areas:
+      "solar inverter battery"
+      "gen   inverter load";
+  }
+  .card{
+    background:var(--panel); border:2px solid var(--line); border-radius:22px;
+    padding:16px 20px; display:flex; flex-direction:column; min-height:0; overflow:hidden;
+    position:relative;
+  }
+  .card .head{display:flex; align-items:baseline; justify-content:space-between; gap:10px;}
+  .card .label{font-size:clamp(19px,2.2vw,28px); font-weight:700; letter-spacing:1px; text-transform:uppercase;}
+  .card .sub{font-size:clamp(14px,1.6vw,20px); color:var(--dim); font-weight:600;}
+  .card .big{font-size:clamp(44px,6vw,84px); font-weight:800; line-height:1.05; margin-top:auto;}
+  .card .big small{font-size:.42em; font-weight:700; color:var(--dim);}
+  .card .foot{font-size:clamp(15px,1.7vw,21px); color:var(--dim); margin-top:6px;}
+  .card .foot b{color:var(--ink); font-weight:700;}
+
+  .solar{grid-area:solar; border-left:16px solid var(--solar);
+    display:grid; grid-template-rows:auto auto minmax(0,1fr) auto; row-gap:6px;
+    padding:14px 20px 20px;}
+  /* All main-screen big numbers — solar kW, battery %, home load kW and
+     generator kW — share the one .card .big font size, no per-card override.
+     Solar's big number sits directly under its header, exactly like the
+     battery's, so 6.42 kW and 78 % share the same horizontal line across
+     the top row — neither one is jumped up or pushed down by the graphs
+     below them. Both use the same 8px margin under the header. */
+  .solar .big{color:var(--solar); line-height:1.05; margin-top:8px;}
+  .solar .foot{font-size:clamp(14px,1.55vw,20px); line-height:1.3; margin-top:2px; padding-bottom:2px;}
+
+  /* Solar: four string bars, horizontal */
+  .strings{margin-top:12px; display:flex; flex-direction:column; gap:14px; padding:0;}
+  .solar .strings{margin-top:2px; min-height:0; height:auto; justify-content:space-evenly; gap:6px;}
+  .solar .string{flex:0 0 auto;}
+  .string{display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:10px;}
+  .string .sn{font-size:clamp(13px,1.4vw,17px); font-weight:700; color:var(--dim); letter-spacing:.4px; white-space:nowrap; line-height:1;}
+  .string .bar{height:18px; border-radius:9px; background:var(--line); overflow:hidden;}
+  .string .bar i{display:block; height:100%; background:var(--solar); border-radius:9px;}
+  .string .sv{font-size:clamp(17px,1.8vw,23px); font-weight:700; white-space:nowrap; line-height:1;}
+  .gen{grid-area:gen; border-left:16px solid var(--gen);}
+  .gen .big{color:var(--gen); margin-top:10px;}
+  /* Generator: mini graph of the last run's output, filling the card's
+     middle between the header and the big number (same treatment as the
+     home-load mini graph, in the generator colour). */
+  .genchart{margin-top:10px; flex:1 1 auto; min-height:42px; display:flex; flex-direction:column; justify-content:center;}
+  .genchart svg{display:block; width:100%; flex:1 1 auto; min-height:38px; height:auto;}
+  .genchart .lc-cap{display:flex; justify-content:space-between; gap:8px; margin-top:4px;
+    font-size:clamp(11px,1.2vw,14px); font-weight:700; color:var(--faint); letter-spacing:.4px; text-transform:uppercase;}
+  .genchart .lc-cap b{color:var(--dim);}
+  .load{grid-area:load; border-left:16px solid var(--load);}
+  .load .big{color:var(--load);}
+
+  /* Home load: mini day-usage graph (24 h, 5-min samples).
+     The chart flexes to fill the card's middle, between the header and the
+     big number, and the SVG stretches vertically with it (preserveAspectRatio="none"). */
+  .load .big{margin-top:12px;}
+  .loadchart{margin-top:12px; flex:1 1 auto; min-height:0; display:flex; flex-direction:column; justify-content:center;}
+  .loadchart svg{display:block; width:100%; flex:1 1 auto; min-height:88px; height:auto;}
+  .loadchart .lc-cap{display:flex; justify-content:space-between; gap:8px; margin-top:4px;
+    font-size:clamp(11px,1.2vw,14px); font-weight:700; color:var(--faint); letter-spacing:.4px; text-transform:uppercase;}
+  .loadchart .lc-cap b{color:var(--dim);}
+
+  /* Inverter: the "Inverter · Off-grid mode" line at the top of the box,
+     then one row with RX-12K on the left and MPPT on the right */
+  .inverter{grid-area:inverter; border-left:16px solid var(--inv); background:var(--panel2);}
+  .inverter .inv-top{display:flex; align-items:baseline; justify-content:space-between; gap:14px;}
+  .inverter .mppt{font-size:clamp(20px,2.4vw,30px); font-weight:800; letter-spacing:2px; color:var(--inv); text-align:right; white-space:nowrap;}
+  /* RX-12K is set in the same size as the battery percentage (the shared
+     .card .big size), so the model name and the 78 % sit at one scale. */
+  .inverter .model{font-size:clamp(44px,6vw,84px); font-weight:800; line-height:1.1;}
+  .inverter .mode{font-size:clamp(16px,1.9vw,24px); color:var(--dim); font-weight:600;}
+  .inv-grid{display:grid; grid-template-columns:repeat(3,1fr); gap:10px 18px; margin-top:auto;}
+  .inv-grid .k{font-size:clamp(13px,1.4vw,17px); color:var(--faint); font-weight:700; letter-spacing:.6px; text-transform:uppercase;}
+  .inv-grid .v{font-size:clamp(22px,2.4vw,34px); font-weight:800;}
+  /* Inverter: one voltage row per PV string — strings never sit at the same voltage */
+  .pv-strings{margin-top:14px;}
+  .pv-strings .ms{display:flex; align-items:baseline; justify-content:space-between; gap:12px; padding:11px 0; border-top:1px solid var(--line);}
+  .pv-strings .mk{font-size:clamp(15px,1.7vw,21px); font-weight:700; color:var(--dim); letter-spacing:.6px; text-transform:uppercase; white-space:nowrap;}
+  .pv-strings .mv{font-size:clamp(26px,3vw,40px); font-weight:800; white-space:nowrap;}
+  .pv-strings .mv small{font-size:.5em; color:var(--dim); font-weight:700;}
+  /* The purple Cylon slider matches the green battery bar exactly:
+     same 10px height and 5px radius as .battery .socbar, and its top
+     edge sits at the same level as the battery bar's top edge — the
+     margin here compensates for the taller RX-12K line above it. */
+  .flowline{height:10px; border-radius:5px; background:var(--line); overflow:hidden; margin-top:13px;}
+  .flowline i{display:block; height:100%; width:40%; background:var(--inv); border-radius:5px; animation:slide 1.6s linear infinite;}
+  @keyframes slide{from{transform:translateX(-110%);} to{transform:translateX(280%);}}
+  @media (prefers-reduced-motion: reduce){ .flowline i{animation:none;} }
+
+  /* Battery card is a real button-like target */
+  .battery{grid-area:battery; border-left:16px solid var(--batt); text-align:left; width:100%; color:var(--ink); padding-bottom:10px;}
+  .battery:active{transform:scale(.995);}
+  .battery .big{color:var(--batt); margin-top:8px;}
+  /* Big row: SOC percentage left, nominal rack voltage right of it */
+  .battery .bigrow{display:flex; align-items:flex-end; justify-content:space-between; gap:14px; margin-top:8px;}
+  .battery .bigrow .big{margin-top:0;}
+  .battery .nomv{text-align:right; line-height:1.05; padding-bottom:9px; white-space:nowrap;}
+  .battery .nomv-v{font-size:clamp(26px,3.2vw,44px); font-weight:800; color:var(--ink);}
+  .battery .nomv-v small{font-size:.5em; color:var(--dim); font-weight:700; margin-left:3px;}
+  .battery .nomv-k{display:block; margin-top:3px; font-size:clamp(10px,1.15vw,13px); font-weight:700; letter-spacing:1.2px; text-transform:uppercase; color:var(--faint);}
+  .socbar{height:20px; border-radius:10px; background:var(--line); overflow:hidden; margin-top:12px;}
+  /* flex:0 0 auto — the battery bar must never be flex-shrunk away.
+     When the card's content runs a few pixels over its row height, the
+     empty bar is the only compressible item and it collapses to zero;
+     pinning it keeps the green bar on screen at its full 10px. The
+     pack-minis margin below is trimmed by the same 10px, so the card's
+     total content height is unchanged. */
+  .battery .socbar{height:10px; border-radius:5px; margin-top:4px; flex:0 0 auto;}
+  .battery .pack-minis{margin-top:4px;}
+  .battery .foot{margin-top:3px; line-height:1.25;}
+  /* Mini battery box: 10 pack voltage-deviation graphs, two stacks of five.
+     Centre of each track is nominal (53.0 V): a green mark sits at centre
+     when a pack is on nominal, the bar runs left in yellow when the pack
+     is under voltage and right in red when it is over voltage. */
+  .pack-minis{margin-top:14px;}
+  .pack-minis .pm-head{display:flex; justify-content:space-between; gap:3px 6px; margin-bottom:10px; flex-wrap:wrap;
+    font-size:14px; font-weight:700; color:var(--faint); letter-spacing:.3px; text-transform:uppercase; line-height:1; white-space:nowrap;}
+  .pack-minis .pm-head b{color:var(--dim); font-weight:700;}
+  /* Legend on its own line under the label, slightly smaller, so the full
+     "◀ under · nominal · over ▶" fits inside the card instead of clipping
+     at its right edge. The label keeps its larger 14px size and the extra
+     space above/below the head. */
+  .pack-minis .pm-head .pm-legend{flex:1 0 100%; font-size:11.5px; letter-spacing:.2px;}
+  .pm-grid{display:grid; grid-template-columns:1fr 1fr; gap:7px 16px;}
+  .pm-stack{display:flex; flex-direction:column; gap:6px;}
+  /* Pack mini bars: thicker tracks with a little more vertical breathing room.
+     Row height trimmed slightly so the two-line pack head above fits
+     without pushing the card foot out of the card. */
+  .pm{display:grid; grid-template-columns:22px 1fr; align-items:center; gap:6px; height:18px;}
+  .pm .pl{font-size:11.5px; font-weight:700; color:var(--dim); line-height:1; white-space:nowrap;}
+  .pm .track{position:relative; height:14px; border-radius:7px; background:var(--line); overflow:hidden;}
+  .pm .track .ctr{position:absolute; left:50%; top:0; bottom:0; width:2px; margin-left:-1px; background:var(--panel); z-index:2;}
+  .pm .fill{position:absolute; top:0; bottom:0; border-radius:4px; z-index:1;}
+  .pm .fill.nom{background:var(--batt);}
+  .pm .fill.under{background:var(--warn);}
+  .pm .fill.over{background:var(--bad);}
+  .socbar i{display:block; height:100%; background:var(--batt); border-radius:10px;}
+  button.card{text-align:left; width:100%; color:var(--ink);}
+  button.card:active{transform:scale(.995);}
+
+  /* ---------- Detail subscreens (solar / generator / load) ---------- */
+  .strings-detail{
+    flex:1 1 auto; min-height:0; overflow:auto; padding:14px 22px 20px;
+    display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:14px;
+  }
+  .dcard{background:var(--panel); border:2px solid var(--line); border-left:10px solid var(--solar); border-radius:12px; padding:18px 20px;
+    display:flex; flex-direction:column; justify-content:space-evenly;}
+  .dcard .ph{display:flex; justify-content:space-between; align-items:baseline;}
+  .dcard .pn{font-size:clamp(22px,2.6vw,32px); font-weight:800;}
+  .dcard .ps{font-size:clamp(30px,3.6vw,48px); font-weight:800; color:var(--solar);}
+  .dcard .bar{height:18px; border-radius:9px; background:var(--line); overflow:hidden; margin:8px 0;}
+  .dcard .bar i{display:block; height:100%; background:var(--solar);}
+  .dcard .meta{font-size:clamp(17px,2vw,24px); color:var(--dim); line-height:1.5;}
+  .dcard .meta b{color:var(--ink);}
+  .genrows{margin:14px 22px 20px; background:var(--panel); border:2px solid var(--line); border-left:16px solid var(--gen); border-radius:20px; padding:6px 22px;}
+  /* Total runtime lives in the generator header, right of the title */
+  .gen-runtime{
+    margin-left:auto; display:inline-flex; align-items:baseline; gap:10px; white-space:nowrap;
+    font-size:clamp(15px,1.8vw,21px); font-weight:700; text-transform:uppercase; letter-spacing:.6px;
+    padding:10px 18px; border-radius:999px; background:var(--btnbg); color:var(--dim);
+  }
+  .gen-runtime b{color:var(--gen); font-size:1.25em; font-weight:800;}
+  /* Run history condensed to a single strip instead of five stacked rows */
+  .genstrip{
+    margin:14px 22px 16px; background:var(--panel); border:2px solid var(--line); border-left:16px solid var(--gen);
+    border-radius:20px; padding:14px 22px; display:flex; flex-wrap:wrap; align-items:baseline; gap:8px 30px;
+  }
+  .genstrip .gs{display:inline-flex; align-items:baseline; gap:9px;}
+  .genstrip .gk{font-size:clamp(13px,1.4vw,16px); font-weight:700; color:var(--faint); letter-spacing:.6px; text-transform:uppercase; white-space:nowrap;}
+  .genstrip .gv{font-size:clamp(16px,1.8vw,21px); font-weight:700; white-space:nowrap;}
+  /* Generator manual start/stop — locked until the Modbus link is verified */
+  .gencontrols{margin:0 22px 20px; background:var(--panel); border:2px solid var(--line); border-radius:20px; padding:18px 22px;}
+  .gc-head{display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap;}
+  .gc-title{font-size:clamp(19px,2.2vw,26px); font-weight:800; text-transform:uppercase; letter-spacing:1px;}
+  .gc-status{font-size:clamp(14px,1.6vw,19px); font-weight:700; color:var(--warn);}
+  .gc-btns{display:flex; gap:14px; margin-top:14px;}
+  .genbtn{flex:1; font-size:clamp(19px,2.2vw,26px); font-weight:800; padding:18px 10px; border-radius:14px; border:2px solid var(--line); text-transform:uppercase; letter-spacing:.6px;}
+  .genbtn.start{background:var(--batt); color:#0a1408;}
+  .genbtn.stop{background:var(--bad); color:#ffffff;}
+  .genbtn:disabled{opacity:.38; cursor:not-allowed; filter:grayscale(.45);}
+  .gc-note{margin:14px 0 0; font-size:clamp(14px,1.6vw,18px); color:var(--dim); line-height:1.45;}
+  /* Generator auto-start settings — RX-12K relay thresholds */
+  /* Generator must fit on one screen (1024×600) — no scrolling */
+  #view-gen{overflow:hidden;}
+  #view-gen .detail-head{padding:10px 22px;}
+  #view-gen .bank-summary{padding:10px 22px 0; gap:10px;}
+  #view-gen .stat{padding:9px 14px;}
+  #view-gen .stat .v{font-size:clamp(22px,2.6vw,34px);}
+  #view-gen .genstrip{margin:10px 22px; padding:9px 18px;}
+  .gen-main{display:grid; grid-template-columns:1.65fr 1fr; gap:12px; margin:0 22px 12px; flex:1 1 auto; min-height:0;}
+  .gensettings{margin:0; background:var(--panel); border:2px solid var(--line); border-left:16px solid var(--gen); border-radius:20px; padding:12px 18px; display:flex; flex-direction:column; justify-content:space-between; min-height:0; overflow:hidden;}
+  #view-gen .gencontrols{margin:0; padding:12px 18px; display:flex; flex-direction:column;}
+  #view-gen .gc-btns{flex-direction:column; margin-top:10px;}
+  #view-gen .genbtn{padding:12px 10px;}
+  /* Settings hub */
+  .settingswrap{flex:1 1 auto; min-height:0; overflow:auto; padding:16px 22px; display:flex; flex-direction:column;}
+  .setcard{background:var(--panel); border:2px solid var(--line); border-left:16px solid var(--inv); border-radius:20px; padding:18px 22px; width:100%;}
+  .setcard h2{margin:0 0 4px; font-size:clamp(22px,2.6vw,32px);}
+  .setcard p{margin:0 0 8px; color:var(--dim); font-size:clamp(15px,1.7vw,19px); line-height:1.4;}
+  .set-row-btn{margin-left:auto;}
+  .slider-row{margin-top:8px;}
+  #view-gen .slider-row{margin-top:6px;}
+  #view-gen .slider-val{font-size:clamp(20px,2.4vw,30px);}
+  #view-gen .gensettings input[type="range"]{height:38px; margin:0;}
+  #view-gen .gensettings input[type="range"]::-webkit-slider-runnable-track{height:24px;}
+  #view-gen .gensettings input[type="range"]::-webkit-slider-thumb{width:54px; height:34px; margin-top:-5px;}
+  #view-gen .gensettings input[type="range"]::-moz-range-track{height:24px;}
+  #view-gen .gensettings input[type="range"]::-moz-range-progress{height:24px;}
+  #view-gen .gensettings input[type="range"]::-moz-range-thumb{width:48px; height:28px;}
+  #view-gen .run-summary{margin-top:8px; padding:8px 12px; font-size:clamp(14px,1.5vw,17px); line-height:1.3;}
+  #view-gen .run-note{margin-top:6px; font-size:clamp(12px,1.3vw,14px); line-height:1.35;}
+  #view-gen .gc-note{margin-top:8px; font-size:clamp(13px,1.4vw,15px); line-height:1.35;}
+  #view-gen .scale{font-size:11px;}
+  .slider-head{display:flex; align-items:baseline; justify-content:space-between; gap:12px;}
+  .slider-head label{font-size:clamp(17px,1.9vw,23px); font-weight:700;}
+  .slider-head .hint{font-size:clamp(13px,1.4vw,16px); color:var(--faint); font-weight:600;}
+  .slider-val{font-size:clamp(26px,3vw,38px); font-weight:800; color:var(--gen); white-space:nowrap;}
+  .slider-val small{font-size:.5em; color:var(--dim); font-weight:700;}
+  /* LCARS pill sliders — thick capsule track, wide pill handle */
+  .gensettings input[type="range"]{-webkit-appearance:none; appearance:none; width:100%; height:56px; margin:4px 0 0; background:transparent; cursor:pointer; --p:50%;}
+  .gensettings input[type="range"]::-webkit-slider-runnable-track{height:34px; border-radius:999px; background:linear-gradient(90deg, var(--gen) 0, var(--gen) var(--p), var(--line) var(--p), var(--line) 100%); box-shadow:inset 0 0 0 2px var(--panel), inset 0 0 0 4px rgba(0,0,0,.18);}
+  .gensettings input[type="range"]::-webkit-slider-thumb{-webkit-appearance:none; appearance:none; width:72px; height:46px; border-radius:999px; background:var(--peach); border:4px solid var(--bg); margin-top:-6px; box-shadow:0 0 0 2px var(--peach), inset -18px 0 0 rgba(0,0,0,.14), inset 18px 0 0 rgba(255,255,255,.18); cursor:grab;}
+  .gensettings input[type="range"]:active::-webkit-slider-thumb{cursor:grabbing; background:#ffd9ad;}
+  .gensettings input[type="range"]::-moz-range-track{height:34px; border-radius:999px; background:var(--line);}
+  .gensettings input[type="range"]::-moz-range-progress{height:34px; border-radius:999px; background:var(--gen);}
+  .gensettings input[type="range"]::-moz-range-thumb{width:64px; height:38px; border-radius:999px; background:var(--peach); border:4px solid var(--bg); box-shadow:0 0 0 2px var(--peach), inset -18px 0 0 rgba(0,0,0,.14), inset 18px 0 0 rgba(255,255,255,.18); cursor:grab;}
+  .gensettings input[type="range"]:focus-visible{outline:none;}
+  .gensettings input[type="range"]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 3px var(--peach), 0 0 0 6px var(--inv), inset -18px 0 0 rgba(0,0,0,.14);}
+  .gensettings input[type="range"]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px var(--peach), 0 0 0 6px var(--inv);}
+  body.light .gensettings input[type="range"]::-webkit-slider-thumb{border-color:#f4f1e8;}
+  body.light .gensettings input[type="range"]::-moz-range-thumb{border-color:#f4f1e8;}
+  .scale{display:flex; justify-content:space-between; font-size:13px; font-weight:700; color:var(--faint); margin-top:0; padding:0 6px; text-transform:uppercase; letter-spacing:.5px;}
+  .run-summary{margin-top:18px; background:var(--panel2); border:1px solid var(--line); border-radius:12px; padding:14px 16px; font-size:clamp(16px,1.8vw,21px); line-height:1.45;}
+  .run-summary b{color:var(--gen);}
+  .run-note{margin:12px 0 0; font-size:clamp(14px,1.6vw,18px); color:var(--dim); line-height:1.5;}
+  .run-note b{color:var(--ink);}
+  .bigchart{
+    flex:1 1 auto; min-height:0; margin:14px 22px 20px;
+    background:var(--panel); border:2px solid var(--line); border-left:16px solid var(--load); border-radius:20px;
+    padding:18px 22px; display:flex; flex-direction:column;
+  }
+  .bc-row{flex:1 1 auto; min-height:0; display:flex; gap:12px;}
+  .bc-axis{display:flex; flex-direction:column; justify-content:space-between; text-align:right;
+    font-size:clamp(12px,1.3vw,15px); font-weight:700; color:var(--faint); padding:2px 0;}
+  .bigchart svg{flex:1 1 auto; width:100%; min-height:180px; height:100%;}
+  .bigchart .lc-cap{display:flex; justify-content:space-between; gap:8px; margin-top:8px;
+    font-size:clamp(12px,1.3vw,15px); font-weight:700; color:var(--faint); letter-spacing:.4px; text-transform:uppercase;}
+  .bigchart .lc-cap b{color:var(--dim);}
+
+  /* Bottom nav bar removed — navigation lives in the hamburger menu
+     at the top left of the title bar (see .menu above), so the views
+     get the full height of the screen. Bottom safe-area padding is
+     already handled on the body. */
+
+  /* ---------- Battery detail (full screen) ---------- */
+  .detail-head{display:flex; align-items:center; gap:16px; padding:16px 22px; border-bottom:2px solid var(--line); background:var(--panel);}
+  .detail-head .title{font-size:clamp(24px,3vw,36px); font-weight:800;}
+  .detail-head .title span{color:var(--dim); font-weight:600; font-size:.62em;}
+  .back{
+    font-size:clamp(18px,2vw,24px); font-weight:700; padding:12px 24px;
+    border-radius:999px; border:none; background:var(--btnbg); color:var(--peach);
+    text-transform:uppercase; letter-spacing:.6px;
+  }
+  .bank-summary{
+    display:grid; grid-template-columns:repeat(4,1fr); gap:14px; padding:16px 22px 4px;
+  }
+  .stat{background:var(--panel); border:2px solid var(--line); border-left:10px solid var(--inv); border-radius:12px; padding:14px 16px;}
+  .stat .k{font-size:clamp(13px,1.4vw,17px); color:var(--faint); font-weight:700; letter-spacing:.6px; text-transform:uppercase;}
+  .stat .v{font-size:clamp(28px,3.4vw,46px); font-weight:800; line-height:1.1;}
+  .stat .v small{font-size:.45em; color:var(--dim); font-weight:700;}
+  .packs{
+    flex:1 1 auto; min-height:0; overflow:auto; padding:14px 22px 20px;
+    display:grid; grid-template-columns:repeat(5,1fr); grid-template-rows:repeat(2,1fr); gap:12px; align-content:stretch;
+  }
+  .pack{display:flex; flex-direction:column; justify-content:center;}
+  .pack{background:var(--panel); border:2px solid var(--line); border-left:10px solid var(--batt); border-radius:12px; padding:14px 16px;}
+  .pack .ph{display:flex; justify-content:space-between; align-items:baseline;}
+  .pack .pn{font-size:clamp(17px,1.9vw,22px); font-weight:800;}
+  .pack .ps{font-size:clamp(20px,2.2vw,27px); font-weight:800; color:var(--batt);}
+  .pack .bar{height:12px; border-radius:6px; background:var(--line); overflow:hidden; margin:8px 0;}
+  .pack .bar i{display:block; height:100%; background:var(--batt);}
+  .pack .meta{font-size:clamp(14px,1.5vw,18px); color:var(--dim); line-height:1.5;}
+  .pack .meta b{color:var(--ink);}
+
+  /* ---------- Network controls: inline on the Settings screen,
+     directly below the Sound toggle (no submenu) ---------- */
+  .net-inline{margin-top:0;}
+  .net-inline h2{margin:0 0 4px; font-size:clamp(22px,2.6vw,32px);}
+  .net-inline p{margin:0 0 6px; color:var(--dim); font-size:clamp(15px,1.7vw,20px); line-height:1.45;}
+  .row{display:flex; align-items:center; justify-content:space-between; gap:16px; padding:14px 0; border-top:1px solid var(--line);}
+  .row .rl{font-size:clamp(18px,2vw,25px); font-weight:700;}
+  #view-settings .row .rl{text-transform:uppercase; letter-spacing:.6px;}
+  .row .rv{font-size:clamp(18px,2vw,25px); color:var(--dim); font-weight:600;}
+  .switch{position:relative; width:84px; height:48px; flex:0 0 auto;}
+  .switch input{position:absolute; inset:0; opacity:0; margin:0; cursor:pointer;}
+  .switch .track{position:absolute; inset:0; border-radius:999px; background:var(--line); transition:background .15s;}
+  .switch .track::after{content:""; position:absolute; top:5px; left:5px; width:38px; height:38px; border-radius:50%; background:#fff; transition:left .15s;}
+  .switch input:checked + .track{background:var(--batt);}
+  .switch input:checked + .track::after{left:41px;}
+  .switch input:focus-visible + .track{outline:3px solid var(--inv); outline-offset:2px;}
+  .fields{display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:6px;}
+  .field label{display:block; font-size:15px; font-weight:700; color:var(--faint); letter-spacing:.5px; text-transform:uppercase; margin-bottom:6px;}
+  .field input{
+    width:100%; font-size:27px; font-weight:600; padding:16px; border-radius:12px;
+    border:2px solid var(--line); background:var(--panel2); color:var(--ink); min-height:64px;
+  }
+  .field input:focus{border-color:var(--inv); outline:none;}
+  .field input:disabled{opacity:.38;}
+  .netnote{font-size:clamp(14px,1.6vw,18px); color:var(--dim); margin-top:16px;}
+  .keypad{display:none; margin-top:6px; padding-top:18px; gap:10px; grid-template-columns:repeat(3,1fr);}
+  #netCard.static .keypad{display:grid;}
+  .keypad button{
+    font-size:27px; font-weight:700; padding:14px 0; min-height:62px;
+    border-radius:14px; border:2px solid var(--line);
+    background:var(--panel2); color:var(--ink);
+  }
+  .keypad button:active{background:var(--inv); color:#0b0b18;}
+  .keypad button.next{grid-column:1 / -1; font-size:21px; text-transform:uppercase; letter-spacing:.6px; color:var(--peach); background:var(--btnbg); border:none;}
+
+  /* ---------- Phone reflow: stack, never squeeze ---------- */
+  @media (max-width:639px){
+    .device{height:auto; min-height:100dvh;}
+    .flow{grid-template-columns:1fr; grid-template-rows:none; grid-template-areas:"inverter" "solar" "battery" "load" "gen";}
+    .card .big{margin-top:10px;}
+    .bank-summary{grid-template-columns:1fr 1fr;}
+    .packs{grid-template-columns:repeat(2,1fr); grid-template-rows:none; grid-auto-rows:1fr;}
+    .fields{grid-template-columns:1fr;}
+    .strings-detail{grid-template-columns:1fr; grid-template-rows:repeat(4,1fr);}
+    .gencontrols{margin:0;}
+    .gen-main{grid-template-columns:1fr; margin:0 16px 16px; overflow:auto;}
+    #view-gen{overflow:auto;}
+    .genstrip{margin:12px 16px 14px; gap:6px 20px;}
+    .detail-head{flex-wrap:wrap;}
+    .gen-runtime{margin-left:0;}
+    .gensettings{margin:0;}
+    .slider-head{flex-wrap:wrap;}
+    .gc-btns{flex-direction:column;}
+    .bigchart{margin:12px 16px 16px;}
+    .topbar{flex-wrap:wrap; gap:14px; padding:10px 16px;}
+    .topbar .brand{font-size:19px; letter-spacing:.5px;}
+    .topbar .clock{margin-left:auto;}
+    .cpu-meter{height:48px; padding:0 13px; gap:7px; font-size:14px;}
+    .cpu-meter .cpu-track{width:38px; height:8px;}
+    /* Wrapped top bar is two rows tall — keep the pylon centred on
+       the first row (over the single stacked inverter column). */
+    .grid-icon{top:38px;}
+  }
+
+  /* ---------- Small panels (ESP32 800×600 class): compact fit ----------
+     On narrow or short landscape panels everything shrinks a step —
+     tighter top bar (the "System nominal" pill drops out), tighter
+     cards, thinner pack bars — so every screen fits with no overflow,
+     clipping, or scrolling. */
+  @media (min-width:640px) and (max-width:920px),
+         (min-width:640px) and (max-height:660px){
+    .topbar{gap:10px; padding:8px 14px;}
+    .topbar .brand{font-size:20px; letter-spacing:.5px;}
+    .topbar .clock .pill{display:none;}
+    .topbar .clock .t{font-size:22px;}
+    .grid-icon{width:40px; height:40px; min-width:40px; min-height:40px;}
+    .grid-icon svg{width:30px; height:30px;}
+    #menuBtn{width:48px; height:48px; min-width:48px; min-height:48px; font-size:26px;}
+    #soundToggle{height:46px; min-height:46px; padding:0 14px;}
+    #themeToggle{height:46px; min-height:46px; min-width:72px; padding:0 16px; font-size:22px;}
+    .cpu-meter{height:46px; padding:0 12px; gap:7px; font-size:14px;}
+    .cpu-meter .cpu-track{width:40px; height:8px;}
+    .flow{gap:10px; padding:12px 14px;}
+    .card{padding:10px 14px; border-radius:16px;}
+    .card .head{flex-wrap:wrap; row-gap:0;}
+    .card .label{font-size:19px;}
+    .card .sub{font-size:13px;}
+    .card .big{font-size:clamp(31px,4.2vw,44px);}
+    .card .foot{font-size:13.5px;}
+    .solar{padding:10px 14px 12px;}
+    .solar .foot{font-size:13px;}
+    .string .bar{height:13px;}
+    .string .sn{font-size:12px;}
+    .string .sv{font-size:16px;}
+    .genchart{margin-top:6px; min-height:30px;}
+    .genchart svg{min-height:26px;}
+    .gen .big{margin-top:6px;}
+    .loadchart{margin-top:6px;}
+    .loadchart svg{min-height:40px;}
+    .load .big{margin-top:6px;}
+    .battery{padding-top:8px; padding-bottom:8px;}
+    .battery .bigrow{margin-top:5px;}
+    .battery .nomv{padding-bottom:2px;}
+    .battery .nomv-v{font-size:clamp(22px,3vw,32px);}
+    .battery .socbar{margin-top:2px;}
+    .battery .foot{margin-top:2px;}
+    .pack-minis{margin-top:4px;}
+    .pack-minis .pm-head{margin-bottom:3px; font-size:11px;}
+    .pack-minis .pm-head .pm-legend{font-size:9.5px;}
+    .pm-grid{gap:3px 12px;}
+    .pm-stack{gap:2px;}
+    .pm{height:10.5px; grid-template-columns:20px 1fr; gap:5px;}
+    .pm .pl{font-size:10.5px;}
+    .pm .track{height:8px; border-radius:4px;}
+    .inverter .mppt{font-size:19px;}
+    .inverter .model{font-size:clamp(31px,4.2vw,44px);}
+    .inverter .mode{font-size:14.5px;}
+    .flowline{margin-top:8px; height:10px;}
+    .pv-strings{margin-top:8px;}
+    .pv-strings .ms{padding:6px 0;}
+    .pv-strings .mk{font-size:13.5px;}
+    .pv-strings .mv{font-size:clamp(21px,2.5vw,30px);}
+    .inv-grid{gap:6px 12px;}
+    .inv-grid .k{font-size:11.5px;}
+    .inv-grid .v{font-size:20px;}
+    /* Detail screens squeeze too */
+    .detail-head{padding:8px 14px;}
+    .detail-head .title{font-size:22px;}
+    .bank-summary{gap:10px; padding:10px 14px 2px;}
+    .stat{padding:8px 12px;}
+    .stat .v{font-size:24px;}
+    #view-gen .bank-summary{padding:8px 14px 0;}
+    #view-gen .genstrip{margin:8px 14px; padding:8px 14px;}
+    .gen-main{margin:0 14px 10px; gap:10px;}
+    .gensettings{padding:10px 14px;}
+    .gc-title{font-size:15px;}
+    #view-gen .gc-status{display:none;}
+    .slider-head label{font-size:16px;}
+    .slider-head .hint{display:none;}
+    #view-gen .slider-val{font-size:20px;}
+    #view-gen .slider-row{margin-top:2px;}
+    #view-gen .scale{font-size:10.5px;}
+    #view-gen .gensettings input[type="range"]{height:24px;}
+    #view-gen .gensettings input[type="range"]::-webkit-slider-runnable-track{height:18px;}
+    #view-gen .gensettings input[type="range"]::-webkit-slider-thumb{width:44px; height:24px; margin-top:-3px;}
+    #view-gen .gensettings input[type="range"]::-moz-range-track{height:18px;}
+    #view-gen .gensettings input[type="range"]::-moz-range-progress{height:18px;}
+    #view-gen .gensettings input[type="range"]::-moz-range-thumb{width:38px; height:22px;}
+    #view-gen .run-summary{display:none;}
+    #view-gen .run-note{display:none;}
+    #view-gen .gc-note{display:none;}
+    #view-gen .genbtn{padding:10px;}
+    .strings-detail{padding:10px 14px 12px; gap:10px;}
+    .bigchart{margin:10px 14px 12px; padding:12px 14px;}
+    .settingswrap{padding:10px 14px;}
+  }
+  @media (min-width:640px) and (max-width:719px){
+    .grid-icon{display:none;}
+    .cpu-meter{padding:0 10px; gap:6px;}
+    .cpu-meter .cpu-track{width:30px;}
+    .topbar .brand{font-size:18px;}
+    .card .sub{display:none;}
+    .gen-runtime{display:none;}
+  }
+
+  /* ---------- Below 800×600: essentials only ----------
+     Under panel size the extra charts drop out — pack mini bars,
+     generator mini graph, home-load mini curve, per-string bars —
+     leaving the big numbers and key status, which fit anywhere. */
+  @media (min-width:640px) and (max-width:799px),
+         (min-width:640px) and (max-height:599px){
+    .pack-minis, .genchart, .loadchart, .solar .strings{display:none;}
+    .gen .big{margin-top:auto;}
+    .load .big{margin-top:auto;}
+    #view-gen .genstrip{display:none;}
+    #view-gen .scale{display:none;}
+  }
+</style>
+</head>
+<body>
+<div class="device">
+
+  <header class="topbar">
+    <div class="menu-wrap">
+      <button id="menuBtn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="mainMenu" aria-label="Open navigation menu" title="Menu">☰</button>
+      <div class="menu" id="mainMenu" role="menu" aria-label="Main navigation">
+        <button id="navFlow" class="on" type="button" role="menuitem">Power Flow</button>
+        <button id="navBatt" type="button" role="menuitem">Battery</button>
+        <button id="navSettings" type="button" role="menuitem">Settings</button>
+      </div>
+    </div>
+    <div class="brand">OpenSolarPi <span>ESP32</span></div>
+    <div class="grid-icon" id="gridStatus" role="img" aria-label="Grid power off — no grid voltage" title="Grid: OFF — no grid voltage">
+      <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M24 4v6"/><path d="M5 14h38"/><path d="M9 22h30"/><path d="M19 10 12 44"/><path d="M29 10 36 44"/><path d="M12 44h24"/><path d="M15 34h18"/><path d="M17 27h14"/><path d="M15 34 33 27"/><path d="M33 34 15 27"/></g></svg>
+    </div>
+    <div class="clock">
+      <div class="t num" id="clock">--:--</div>
+      <div class="pill"><span class="dot"></span> System nominal</div>
+    </div>
+    <div class="cpu-meter" id="cpuMeter" role="img" aria-label="ESP32 CPU load 24 percent" title="ESP32 CPU load">
+      <span class="cpu-label">CPU</span>
+      <span class="cpu-track" aria-hidden="true"><i id="cpuBar" style="width:24%"></i></span>
+      <span class="cpu-val num" id="cpuVal">24%</span>
+    </div>
+    <button class="pill" id="soundToggle" type="button" aria-pressed="true" aria-label="Toggle tap sound" title="Tap sound on / off">Sound: On</button>
+    <button class="pill" id="themeToggle" type="button" aria-pressed="false" aria-label="Toggle light and dark mode" title="Toggle light / dark mode">☀</button>
+  </header>
+
+  <!-- ============ POWER FLOW ============ -->
+  <section class="view active" id="view-flow">
+    <div class="flow">
+
+      <button class="card solar" id="solarCard" type="button" aria-haspopup="dialog">
+        <div class="head"><div class="label">☀ Solar</div><div class="sub">PV Array</div></div>
+        <div class="big num"><span id="pvKw">6.42</span><small> kW</small></div>
+        <div class="strings">
+          <div class="string" data-base="1.72"><div class="sn">String 1</div><div class="bar"><i style="width:81.9%"></i></div><div class="sv num">1.72 kW</div></div>
+          <div class="string" data-base="1.68"><div class="sn">String 2</div><div class="bar"><i style="width:80%"></i></div><div class="sv num">1.68 kW</div></div>
+          <div class="string" data-base="1.55"><div class="sn">String 3</div><div class="bar"><i style="width:73.8%"></i></div><div class="sv num">1.55 kW</div></div>
+          <div class="string" data-base="1.47"><div class="sn">String 4</div><div class="bar"><i style="width:70%"></i></div><div class="sv num">1.47 kW</div></div>
+        </div>
+        <div class="foot">Today <b class="num" id="pvToday">31.8 kWh</b> · MPPT 1 + 2 active</div>
+      </button>
+
+      <button class="card gen" id="genCard" type="button" aria-haspopup="dialog">
+        <div class="head"><div class="label">Generator</div><div class="sub">Standby</div></div>
+        <div class="genchart" role="img" aria-label="Mini graph of generator output during its last run, 6 days ago: it ramps up, runs steady for 1 hour 24 minutes, then shuts down">
+          <svg viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+            <path d="M0,32 L0,30 L18,30 L26,28 L34,10 L42,6 L58,7 L66,9 L74,26 L82,30 L100,30 L100,32 Z" fill="var(--gen)" opacity="0.16"></path>
+            <polyline points="0,30 18,30 26,28 34,10 42,6 58,7 66,9 74,26 82,30 100,30" fill="none" stroke="var(--gen)" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"></polyline>
+            <circle cx="50" cy="6.5" r="2.2" fill="var(--gen)"></circle>
+          </svg>
+          <div class="lc-cap"><span>Start</span><span><b>Last run · Output · 1 h 24 min</b></span><span>Stop</span></div>
+        </div>
+        <div class="big num">0.00<small> kW</small></div>
+        <div class="foot">Auto-start at <b id="flowStartSoc">30% SOC</b> · Stops at <b id="flowStopSoc">90%</b> · Last run 6 days ago</div>
+      </button>
+
+      <div class="card inverter">
+        <div class="mode">Inverter · <span id="invMode">Off-grid mode</span> · 12 kW</div>
+        <div class="inv-top"><div class="model">RX-12K</div><div class="mppt">MPPT</div></div>
+        <div class="flowline" aria-hidden="true"><i></i></div>
+        <div class="pv-strings">
+          <div class="ms"><span class="mk">String 1</span><span class="mv num"><span id="pvV1">342</span><small> V</small></span></div>
+          <div class="ms"><span class="mk">String 2</span><span class="mv num"><span id="pvV2">338</span><small> V</small></span></div>
+          <div class="ms"><span class="mk">String 3</span><span class="mv num"><span id="pvV3">345</span><small> V</small></span></div>
+          <div class="ms"><span class="mk">String 4</span><span class="mv num"><span id="pvV4">336</span><small> V</small></span></div>
+        </div>
+        <div class="inv-grid">
+          <div><div class="k">AC Output</div><div class="v num"><span id="acV">120.4</span> V</div></div>
+          <div><div class="k">Frequency</div><div class="v num">60.0 Hz</div></div>
+          <div><div class="k">Temp</div><div class="v num">41°C</div></div>
+        </div>
+      </div>
+
+      <button class="card battery" id="batteryCard" aria-haspopup="dialog">
+        <div class="head"><div class="label">Battery</div><div class="sub">10 × RX-LFP48100</div></div>
+        <div class="bigrow">
+          <div class="big num"><span id="soc">78</span><small> %</small></div>
+          <div class="nomv"><span class="nomv-v num">51.2<small> V</small></span><span class="nomv-k">Nominal</span></div>
+        </div>
+        <div class="socbar"><i id="socBar" style="width:78%"></i></div>
+        <div class="pack-minis" role="img" aria-label="Ten mini bar graphs, two stacks of five, one per battery pack, showing each pack's voltage off the 53.0 volt nominal. Centre is nominal in green, a bar to the left in yellow means under voltage, a bar to the right in red means over voltage. Packs 3 and 8 sit on nominal, packs 1, 2, 6 and 7 are under, packs 4, 5, 9 and 10 are over.">
+          <div class="pm-head"><span>Packs · voltage off nominal</span><span class="pm-legend">◀ under · <b>nominal</b> · over ▶</span></div>
+          <div class="pm-grid">
+            <div class="pm-stack">
+              <div class="pm" title="Pack 1: 52.6 V — 0.4 V under nominal"><span class="pl">P1</span><span class="track"><i class="fill under" style="left:10%;width:40%"></i><i class="ctr"></i></span></div>
+              <div class="pm" title="Pack 2: 52.8 V — 0.2 V under nominal"><span class="pl">P2</span><span class="track"><i class="fill under" style="left:30%;width:20%"></i><i class="ctr"></i></span></div>
+              <div class="pm" title="Pack 3: 53.0 V — on nominal"><span class="pl">P3</span><span class="track"><i class="fill nom" style="left:47%;width:6%"></i><i class="ctr"></i></span></div>
+              <div class="pm" title="Pack 4: 53.2 V — 0.2 V over nominal"><span class="pl">P4</span><span class="track"><i class="fill over" style="left:50%;width:20%"></i><i class="ctr"></i></span></div>
+              <div class="pm" title="Pack 5: 53.4 V — 0.4 V over nominal"><span class="pl">P5</span><span class="track"><i class="fill over" style="left:50%;width:40%"></i><i class="ctr"></i></span></div>
+            </div>
+            <div class="pm-stack">
+              <div class="pm" title="Pack 6: 52.6 V — 0.4 V under nominal"><span class="pl">P6</span><span class="track"><i class="fill under" style="left:10%;width:40%"></i><i class="ctr"></i></span></div>
+              <div class="pm" title="Pack 7: 52.8 V — 0.2 V under nominal"><span class="pl">P7</span><span class="track"><i class="fill under" style="left:30%;width:20%"></i><i class="ctr"></i></span></div>
+              <div class="pm" title="Pack 8: 53.0 V — on nominal"><span class="pl">P8</span><span class="track"><i class="fill nom" style="left:47%;width:6%"></i><i class="ctr"></i></span></div>
+              <div class="pm" title="Pack 9: 53.2 V — 0.2 V over nominal"><span class="pl">P9</span><span class="track"><i class="fill over" style="left:50%;width:20%"></i><i class="ctr"></i></span></div>
+              <div class="pm" title="Pack 10: 53.4 V — 0.4 V over nominal"><span class="pl">P10</span><span class="track"><i class="fill over" style="left:50%;width:40%"></i><i class="ctr"></i></span></div>
+            </div>
+          </div>
+        </div>
+        <div class="foot"><b class="num">51.2 kWh</b> bank · <span class="num" id="battKw">+3.18 kW</span> charging · <span class="num">53.1 V</span></div>
+      </button>
+
+      <button class="card load" id="loadCard" type="button" aria-haspopup="dialog">
+        <div class="head"><div class="label">Home Load</div><div class="sub">House</div></div>
+        <div class="loadchart" role="img" aria-label="Mini graph of today's home load over 24 hours: quiet overnight, a morning rise, a steady midday around 3 kilowatts, and an evening peak of 7.9 kilowatts">
+          <svg viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+            <path d="M0,32 L0,27 L4.3,27.7 L8.7,28 L13,28 L17.4,27.7 L21.7,26.4 L26.1,22.1 L30.4,16.2 L34.8,17.5 L39.1,19.8 L43.5,20.4 L47.8,19.1 L52.2,18.1 L56.5,19.5 L60.9,20.1 L65.2,18.8 L69.6,16.5 L73.9,11.6 L78.3,4 L82.6,7.6 L87,12.9 L91.3,17.1 L95.7,22.8 L100,19.3 L100,32 Z" fill="var(--load)" opacity="0.16"></path>
+            <polyline points="0,27 4.3,27.7 8.7,28 13,28 17.4,27.7 21.7,26.4 26.1,22.1 30.4,16.2 34.8,17.5 39.1,19.8 43.5,20.4 47.8,19.1 52.2,18.1 56.5,19.5 60.9,20.1 65.2,18.8 69.6,16.5 73.9,11.6 78.3,4 82.6,7.6 87,12.9 91.3,17.1 95.7,22.8 100,19.3" fill="none" stroke="var(--load)" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"></polyline>
+            <circle cx="100" cy="19.3" r="2.2" fill="var(--load)"></circle>
+          </svg>
+          <div class="lc-cap"><span>12a</span><span>6a</span><span><b>Today · 5-min samples</b></span><span>6p</span><span>Now</span></div>
+        </div>
+        <div class="big num"><span id="loadKw">3.24</span><small> kW</small></div>
+        <div class="foot">Today <b class="num">18.6 kWh</b> · Peak <b class="num">7.9 kW</b></div>
+      </button>
+
+    </div>
+  </section>
+
+  <!-- ============ BATTERY DETAIL (full screen) ============ -->
+  <section class="view" id="view-battery" role="dialog" aria-label="Battery pack details">
+    <div class="detail-head">
+      <button class="back backBtn">← Back</button>
+      <div class="title">Battery Bank <span>· 10 × RUiXU RX-LFP48100 · 51.2 kWh · 1,000 Ah @ 51.2 V</span></div>
+    </div>
+    <div class="bank-summary">
+      <div class="stat"><div class="k">State of Charge</div><div class="v num">78<small> %</small></div></div>
+      <div class="stat"><div class="k">Bank Voltage</div><div class="v num">53.1<small> V</small></div></div>
+      <div class="stat"><div class="k">Charge Current</div><div class="v num">+59<small> A</small></div></div>
+      <div class="stat"><div class="k">Energy Remaining</div><div class="v num">39.9<small> kWh</small></div></div>
+    </div>
+    <div class="packs" id="packs"></div>
+  </section>
+
+  <!-- ============ SOLAR DETAIL (full screen) ============ -->
+  <section class="view" id="view-solar" role="dialog" aria-label="Solar details">
+    <div class="detail-head">
+      <button class="back backBtn">← Back</button>
+      <div class="title">Solar <span>· PV Array · MPPT 1 + 2</span></div>
+    </div>
+    <div class="bank-summary">
+      <div class="stat"><div class="k">Producing</div><div class="v num">6.42<small> kW</small></div></div>
+      <div class="stat"><div class="k">Today</div><div class="v num">31.8<small> kWh</small></div></div>
+      <div class="stat"><div class="k">Peak Today</div><div class="v num">7.6<small> kW</small></div></div>
+      <div class="stat"><div class="k">Array Size</div><div class="v num">8.4<small> kWp</small></div></div>
+    </div>
+    <div class="strings-detail">
+      <div class="dcard"><div class="ph"><div class="pn">String 1</div><div class="ps num">1.72 kW</div></div><div class="bar"><i style="width:81.9%"></i></div><div class="meta"><b class="num">342 V</b> · <b class="num">5.0 A</b> · MPPT 1</div></div>
+      <div class="dcard"><div class="ph"><div class="pn">String 2</div><div class="ps num">1.68 kW</div></div><div class="bar"><i style="width:80%"></i></div><div class="meta"><b class="num">338 V</b> · <b class="num">5.0 A</b> · MPPT 1</div></div>
+      <div class="dcard"><div class="ph"><div class="pn">String 3</div><div class="ps num">1.55 kW</div></div><div class="bar"><i style="width:73.8%"></i></div><div class="meta"><b class="num">345 V</b> · <b class="num">4.5 A</b> · MPPT 2</div></div>
+      <div class="dcard"><div class="ph"><div class="pn">String 4</div><div class="ps num">1.47 kW</div></div><div class="bar"><i style="width:70%"></i></div><div class="meta"><b class="num">336 V</b> · <b class="num">4.4 A</b> · MPPT 2</div></div>
+    </div>
+  </section>
+
+  <!-- ============ GENERATOR DETAIL (full screen) ============ -->
+  <section class="view" id="view-gen" role="dialog" aria-label="Generator details">
+    <div class="detail-head">
+      <button class="back backBtn">← Back</button>
+      <div class="title">Generator <span>· Standby · Auto-start armed</span></div>
+      <div class="gen-runtime">Total runtime <b class="num">142 h</b></div>
+    </div>
+    <div class="bank-summary">
+      <div class="stat"><div class="k">Status</div><div class="v">Standby</div></div>
+      <div class="stat"><div class="k">Output</div><div class="v num">0.00<small> kW</small></div></div>
+      <div class="stat"><div class="k">Auto-Start At</div><div class="v num"><span id="statStartSoc">30</span><small> % SOC</small></div></div>
+      <div class="stat"><div class="k">Last Run</div><div class="v num">6<small> days ago</small></div></div>
+    </div>
+    <div class="genstrip" aria-label="Generator run history">
+      <div class="gs"><span class="gk">Starts</span><span class="gv num">38</span></div>
+      <div class="gs"><span class="gk">Last run</span><span class="gv num">1 h 24 min</span></div>
+      <div class="gs"><span class="gk">Exercise</span><span class="gv">Weekly · Mondays 10:00</span></div>
+      <div class="gs"><span class="gk">Auto-start</span><span class="gv" id="autoStartSummary">On — starts at 30% SOC, stops at 90%</span></div>
+    </div>
+    <div class="gen-main">
+    <div class="gensettings" aria-label="Generator auto-start settings">
+      <div class="gc-head">
+        <div class="gc-title">Auto-Start Settings — RX-12K Relay</div>
+        <div class="gc-status">Preview — drag to try · Saves to RX-12K once Modbus is verified</div>
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-head">
+          <label for="startSoc">Start generator at</label>
+          <span class="hint">Battery falls to this level</span>
+          <div class="slider-val num"><span id="startVal">30</span><small> % SOC</small></div>
+        </div>
+        <input type="range" id="startSoc" min="10" max="50" step="1" value="30" aria-label="Generator start percentage" />
+        <div class="scale"><span>10%</span><span>50%</span></div>
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-head">
+          <label for="stopSoc">Stop generator at</label>
+          <span class="hint">Runs until battery reaches this level</span>
+          <div class="slider-val num"><span id="stopVal">90</span><small> % SOC</small></div>
+        </div>
+        <input type="range" id="stopSoc" min="60" max="100" step="1" value="90" aria-label="Generator stop percentage" />
+        <div class="scale"><span>60%</span><span>100% — full charge</span></div>
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-head">
+          <label for="minRun">Minimum run time</label>
+          <span class="hint">Prevents short on/off cycling</span>
+          <div class="slider-val num"><span id="minRunVal">1</span><small id="minRunUnit"> hour</small></div>
+        </div>
+        <input type="range" id="minRun" min="1" max="4" step="1" value="1" aria-label="Minimum generator run time in hours" />
+        <div class="scale"><span>1 hour</span><span>2 hours</span><span>3 hours</span><span>4 hours</span></div>
+      </div>
+
+      <div class="run-summary" id="runSummary">Will start at <b>30% SOC</b>, then <b>run until 90%</b> — at least <b>1 hour</b> per start.</div>
+      <p class="run-note"><b>How it works:</b> Yes — once it starts, it just runs until the battery is charged to the Stop % above. There's no fixed run-until time and no 48-hour timer. The Stop % is the off switch. Minimum run time only stops it switching off too early if SOC bounces — after that minimum, it still keeps going until Stop % is reached. In percentage mode the RX-12K uses SOC for both points; it can also be switched to pack voltage instead.</p>
+    </div>
+    <div class="gencontrols">
+      <div class="gc-head">
+        <div class="gc-title">Manual Control</div>
+        <div class="gc-status">Modbus link not verified — controls locked</div>
+      </div>
+      <div class="gc-btns">
+        <button type="button" class="genbtn start" disabled aria-disabled="true">▶ Start Generator</button>
+        <button type="button" class="genbtn stop" disabled aria-disabled="true">■ Stop Generator</button>
+      </div>
+      <p class="gc-note">Start and stop unlock once the Modbus connection to the generator is verified. Until then, auto-start at 30% SOC stays in charge.</p>
+    </div>
+    </div>
+  </section>
+
+  <!-- ============ HOME LOAD DETAIL (full screen) ============ -->
+  <section class="view" id="view-load" role="dialog" aria-label="Home load day graph">
+    <div class="detail-head">
+      <button class="back backBtn">← Back</button>
+      <div class="title">Home Load <span>· Today · 24 hours · 5-min samples</span></div>
+    </div>
+    <div class="bank-summary">
+      <div class="stat"><div class="k">Now</div><div class="v num">3.24<small> kW</small></div></div>
+      <div class="stat"><div class="k">Today</div><div class="v num">18.6<small> kWh</small></div></div>
+      <div class="stat"><div class="k">Peak</div><div class="v num">7.9<small> kW · 7:40 PM</small></div></div>
+      <div class="stat"><div class="k">Day Average</div><div class="v num">0.78<small> kW</small></div></div>
+    </div>
+    <div class="bigchart" role="img" aria-label="Full graph of today's home load over 24 hours in 5-minute samples: quiet overnight, a morning rise, a steady midday around 3 kilowatts, and an evening peak of 7.9 kilowatts">
+      <div class="bc-row">
+        <div class="bc-axis" aria-hidden="true"><span>8 kW</span><span>6</span><span>4</span><span>2</span><span>0</span></div>
+        <svg viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+          <line x1="0" y1="8" x2="100" y2="8" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"></line>
+          <line x1="0" y1="16" x2="100" y2="16" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"></line>
+          <line x1="0" y1="24" x2="100" y2="24" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"></line>
+          <path d="M0,32 L0,27 L4.3,27.7 L8.7,28 L13,28 L17.4,27.7 L21.7,26.4 L26.1,22.1 L30.4,16.2 L34.8,17.5 L39.1,19.8 L43.5,20.4 L47.8,19.1 L52.2,18.1 L56.5,19.5 L60.9,20.1 L65.2,18.8 L69.6,16.5 L73.9,11.6 L78.3,4 L82.6,7.6 L87,12.9 L91.3,17.1 L95.7,22.8 L100,19.3 L100,32 Z" fill="var(--load)" opacity="0.16"></path>
+          <polyline points="0,27 4.3,27.7 8.7,28 13,28 17.4,27.7 21.7,26.4 26.1,22.1 30.4,16.2 34.8,17.5 39.1,19.8 43.5,20.4 47.8,19.1 52.2,18.1 56.5,19.5 60.9,20.1 65.2,18.8 69.6,16.5 73.9,11.6 78.3,4 82.6,7.6 87,12.9 91.3,17.1 95.7,22.8 100,19.3" fill="none" stroke="var(--load)" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"></polyline>
+          <circle cx="78.3" cy="4" r="2.2" fill="var(--load)"></circle>
+          <circle cx="100" cy="19.3" r="2.2" fill="var(--load)"></circle>
+        </svg>
+      </div>
+      <div class="lc-cap"><span>12a</span><span>3a</span><span>6a</span><span>9a</span><span>12p</span><span>3p</span><span>6p</span><span><b>Peak 7.9 kW</b></span><span>Now</span></div>
+    </div>
+  </section>
+
+  <!-- ============ SETTINGS ============ -->
+  <section class="view" id="view-settings">
+    <div class="detail-head">
+      <button class="back backBtn">← Back</button>
+      <div class="title">Settings</div>
+    </div>
+    <div class="settingswrap">
+      <div class="setcard" id="netCard">
+        <div class="net-inline">
+          <h2>Network — Ethernet</h2>
+          <p>The monitor gets its address by DHCP by default — plug in the cable and it comes up on your network. Turn DHCP off to set a fixed address on this screen.</p>
+          <div class="row">
+            <div class="rl">DHCP</div>
+            <label class="switch">
+              <input type="checkbox" id="dhcpToggle" aria-label="Use DHCP" checked />
+              <span class="track"></span>
+            </label>
+          </div>
+          <div class="row"><div class="rl">Current IP</div><div class="rv num" id="curIp">192.168.1.142 (DHCP)</div></div>
+          <div class="row"><div class="rl">Link</div><div class="rv">Ethernet · 100 Mbps · Connected</div></div>
+          <div class="fields" id="staticFields">
+            <div class="field"><label for="fIp">IP Address</label><input id="fIp" class="num" inputmode="numeric" value="192.168.1.50" disabled /></div>
+            <div class="field"><label for="fMask">Subnet Mask</label><input id="fMask" class="num" inputmode="numeric" value="255.255.255.0" disabled /></div>
+            <div class="field"><label for="fGw">Gateway</label><input id="fGw" class="num" inputmode="numeric" value="192.168.1.1" disabled /></div>
+            <div class="field"><label for="fDns">DNS</label><input id="fDns" class="num" inputmode="numeric" value="192.168.1.1" disabled /></div>
+          </div>
+          <div class="netnote" id="netNote">Static fields unlock when DHCP is off — tap a field, then type with the keypad. In this preview nothing is saved — the real monitor applies changes on its touchscreen.</div>
+          <div class="keypad" id="keypad" aria-label="Numeric keypad">
+            <button type="button" data-k="1">1</button>
+            <button type="button" data-k="2">2</button>
+            <button type="button" data-k="3">3</button>
+            <button type="button" data-k="4">4</button>
+            <button type="button" data-k="5">5</button>
+            <button type="button" data-k="6">6</button>
+            <button type="button" data-k="7">7</button>
+            <button type="button" data-k="8">8</button>
+            <button type="button" data-k="9">9</button>
+            <button type="button" data-k=".">.</button>
+            <button type="button" data-k="0">0</button>
+            <button type="button" data-k="back" aria-label="Backspace">⌫</button>
+            <button type="button" data-k="next" class="next">Next field →</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<script>
+  var views = { flow: document.getElementById('view-flow'), battery: document.getElementById('view-battery'), settings: document.getElementById('view-settings'), solar: document.getElementById('view-solar'), gen: document.getElementById('view-gen'), load: document.getElementById('view-load') };
+  var navs = { flow: document.getElementById('navFlow'), battery: document.getElementById('navBatt'), settings: document.getElementById('navSettings') };
+  function show(name){
+    Object.keys(views).forEach(function(k){ views[k].classList.toggle('active', k===name); });
+    Object.keys(navs).forEach(function(k){ navs[k].classList.toggle('on', k===name); });
+    if(name === 'battery') buildPacks();
+  }
+  document.getElementById('batteryCard').addEventListener('click', function(){ show('battery'); });
+  document.getElementById('solarCard').addEventListener('click', function(){ show('solar'); });
+  document.getElementById('genCard').addEventListener('click', function(){ show('gen'); });
+  document.getElementById('loadCard').addEventListener('click', function(){ show('load'); });
+  document.querySelectorAll('.backBtn').forEach(function(b){ b.addEventListener('click', function(){ show('flow'); }); });
+  navs.flow.addEventListener('click', function(){ show('flow'); closeMenu(); });
+  navs.battery.addEventListener('click', function(){ show('battery'); closeMenu(); });
+  navs.settings.addEventListener('click', function(){ show('settings'); closeMenu(); });
+
+  // Hamburger menu (top left of the title bar): opens/closes the
+  // Power Flow / Battery / Settings menu that replaced the bottom nav.
+  var menuBtn = document.getElementById('menuBtn');
+  var mainMenu = document.getElementById('mainMenu');
+  function closeMenu(){
+    if(!mainMenu) return;
+    mainMenu.classList.remove('open');
+    if(menuBtn) menuBtn.setAttribute('aria-expanded', 'false');
+  }
+  if(menuBtn && mainMenu){
+    menuBtn.addEventListener('click', function(){
+      var open = mainMenu.classList.toggle('open');
+      menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+    document.addEventListener('click', function(e){
+      if(!mainMenu.classList.contains('open')) return;
+      if(e.target.closest && e.target.closest('.menu-wrap')) return;
+      closeMenu();
+    });
+    document.addEventListener('keydown', function(e){
+      if(e.key === 'Escape') closeMenu();
+    });
+  }
+  // Grid status: the top-bar pylon icon is a status-only indicator
+  // (green = grid power on, gray = no grid voltage). It is not a control —
+  // no click handler is attached, so tapping it does nothing.
+
+  // Light / dark theme toggle — icon only
+  var themeToggle = document.getElementById('themeToggle');
+  themeToggle.addEventListener('click', function(){
+    var light = document.body.classList.toggle('light');
+    themeToggle.textContent = light ? '☾' : '☀';
+    themeToggle.setAttribute('aria-pressed', light ? 'true' : 'false');
+    themeToggle.setAttribute('aria-label', light ? 'Switch to dark mode' : 'Switch to light mode');
+  });
+
+  // TNG-style chirp on button taps, synthesized with Web Audio (no audio files)
+  var soundOn = true, audioCtx = null;
+  function chirp(){
+    if(!soundOn) return;
+    try{
+      if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if(audioCtx.state === 'suspended') audioCtx.resume();
+      var t = audioCtx.currentTime;
+      [[1568, 0, 0.07], [2093, 0.08, 0.1]].forEach(function(n){
+        var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+        o.type = 'sine'; o.frequency.value = n[0];
+        g.gain.setValueAtTime(0.0001, t + n[1]);
+        g.gain.exponentialRampToValueAtTime(0.12, t + n[1] + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + n[1] + n[2]);
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(t + n[1]); o.stop(t + n[1] + n[2] + 0.02);
+      });
+    }catch(e){}
+  }
+  document.addEventListener('click', function(e){
+    if(e.target.closest && e.target.closest('button')) chirp();
+  });
+  var soundToggle = document.getElementById('soundToggle');
+  soundToggle.addEventListener('click', function(){
+    soundOn = !soundOn;
+    soundToggle.textContent = soundOn ? 'Sound: On' : 'Sound: Off';
+    soundToggle.setAttribute('aria-pressed', soundOn ? 'true' : 'false');
+  });
+
+  // Pack detail data (preview sample values for the 10-pack bank).
+  // Built lazily on first open of the battery view, then reused.
+  var packsBuilt = false;
+  function buildPacks(){
+    if(packsBuilt) return;
+    packsBuilt = true;
+    var packSoc = [79,78,78,77,79,78,76,78,79,77];
+    var packsEl = document.getElementById('packs');
+    packSoc.forEach(function(soc, i){
+      var v = (52.6 + (i % 5) * 0.2).toFixed(1);
+      var t = 21 + (i % 4);
+      var d = document.createElement('div');
+      d.className = 'pack';
+      d.innerHTML = '<div class="ph"><div class="pn">Pack ' + (i+1) + '</div><div class="ps num">' + soc + '%</div></div>' +
+        '<div class="bar"><i style="width:' + soc + '%"></i></div>' +
+        '<div class="meta"><b class="num">' + v + ' V</b> · <b class="num">' + t + '°C</b> · 5.12 kWh<br>Cycles <b class="num">' + (212 + i*3) + '</b> · Health <b>Good</b></div>';
+      packsEl.appendChild(d);
+    });
+  }
+
+  // DHCP toggle: unlock static fields
+  var dhcp = document.getElementById('dhcpToggle');
+  var staticInputs = document.querySelectorAll('#staticFields input');
+  var netCard = document.getElementById('netCard');
+  dhcp.addEventListener('change', function(){
+    staticInputs.forEach(function(inp){ inp.disabled = dhcp.checked; });
+    netCard.classList.toggle('static', !dhcp.checked);
+    document.getElementById('curIp').textContent = dhcp.checked ? '192.168.1.142 (DHCP)' : document.getElementById('fIp').value + ' (static)';
+    if(!dhcp.checked) document.getElementById('fIp').focus();
+  });
+
+  // On-screen numeric keypad: types into the tapped static field
+  var activeField = document.getElementById('fIp');
+  staticInputs.forEach(function(inp){
+    inp.addEventListener('focus', function(){ activeField = inp; });
+    inp.addEventListener('click', function(){ activeField = inp; });
+  });
+  document.querySelectorAll('#keypad button').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      if(dhcp.checked || !activeField) return;
+      var k = btn.getAttribute('data-k');
+      if(k === 'back'){
+        activeField.value = activeField.value.slice(0, -1);
+      } else if(k === 'next'){
+        var list = Array.prototype.slice.call(staticInputs);
+        var nxt = list[(list.indexOf(activeField) + 1) % list.length];
+        activeField = nxt; nxt.focus();
+        return;
+      } else {
+        activeField.value += k;
+      }
+      if(activeField.id === 'fIp'){
+        document.getElementById('curIp').textContent = activeField.value + ' (static)';
+      }
+    });
+  });
+
+  // Generator auto-start sliders: keep start < stop with a 20% gap,
+  // and keep every label on the page in sync with the chosen values.
+  var startSocEl = document.getElementById('startSoc');
+  var stopSocEl = document.getElementById('stopSoc');
+  var minRunEl = document.getElementById('minRun');
+  function fmtHours(h){
+    return h + (h===1 ? ' hour' : ' hours');
+  }
+  function setPillFill(el){
+    if(!el) return;
+    var min = parseFloat(el.min), max = parseFloat(el.max), v = parseFloat(el.value);
+    var p = max > min ? ((v - min) / (max - min)) * 100 : 50;
+    el.style.setProperty('--p', p + '%');
+  }
+  function syncGenSettings(changed){
+    var s = parseInt(startSocEl.value, 10);
+    var e = parseInt(stopSocEl.value, 10);
+    var m = parseInt(minRunEl.value, 10);
+    if(e - s < 20){
+      if(changed === 'start'){ e = Math.min(100, s + 20); stopSocEl.value = e; }
+      else { s = Math.max(10, e - 20); startSocEl.value = s; }
+    }
+    document.getElementById('startVal').textContent = s;
+    document.getElementById('stopVal').textContent = e;
+    document.getElementById('minRunVal').textContent = m;
+    document.getElementById('minRunUnit').textContent = m===1 ? ' hour' : ' hours';
+    document.getElementById('statStartSoc').textContent = s;
+    document.getElementById('flowStartSoc').textContent = s + '% SOC';
+    document.getElementById('flowStopSoc').textContent = e + '%';
+    document.getElementById('autoStartSummary').textContent = 'On — starts at ' + s + '% SOC, stops at ' + e + '%';
+    document.getElementById('runSummary').innerHTML = 'Will start at <b>' + s + '% SOC</b>, then <b>run until ' + e + '%</b> — at least <b>' + fmtHours(m) + '</b> per start.';
+    setPillFill(startSocEl); setPillFill(stopSocEl); setPillFill(minRunEl);
+  }
+  if(startSocEl && stopSocEl && minRunEl){
+    startSocEl.addEventListener('input', function(){ syncGenSettings('start'); });
+    stopSocEl.addEventListener('input', function(){ syncGenSettings('stop'); });
+    minRunEl.addEventListener('input', function(){ syncGenSettings('min'); });
+    syncGenSettings();
+  }
+
+  // Clock
+  function tickClock(){
+    var now = new Date();
+    var hh = String(now.getHours()).padStart(2,'0'), mm = String(now.getMinutes()).padStart(2,'0');
+    document.getElementById('clock').textContent = hh + ':' + mm;
+  }
+  tickClock(); setInterval(tickClock, 15000);
+
+  // Gentle live-feel drift on the headline numbers (preview only).
+  // Lean by design: one timer, element refs cached once, DOM writes only
+  // when a value actually changes, and no work while the flow view is
+  // not on screen or the page is hidden.
+  function setText(el, txt){ if(el && el.textContent !== txt) el.textContent = txt; }
+  function jitter(id, base, spread, dec){
+    setText(document.getElementById(id), (base + (Math.random()-0.5)*spread).toFixed(dec));
+  }
+  // Solar strings drift gently; the headline total is their sum
+  var stringRows = [];
+  document.querySelectorAll('.string').forEach(function(row){
+    stringRows.push({
+      base: parseFloat(row.getAttribute('data-base')),
+      sv: row.querySelector('.sv'),
+      bar: row.querySelector('.bar i')
+    });
+  });
+  var pvKwEl = document.getElementById('pvKw');
+  function updateStrings(){
+    var total = 0;
+    stringRows.forEach(function(r){
+      var v = Math.max(0, r.base + (Math.random()-0.5)*0.12);
+      total += v;
+      setText(r.sv, v.toFixed(2) + ' kW');
+      var w = (v/2.1*100).toFixed(1) + '%';
+      if(r.bar.style.width !== w) r.bar.style.width = w;
+    });
+    setText(pvKwEl, total.toFixed(2));
+  }
+  var cpuValEl = document.getElementById('cpuVal');
+  var cpuBarEl = document.getElementById('cpuBar');
+  var cpuMeterEl = document.getElementById('cpuMeter');
+  function updateCpu(){
+    var v = Math.round(24 + (Math.random()-0.5)*10);
+    if(v < 8) v = 8; if(v > 62) v = 62;
+    setText(cpuValEl, v + '%');
+    if(cpuBarEl) cpuBarEl.style.width = v + '%';
+    if(cpuMeterEl) cpuMeterEl.setAttribute('aria-label', 'ESP32 CPU load ' + v + ' percent');
+  }
+  setInterval(function(){
+    updateCpu();
+    if(document.hidden || !views.flow.classList.contains('active')) return;
+    updateStrings();
+    jitter('loadKw', 3.24, 0.6, 2);
+    jitter('acV', 120.4, 0.8, 1);
+    jitter('pvV1', 342, 8, 0);
+    jitter('pvV2', 338, 8, 0);
+    jitter('pvV3', 345, 8, 0);
+    jitter('pvV4', 336, 8, 0);
+  }, 3000);
+</script>
+</body>
+</html>
