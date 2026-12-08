@@ -97,7 +97,8 @@ impl CpuTemp {
             let cfg = esp_idf_svc::sys::temperature_sensor_config_t {
                 range_min: -10,
                 range_max: 80,
-                clk_src: esp_idf_svc::sys::temperature_sensor_clk_src_t_TEMPERATURE_SENSOR_CLK_SRC_DEFAULT,
+                clk_src: esp_idf_svc::sys::soc_periph_temperature_sensor_clk_src_t_TEMPERATURE_SENSOR_CLK_SRC_DEFAULT,
+                flags: Default::default(),
             };
             if esp_idf_svc::sys::temperature_sensor_install(&cfg, &mut handle)
                 == esp_idf_svc::sys::ESP_OK
