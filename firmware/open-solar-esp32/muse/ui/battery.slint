@@ -1,0 +1,85 @@
+// Battery detail — bank totals + all 10 packs in two rows of five.
+import { Card, StatCard, DetailHead, Bar, Palette } from "theme.slint";
+import { Model } from "model.slint";
+
+export component PackCard inherits Rectangle {
+    in property <int> idx: 0;
+    background: Palette.panel;
+    border-width: 2px;
+    border-color: Palette.line;
+    border-radius: 12px;
+    clip: true;
+    Rectangle { x: 0; y: 0; width: 10px; height: 100%; background: Palette.batt; }
+    VerticalLayout {
+        padding-left: 10px + 16px;
+        padding-right: 16px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 4px;
+        alignment: center;
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: space-between;
+            Text {
+                text: "Pack \{idx + 1}";
+                font-size: Palette.small ? 17px : 22px;
+                font-weight: 800;
+                color: Palette.ink;
+            }
+            Text {
+                text: Model.packs[idx].soc + " %";
+                font-size: Palette.small ? 20px : 27px;
+                font-weight: 800;
+                color: Palette.batt;
+            }
+        }
+        Bar {
+            pct: Model.packs[idx].soc_num / 100;
+            fill: Palette.batt;
+            height: 12px;
+        }
+        Text {
+            text: Model.packs[idx].volts + " V · " + Model.packs[idx].temp + " °C · " + Model.packs[idx].cycles + " cycles · " + Model.packs[idx].health;
+            font-size: Palette.small ? 14px : 18px;
+            color: Palette.dim;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component BatteryScreen inherits Rectangle {
+    VerticalLayout {
+        DetailHead {
+            title: "Battery Bank";
+            subtitle: "· 10 × RUiXU RX-LFP48100 · 51.2 kWh · 1,000 Ah @ 51.2 V";
+        }
+        HorizontalLayout { // bank summary
+            padding-left: Palette.pad_x;
+            padding-right: Palette.pad_x;
+            padding-top: 16px;
+            spacing: 14px;
+            StatCard { k: "STATE OF CHARGE"; v: Model.batt_soc; unit: " %"; accent: Palette.batt; horizontal-stretch: 1; }
+            StatCard { k: "BANK VOLTAGE"; v: Model.batt_v2; unit: " V"; accent: Palette.batt; horizontal-stretch: 1; }
+            StatCard { k: "CHARGE CURRENT"; v: Model.batt_a; unit: " A"; accent: Palette.batt; horizontal-stretch: 1; }
+            StatCard { k: "ENERGY REMAINING"; v: Model.batt_kwh; unit: " kWh"; accent: Palette.batt; horizontal-stretch: 1; }
+        }
+        VerticalLayout { // packs, 5 x 2
+            vertical-stretch: 1;
+            padding-left: Palette.pad_x;
+            padding-right: Palette.pad_x;
+            padding-top: 14px;
+            padding-bottom: 20px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 12px;
+                vertical-stretch: 1;
+                for p[i] in Model.packs: PackCard { idx: i; horizontal-stretch: 1; visible: i < 5; }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                vertical-stretch: 1;
+                for p[i] in Model.packs: PackCard { idx: i; horizontal-stretch: 1; visible: i >= 5; }
+            }
+        }
+    }
+}

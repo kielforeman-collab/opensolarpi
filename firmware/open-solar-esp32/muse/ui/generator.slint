@@ -1,0 +1,293 @@
+// Generator detail — run history strip, auto-start sliders, manual control.
+// Start/Stop stay LOCKED (greyed, disabled) until a live Modbus scan verifies
+// the link and the register mapping is in the firmware (PLAN.md §7). The lock
+// reason is always visible — the preview's 800x600 hiding bug is NOT copied.
+import { StatCard, DetailHead, PillSlider, Palette } from "theme.slint";
+import { Model } from "model.slint";
+
+export component GenBtn inherits Rectangle {
+    in property <string> text: "";
+    in property <color> bg: Palette.batt;
+    in property <color> fg: #0a1408;
+    in property <bool> locked: true;
+    callback clicked();
+    height: Palette.small ? 44px : 56px;
+    background: bg;
+    border-radius: 14px;
+    border-width: 2px;
+    border-color: Palette.line;
+    opacity: locked ? 0.38 : 1.0;
+    Text {
+        text: text;
+        font-size: Palette.small ? 19px : 26px;
+        font-weight: 800;
+        color: fg;
+        width: 100%; height: 100%;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        enabled: !locked;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component GeneratorScreen inherits Rectangle {
+    VerticalLayout {
+        DetailHead {
+            title: "Generator";
+            subtitle: "· Standby · Auto-start armed";
+            runtime: Model.gen_runtime;
+        }
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding-left: Palette.pad_x;
+            padding-right: Palette.pad_x;
+            padding-top: 10px;
+            padding-bottom: 12px;
+            spacing: 10px;
+        HorizontalLayout { // summary
+            spacing: 10px;
+            StatCard { k: "STATUS"; v: Model.gen_status; unit: ""; accent: Palette.gen; horizontal-stretch: 1; }
+            StatCard { k: "OUTPUT"; v: Model.gen_kw; unit: " kW"; accent: Palette.gen; horizontal-stretch: 1; }
+            StatCard { k: "AUTO-START AT"; v: "\{Model.start_soc}"; unit: " % SOC"; accent: Palette.gen; horizontal-stretch: 1; }
+            StatCard { k: "LAST RUN"; v: "6"; unit: " days ago"; accent: Palette.gen; horizontal-stretch: 1; }
+        }
+        // run history strip (hidden below 800x600)
+        Rectangle {
+            visible: !Palette.small;
+            background: Palette.panel;
+            border-width: 2px;
+            border-color: Palette.line;
+            border-radius: 20px;
+            clip: true;
+            Rectangle { x: 0; y: 0; width: 16px; height: 100%; background: Palette.gen; }
+            HorizontalLayout {
+                padding-left: 16px + 22px;
+                padding-right: 22px;
+                padding-top: 14px;
+                padding-bottom: 14px;
+                spacing: 30px;
+                HorizontalLayout {
+                    spacing: 9px;
+                    Text { text: "STARTS"; font-size: 16px; font-weight: 700; color: Palette.faint; }
+                    Text { text: Model.gen_starts; font-size: 21px; font-weight: 700; color: Palette.ink; }
+                }
+                HorizontalLayout {
+                    spacing: 9px;
+                    Text { text: "LAST RUN"; font-size: 16px; font-weight: 700; color: Palette.faint; }
+                    Text { text: Model.gen_last_run; font-size: 21px; font-weight: 700; color: Palette.ink; }
+                }
+                HorizontalLayout {
+                    spacing: 9px;
+                    Text { text: "EXERCISE"; font-size: 16px; font-weight: 700; color: Palette.faint; }
+                    Text { text: Model.gen_exercise; font-size: 21px; font-weight: 700; color: Palette.ink; }
+                }
+                HorizontalLayout {
+                    spacing: 9px;
+                    Text { text: "AUTO-START"; font-size: 16px; font-weight: 700; color: Palette.faint; }
+                    Text { text: Model.gen_auto_text; font-size: 21px; font-weight: 700; color: Palette.ink; }
+                }
+            }
+        }
+        HorizontalLayout { // settings + manual control
+            vertical-stretch: 1;
+            spacing: 12px;
+            Rectangle { // auto-start settings
+                horizontal-stretch: 1.65;
+                background: Palette.panel;
+                border-width: 2px;
+                border-color: Palette.line;
+                border-radius: 20px;
+                clip: true;
+                Rectangle { x: 0; y: 0; width: 16px; height: 100%; background: Palette.gen; }
+                VerticalLayout {
+                    padding-left: 16px + 18px;
+                    padding-right: 18px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: space-between;
+                        Text {
+                            text: "AUTO-START SETTINGS — RX-12K RELAY";
+                            font-size: Palette.small ? 19px : 26px;
+                            font-weight: 800;
+                            color: Palette.ink;
+                        }
+                        Text {
+                            text: "Saves to RX-12K once Modbus is verified";
+                            font-size: Palette.small ? 14px : 19px;
+                            font-weight: 700;
+                            color: Palette.warn;
+                        }
+                    }
+                    VerticalLayout { // start slider
+                        spacing: 0;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: space-between;
+                            Text { text: "Start generator at"; font-size: Palette.small ? 17px : 23px; font-weight: 700; color: Palette.ink; }
+                            Text { text: "Battery falls to this level"; font-size: Palette.small ? 13px : 16px; font-weight: 600; color: Palette.faint; }
+                            HorizontalLayout {
+                                spacing: 3px;
+                                Text { text: "\{Model.start_soc}"; font-size: Palette.small ? 20px : 30px; font-weight: 800; color: Palette.gen; }
+                                Text { text: "% SOC"; font-size: Palette.small ? 10px : 15px; font-weight: 700; color: Palette.dim; }
+                            }
+                        }
+                        PillSlider {
+                            minimum: 10; maximum: 50;
+                            value: Model.start_soc;
+                            track_h: 24px; thumb_w: 54px; thumb_h: 34px;
+                            height: 38px;
+                            changed(v) => { Model.set_start_soc(v); }
+                        }
+                        HorizontalLayout {
+                            visible: !Palette.small;
+                            spacing: 6px;
+                            alignment: space-between;
+                            Text { text: "10%"; font-size: 11px; font-weight: 700; color: Palette.faint; }
+                            Text { text: "50%"; font-size: 11px; font-weight: 700; color: Palette.faint; }
+                        }
+                    }
+                    VerticalLayout { // stop slider
+                        spacing: 0;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: space-between;
+                            Text { text: "Stop generator at"; font-size: Palette.small ? 17px : 23px; font-weight: 700; color: Palette.ink; }
+                            Text { text: "Runs until battery reaches this level"; font-size: Palette.small ? 13px : 16px; font-weight: 600; color: Palette.faint; }
+                            HorizontalLayout {
+                                spacing: 3px;
+                                Text { text: "\{Model.stop_soc}"; font-size: Palette.small ? 20px : 30px; font-weight: 800; color: Palette.gen; }
+                                Text { text: "% SOC"; font-size: Palette.small ? 10px : 15px; font-weight: 700; color: Palette.dim; }
+                            }
+                        }
+                        PillSlider {
+                            minimum: 60; maximum: 100;
+                            value: Model.stop_soc;
+                            track_h: 24px; thumb_w: 54px; thumb_h: 34px;
+                            height: 38px;
+                            changed(v) => { Model.set_stop_soc(v); }
+                        }
+                        HorizontalLayout {
+                            visible: !Palette.small;
+                            spacing: 6px;
+                            alignment: space-between;
+                            Text { text: "60%"; font-size: 11px; font-weight: 700; color: Palette.faint; }
+                            Text { text: "100% — FULL CHARGE"; font-size: 11px; font-weight: 700; color: Palette.faint; }
+                        }
+                    }
+                    VerticalLayout { // min run slider
+                        spacing: 0;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: space-between;
+                            Text { text: "Minimum run time"; font-size: Palette.small ? 17px : 23px; font-weight: 700; color: Palette.ink; }
+                            Text { text: "Prevents short on/off cycling"; font-size: Palette.small ? 13px : 16px; font-weight: 600; color: Palette.faint; }
+                            Text {
+                                text: Model.min_run_text;
+                                font-size: Palette.small ? 20px : 30px;
+                                font-weight: 800;
+                                color: Palette.gen;
+                            }
+                        }
+                        PillSlider {
+                            minimum: 1; maximum: 4;
+                            value: Model.min_run;
+                            track_h: 24px; thumb_w: 54px; thumb_h: 34px;
+                            height: 38px;
+                            changed(v) => { Model.set_min_run(v); }
+                        }
+                        HorizontalLayout {
+                            visible: !Palette.small;
+                            spacing: 6px;
+                            alignment: space-between;
+                            Text { text: "1 HOUR"; font-size: 11px; font-weight: 700; color: Palette.faint; }
+                            Text { text: "2 HOURS"; font-size: 11px; font-weight: 700; color: Palette.faint; }
+                            Text { text: "3 HOURS"; font-size: 11px; font-weight: 700; color: Palette.faint; }
+                            Text { text: "4 HOURS"; font-size: 11px; font-weight: 700; color: Palette.faint; }
+                        }
+                    }
+                    Rectangle { // run summary
+                        visible: !Palette.small;
+                        background: Palette.panel2;
+                        border-width: 1px;
+                        border-color: Palette.line;
+                        border-radius: 12px;
+                        Text {
+                            text: Model.run_summary;
+                            font-size: Palette.small ? 14px : 17px;
+                            color: Palette.ink;
+                            wrap: word-wrap;
+                            x: 12px; y: 8px;
+                            width: parent.width - 24px;
+                        }
+                        height: 44px;
+                    }
+                    Text { // run note
+                        visible: !Palette.small;
+                        text: "How it works: Yes — once it starts, it just runs until the battery is charged to the Stop % above. There's no fixed run-until time and no 48-hour timer. The Stop % is the off switch. Minimum run time only stops it switching off too early if SOC bounces — after that minimum, it still keeps going until Stop % is reached. In percentage mode the RX-12K uses SOC for both points; it can also be switched to pack voltage instead.";
+                        font-size: Palette.small ? 12px : 14px;
+                        color: Palette.dim;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            Rectangle { // manual control
+                horizontal-stretch: 1;
+                background: Palette.panel;
+                border-width: 2px;
+                border-color: Palette.line;
+                border-radius: 20px;
+                VerticalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: space-between;
+                        Text {
+                            text: "MANUAL CONTROL";
+                            font-size: Palette.small ? 19px : 26px;
+                            font-weight: 800;
+                            color: Palette.ink;
+                        }
+                        Text {
+                            text: "Modbus link not verified — controls locked";
+                            font-size: Palette.small ? 14px : 19px;
+                            font-weight: 700;
+                            color: Palette.warn;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 14px;
+                        GenBtn {
+                            text: "▶ START GENERATOR";
+                            bg: Palette.batt; fg: #0a1408;
+                            locked: Model.gen_locked;
+                            clicked => { Model.gen_start(); }
+                        }
+                        GenBtn {
+                            text: "■ STOP GENERATOR";
+                            bg: Palette.bad; fg: #ffffff;
+                            locked: Model.gen_locked;
+                            clicked => { Model.gen_stop(); }
+                        }
+                    }
+                    Text {
+                        text: Model.gen_lock_note;
+                        font-size: Palette.small ? 13px : 15px;
+                        color: Palette.dim;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+        }
+    }
+}

@@ -1,0 +1,6 @@
+[toolchain]
+# Pinned by esp-idf-template for RISC-V (newer nightlies cannot build `std`
+# for ESP-IDF yet, rust-lang/rust#164555). The P4 is RISC-V, so plain upstream
+# nightly works — no espup / Xtensa fork needed.
+channel = "nightly-2026-10-19"
+components = ["rust-src"]

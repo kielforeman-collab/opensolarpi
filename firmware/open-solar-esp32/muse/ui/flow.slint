@@ -1,0 +1,407 @@
+// Power Flow screen — the main screen. Three columns (1fr / 1.25fr / 1fr),
+// two rows; inverter spans both rows. All four big numbers share one size.
+// Tapping Solar / Generator / Battery / Home Load opens its detail screen.
+import { Card, CardHead, BigNum, Bar, Palette } from "theme.slint";
+import { Model } from "model.slint";
+
+export component StringRow inherits HorizontalLayout {
+    in property <int> idx: 0;
+    spacing: 10px;
+    Text {
+        text: "STRING \{idx + 1}";
+        font-size: Palette.small ? 12px : 17px;
+        font-weight: 700;
+        color: Palette.dim;
+        vertical-alignment: center;
+    }
+    Bar {
+        pct: Model.string_pct[idx];
+        fill: Palette.solar;
+        height: Palette.small ? 13px : 18px;
+        horizontal-stretch: 1;
+    }
+    Text {
+        text: Model.string_kw[idx] + " kW";
+        font-size: Palette.small ? 16px : 23px;
+        font-weight: 700;
+        color: Palette.ink;
+        vertical-alignment: center;
+    }
+}
+
+export component PackMini inherits HorizontalLayout {
+    in property <int> idx: 0;
+    spacing: 6px;
+    height: 18px;
+    Text {
+        text: "P\{idx + 1}";
+        font-size: 11.5px;
+        font-weight: 700;
+        color: Palette.dim;
+        width: 22px;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        height: 14px;
+        horizontal-stretch: 1;
+        background: Palette.line;
+        border-radius: 7px;
+        clip: true;
+        Rectangle { // fill: from centre, left (under, yellow) / right (over, red)
+            property <int> dev: Model.pack_dev[idx];
+            property <float> dv: Model.pack_dev_v[idx];
+            x: dev < 0 ? (0.5 + dv) * parent.width : dev > 0 ? 0.5 * parent.width : 0.47 * parent.width;
+            width: dev == 0 ? 0.06 * parent.width : Math.abs(dv) * parent.width;
+            height: 100%;
+            background: dev < 0 ? Palette.warn : dev > 0 ? Palette.bad : Palette.batt;
+            border-radius: 4px;
+        }
+        Rectangle { // centre mark
+            x: (parent.width - 2px) / 2;
+            y: 0; width: 2px; height: 100%;
+            background: Palette.panel;
+        }
+    }
+}
+
+export component FlowScreen inherits Rectangle {
+    HorizontalLayout {
+        padding-left: Palette.pad_x;
+        padding-right: Palette.pad_x;
+        padding-top: Palette.small ? 12px : 18px;
+        padding-bottom: Palette.small ? 12px : 18px;
+        spacing: Palette.gap;
+
+        // --- left column: solar over generator ---
+        VerticalLayout {
+            spacing: Palette.gap;
+            horizontal-stretch: 1;
+            Rectangle {
+                vertical-stretch: 1;
+                Card {
+                    width: 100%; height: 100%;
+                    accent: Palette.solar;
+                    CardHead { label: "☀ SOLAR"; sub: "PV Array"; }
+                    BigNum { value: Model.solar_kw; unit: "kW"; value_color: Palette.solar; }
+                    VerticalLayout {
+                        vertical-stretch: 1;
+                        spacing: 6px;
+                        alignment: space-around;
+                        visible: !Palette.small;
+                        for s[i] in Model.string_kw: StringRow { idx: i; }
+                    }
+                    Text {
+                        text: Model.solar_foot;
+                        font-size: Palette.small ? 13px : 20px;
+                        color: Palette.dim;
+                        wrap: word-wrap;
+                    }
+                }
+                TouchArea { clicked => { Model.navigate(2); } }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                Card {
+                    width: 100%; height: 100%;
+                    accent: Palette.gen;
+                    CardHead { label: "GENERATOR"; sub: Model.gen_status; }
+                    Rectangle { // mini last-run graph (dropped below 800x600)
+                        vertical-stretch: 1;
+                        visible: !Palette.small;
+                        VerticalLayout {
+                            Rectangle {
+                                vertical-stretch: 1;
+                                Path {
+                                    width: 100%; height: 100%;
+                                    commands: Model.gen_area;
+                                    fill: Palette.gen_soft;
+                                    viewbox-x: 0; viewbox-y: 0;
+                                    viewbox-width: 100; viewbox-height: 28;
+                                    fit: fill;
+                                }
+                                Path {
+                                    width: 100%; height: 100%;
+                                    commands: Model.gen_line;
+                                    fill: #00000000;
+                                    stroke: Palette.gen;
+                                    stroke-width: 2px;
+                                    viewbox-x: 0; viewbox-y: 0;
+                                    viewbox-width: 100; viewbox-height: 28;
+                                    fit: fill;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: space-between;
+                                Text { text: "START"; font-size: 14px; font-weight: 700; color: Palette.faint; }
+                                Text { text: Model.gen_chart_cap; font-size: 14px; font-weight: 700; color: Palette.dim; }
+                                Text { text: "STOP"; font-size: 14px; font-weight: 700; color: Palette.faint; }
+                            }
+                        }
+                    }
+                    Rectangle { visible: Palette.small; vertical-stretch: 1; }
+                    BigNum { value: Model.gen_kw; unit: "kW"; value_color: Palette.gen; }
+                    Text {
+                        text: Model.gen_foot;
+                        font-size: Palette.foot;
+                        color: Palette.dim;
+                        wrap: word-wrap;
+                    }
+                }
+                TouchArea { clicked => { Model.navigate(3); } }
+            }
+        }
+
+        // --- middle: inverter, full height ---
+        Card {
+            accent: Palette.inv;
+            bg: Palette.panel2;
+            horizontal-stretch: 1.25;
+            Text {
+                text: "Inverter · Off-grid mode · 12 kW";
+                font-size: Palette.small ? 15px : 24px;
+                font-weight: 600;
+                color: Palette.dim;
+            }
+            HorizontalLayout {
+                spacing: 14px;
+                alignment: space-between;
+                Text {
+                    text: "RX-12K";
+                    font-size: Palette.big;
+                    font-weight: 800;
+                    color: Palette.ink;
+                }
+                Text {
+                    text: "MPPT";
+                    font-size: Palette.small ? 19px : 30px;
+                    font-weight: 800;
+                    color: Palette.inv;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle { // purple Cylon flowline — same 10px height as the battery bar
+                height: 10px;
+                background: Palette.line;
+                border-radius: 5px;
+                clip: true;
+                Rectangle {
+                    width: 40%;
+                    height: 100%;
+                    x: (Model.flow_pos * 1.4 - 0.4) * parent.width;
+                    background: Palette.inv;
+                    border-radius: 5px;
+                }
+            }
+            VerticalLayout { // one voltage row per PV string
+                spacing: 0;
+                for s[i] in Model.string_v: VerticalLayout {
+                    spacing: 0;
+                    Rectangle { height: 1px; background: Palette.line; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: space-between;
+                        Text {
+                            text: "STRING \{i + 1}";
+                            font-size: Palette.small ? 13px : 21px;
+                            font-weight: 700;
+                            color: Palette.dim;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: s;
+                                font-size: Palette.small ? 24px : 38px;
+                                font-weight: 800;
+                                color: Palette.ink;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: "V";
+                                font-size: Palette.small ? 12px : 19px;
+                                font-weight: 700;
+                                color: Palette.dim;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout { // AC output / frequency / temp
+                spacing: 18px;
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text { text: "AC OUTPUT"; font-size: Palette.small ? 12px : 17px; font-weight: 700; color: Palette.faint; }
+                    HorizontalLayout {
+                        spacing: 3px;
+                        Text { text: Model.inv_ac_v; font-size: Palette.small ? 20px : 30px; font-weight: 800; color: Palette.ink; }
+                        Text { text: "V"; font-size: Palette.small ? 10px : 15px; font-weight: 700; color: Palette.dim; }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text { text: "FREQUENCY"; font-size: Palette.small ? 12px : 17px; font-weight: 700; color: Palette.faint; }
+                    HorizontalLayout {
+                        spacing: 3px;
+                        Text { text: Model.inv_hz; font-size: Palette.small ? 20px : 30px; font-weight: 800; color: Palette.ink; }
+                        Text { text: "Hz"; font-size: Palette.small ? 10px : 15px; font-weight: 700; color: Palette.dim; }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text { text: "TEMP"; font-size: Palette.small ? 12px : 17px; font-weight: 700; color: Palette.faint; }
+                    HorizontalLayout {
+                        spacing: 3px;
+                        Text { text: Model.inv_temp; font-size: Palette.small ? 20px : 30px; font-weight: 800; color: Palette.ink; }
+                        Text { text: "°C"; font-size: Palette.small ? 10px : 15px; font-weight: 700; color: Palette.dim; }
+                    }
+                }
+            }
+        }
+
+        // --- right column: battery over home load ---
+        VerticalLayout {
+            spacing: Palette.gap;
+            horizontal-stretch: 1;
+            Rectangle {
+                vertical-stretch: 1;
+                Card {
+                    width: 100%; height: 100%;
+                    accent: Palette.batt;
+                    CardHead { label: "BATTERY"; sub: "10 × RX-LFP48100"; }
+                    HorizontalLayout { // big row: SOC left, nominal voltage right
+                        spacing: 14px;
+                        alignment: space-between;
+                        BigNum { value: Model.batt_soc; unit: "%"; value_color: Palette.batt; }
+                        VerticalLayout {
+                            spacing: 2px;
+                            alignment: end;
+                            HorizontalLayout {
+                                spacing: 3px;
+                                alignment: end;
+                                Text {
+                                    text: Model.batt_nominal_v;
+                                    font-size: Palette.small ? 26px : 41px;
+                                    font-weight: 800;
+                                    color: Palette.ink;
+                                }
+                                Text {
+                                    text: "V";
+                                    font-size: Palette.small ? 13px : 20px;
+                                    font-weight: 700;
+                                    color: Palette.dim;
+                                }
+                            }
+                            Text {
+                                text: "NOMINAL";
+                                font-size: Palette.small ? 10px : 13px;
+                                font-weight: 700;
+                                color: Palette.faint;
+                                horizontal-alignment: right;
+                            }
+                        }
+                    }
+                    Bar {
+                        pct: Model.batt_soc_num / 100;
+                        fill: Palette.batt;
+                        height: 10px;
+                    }
+                    VerticalLayout { // pack minis (dropped below 800x600)
+                        visible: !Palette.small;
+                        spacing: 3px;
+                        Text {
+                            text: "PACKS · VOLTAGE OFF NOMINAL";
+                            font-size: 14px;
+                            font-weight: 700;
+                            color: Palette.faint;
+                        }
+                        Text {
+                            text: "◀ UNDER · NOMINAL · OVER ▶";
+                            font-size: 11.5px;
+                            font-weight: 700;
+                            color: Palette.faint;
+                        }
+                        HorizontalLayout {
+                            spacing: 16px;
+                            VerticalLayout {
+                                spacing: 6px;
+                                horizontal-stretch: 1;
+                                for p[i] in Model.pack_dev: PackMini { idx: i; visible: i < 5; }
+                            }
+                            VerticalLayout {
+                                spacing: 6px;
+                                horizontal-stretch: 1;
+                                for p[i] in Model.pack_dev: PackMini { idx: i; visible: i >= 5; }
+                            }
+                        }
+                    }
+                    Text {
+                        text: Model.batt_foot;
+                        font-size: Palette.foot;
+                        color: Palette.dim;
+                        wrap: word-wrap;
+                    }
+                }
+                TouchArea { clicked => { Model.navigate(1); } }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                Card {
+                    width: 100%; height: 100%;
+                    accent: Palette.load;
+                    CardHead { label: "HOME LOAD"; sub: "House"; }
+                    Rectangle { // mini 24 h curve (dropped below 800x600)
+                        vertical-stretch: 1;
+                        visible: !Palette.small;
+                        VerticalLayout {
+                            Rectangle {
+                                vertical-stretch: 1;
+                                Path {
+                                    width: 100%; height: 100%;
+                                    commands: Model.load_area;
+                                    fill: Palette.load_soft;
+                                    viewbox-x: 0; viewbox-y: 0;
+                                    viewbox-width: 100; viewbox-height: 32;
+                                    fit: fill;
+                                }
+                                Path {
+                                    width: 100%; height: 100%;
+                                    commands: Model.load_line;
+                                    fill: #00000000;
+                                    stroke: Palette.load;
+                                    stroke-width: 2px;
+                                    viewbox-x: 0; viewbox-y: 0;
+                                    viewbox-width: 100; viewbox-height: 32;
+                                    fit: fill;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: space-between;
+                                Text { text: "00"; font-size: 14px; font-weight: 700; color: Palette.faint; }
+                                Text { text: "06"; font-size: 14px; font-weight: 700; color: Palette.faint; }
+                                Text { text: "TODAY · 5-MIN SAMPLES"; font-size: 14px; font-weight: 700; color: Palette.dim; }
+                                Text { text: "18"; font-size: 14px; font-weight: 700; color: Palette.faint; }
+                                Text { text: "NOW"; font-size: 14px; font-weight: 700; color: Palette.faint; }
+                            }
+                        }
+                    }
+                    Rectangle { visible: Palette.small; vertical-stretch: 1; }
+                    BigNum { value: Model.load_kw; unit: "kW"; value_color: Palette.load; }
+                    Text {
+                        text: Model.load_foot;
+                        font-size: Palette.foot;
+                        color: Palette.dim;
+                        wrap: word-wrap;
+                    }
+                }
+                TouchArea { clicked => { Model.navigate(4); } }
+            }
+        }
+    }
+}

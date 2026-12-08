@@ -1,0 +1,492 @@
+//! Shared system model for the OpenSolarPi ESP32 light monitor.
+//!
+//! Dependency-free (`core` only) so the firmware, the desktop simulator and
+//! tests all share one definition of the system state, the sample data and
+//! the chart paths. The UI (`.slint`) only ever displays what this model
+//! hands it; the firmware fills it from Modbus, the simulator from
+//! `sample_state()`.
+//!
+//! Staleness rule (PLAN.md §4): a reading is `Option`. `None` means no live
+//! data has been received for it and the UI must show "—", never a frozen
+//! number presented as live. `demo_mode` is the only exception: it shows
+//! sample data, and the UI labels the whole screen "SAMPLE DATA".
+
+pub const SCREEN_W_LARGE: u16 = 1280;
+pub const SCREEN_H_LARGE: u16 = 800;
+pub const SCREEN_W_SMALL: u16 = 640;
+pub const SCREEN_H_SMALL: u16 = 480;
+
+pub const PACK_COUNT: usize = 10;
+pub const STRING_COUNT: usize = 4;
+
+/// Nominal bank voltage (V) — the rack caption beside the SOC %.
+pub const NOMINAL_V: f32 = 51.2;
+/// Centre of the pack-mini deviation tracks (V). The minis are centred on
+/// the typical pack voltage, 53.0 V — NOT the 51.2 V rack nominal. A pack
+/// exactly at 53.0 V sits on nominal; 0.1 V of deviation fills 10% of the
+/// track (preview: 0.4 V under -> 40% bar from 10% to centre).
+pub const PACK_MINI_CENTRE_V: f32 = 53.0;
+/// |deviation| below this (V) counts as on nominal in the minis.
+pub const PACK_MINI_NOMINAL_TOL_V: f32 = 0.1;
+/// Bank capacity (kWh): 10 × RX-LFP48100 × 5.12 kWh.
+pub const BANK_KWH: f32 = 51.2;
+/// Inverter rating (kW).
+pub const INVERTER_KW: f32 = 12.0;
+
+/// How far a pack voltage may sit from the mini-track centre before it is
+/// flagged under (yellow, left) or over (red, right). Kept for reference;
+/// the minis use PACK_MINI_NOMINAL_TOL_V (0.1 V) around 53.0 V.
+pub const PACK_NOMINAL_TOL_V: f32 = 0.3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    PowerFlow,
+    Battery,
+    Solar,
+    Generator,
+    HomeLoad,
+    Settings,
+}
+
+impl Screen {
+    pub fn index(self) -> i32 {
+        match self {
+            Screen::PowerFlow => 0,
+            Screen::Battery => 1,
+            Screen::Solar => 2,
+            Screen::Generator => 3,
+            Screen::HomeLoad => 4,
+            Screen::Settings => 5,
+        }
+    }
+    pub fn from_index(i: i32) -> Screen {
+        match i {
+            1 => Screen::Battery,
+            2 => Screen::Solar,
+            3 => Screen::Generator,
+            4 => Screen::HomeLoad,
+            5 => Screen::Settings,
+            _ => Screen::PowerFlow,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Pack {
+    pub soc: f32,    // percent
+    pub volts: f32,  // V
+    pub temp_c: f32, // °C
+    pub cycles: u32,
+}
+
+impl Pack {
+    /// Volts off the mini-track centre (53.0 V), clamped to the half-track.
+    pub fn deviation_v(self) -> f32 {
+        (self.volts - PACK_MINI_CENTRE_V).clamp(-0.5, 0.5)
+    }
+    /// -1 under nominal, 0 nominal, +1 over nominal (mini-track sense).
+    pub fn deviation(self) -> i8 {
+        let d = self.deviation_v();
+        if d < -PACK_MINI_NOMINAL_TOL_V {
+            -1
+        } else if d > PACK_MINI_NOMINAL_TOL_V {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PvString {
+    pub kw: f32,
+    pub volts: f32,
+    pub amps: f32,
+    pub mppt: u8, // 1 or 2
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NetworkSettings {
+    pub dhcp: bool,
+    pub ip: [u8; 4],
+    pub mask: [u8; 4],
+    pub gateway: [u8; 4],
+    pub dns: [u8; 4],
+}
+
+impl Default for NetworkSettings {
+    fn default() -> Self {
+        Self {
+            dhcp: true,
+            ip: [192, 168, 1, 50],
+            mask: [255, 255, 255, 0],
+            gateway: [192, 168, 1, 1],
+            dns: [192, 168, 1, 1],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct GeneratorSettings {
+    pub auto_start: bool,
+    pub start_soc: u8, // 10..=50, default 30
+    pub stop_soc: u8,  // 60..=100, default 90
+    pub min_run_h: u8, // 1..=4 whole hours, default 1
+}
+
+impl Default for GeneratorSettings {
+    fn default() -> Self {
+        Self {
+            auto_start: true,
+            start_soc: 30,
+            stop_soc: 90,
+            min_run_h: 1,
+        }
+    }
+}
+
+impl GeneratorSettings {
+    /// Keep at least a 20% gap between start and stop (preview behaviour).
+    pub fn clamp(&mut self) {
+        self.start_soc = self.start_soc.clamp(10, 50);
+        self.stop_soc = self.stop_soc.clamp(60, 100);
+        if self.stop_soc - self.start_soc < 20 {
+            if self.start_soc + 20 <= 100 {
+                self.stop_soc = self.start_soc + 20;
+            } else {
+                self.start_soc = self.stop_soc - 20;
+            }
+        }
+        self.min_run_h = self.min_run_h.clamp(1, 4);
+    }
+}
+
+/// The whole system, as the UI sees it.
+#[derive(Clone, Debug)]
+pub struct SystemState {
+    pub screen: Screen,
+    /// true at 640x480 (essentials-only layout, charts dropped).
+    pub small_layout: bool,
+    /// Sample data on screen, labelled "SAMPLE DATA". True in the simulator
+    /// and on first flash (Phase 2); false once live Modbus data flows.
+    pub demo_mode: bool,
+    pub light_theme: bool,
+    pub sound_on: bool,
+    /// 24-hour clock, "HH:MM".
+    pub clock_hhmm: String,
+    pub cpu_pct: u8,
+    /// Grid pylon status only (never a toggle): true = grid voltage present.
+    pub grid_on: bool,
+
+    // --- readings: None = stale, UI shows "—" ---
+    pub solar_kw: Option<f32>,
+    pub solar_today_kwh: Option<f32>,
+    pub strings: [Option<PvString>; STRING_COUNT],
+    pub batt_soc: Option<f32>,     // percent
+    pub batt_v: Option<f32>,       // live bus voltage, V
+    pub batt_kw: Option<f32>,      // + charging / - discharging, kW
+    pub batt_kwh: Option<f32>,     // stored energy, kWh
+    pub packs: [Option<Pack>; PACK_COUNT],
+    pub load_kw: Option<f32>,
+    pub load_today_kwh: Option<f32>,
+    pub load_peak_kw: Option<f32>,
+    pub load_avg_kw: Option<f32>,
+    pub load_curve: Option<Vec<f32>>, // 288 samples, one per 5 min, kW
+    pub gen_kw: Option<f32>,
+    pub gen_v: Option<f32>,
+    pub gen_runtime_h: u32,
+    pub gen_starts: u32,
+    pub gen_last_run: String, // e.g. "6 days ago"
+    pub gen_last_run_h: u32,  // duration of last run, minutes
+    pub ac_v: Option<f32>,
+    pub ac_hz: Option<f32>,
+    pub inv_temp_c: Option<f32>,
+
+    // --- generator control (PLAN.md §7) ---
+    /// true until a live Modbus scan verifies the link AND the register
+    /// mapping is recorded in the repo and put into firmware. While locked,
+    /// Start/Stop are disabled and auto-start stays a display-only setting.
+    pub gen_locked: bool,
+    pub gen: GeneratorSettings,
+
+    // --- network ---
+    pub net: NetworkSettings,
+    /// On-screen keypad edit buffers for the static fields (display only).
+    /// Mirror the saved values while DHCP is on; hold the in-progress edit
+    /// while it is off. Parsed back into `net` on save.
+    pub net_edit: [String; 4],
+    /// Which static field the keypad is editing (0 ip, 1 mask, 2 gateway, 3 dns).
+    pub keypad_field: u8,
+    pub current_ip: Option<[u8; 4]>,
+    pub link_up: bool,
+}
+
+impl SystemState {
+    /// Generator status line: "Running" while it produces power, else "Standby".
+    pub fn gen_status(&self) -> String {
+        match self.gen_kw {
+            Some(kw) if kw > 0.05 => "Running".to_string(),
+            _ => "Standby".to_string(),
+        }
+    }
+    /// Last-run duration as "1 h 24 min".
+    pub fn gen_last_run_h_text(&self) -> String {
+        fmt_h_min(self.gen_last_run_h)
+    }
+}
+
+impl SystemState {
+    pub fn empty() -> Self {
+        Self {
+            screen: Screen::PowerFlow,
+            small_layout: false,
+            demo_mode: false,
+            light_theme: false,
+            sound_on: true,
+            clock_hhmm: "--:--".to_string(),
+            cpu_pct: 0,
+            grid_on: false,
+            solar_kw: None,
+            solar_today_kwh: None,
+            strings: [None; STRING_COUNT],
+            batt_soc: None,
+            batt_v: None,
+            batt_kw: None,
+            batt_kwh: None,
+            packs: [None; PACK_COUNT],
+            load_kw: None,
+            load_today_kwh: None,
+            load_peak_kw: None,
+            load_avg_kw: None,
+            load_curve: None,
+            gen_kw: None,
+            gen_v: None,
+            gen_runtime_h: 0,
+            gen_starts: 0,
+            gen_last_run: "—".to_string(),
+            gen_last_run_h: 0,
+            ac_v: None,
+            ac_hz: None,
+            inv_temp_c: None,
+            gen_locked: true,
+            gen: GeneratorSettings::default(),
+            net: NetworkSettings::default(),
+            net_edit: [
+                "192.168.1.50".to_string(),
+                "255.255.255.0".to_string(),
+                "192.168.1.1".to_string(),
+                "192.168.1.1".to_string(),
+            ],
+            keypad_field: 0,
+            current_ip: None,
+            link_up: false,
+        }
+    }
+}
+
+/// The exact sample values from `reference/gui-preview.html`.
+/// Used by the simulator and by first-flash demo mode.
+pub fn sample_state() -> SystemState {
+    let mut s = SystemState::empty();
+    s.demo_mode = true;
+    s.clock_hhmm = "14:32".to_string();
+    s.cpu_pct = 24;
+    s.grid_on = false;
+    s.solar_kw = Some(6.42);
+    s.solar_today_kwh = Some(31.8);
+    s.strings = [
+        Some(PvString { kw: 1.72, volts: 342.0, amps: 5.0, mppt: 1 }),
+        Some(PvString { kw: 1.68, volts: 338.0, amps: 5.0, mppt: 1 }),
+        Some(PvString { kw: 1.55, volts: 345.0, amps: 4.5, mppt: 2 }),
+        Some(PvString { kw: 1.47, volts: 336.0, amps: 4.4, mppt: 2 }),
+    ];
+    s.batt_soc = Some(78.0);
+    s.batt_v = Some(53.1);
+    s.batt_kw = Some(3.18);
+    s.batt_kwh = Some(39.9);
+    let socs = [79.0, 78.0, 78.0, 77.0, 79.0, 78.0, 76.0, 78.0, 79.0, 77.0];
+    for (i, p) in s.packs.iter_mut().enumerate() {
+        *p = Some(Pack {
+            soc: socs[i],
+            volts: 52.6 + (i % 5) as f32 * 0.2,
+            temp_c: (21 + (i % 4)) as f32,
+            cycles: (212 + i * 3) as u32,
+        });
+    }
+    s.load_kw = Some(3.24);
+    s.load_today_kwh = Some(18.6);
+    s.load_peak_kw = Some(7.9);
+    s.load_avg_kw = Some(0.78);
+    s.load_curve = Some(load_curve_sample());
+    s.gen_kw = Some(0.0);
+    s.gen_v = Some(0.0);
+    s.gen_runtime_h = 142;
+    s.gen_starts = 38;
+    s.gen_last_run = "6 days ago".to_string();
+    s.gen_last_run_h = 84;
+    s.ac_v = Some(120.4);
+    s.ac_hz = Some(60.0);
+    s.inv_temp_c = Some(41.0);
+    s.gen_locked = true;
+    s.current_ip = Some([192, 168, 1, 142]);
+    s.link_up = true;
+    s
+}
+
+// ---------------------------------------------------------------------------
+// Charts
+// ---------------------------------------------------------------------------
+
+/// The 24-hour home-load profile from the preview (polyline points in a
+/// 100 x 32 viewBox, y down). One point per hour, plus the closing point.
+pub const LOAD_CURVE_VIEWBOX: (f32, f32) = (100.0, 32.0);
+pub const LOAD_CURVE_POINTS: [(f32, f32); 26] = [
+    (0.0, 27.0),
+    (4.0, 27.0),
+    (8.0, 27.0),
+    (12.0, 27.0),
+    (16.0, 25.0),
+    (20.0, 27.0),
+    (24.0, 26.0),
+    (28.0, 24.0),
+    (32.0, 24.0),
+    (36.0, 20.0),
+    (40.0, 16.0),
+    (44.0, 13.0),
+    (48.0, 15.0),
+    (52.0, 17.0),
+    (56.0, 19.0),
+    (60.0, 18.0),
+    (64.0, 16.0),
+    (68.0, 14.0),
+    (72.0, 11.0),
+    (76.0, 13.0),
+    (80.0, 16.0),
+    (84.0, 18.0),
+    (88.0, 20.0),
+    (92.0, 23.0),
+    (96.0, 25.0),
+    (100.0, 26.0),
+];
+
+/// The generator last-run mini graph from the preview (100 x 28 viewBox).
+pub const GEN_CURVE_VIEWBOX: (f32, f32) = (100.0, 28.0);
+pub const GEN_CURVE_POINTS: [(f32, f32); 14] = [
+    (0.0, 25.0),
+    (8.0, 25.0),
+    (16.0, 25.0),
+    (24.0, 24.0),
+    (32.0, 20.0),
+    (40.0, 17.0),
+    (48.0, 15.0),
+    (56.0, 15.0),
+    (64.0, 17.0),
+    (72.0, 20.0),
+    (80.0, 23.0),
+    (88.0, 25.0),
+    (96.0, 25.0),
+    (100.0, 25.0),
+];
+
+/// Sample 24 h load curve (288 samples, one per 5 min) reconstructed from
+/// the preview's hourly polyline by linear interpolation.
+pub fn load_curve_sample() -> Vec<f32> {
+    let mut out = Vec::with_capacity(288);
+    for i in 0..288 {
+        let t = i as f32 / 287.0 * 100.0; // viewBox x
+        // find the segment
+        let mut y = LOAD_CURVE_POINTS[25].1;
+        for w in LOAD_CURVE_POINTS.windows(2) {
+            let (x0, y0) = w[0];
+            let (x1, y1) = w[1];
+            if t >= x0 && t <= x1 {
+                let f = if x1 > x0 { (t - x0) / (x1 - x0) } else { 0.0 };
+                y = y0 + (y1 - y0) * f;
+                break;
+            }
+        }
+        // viewBox y 0..32 maps to 0..8 kW (y=0 is 8 kW, y=32 is 0 kW)
+        out.push(((32.0 - y) / 32.0 * 8.0).max(0.0));
+    }
+    out
+}
+
+/// Build an SVG path `commands` string for a polyline in a viewBox of
+/// `w` x `h`. Points are (x, y) in viewBox units, y down.
+pub fn line_path(points: &[(f32, f32)]) -> String {
+    let mut s = String::new();
+    for (i, (x, y)) in points.iter().enumerate() {
+        if i == 0 {
+            s.push_str(&format!("M {:.1} {:.1}", x, y));
+        } else {
+            s.push_str(&format!(" L {:.1} {:.1}", x, y));
+        }
+    }
+    s
+}
+
+/// Same polyline, closed down to the bottom edge for an area fill.
+pub fn area_path(points: &[(f32, f32)], h: f32) -> String {
+    let mut s = line_path(points);
+    if let (Some(first), Some(last)) = (points.first(), points.last()) {
+        s.push_str(&format!(" L {:.1} {:.1} L {:.1} {:.1} Z", last.0, h, first.0, h));
+    }
+    s
+}
+
+/// Downsample a 288-sample load curve to viewBox points (max 8 kW scale)
+/// for the 24 h chart. Returns (line, area) path strings.
+pub fn load_curve_paths(samples: &[f32]) -> (String, String) {
+    const MAX_KW: f32 = 8.0;
+    const W: f32 = 100.0;
+    const H: f32 = 32.0;
+    let step = (samples.len() as f32 / 25.0).max(1.0);
+    let mut pts: Vec<(f32, f32)> = Vec::with_capacity(26);
+    let mut i = 0.0f32;
+    while (i as usize) < samples.len() {
+        let idx = i as usize;
+        let v = samples[idx].clamp(0.0, MAX_KW);
+        let x = idx as f32 / (samples.len() - 1).max(1) as f32 * W;
+        let y = H - v / MAX_KW * H;
+        pts.push((x, y));
+        i += step;
+    }
+    if let Some(&last) = samples.last() {
+        let v = last.clamp(0.0, MAX_KW);
+        pts.push((W, H - v / MAX_KW * H));
+    }
+    (line_path(&pts), area_path(&pts, H))
+}
+
+// ---------------------------------------------------------------------------
+// Display formatting (one place, so firmware and simulator agree)
+// ---------------------------------------------------------------------------
+
+pub fn fmt_kw(v: f32) -> String {
+    format!("{:.2}", v)
+}
+pub fn fmt_kw1(v: f32) -> String {
+    format!("{:.1}", v)
+}
+pub fn fmt_v1(v: f32) -> String {
+    format!("{:.1}", v)
+}
+pub fn fmt_v0(v: f32) -> String {
+    format!("{:.0}", v)
+}
+pub fn fmt_pct(v: f32) -> String {
+    format!("{:.0}", v)
+}
+pub fn fmt_ip(ip: [u8; 4]) -> String {
+    format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])
+}
+pub fn fmt_h_min(minutes: u32) -> String {
+    format!("{} h {} min", minutes / 60, minutes % 60)
+}
+/// "—" for stale readings, otherwise the formatted value.
+pub fn opt_or_dash(v: Option<f32>, f: impl Fn(f32) -> String) -> String {
+    match v {
+        Some(x) => f(x),
+        None => "—".to_string(),
+    }
+}

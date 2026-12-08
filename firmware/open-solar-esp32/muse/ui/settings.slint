@@ -1,0 +1,176 @@
+// Settings — network inline (no submenu). DHCP on by default; static
+// fields + on-screen keypad appear when DHCP is off. No scrolling: when
+// the keypad is open the intro/note hide and rows compress.
+import { DetailHead, Switch, PillBtn, Palette } from "theme.slint";
+import { Model } from "model.slint";
+
+export component NetField inherits VerticalLayout {
+    in property <int> idx: 0;
+    in property <string> label: "";
+    in property <string> value: "";
+    property <bool> active: Model.keypad_field == idx && !Model.dhcp;
+    spacing: 6px;
+    Text {
+        text: label;
+        font-size: 15px;
+        font-weight: 700;
+        color: Palette.faint;
+    }
+    Rectangle {
+        height: Model.dhcp ? 64px : 52px;
+        background: Palette.panel2;
+        border-width: 2px;
+        border-color: active ? Palette.inv : Palette.line;
+        border-radius: 12px;
+        opacity: Model.dhcp ? 0.38 : 1.0;
+        Text {
+            text: value;
+            font-size: 27px;
+            font-weight: 600;
+            color: Palette.ink;
+            x: 16px;
+            height: 100%;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            enabled: !Model.dhcp;
+            clicked => { Model.select_field(idx); }
+        }
+    }
+}
+
+export component KeyBtn inherits Rectangle {
+    in property <string> text: "";
+    in property <color> bg: Palette.panel2;
+    in property <color> fg: Palette.ink;
+    in property <length> font_size: 27px;
+    height: Model.dhcp ? 62px : 52px;
+    background: bg;
+    border-width: 2px;
+    border-color: Palette.line;
+    border-radius: 14px;
+    Text {
+        text: text;
+        font-size: font_size;
+        font-weight: 700;
+        color: fg;
+        width: 100%; height: 100%;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        clicked => { Model.keypad_press(text); }
+    }
+}
+
+export component SettingsScreen inherits Rectangle {
+    VerticalLayout {
+        DetailHead {
+            title: "Settings";
+            subtitle: "";
+        }
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding-left: Palette.pad_x;
+            padding-right: Palette.pad_x;
+            padding-top: 16px;
+            padding-bottom: 16px;
+            Rectangle { // network card
+                background: Palette.panel;
+                border-width: 2px;
+                border-color: Palette.line;
+                border-radius: 20px;
+                clip: true;
+                Rectangle { x: 0; y: 0; width: 16px; height: 100%; background: Palette.inv; }
+                VerticalLayout {
+                    padding-left: 16px + 22px;
+                    padding-right: 22px;
+                    padding-top: 18px;
+                    padding-bottom: 18px;
+                    spacing: 8px;
+                    Text {
+                        text: "Network — Ethernet";
+                        font-size: Palette.small ? 22px : 32px;
+                        font-weight: 800;
+                        color: Palette.ink;
+                    }
+                    Text {
+                        visible: Model.dhcp;
+                        text: "The monitor gets its address by DHCP by default — plug in the cable and it comes up on your network. Turn DHCP off to set a fixed address on this screen.";
+                        font-size: Palette.small ? 15px : 19px;
+                        color: Palette.dim;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout { // DHCP row
+                        spacing: 16px;
+                        alignment: space-between;
+                        Text { text: "DHCP"; font-size: Palette.small ? 18px : 25px; font-weight: 700; color: Palette.ink; }
+                        Switch { on: Model.dhcp; toggled(v) => { Model.toggle_dhcp(); } }
+                    }
+                    HorizontalLayout { // current IP row
+                        spacing: 16px;
+                        alignment: space-between;
+                        Text { text: "CURRENT IP"; font-size: Palette.small ? 18px : 25px; font-weight: 700; color: Palette.ink; }
+                        Text { text: Model.current_ip; font-size: Palette.small ? 18px : 25px; font-weight: 600; color: Palette.dim; }
+                    }
+                    HorizontalLayout { // link row
+                        spacing: 16px;
+                        alignment: space-between;
+                        Text { text: "LINK"; font-size: Palette.small ? 18px : 25px; font-weight: 700; color: Palette.ink; }
+                        Text { text: Model.link; font-size: Palette.small ? 18px : 25px; font-weight: 600; color: Palette.dim; }
+                    }
+                    HorizontalLayout { // fields, row 1
+                        spacing: 14px;
+                        NetField { idx: 0; label: "IP ADDRESS"; value: Model.ip; horizontal-stretch: 1; }
+                        NetField { idx: 1; label: "SUBNET MASK"; value: Model.mask; horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout { // fields, row 2
+                        spacing: 14px;
+                        NetField { idx: 2; label: "GATEWAY"; value: Model.gateway; horizontal-stretch: 1; }
+                        NetField { idx: 3; label: "DNS"; value: Model.dns; horizontal-stretch: 1; }
+                    }
+                    Text {
+                        visible: Model.dhcp;
+                        text: "Static fields unlock when DHCP is off — tap a field, then type with the keypad. Changes are saved to the monitor and apply on the next reconnect.";
+                        font-size: Palette.small ? 14px : 18px;
+                        color: Palette.dim;
+                        wrap: word-wrap;
+                    }
+                    VerticalLayout { // keypad
+                        visible: !Model.dhcp;
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            KeyBtn { text: "1"; horizontal-stretch: 1; }
+                            KeyBtn { text: "2"; horizontal-stretch: 1; }
+                            KeyBtn { text: "3"; horizontal-stretch: 1; }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            KeyBtn { text: "4"; horizontal-stretch: 1; }
+                            KeyBtn { text: "5"; horizontal-stretch: 1; }
+                            KeyBtn { text: "6"; horizontal-stretch: 1; }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            KeyBtn { text: "7"; horizontal-stretch: 1; }
+                            KeyBtn { text: "8"; horizontal-stretch: 1; }
+                            KeyBtn { text: "9"; horizontal-stretch: 1; }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            KeyBtn { text: "."; horizontal-stretch: 1; }
+                            KeyBtn { text: "0"; horizontal-stretch: 1; }
+                            KeyBtn { text: "⌫"; horizontal-stretch: 1; }
+                        }
+                        PillBtn {
+                            text: "NEXT FIELD →";
+                            width: 100%;
+                            clicked => { Model.next_field(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

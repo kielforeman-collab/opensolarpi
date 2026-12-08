@@ -1,0 +1,122 @@
+// Shared UI state for the OpenSolarPi ESP32 light monitor.
+//
+// One global, `Model`, holds every value the screens display and every
+// callback the screens raise. The Rust side (firmware `src/ui_glue.rs`,
+// simulator `src/ui_glue.rs` — identical files) pushes a
+// `SystemState` into it and answers the callbacks. The `.slint` never
+// formats numbers: Rust hands it display-ready strings, so firmware and
+// simulator always agree on copy.
+//
+// Slint `Text` has no text-transform and no inline bold spans, so labels
+// that the preview uppercases via CSS are written UPPERCASE here, and
+// foot lines are single-colour (the preview bolds the numbers inside
+// them). Layout, sizes, colours and copy are otherwise the preview's.
+
+export struct PackData {
+    soc: string,    // "79"
+    soc_num: float, // 79.0 (for the SOC bar)
+    volts: string,  // "52.6"
+    temp: string,   // "21"
+    cycles: string, // "212"
+    health: string, // "Good"
+    dev: int,       // -1 under / 0 nominal / +1 over (mini-track sense)
+}
+
+export global Model {
+    // --- navigation / chrome ---
+    in-out property <int> screen: 0; // 0 flow, 1 battery, 2 solar, 3 gen, 4 load, 5 settings
+    in-out property <bool> demo: false; // sample data on screen ("SAMPLE DATA" badge)
+    in-out property <string> clock: "--:--";
+    in-out property <int> cpu: 0;
+    in-out property <bool> grid_on: false;
+    in-out property <bool> menu_open: false;
+    in-out property <bool> sound: true;
+    in-out property <float> flow_pos: 0.0; // 0..1 Cylon slide, advanced by Rust
+
+    // --- power flow ---
+    in-out property <string> solar_kw: "—";
+    in-out property <string> solar_foot: "—";
+    in-out property <[string]> string_kw;
+    in-out property <[float]> string_pct;
+    in-out property <[string]> string_v;
+    in-out property <[string]> string_a;
+    in-out property <[int]> string_mppt;
+    in-out property <[string]> string_meta; // "342 V · 5.0 A · MPPT 1"
+    in-out property <string> gen_kw: "—";
+    in-out property <string> gen_v: "—";
+    in-out property <string> gen_status: "Standby";
+    in-out property <string> gen_foot: "—";
+    in-out property <string> inv_ac_v: "—";
+    in-out property <string> inv_hz: "—";
+    in-out property <string> inv_temp: "—";
+    in-out property <string> batt_soc: "—";
+    in-out property <float> batt_soc_num: 0.0;
+    in-out property <string> batt_nominal_v: "51.2";
+    in-out property <string> batt_foot: "—";
+    in-out property <[int]> pack_dev;
+    in-out property <[float]> pack_dev_v;
+    in-out property <string> load_kw: "—";
+    in-out property <string> load_foot: "—";
+    in-out property <string> load_line: "";
+    in-out property <string> load_area: "";
+    in-out property <string> gen_line: "";
+    in-out property <string> gen_area: "";
+    in-out property <string> gen_chart_cap: "LAST RUN · OUTPUT · 1 H 24 MIN";
+
+    // --- battery detail ---
+    in-out property <string> batt_v2: "—";
+    in-out property <string> batt_a: "—";
+    in-out property <string> batt_kwh: "—";
+    in-out property <[PackData]> packs;
+
+    // --- solar detail ---
+    in-out property <string> solar_today2: "—";
+    in-out property <string> solar_peak: "—";
+    in-out property <string> solar_kwp: "8.4";
+
+    // --- generator detail ---
+    in-out property <string> gen_runtime: "—";
+    in-out property <string> gen_starts: "—";
+    in-out property <string> gen_last_run: "—";
+    in-out property <string> gen_exercise: "Weekly · Mondays 10:00";
+    in-out property <string> gen_auto_text: "—";
+    in-out property <bool> gen_locked: true;
+    in-out property <int> start_soc: 30;
+    in-out property <int> stop_soc: 90;
+    in-out property <int> min_run: 1;
+    in-out property <string> min_run_text: "1 hour";
+    in-out property <string> run_summary: "—";
+    in-out property <string> gen_lock_note: "Start and stop unlock once the Modbus connection to the generator is verified. Until then, auto-start at 30% SOC stays in charge.";
+
+    // --- home load detail ---
+    in-out property <string> load_now: "—";
+    in-out property <string> load_today2: "—";
+    in-out property <string> load_peak2: "—";
+    in-out property <string> load_peak_unit: " kW · 19:40";
+    in-out property <string> load_avg: "—";
+
+    // --- settings / network ---
+    in-out property <bool> dhcp: true;
+    in-out property <string> current_ip: "—";
+    in-out property <string> link: "—";
+    in-out property <string> ip: "";
+    in-out property <string> mask: "";
+    in-out property <string> gateway: "";
+    in-out property <string> dns: "";
+    in-out property <int> keypad_field: 0; // 0 ip, 1 mask, 2 gateway, 3 dns
+
+    // --- callbacks (answered by Rust) ---
+    callback navigate(int);
+    callback toggle_theme();
+    callback toggle_sound();
+    callback toggle_menu();
+    callback toggle_dhcp();
+    callback keypad_press(string);
+    callback next_field();
+    callback select_field(int);
+    callback set_start_soc(int);
+    callback set_stop_soc(int);
+    callback set_min_run(int);
+    callback gen_start();
+    callback gen_stop();
+}
