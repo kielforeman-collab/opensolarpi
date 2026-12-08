@@ -421,50 +421,87 @@ fn main() -> anyhow::Result<()> {
     let mut flow_pos = 0.0f32;
     let mut last_tick = Instant::now();
     let mut last_push = Instant::now();
+    // Last state pushed to the UI, for the change-driven push below.
+    // (The initial push above already pushed this exact state.)
+    let mut last_pushed = shared.lock().unwrap().state.clone();
+    let mut last_menu_open = false;
+    // Idle passes in a row (no touch, tick, push or draw): the loop then
+    // sleeps longer so the FreeRTOS idle task can run. The old loop
+    // rendered a full frame every 5 ms and starved IDLE0, which tripped
+    // the task watchdog even with a display attached.
+    let mut idle_passes = 0u32;
     loop {
         slint::platform::update_timers_and_animations();
+        let mut activity = false;
 
         // Touch -> Slint pointer events.
+        //
+        // LOCK DISCIPLINE (Dec 8, 2026 — tap deadlock): the press state is
+        // snapshotted under the guard, the guard is DROPPED, the event is
+        // dispatched, and the guard is taken again to store the new state.
+        // Dispatch runs the tapped callback synchronously, and the
+        // callback locks `shared` (Actions::tap and friends). Holding the
+        // guard across the dispatch deadlocks the same thread — std Mutex
+        // is not re-entrant. The Dec 8 tap test proved it: a tap on the
+        // SOUND pill froze I2C polling and frame delivery and tripped the
+        // task watchdog. See `m::touch_transition` and the simulator
+        // regression test `tap_dispatch_does_not_deadlock`.
         if let Some((x, y, pressed)) = touch.poll() {
-            let pos = slint::LogicalPosition::new(x, y);
-            let mut g = shared.lock().unwrap();
-            use slint::platform::{PointerEventButton, WindowEvent};
-            if pressed && !g.touch_pressed {
-                let _ = window.dispatch_event_with_result(WindowEvent::PointerPressed {
-                    position: pos,
-                    button: PointerEventButton::Left,
-                });
-                g.touch_pressed = true;
-                g.chirp = true;
-            } else if pressed {
-                let _ = window.dispatch_event_with_result(WindowEvent::PointerMoved { position: pos });
-            } else if !pressed && g.touch_pressed {
-                let _ = window.dispatch_event_with_result(WindowEvent::PointerReleased {
-                    position: pos,
-                    button: PointerEventButton::Left,
-                });
-                g.touch_pressed = false;
+            let (event, now_pressed) = {
+                let g = shared.lock().unwrap();
+                m::touch_transition(g.touch_pressed, Some((x, y, pressed)))
+            };
+            if let Some(ev) = event {
+                activity = true;
+                use slint::platform::{PointerEventButton, WindowEvent};
+                let pos = slint::LogicalPosition::new(x, y);
+                let we = match ev {
+                    m::TouchEvent::Pressed { .. } => WindowEvent::PointerPressed {
+                        position: pos,
+                        button: PointerEventButton::Left,
+                    },
+                    m::TouchEvent::Moved { .. } => {
+                        WindowEvent::PointerMoved { position: pos }
+                    }
+                    m::TouchEvent::Released { .. } => WindowEvent::PointerReleased {
+                        position: pos,
+                        button: PointerEventButton::Left,
+                    },
+                };
+                let _ = window.dispatch_event_with_result(we);
+                let mut g = shared.lock().unwrap();
+                g.touch_pressed = now_pressed;
+                if matches!(ev, m::TouchEvent::Pressed { .. }) {
+                    g.chirp = true;
+                }
             }
         }
 
-        // 50 ms UI tick: Cylon slide, clock, CPU.
-        if last_tick.elapsed() >= Duration::from_millis(50) {
+        // 100 ms UI tick: Cylon slide, clock, CPU. The slide advances
+        // only on the flow screen (it is invisible elsewhere) and at
+        // half the old rate — same 2.5 s sweep, half the redraws.
+        if last_tick.elapsed() >= Duration::from_millis(100) {
             last_tick = Instant::now();
+            activity = true;
             let g = shared.lock().unwrap();
             tick_ui(&ui, &g.state, &mut flow_pos);
         }
 
-        // Push state at most 4x/s (readings change slowly). The lock is
-        // held only for the snapshot; NVS + logging happen outside it.
+        // Push state at most 4x/s, and only when something visible
+        // changed. In steady demo state the only changes are the clock
+        // and CPU meter (1x/s from housekeeping), so this drops from 4
+        // pushes/s — each rebuilding every model and re-formatting every
+        // string — to ~1. The lock is held only for the snapshot; the
+        // push itself and NVS + logging happen outside it.
         if last_push.elapsed() >= Duration::from_millis(250) {
             last_push = Instant::now();
-            let (save, gen_req, do_chirp) = {
+            let (state, menu_open, save, gen_req, do_chirp) = {
                 let mut g = shared.lock().unwrap();
-                push_state(&ui, &g.state);
-                ui.global::<Model>().set_menu_open(g.menu_open);
+                let state = g.state.clone();
+                let menu_open = g.menu_open;
                 let save = if g.settings_dirty {
                     g.settings_dirty = false;
-                    Some(g.state.clone())
+                    Some(state.clone())
                 } else {
                     None
                 };
@@ -476,10 +513,20 @@ fn main() -> anyhow::Result<()> {
                 } else {
                     None
                 };
-                let do_chirp = g.chirp && g.state.sound_on;
+                let do_chirp = g.chirp && state.sound_on;
                 g.chirp = false;
-                (save, gen_req, do_chirp)
+                (state, menu_open, save, gen_req, do_chirp)
             };
+            if state != last_pushed || menu_open != last_menu_open {
+                push_state(&ui, &state);
+                ui.global::<Model>().set_menu_open(menu_open);
+                last_pushed = state;
+                last_menu_open = menu_open;
+                activity = true;
+            }
+            if save.is_some() || gen_req.is_some() || do_chirp {
+                activity = true;
+            }
 
             if let Some(s) = save {
                 save_settings(&nvs, &s);
@@ -523,14 +570,29 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        // Draw if Slint needs it, then push to the panel.
+        // Draw if Slint needs it, then push only the dirty band to the
+        // panel. With ReusedBuffer the framebuffer already holds the
+        // previous frame, so Slint repaints just the changed region and
+        // `render` returns it; a clock tick is a ~60 px band, not a
+        // 2 MB full frame.
         if let Some(display) = display.as_ref() {
+            let mut region = slint::platform::software_renderer::PhysicalRegion::default();
             let drew = window.draw_if_needed(|renderer| {
-                renderer.render(&mut fb, m::SCREEN_W_LARGE as usize);
+                region = renderer.render(&mut fb, m::SCREEN_W_LARGE as usize);
             });
             if drew {
-                if let Err(e) = display.push(&fb) {
-                    log::error!("display: push failed ({:?})", e);
+                activity = true;
+                let origin = region.bounding_box_origin();
+                let size = region.bounding_box_size();
+                if size.width > 0 && size.height > 0 {
+                    let y0 = origin.y as usize;
+                    let y1 = (y0 + size.height as usize).min(m::SCREEN_H_LARGE as usize);
+                    if let Err(e) = display.push_band(&fb, y0, y1) {
+                        // A band was lost: panel and framebuffer diverged.
+                        // Force a full repaint to resync.
+                        log::error!("display: push failed ({:?}) — requesting full redraw", e);
+                        window.request_redraw();
+                    }
                 }
             }
         } else {
@@ -540,6 +602,14 @@ fn main() -> anyhow::Result<()> {
             });
         }
 
-        std::thread::sleep(Duration::from_millis(5));
+        if activity {
+            idle_passes = 0;
+            std::thread::sleep(Duration::from_millis(5));
+        } else if idle_passes < 4 {
+            idle_passes += 1;
+            std::thread::sleep(Duration::from_millis(5));
+        } else {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

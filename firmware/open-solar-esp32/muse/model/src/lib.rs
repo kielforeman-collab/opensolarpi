@@ -82,7 +82,7 @@ impl Screen {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pack {
     pub soc: f32,    // percent
     pub volts: f32,  // V
@@ -108,7 +108,7 @@ impl Pack {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PvString {
     pub kw: f32,
     pub volts: f32,
@@ -116,7 +116,7 @@ pub struct PvString {
     pub mppt: u8, // 1 or 2
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NetworkSettings {
     pub dhcp: bool,
     pub ip: [u8; 4],
@@ -137,7 +137,7 @@ impl Default for NetworkSettings {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GeneratorSettings {
     pub auto_start: bool,
     pub start_soc: u8, // 10..=50, default 30
@@ -173,7 +173,11 @@ impl GeneratorSettings {
 }
 
 /// The whole system, as the UI sees it.
-#[derive(Clone, Debug)]
+/// `PartialEq` lets the firmware push to the UI only when something
+/// visible changed (change-driven `push_state` in `main.rs`); all fields
+/// are plain comparable values, and a NaN reading would simply compare
+/// unequal and push every time — safe, never stale.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SystemState {
     pub screen: Screen,
     /// true at 640x480 (essentials-only layout, charts dropped).
@@ -573,19 +577,80 @@ pub fn opt_or_dash(v: Option<f32>, f: impl Fn(f32) -> String) -> String {
 
 /// Modbus CRC-16 (poly 0xA001, init 0xFFFF). Lives here (not in the
 /// firmware's `modbus.rs`) so the shared test suite covers it.
+/// Table-driven: one lookup per byte instead of eight shifts. The table
+/// is generated at compile time from the same polynomial, so there is no
+/// data to keep in sync.
 pub fn crc16_modbus(data: &[u8]) -> u16 {
-    let mut crc: u16 = 0xFFFF;
-    for &b in data {
-        crc ^= b as u16;
-        for _ in 0..8 {
+    const fn table_entry(i: u16) -> u16 {
+        let mut crc = i;
+        let mut n = 0;
+        while n < 8 {
             let lsb = crc & 1;
             crc >>= 1;
             if lsb != 0 {
                 crc ^= 0xA001;
             }
+            n += 1;
         }
+        crc
+    }
+    const fn build_table() -> [u16; 256] {
+        let mut t = [0u16; 256];
+        let mut i = 0;
+        while i < 256 {
+            t[i] = table_entry(i as u16);
+            i += 1;
+        }
+        t
+    }
+    static TABLE: [u16; 256] = build_table();
+
+    let mut crc: u16 = 0xFFFF;
+    for &b in data {
+        let idx = (crc ^ b as u16) & 0xFF;
+        crc = (crc >> 8) ^ TABLE[idx as usize];
     }
     crc
+}
+
+/// A pointer event the UI should dispatch for one touch poll result.
+/// Pure logic (no Slint types) so it is unit-testable on the host.
+/// The caller owns the lock discipline: snapshot the press state, drop
+/// the lock, dispatch, re-lock — dispatch runs the tapped callback
+/// synchronously and the callback locks the same shared state, so
+/// holding the lock across the dispatch deadlocks (Dec 8, 2026 tap
+/// test: I2C stops, frames stop, watchdog fires).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TouchEvent {
+    Pressed { x: f32, y: f32 },
+    Moved { x: f32, y: f32 },
+    Released { x: f32, y: f32 },
+}
+
+/// Given the previous press state and one `Touch::poll()` result, decide
+/// which pointer event to dispatch (if any) and the new press state.
+/// `None` (no poll result) means nothing changed.
+pub fn touch_transition(
+    prev_pressed: bool,
+    poll: Option<(f32, f32, bool)>,
+) -> (Option<TouchEvent>, bool) {
+    match poll {
+        None => (None, prev_pressed),
+        Some((x, y, true)) => {
+            if prev_pressed {
+                (Some(TouchEvent::Moved { x, y }), true)
+            } else {
+                (Some(TouchEvent::Pressed { x, y }), true)
+            }
+        }
+        Some((x, y, false)) => {
+            if prev_pressed {
+                (Some(TouchEvent::Released { x, y }), false)
+            } else {
+                (None, false)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -599,6 +664,39 @@ mod tests {
         assert_eq!(crc16_modbus(&[0x01, 0x03, 0x00, 0x00, 0x00, 0x01]), 0x0A84);
         // Empty frame: CRC of nothing is the init value.
         assert_eq!(crc16_modbus(&[]), 0xFFFF);
+    }
+
+    #[test]
+    fn crc16_table_matches_bitwise() {
+        /// Bit-by-bit reference (the pre-Dec-2026 implementation), kept only
+        /// for the test: the table must agree with it on every input.
+        fn crc16_bitwise(data: &[u8]) -> u16 {
+            let mut crc: u16 = 0xFFFF;
+            for &b in data {
+                crc ^= b as u16;
+                for _ in 0..8 {
+                    let lsb = crc & 1;
+                    crc >>= 1;
+                    if lsb != 0 {
+                        crc ^= 0xA001;
+                    }
+                }
+            }
+            crc
+        }
+        let frames: &[&[u8]] = &[
+            &[],
+            &[0x01],
+            &[0x01, 0x03, 0x00, 0x00, 0x00, 0x01],
+            &[0x01, 0x04, 0x00, 0x10, 0x00, 0x0A],
+            &[0x02, 0x03, 0x00, 0x64, 0x00, 0x08],
+            &[0x11, 0x06, 0x00, 0x01, 0x00, 0x03],
+            &[0xFF; 32],
+            &[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B],
+        ];
+        for f in frames {
+            assert_eq!(crc16_modbus(f), crc16_bitwise(f), "frame {f:02x?}");
+        }
     }
 
     #[test]
@@ -706,5 +804,33 @@ mod tests {
         assert!(s.gen_locked);
         assert_eq!(s.packs.iter().filter(|p| p.is_some()).count(), 10);
         assert_eq!(s.strings.iter().filter(|p| p.is_some()).count(), 4);
+    }
+
+    #[test]
+    fn touch_transition_press_move_release() {
+        // Finger down: press event, now pressed.
+        let (ev, pressed) = touch_transition(false, Some((100.0, 200.0, true)));
+        assert_eq!(ev, Some(TouchEvent::Pressed { x: 100.0, y: 200.0 }));
+        assert!(pressed);
+        // Finger moves while down: move event, stays pressed.
+        let (ev, pressed) = touch_transition(pressed, Some((110.0, 210.0, true)));
+        assert_eq!(ev, Some(TouchEvent::Moved { x: 110.0, y: 210.0 }));
+        assert!(pressed);
+        // Finger up: release event at the last position, no longer pressed.
+        let (ev, pressed) = touch_transition(pressed, Some((110.0, 210.0, false)));
+        assert_eq!(ev, Some(TouchEvent::Released { x: 110.0, y: 210.0 }));
+        assert!(!pressed);
+    }
+
+    #[test]
+    fn touch_transition_no_change_is_silent() {
+        // No poll result: nothing to dispatch, state unchanged either way.
+        assert_eq!(touch_transition(false, None), (None, false));
+        assert_eq!(touch_transition(true, None), (None, true));
+        // A "not pressed" poll while already up: no release event.
+        assert_eq!(
+            touch_transition(false, Some((0.0, 0.0, false))),
+            (None, false)
+        );
     }
 }

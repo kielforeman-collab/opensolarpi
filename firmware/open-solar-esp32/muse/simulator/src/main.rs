@@ -358,3 +358,159 @@ fn main() {
 
     println!("done — screenshots in {}", out_dir.display());
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// Test double around [`Sim`] that probes whether the shared lock is
+    /// free while a UI callback runs. The real `Sim::toggle_menu` takes
+    /// the lock with a blocking `lock()`; this probe uses `try_lock`
+    /// instead so that a regression (dispatching while holding the lock)
+    /// makes the test FAIL instead of hanging the suite forever.
+    struct ProbeActions {
+        inner: Arc<Sim>,
+        /// true when the last `toggle_menu` ran with the lock free.
+        lock_free_during_callback: AtomicBool,
+    }
+
+    impl ProbeActions {
+        /// The blocking variant, for the deadlock demonstration below:
+        /// calls the real `Sim::toggle_menu`, which blocks on the lock.
+        fn toggle_menu_blocking(&self) {
+            self.inner.toggle_menu();
+        }
+    }
+
+    impl UiActions for ProbeActions {
+        fn navigate(&self, screen: i32) {
+            self.inner.navigate(screen);
+        }
+        fn toggle_theme(&self) {
+            self.inner.toggle_theme();
+        }
+        fn toggle_sound(&self) {
+            self.inner.toggle_sound();
+        }
+        fn toggle_menu(&self) {
+            match self.inner.menu_open.try_lock() {
+                Ok(mut m) => {
+                    *m = !*m;
+                    self.lock_free_during_callback.store(true, Ordering::SeqCst);
+                }
+                Err(_) => {
+                    // Lock held by the dispatch site: the real callback
+                    // would block here forever. Record it, don't hang.
+                    self.lock_free_during_callback.store(false, Ordering::SeqCst);
+                }
+            }
+        }
+        fn toggle_dhcp(&self) {
+            self.inner.toggle_dhcp();
+        }
+        fn keypad_press(&self, key: slint::SharedString) {
+            self.inner.keypad_press(key);
+        }
+        fn next_field(&self) {
+            self.inner.next_field();
+        }
+        fn select_field(&self, field: i32) {
+            self.inner.select_field(field);
+        }
+        fn set_start_soc(&self, v: i32) {
+            self.inner.set_start_soc(v);
+        }
+        fn set_stop_soc(&self, v: i32) {
+            self.inner.set_stop_soc(v);
+        }
+        fn set_min_run(&self, v: i32) {
+            self.inner.set_min_run(v);
+        }
+        fn gen_start(&self) {
+            self.inner.gen_start();
+        }
+        fn gen_stop(&self) {
+            self.inner.gen_stop();
+        }
+    }
+
+    /// Regression test for the touch deadlock (Dec 8, 2026).
+    ///
+    /// The firmware main loop used to hold the shared `Mutex` guard
+    /// across `window.dispatch_event_with_result(...)`. A tap's `clicked`
+    /// callback locks the same mutex on the same thread, and `std::Mutex`
+    /// is not re-entrant — so the tap deadlocked: I2C polling stopped,
+    /// frames stopped, the task watchdog fired. The fix (firmware
+    /// `src/main.rs`, same pattern as phase 1 below): snapshot the touch
+    /// state, DROP the guard, dispatch, re-lock.
+    ///
+    /// Phase 1 dispatches a real tap on the hamburger through a real
+    /// Slint window following the fixed pattern, and asserts the callback
+    /// ran with the lock free and the tap took effect.
+    ///
+    /// Phase 2 pins the mechanism: a worker thread calling the real
+    /// (blocking) callback while the main thread holds the lock does not
+    /// complete within 2 s — that is the deadlock. It completes as soon
+    /// as the lock is released, so the test cleans up after itself.
+    #[test]
+    fn tap_dispatch_does_not_deadlock() {
+        let platform = SimPlatform::new();
+        let window = platform.window.clone();
+        slint::platform::set_platform(Box::new(platform)).unwrap();
+        let ui = MainWindow::new().unwrap();
+        let sim = Arc::new(Sim {
+            state: Mutex::new(m::sample_state()),
+            menu_open: Mutex::new(false),
+        });
+        let probe = Arc::new(ProbeActions {
+            inner: sim.clone(),
+            lock_free_during_callback: AtomicBool::new(false),
+        });
+        wire_callbacks(&ui, probe.clone());
+
+        // --- phase 1: fixed pattern — snapshot, drop, dispatch, re-lock.
+        // Hamburger pill: x 16..64, y 8..60 in the 1280x800 window.
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let pos = slint::LogicalPosition::new(40.0, 34.0);
+        {
+            let g = sim.menu_open.lock().unwrap();
+            assert!(!*g, "menu starts closed");
+        } // guard dropped before dispatch — this is the fix.
+        let _ = window.dispatch_event_with_result(WindowEvent::PointerPressed {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        let _ = window.dispatch_event_with_result(WindowEvent::PointerReleased {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        assert!(
+            probe.lock_free_during_callback.load(Ordering::SeqCst),
+            "callback must run with the shared lock free (guard dropped before dispatch)"
+        );
+        assert!(*sim.menu_open.lock().unwrap(), "tap must toggle the menu");
+
+        // --- phase 2: the old pattern deadlocks (mechanism proof).
+        let (tx, rx) = mpsc::channel();
+        let probe2 = probe.clone();
+        let guard = sim.menu_open.lock().unwrap(); // held across the call…
+        let worker = std::thread::spawn(move || {
+            probe2.toggle_menu_blocking(); // …blocks on the same lock…
+            let _ = tx.send(());
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "callback called while its lock is held must block (deadlock)"
+        );
+        drop(guard); // …and completes as soon as the lock is released.
+        assert!(
+            rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "callback must complete once the lock is released"
+        );
+        worker.join().unwrap();
+    }
+}

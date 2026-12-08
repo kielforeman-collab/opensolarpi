@@ -292,13 +292,20 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     model.set_keypad_field(s.keypad_field as i32);
 }
 
-/// 50 ms UI tick: advance the inverter Cylon slide, refresh the clock and
-/// CPU meter. Called from the main event loop (firmware) or the simulator's
-/// render loop. `flow_pos` is 0.0..1.0, wrapping.
+/// 100 ms UI tick: advance the inverter Cylon slide, refresh the clock
+/// and CPU meter. Called from the main event loop (firmware) or the
+/// simulator's render loop. `flow_pos` is 0.0..1.0, wrapping.
+///
+/// The slide advances only while the flow screen is visible — it is
+/// invisible on the other five screens, and advancing it there dirtied
+/// a strip for nothing. The 100 ms tick (main.rs) with a 0.04 step keeps
+/// the same 2.5 s sweep at half the old redraw rate.
 pub fn tick_ui(ui: &crate::MainWindow, s: &m::SystemState, flow_pos: &mut f32) {
-    *flow_pos = (*flow_pos + 0.02) % 1.0;
     let model = ui.global::<Model>();
-    model.set_flow_pos(*flow_pos);
+    if s.screen == m::Screen::PowerFlow {
+        *flow_pos = (*flow_pos + 0.04) % 1.0;
+        model.set_flow_pos(*flow_pos);
+    }
     model.set_clock(SharedString::from(&s.clock_hhmm));
     model.set_cpu(s.cpu_pct as i32);
 }
