@@ -13,7 +13,7 @@ path = "src/main.rs"
 [workspace]
 
 [dependencies]
-open-solar-esp32-model = { path = "../model" }
+open-solar-esp32-model = { path = "../../../common/model" }
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
 image = "0.25"
 

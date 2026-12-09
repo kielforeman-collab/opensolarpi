@@ -6,3 +6,7 @@ description = "Shared system model for the OpenSolarPi ESP32 light monitor: read
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+
+[workspace]
+# Standalone crate (like agc/crowpanel): keeps cargo from walking up to
+# the repo-root workspace when run from inside this directory.

@@ -31,9 +31,9 @@ debug = true
 opt-level = "z"
 
 [dependencies]
-# Shared system model (state, sample data, Modbus CRC, touch transitions).
-# The ONLY muse code this crate uses — no muse UI, no Slint.
-open-solar-esp32-model = { path = "../muse/model" }
+# Shared system model (state, sample data, Modbus CRC, touch transitions),
+# from common/ — the only shared code this crate uses besides common itself.
+open-solar-esp32-model = { path = "../../common/model" }
 log = "0.4"
 anyhow = "1"
 

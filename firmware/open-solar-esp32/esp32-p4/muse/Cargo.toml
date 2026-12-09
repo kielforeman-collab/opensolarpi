@@ -21,7 +21,7 @@ debug = true
 opt-level = "z"
 
 [dependencies]
-open-solar-esp32-model = { path = "model" }
+open-solar-esp32-model = { path = "../../common/model" }
 log = "0.4"
 anyhow = "1"
 esp-idf-svc = { version = "0.54", features = ["critical-section", "embassy-time-driver", "embassy-sync"] }
