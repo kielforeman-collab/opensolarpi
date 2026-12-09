@@ -16,7 +16,7 @@ use esp_idf_hal::units::Hertz;
 use esp_idf_svc::hal::gpio::AnyIOPin;
 use esp_idf_svc::hal::i2c::I2c as HalI2c;
 
-/// I2C pins for the touch controller (Waveshare docs; hardware-unverified).
+/// I2C pins for the touch controller (Elecrow wiki; hardware-unverified).
 pub const TOUCH_SDA_GPIO: i32 = 19;
 pub const TOUCH_SCL_GPIO: i32 = 20;
 /// GT911 I2C address: 0x5D (default) or 0x14 (alternate strapping).
@@ -52,8 +52,8 @@ impl<'d> Touch<'d> {
     }
 
     /// Construct the driver and probe for the GT911: try 0x5D first,
-    /// then 0x14 (alternate strapping, as Waveshare's `bsp_touch_new`
-    /// does). A status read that ACKs proves the device is there.
+    /// then 0x14 (alternate strapping). A status read that ACKs proves
+    /// the device is there.
     /// Returns `Err` if neither address answers, so the caller can
     /// fall back to `Touch::disabled()`.
     pub fn new<I: HalI2c + 'd>(

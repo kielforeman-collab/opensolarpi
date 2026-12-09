@@ -227,12 +227,15 @@ mod tests {
     fn all_glyphs_fit_5x7() {
         // Every supported char must map to exactly 5 columns; spot-check
         // a few glyphs have pixels (i.e. the row art parsed).
-        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:%/-+()<>=°·!".chars() {
+        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:%/-+()<>=°·!▲▼✓".chars() {
             let g = glyph_for(ch);
             assert_eq!(g.len(), 5);
         }
         assert_ne!(glyph_for('A'), [0; 5]);
         assert_ne!(glyph_for('8'), [0; 5]);
+        assert_ne!(glyph_for('▲'), [0; 5]);
+        assert_ne!(glyph_for('▼'), [0; 5]);
+        assert_ne!(glyph_for('✓'), [0; 5]);
         assert_eq!(glyph_for(' '), [0; 5]);
     }
 

@@ -346,7 +346,7 @@ impl Fb {
                 let bits = g[col];
                 for row in 0..7 {
                     if bits & (1 << row) != 0 {
-                        self.fill_rect(x + col as i32 * sc, y + row as i32 * sc, sc, sc, c);
+                        self.fill_rect(x + col as i32 * sc, y + row * sc, sc, sc, c);
                     }
                 }
             }
