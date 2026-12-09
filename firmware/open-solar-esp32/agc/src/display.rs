@@ -1,4 +1,5 @@
-//! MIPI-DSI display driver for the 10.1-inch DSI panel (1280x800, RGB565).
+//! MIPI-DSI display driver for the DSI panel (1280x800 default,
+//! 800x480 with the `panel-800x480` feature, RGB565).
 //!
 //! Adapted from `muse/src/display.rs` (same init sequence, same
 //! UNVERIFIED panel timing placeholders from PLAN.md Q1). The only
@@ -18,14 +19,29 @@ pub const DSI_LANES: u8 = 2;
 /// Lane bit rate (Mbps).
 pub const DSI_LANE_MBPS: f32 = 500.0;
 
-/// Pixel clock (MHz) for 1280x800@60 with the porch values below.
-/// UNVERIFIED — from the panel datasheet once known.
+/// Panel size: 1280x800 default (10.1-inch panel); the
+/// `panel-800x480` cargo feature selects the 7-inch 800x480 panel.
+/// The renderer lays out from the framebuffer size, so the same screens
+/// code drives either panel.
+#[cfg(feature = "panel-800x480")]
+pub const PANEL_W: usize = 800;
+#[cfg(feature = "panel-800x480")]
+pub const PANEL_H: usize = 480;
+#[cfg(not(feature = "panel-800x480"))]
+pub const PANEL_W: usize = 1280;
+#[cfg(not(feature = "panel-800x480"))]
+pub const PANEL_H: usize = 800;
+
+/// Pixel clock (MHz). UNVERIFIED placeholders (generic panel timing).
+#[cfg(feature = "panel-800x480")]
+pub const DPI_CLOCK_MHZ: f32 = 33.0;
+#[cfg(not(feature = "panel-800x480"))]
 pub const DPI_CLOCK_MHZ: f32 = 76.0;
 
-/// Video timing. UNVERIFIED placeholders (generic 1280x800 panel).
+/// Video timing. UNVERIFIED placeholders (generic panel).
 pub const TIMING: esp_idf_svc::sys::esp_lcd_video_timing_t = esp_idf_svc::sys::esp_lcd_video_timing_t {
-    h_size: m::SCREEN_W_LARGE as u32,
-    v_size: m::SCREEN_H_LARGE as u32,
+    h_size: PANEL_W as u32,
+    v_size: PANEL_H as u32,
     hsync_pulse_width: 40,
     hsync_back_porch: 140,
     hsync_front_porch: 40,
@@ -78,14 +94,14 @@ impl Display {
 
             log::info!(
                 "display: DSI panel up ({}x{}, {} MHz pixel clock, timing UNVERIFIED)",
-                m::SCREEN_W_LARGE,
-                m::SCREEN_H_LARGE,
+                PANEL_W,
+                PANEL_H,
                 DPI_CLOCK_MHZ
             );
             Ok(Self {
                 panel,
-                width: m::SCREEN_W_LARGE as usize,
-                height: m::SCREEN_H_LARGE as usize,
+                width: PANEL_W,
+                height: PANEL_H,
             })
         }
     }

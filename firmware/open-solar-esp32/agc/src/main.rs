@@ -40,7 +40,7 @@ use crate::cpu::{CpuMeter, CpuTemp};
 #[cfg(target_os = "espidf")]
 use crate::display::Display;
 use crate::fb::Fb;
-use crate::screens::{hit, render, Action, AgcScreen};
+use crate::screens::{hit_at, render, Action, AgcScreen, Layout};
 #[cfg(target_os = "espidf")]
 use crate::touch::Touch;
 
@@ -95,8 +95,9 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
-    // One full 1280x800 RGB565 frame in PSRAM (~2 MB).
-    let mut fb = Fb::new();
+    // One full RGB565 frame in PSRAM (~2 MB at 1280x800, ~750 KB at 800x480).
+    let mut fb = Fb::new_sized(crate::display::PANEL_W, crate::display::PANEL_H);
+    let lay = Layout::for_size(fb.width() as i32, fb.height() as i32);
     log::info!(
         "agc: framebuffer {} KB in {}",
         fb.buf.len() * 2 / 1024,
@@ -139,7 +140,7 @@ fn main() -> anyhow::Result<()> {
             let (ev, now_pressed) = m::touch_transition(touch_pressed, Some(poll));
             touch_pressed = now_pressed;
             if let Some(m::TouchEvent::Released { x, y }) = ev {
-                if let Some(a) = hit(x as i32, y as i32, &state, screen, menu_open) {
+                if let Some(a) = hit_at(x as i32, y as i32, &state, screen, menu_open, &lay) {
                     if apply_action(a, &mut state, &mut screen, &mut menu_open) {
                         dirty = true;
                     }
@@ -186,34 +187,36 @@ fn main() {
     let out = std::path::Path::new("out");
     std::fs::create_dir_all(out).unwrap();
     let mut failed = false;
-    for sc in AgcScreen::ALL {
-        let mut fb = Fb::new();
-        render(&mut fb, &state, sc, false);
-        let name = format!("agc-{:?}.ppm", sc).to_lowercase();
-        write_ppm(&out.join(name), &fb);
+    for (w, h) in [(1280, 800), (800, 480)] {
+        for sc in AgcScreen::ALL {
+            let mut fb = Fb::new_sized(w, h);
+            render(&mut fb, &state, sc, false);
+            let name = format!("agc-{:?}-{}x{}.ppm", sc, w, h).to_lowercase();
+            write_ppm(&out.join(name), &fb);
+            if fb.clipped {
+                eprintln!("FAIL: screen {:?} clipped a draw at {}x{}", sc, w, h);
+                failed = true;
+            }
+        }
+        let mut fb = Fb::new_sized(w, h);
+        render(&mut fb, &state, AgcScreen::Flow, true);
+        write_ppm(&out.join(format!("agc-menu-{}x{}.ppm", w, h)), &fb);
         if fb.clipped {
-            eprintln!("FAIL: screen {:?} clipped a draw", sc);
+            eprintln!("FAIL: menu clipped a draw at {}x{}", w, h);
             failed = true;
         }
-    }
-    let mut fb = Fb::new();
-    render(&mut fb, &state, AgcScreen::Flow, true);
-    write_ppm(&out.join("agc-menu.ppm"), &fb);
-    if fb.clipped {
-        eprintln!("FAIL: menu clipped a draw");
-        failed = true;
     }
     if failed {
         std::process::exit(1);
     }
-    println!("ok: 8 screens + menu rendered to out/ with no clipped draws");
+    println!("ok: 8 screens + menu rendered at 1280x800 and 800x480 with no clipped draws");
 }
 
 #[cfg(not(target_os = "espidf"))]
 fn write_ppm(path: &std::path::Path, fb: &Fb) {
     use std::io::Write;
     let mut f = std::fs::File::create(path).unwrap();
-    writeln!(f, "P6\n{} {}\n255", fb::W, fb::H).unwrap();
+    writeln!(f, "P6\n{} {}\n255", fb.width(), fb.height()).unwrap();
     let mut rgb = Vec::with_capacity(fb.buf.len() * 3);
     for &p in &fb.buf {
         let r = ((p >> 11) & 0x1F) as u8;

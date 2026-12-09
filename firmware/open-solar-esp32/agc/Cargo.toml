@@ -15,6 +15,14 @@ path = "src/main.rs"
 # `cargo test --target x86_64-unknown-linux-gnu`; the ESP target is never
 # test-built, so the built-in harness costs nothing there.
 
+[features]
+# Select the 7-inch 800x480 panel (Waveshare ESP32-S3 7-inch class)
+# instead of the default 10.1-inch 1280x800 panel. Layout, fonts, and
+# hit-testing all derive from the panel size; the same screens code
+# drives either. The 800x480 timing in display.rs is an UNVERIFIED
+# placeholder until the panel datasheet is confirmed.
+panel-800x480 = []
+
 [profile.release]
 opt-level = "s"
 
