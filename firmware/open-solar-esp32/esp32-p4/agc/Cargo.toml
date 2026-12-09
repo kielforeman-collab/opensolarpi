@@ -31,8 +31,12 @@ debug = true
 opt-level = "z"
 
 [dependencies]
+# Shared code for all ESP32 variants (cpu, demo, fb, font, dsi, touch,
+# modbus) — see ../../common/src/lib.rs. Variant-specific bits (panel
+# size via DsiConfig, GT911 pins, this UI) stay here.
+open-solar-esp32-common = { path = "../../common" }
 # Shared system model (state, sample data, Modbus CRC, touch transitions),
-# from common/ — the only shared code this crate uses besides common itself.
+# from common/model/ — also re-exported by the common crate's modules.
 open-solar-esp32-model = { path = "../../common/model" }
 log = "0.4"
 anyhow = "1"

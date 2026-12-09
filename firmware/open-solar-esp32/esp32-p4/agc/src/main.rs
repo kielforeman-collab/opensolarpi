@@ -22,29 +22,28 @@
 //! all state, so there is no shared mutex and the muse tap deadlock
 //! cannot occur here by construction.
 
-mod cpu;
-mod demo;
-#[cfg(target_os = "espidf")]
-mod display;
-mod fb;
-mod font;
 mod screens;
-#[cfg(target_os = "espidf")]
-mod touch;
 
+#[cfg(target_os = "espidf")]
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::cpu::{CpuMeter, CpuTemp};
+use open_solar_esp32_common::demo;
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::dsi::{Display, DsiConfig};
+use open_solar_esp32_common::fb::Fb;
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::touch::{Gt911Config, Touch, TOUCH_ADDR, TOUCH_ADDR_ALT};
 use open_solar_esp32_model as m;
 
-use crate::cpu::{CpuMeter, CpuTemp};
+use crate::screens::{render, AgcScreen};
 #[cfg(target_os = "espidf")]
-use crate::display::Display;
-use crate::fb::Fb;
-use crate::screens::{hit_at, render, Action, AgcScreen, Layout};
-#[cfg(target_os = "espidf")]
-use crate::touch::Touch;
+use crate::screens::{hit_at, Action, Layout};
 
 /// Apply one tap action. Returns true if the visible screen changed.
+/// ESP only: the host build renders without input.
+#[cfg(target_os = "espidf")]
 fn apply_action(
     action: Action,
     state: &mut m::SystemState,
@@ -85,7 +84,12 @@ fn main() -> anyhow::Result<()> {
     EspLogger::initialize_default();
     log::info!("agc: OpenSolarPi ESP32 AGC variant starting");
 
-    let display = match Display::new() {
+    // Panel size from the feature flag (default 10.1-inch 1280x800).
+    #[cfg(feature = "panel-800x480")]
+    let dsi_cfg = DsiConfig::p4_800x480();
+    #[cfg(not(feature = "panel-800x480"))]
+    let dsi_cfg = DsiConfig::p4_1280x800();
+    let display = match Display::new(dsi_cfg) {
         Ok(d) => Some(d),
         Err(e) => {
             // Headless is not fatal: keep ticking (and logging) so the
@@ -96,7 +100,7 @@ fn main() -> anyhow::Result<()> {
     };
 
     // One full RGB565 frame in PSRAM (~2 MB at 1280x800, ~750 KB at 800x480).
-    let mut fb = Fb::new_sized(crate::display::PANEL_W, crate::display::PANEL_H);
+    let mut fb = Fb::new_sized(dsi_cfg.width, dsi_cfg.height);
     let lay = Layout::for_size(fb.width() as i32, fb.height() as i32);
     log::info!(
         "agc: framebuffer {} KB in {}",
@@ -119,10 +123,25 @@ fn main() -> anyhow::Result<()> {
         peripherals.i2c0,
         peripherals.pins.gpio7.into(),
         peripherals.pins.gpio8.into(),
+        // GT911 wiring (Waveshare docs, hardware-unverified, PLAN.md Q1).
+        // Coordinate range and display size are both 1280x800 exactly
+        // as before — the 800x480 panel keeps the old 1280-wide touch
+        // mapping (preserved, not fixed here).
+        Gt911Config {
+            addr: TOUCH_ADDR,
+            addr_alt: TOUCH_ADDR_ALT,
+            touch_w: 1280.0,
+            touch_h: 800.0,
+            display_w: 1280.0,
+            display_h: 800.0,
+        },
     ) {
         Ok(t) => t,
         Err(e) => {
-            log::error!("touch: init failed ({:?}) — continuing with touch disabled", e);
+            log::error!(
+                "touch: init failed ({:?}) — continuing with touch disabled",
+                e
+            );
             Touch::disabled()
         }
     };

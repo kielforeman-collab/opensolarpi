@@ -1058,6 +1058,17 @@ dependencies = [
  "esp-idf-hal",
  "esp-idf-svc",
  "log",
+ "open-solar-esp32-common",
+ "open-solar-esp32-model",
+]
+
+[[package]]
+name = "open-solar-esp32-common"
+version = "0.1.0"
+dependencies = [
+ "esp-idf-hal",
+ "esp-idf-svc",
+ "log",
  "open-solar-esp32-model",
 ]
 

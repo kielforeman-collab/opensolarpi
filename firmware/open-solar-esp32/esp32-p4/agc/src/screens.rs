@@ -25,9 +25,14 @@
 //!   1280x800 and y 64..472 at 800x480. The framebuffer records any
 //!   clipped draw, and the host renderer asserts no screen clips.
 
-use crate::fb::{Fb, DIM, GREEN};
-use crate::font;
+use open_solar_esp32_common::fb::Fb;
+use open_solar_esp32_common::font::{BitmapFont, Font};
 use open_solar_esp32_model as m;
+
+/// Phosphor green #33FF66 as RGB565.
+pub const GREEN: u16 = 0x37ec;
+/// Dim green for secondary labels (half brightness, channel-wise).
+pub const DIM: u16 = 0x1be6;
 
 /// Geometry + font scales for one panel size, derived from the
 /// framebuffer dimensions. All screen code lays out against this, never
@@ -171,7 +176,7 @@ pub struct Pills {
 }
 
 fn pill_w(text: &str, scale: u8, extra: i32) -> i32 {
-    font::text_width(text, scale) as i32 + 32 + extra
+    BitmapFont.text_width(text, scale) as i32 + 32 + extra
 }
 
 pub fn title_pills(state: &m::SystemState, lay: &Layout) -> Pills {
@@ -195,7 +200,11 @@ pub fn title_pills(state: &m::SystemState, lay: &Layout) -> Pills {
             },
         )
     };
-    let sound_txt = if state.sound_on { "SOUND: ON" } else { "SOUND: OFF" };
+    let sound_txt = if state.sound_on {
+        "SOUND: ON"
+    } else {
+        "SOUND: OFF"
+    };
     let w_nom = pill_w(nom_txt, lay.pill, 26);
     let w_cpu = pill_w(&cpu_txt, lay.pill, 0);
     let w_snd = pill_w(sound_txt, lay.pill, 0);
@@ -267,19 +276,34 @@ pub fn render_title(fb: &mut Fb, state: &m::SystemState, lay: &Layout) {
     let clock_y = Layout::centred_y(0, lay.title_h, lay.body);
     fb.text(clock_x, clock_y, &state.clock_hhmm, lay.body, GREEN);
     // Pylon right of the clock.
-    let pylon_cx = clock_x + font::text_width(&state.clock_hhmm, lay.body) as i32 + 32;
+    let pylon_cx = clock_x + BitmapFont.text_width(&state.clock_hhmm, lay.body) as i32 + 32;
     let (py_top, py_bot) = if lay.small { (10, 50) } else { (12, 56) };
     draw_pylon(fb, pylon_cx, py_top, py_bot, state.grid_on);
 
     let pills = title_pills(state, lay);
     let ty = Layout::centred_y(pills.nominal.y, pills.nominal.h, lay.pill);
     // SYSTEM NOMINAL (NOMINAL on the small panel), with the status dot.
-    fb.rect(pills.nominal.x, pills.nominal.y, pills.nominal.w, pills.nominal.h, GREEN);
-    fb.disc(pills.nominal.x + 22, pills.nominal.y + pills.nominal.h / 2, 5, GREEN);
+    fb.rect(
+        pills.nominal.x,
+        pills.nominal.y,
+        pills.nominal.w,
+        pills.nominal.h,
+        GREEN,
+    );
+    fb.disc(
+        pills.nominal.x + 22,
+        pills.nominal.y + pills.nominal.h / 2,
+        5,
+        GREEN,
+    );
     fb.text(
         pills.nominal.x + 34,
         ty,
-        if lay.small { "NOMINAL" } else { "SYSTEM NOMINAL" },
+        if lay.small {
+            "NOMINAL"
+        } else {
+            "SYSTEM NOMINAL"
+        },
         lay.pill,
         GREEN,
     );
@@ -298,11 +322,21 @@ pub fn render_title(fb: &mut Fb, state: &m::SystemState, lay: &Layout) {
     };
     fb.text(pills.cpu.x + 16, ty, &cpu_txt, lay.pill, GREEN);
     // Sound pill.
-    fb.rect(pills.sound.x, pills.sound.y, pills.sound.w, pills.sound.h, GREEN);
+    fb.rect(
+        pills.sound.x,
+        pills.sound.y,
+        pills.sound.w,
+        pills.sound.h,
+        GREEN,
+    );
     fb.text(
         pills.sound.x + 16,
         ty,
-        if state.sound_on { "SOUND: ON" } else { "SOUND: OFF" },
+        if state.sound_on {
+            "SOUND: ON"
+        } else {
+            "SOUND: OFF"
+        },
         lay.pill,
         GREEN,
     );
@@ -317,7 +351,7 @@ fn render_sub_header(fb: &mut Fb, lay: &Layout, title: &str) -> Rect {
     // Size the BACK box from its text so "< BACK" never overflows the
     // outline: at body scale 3 the text is 105 px wide, and the old
     // 88/104 px boxes clipped it (worst on the 800 px panel).
-    let bw = font::text_width("< BACK", lay.body) as i32 + 32;
+    let bw = BitmapFont.text_width("< BACK", lay.body) as i32 + 32;
     let bh = if lay.small { 40 } else { 48 };
     let by = lay.content_top + 8;
     let back = Rect {
@@ -382,7 +416,7 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     let solar = s.solar_kw.unwrap_or(0.0);
     fb.text(32, 132, &format!("{:.2}", solar), lay.hero, GREEN);
     fb.text(
-        32 + font::text_width(&format!("{:.2}", solar), lay.hero) as i32 + 8,
+        32 + BitmapFont.text_width(&format!("{:.2}", solar), lay.hero) as i32 + 8,
         132 + Layout::text_h(lay.hero) - Layout::text_h(b),
         "KW",
         b,
@@ -410,9 +444,31 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     // --- Generator card ---
     fb.rect(16, 564, 364, 220, GREEN);
     fb.text(32, 580, "GENERATOR", lay.head, GREEN);
-    fb.text(32, 624, &format!("{} · LOCKED", s.gen_status().to_uppercase()), b, GREEN);
-    kv(fb, lay, 32, 656, 332, "STARTS", &format!("{}", s.gen_starts));
-    kv(fb, lay, 32, 688, 332, "RUNTIME", &format!("{} H", s.gen_runtime_h));
+    fb.text(
+        32,
+        624,
+        &format!("{} · LOCKED", s.gen_status().to_uppercase()),
+        b,
+        GREEN,
+    );
+    kv(
+        fb,
+        lay,
+        32,
+        656,
+        332,
+        "STARTS",
+        &format!("{}", s.gen_starts),
+    );
+    kv(
+        fb,
+        lay,
+        32,
+        688,
+        332,
+        "RUNTIME",
+        &format!("{} H", s.gen_runtime_h),
+    );
     kv(
         fb,
         lay,
@@ -441,7 +497,7 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     };
     fb.text(420, 252, &ac, lay.hero, GREEN);
     fb.text(
-        420 + font::text_width(&ac, lay.hero) as i32 + 8,
+        420 + BitmapFont.text_width(&ac, lay.hero) as i32 + 8,
         252 + Layout::text_h(lay.hero) - Layout::text_h(b),
         "V",
         b,
@@ -455,7 +511,7 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     };
     fb.text(420, 452, &hz, lay.hero, GREEN);
     fb.text(
-        420 + font::text_width(&hz, lay.hero) as i32 + 8,
+        420 + BitmapFont.text_width(&hz, lay.hero) as i32 + 8,
         452 + Layout::text_h(lay.hero) - Layout::text_h(b),
         "HZ",
         b,
@@ -469,7 +525,7 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     };
     fb.text(420, 652, &tc, lay.hero, GREEN);
     fb.text(
-        420 + font::text_width(&tc, lay.hero) as i32 + 8,
+        420 + BitmapFont.text_width(&tc, lay.hero) as i32 + 8,
         652 + Layout::text_h(lay.hero) - Layout::text_h(b),
         "C",
         b,
@@ -479,23 +535,33 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     // --- Battery card ---
     fb.rect(900, 80, 364, 468, GREEN);
     fb.text(916, 96, "BATTERY", lay.head, GREEN);
-    fb.text(916, 132, &format!("{:.0}", s.batt_soc.unwrap_or(0.0)), lay.hero, GREEN);
     fb.text(
-        916 + font::text_width(&format!("{:.0}", s.batt_soc.unwrap_or(0.0)), lay.hero) as i32 + 8,
+        916,
+        132,
+        &format!("{:.0}", s.batt_soc.unwrap_or(0.0)),
+        lay.hero,
+        GREEN,
+    );
+    fb.text(
+        916 + BitmapFont.text_width(&format!("{:.0}", s.batt_soc.unwrap_or(0.0)), lay.hero) as i32
+            + 8,
         132 + Layout::text_h(lay.hero) - Layout::text_h(b),
         "%",
         b,
         GREEN,
     );
-    fb.text_right(1248, 140, &format!("{:.1} V", s.batt_v.unwrap_or(0.0)), lay.head, GREEN);
+    fb.text_right(
+        1248,
+        140,
+        &format!("{:.1} V", s.batt_v.unwrap_or(0.0)),
+        lay.head,
+        GREEN,
+    );
     fb.text_right(1248, 176, "NOMINAL 51.2 V", b, DIM);
     fb.text(
         916,
         272,
-        &format!(
-            "CHARGING {:+.1} KW",
-            s.batt_kw.unwrap_or(0.0)
-        ),
+        &format!("CHARGING {:+.1} KW", s.batt_kw.unwrap_or(0.0)),
         b,
         GREEN,
     );
@@ -511,9 +577,16 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     // --- Home Load card ---
     fb.rect(900, 564, 364, 220, GREEN);
     fb.text(916, 580, "HOME LOAD", lay.head, GREEN);
-    fb.text(916, 620, &format!("{:.2}", s.load_kw.unwrap_or(0.0)), lay.hero, GREEN);
     fb.text(
-        916 + font::text_width(&format!("{:.2}", s.load_kw.unwrap_or(0.0)), lay.hero) as i32 + 8,
+        916,
+        620,
+        &format!("{:.2}", s.load_kw.unwrap_or(0.0)),
+        lay.hero,
+        GREEN,
+    );
+    fb.text(
+        916 + BitmapFont.text_width(&format!("{:.2}", s.load_kw.unwrap_or(0.0)), lay.hero) as i32
+            + 8,
         620 + Layout::text_h(lay.hero) - Layout::text_h(b),
         "KW",
         b,
@@ -551,7 +624,7 @@ fn render_flow_small(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     let solar = s.solar_kw.unwrap_or(0.0);
     fb.text(24, 104, &format!("{:.2}", solar), lay.hero, GREEN);
     fb.text(
-        24 + font::text_width(&format!("{:.2}", solar), lay.hero) as i32 + 8,
+        24 + BitmapFont.text_width(&format!("{:.2}", solar), lay.hero) as i32 + 8,
         104 + Layout::text_h(lay.hero) - Layout::text_h(b),
         "KW",
         b,
@@ -576,8 +649,24 @@ fn render_flow_small(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     fb.rect(12, 264, 384, 208, GREEN);
     fb.text(24, 276, "GENERATOR", lay.head, GREEN);
     fb.text(24, 308, "STANDBY · LOCKED", b, GREEN);
-    kv(fb, lay, 24, 340, 360, "STARTS", &format!("{}", s.gen_starts));
-    kv(fb, lay, 24, 372, 360, "RUNTIME", &format!("{} H", s.gen_runtime_h));
+    kv(
+        fb,
+        lay,
+        24,
+        340,
+        360,
+        "STARTS",
+        &format!("{}", s.gen_starts),
+    );
+    kv(
+        fb,
+        lay,
+        24,
+        372,
+        360,
+        "RUNTIME",
+        &format!("{} H", s.gen_runtime_h),
+    );
     kv(
         fb,
         lay,
@@ -631,15 +720,28 @@ fn render_flow_small(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     // --- Home Load card ---
     fb.rect(404, 380, 384, 92, GREEN);
     fb.text(416, 392, "HOME LOAD", lay.head, GREEN);
-    fb.text(416, 420, &format!("{:.2}", s.load_kw.unwrap_or(0.0)), lay.hero, GREEN);
     fb.text(
-        416 + font::text_width(&format!("{:.2}", s.load_kw.unwrap_or(0.0)), lay.hero) as i32 + 8,
+        416,
+        420,
+        &format!("{:.2}", s.load_kw.unwrap_or(0.0)),
+        lay.hero,
+        GREEN,
+    );
+    fb.text(
+        416 + BitmapFont.text_width(&format!("{:.2}", s.load_kw.unwrap_or(0.0)), lay.hero) as i32
+            + 8,
         420 + Layout::text_h(lay.hero) - Layout::text_h(b),
         "KW",
         b,
         GREEN,
     );
-    fb.text_right(776, 428, &format!("PEAK {:.1} KW", s.load_peak_kw.unwrap_or(0.0)), b, DIM);
+    fb.text_right(
+        776,
+        428,
+        &format!("PEAK {:.1} KW", s.load_peak_kw.unwrap_or(0.0)),
+        b,
+        DIM,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -716,7 +818,10 @@ fn render_solar(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     let b = lay.body;
     if lay.small {
         render_sub_header(fb, lay, "SOLAR ARRAY");
-        for (i, (cx, cy)) in [(12, 128), (404, 128), (12, 304), (404, 304)].iter().enumerate() {
+        for (i, (cx, cy)) in [(12, 128), (404, 128), (12, 304), (404, 304)]
+            .iter()
+            .enumerate()
+        {
             let st = s.strings[i].unwrap_or(m::PvString {
                 kw: 0.0,
                 volts: 0.0,
@@ -738,7 +843,7 @@ fn render_solar(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
             let amps = format!("{:.1}", st.amps);
             fb.text(*cx + 12, *cy + 84, &amps, lay.hero, GREEN);
             fb.text(
-                *cx + 12 + font::text_width(&amps, lay.hero) as i32 + 8,
+                *cx + 12 + BitmapFont.text_width(&amps, lay.hero) as i32 + 8,
                 *cy + 84 + Layout::text_h(lay.hero) - Layout::text_h(b),
                 "A",
                 b,
@@ -748,7 +853,10 @@ fn render_solar(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
         return;
     }
     render_sub_header(fb, lay, "SOLAR ARRAY · 4 STRINGS · 2 MPPT");
-    for (i, (cx, cy)) in [(16, 168), (652, 168), (16, 480), (652, 480)].iter().enumerate() {
+    for (i, (cx, cy)) in [(16, 168), (652, 168), (16, 480), (652, 480)]
+        .iter()
+        .enumerate()
+    {
         let st = s.strings[i].unwrap_or(m::PvString {
             kw: 0.0,
             volts: 0.0,
@@ -756,14 +864,20 @@ fn render_solar(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
             mppt: 1,
         });
         fb.rect(*cx, *cy, 612, 296, GREEN);
-        fb.text(*cx + 16, *cy + 16, &format!("STRING {} · MPPT {}", i + 1, st.mppt), b, GREEN);
+        fb.text(
+            *cx + 16,
+            *cy + 16,
+            &format!("STRING {} · MPPT {}", i + 1, st.mppt),
+            b,
+            GREEN,
+        );
         // Amps only here: kW and volts live on the Flow Solar box, and
         // the per-string today split would show one number four times.
         fb.text(*cx + 16, *cy + 120, "AMPS", b, DIM);
         let amps = format!("{:.1}", st.amps);
         fb.text(*cx + 16, *cy + 144, &amps, lay.hero, GREEN);
         fb.text(
-            *cx + 16 + font::text_width(&amps, lay.hero) as i32 + 8,
+            *cx + 16 + BitmapFont.text_width(&amps, lay.hero) as i32 + 8,
             *cy + 144 + Layout::text_h(lay.hero) - Layout::text_h(b),
             "A",
             b,
@@ -784,11 +898,29 @@ fn render_generator(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
         fb.text(24, 160, &format!("START {} %", s.gen.start_soc), b, GREEN);
         fb.text(24, 184, &format!("STOP {} %", s.gen.stop_soc), b, GREEN);
         fb.text(24, 208, &format!("MIN RUN {} H", s.gen.min_run_h), b, GREEN);
-        fb.text(24, 228, &format!("AUTO {}", if s.gen.auto_start { "ON" } else { "OFF" }), b, GREEN);
+        fb.text(
+            24,
+            228,
+            &format!("AUTO {}", if s.gen.auto_start { "ON" } else { "OFF" }),
+            b,
+            GREEN,
+        );
         fb.rect(12, 280, 776, 184, GREEN);
         fb.text(24, 292, "OUTPUT", b, DIM);
-        fb.text(24, 316, &format!("{:.1} KW", s.gen_kw.unwrap_or(0.0)), lay.head, GREEN);
-        fb.text(24, 356, &opt1(s.gen_v, |v| format!("{:.0} V AC", v)), b, GREEN);
+        fb.text(
+            24,
+            316,
+            &format!("{:.1} KW", s.gen_kw.unwrap_or(0.0)),
+            lay.head,
+            GREEN,
+        );
+        fb.text(
+            24,
+            356,
+            &opt1(s.gen_v, |v| format!("{:.0} V AC", v)),
+            b,
+            GREEN,
+        );
         fb.text(24, 396, "OUTPUT IS ZERO WHILE STANDBY", b, DIM);
         return;
     }
@@ -797,14 +929,44 @@ fn render_generator(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     // already live on the Flow Generator card.
     fb.rect(16, 168, 1248, 232, GREEN);
     fb.text(32, 184, "SETTINGS", b, DIM);
-    fb.text(32, 224, &format!("START AT {} %", s.gen.start_soc), b, GREEN);
+    fb.text(
+        32,
+        224,
+        &format!("START AT {} %", s.gen.start_soc),
+        b,
+        GREEN,
+    );
     fb.text(32, 264, &format!("STOP AT {} %", s.gen.stop_soc), b, GREEN);
-    fb.text(32, 304, &format!("MIN RUNTIME {} H", s.gen.min_run_h), b, GREEN);
-    fb.text(32, 344, &format!("AUTO-START {}", if s.gen.auto_start { "ON" } else { "OFF" }), b, GREEN);
+    fb.text(
+        32,
+        304,
+        &format!("MIN RUNTIME {} H", s.gen.min_run_h),
+        b,
+        GREEN,
+    );
+    fb.text(
+        32,
+        344,
+        &format!("AUTO-START {}", if s.gen.auto_start { "ON" } else { "OFF" }),
+        b,
+        GREEN,
+    );
     fb.rect(16, 416, 1248, 360, GREEN);
     fb.text(32, 440, "OUTPUT", b, DIM);
-    fb.text(32, 480, &format!("{:.1} KW", s.gen_kw.unwrap_or(0.0)), lay.head, GREEN);
-    fb.text(32, 560, &opt1(s.gen_v, |v| format!("{:.0} V AC", v)), b, GREEN);
+    fb.text(
+        32,
+        480,
+        &format!("{:.1} KW", s.gen_kw.unwrap_or(0.0)),
+        lay.head,
+        GREEN,
+    );
+    fb.text(
+        32,
+        560,
+        &opt1(s.gen_v, |v| format!("{:.0} V AC", v)),
+        b,
+        GREEN,
+    );
     fb.text(32, 640, "OUTPUT IS ZERO WHILE STANDBY", b, DIM);
 }
 
@@ -831,7 +993,16 @@ fn render_home_load(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
 
 /// Hourly load as plain text: 24 entries, `cols` per row, one sample
 /// per hour (every 12th 5-min point). Replaces the old line chart.
-fn hourly_table(fb: &mut Fb, s: &m::SystemState, lay: &Layout, x: i32, y: i32, cols: i32, col_w: i32, pitch: i32) {
+fn hourly_table(
+    fb: &mut Fb,
+    s: &m::SystemState,
+    lay: &Layout,
+    x: i32,
+    y: i32,
+    cols: i32,
+    col_w: i32,
+    pitch: i32,
+) {
     let b = lay.body;
     for h in 0..24 {
         let v = s
@@ -884,12 +1055,28 @@ fn render_network(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     if lay.small {
         render_sub_header(fb, lay, "NETWORK");
         let rows: Vec<(String, String)> = vec![
-            ("LINK".to_string(), if s.link_up { "UP".into() } else { "DOWN".into() }),
+            (
+                "LINK".to_string(),
+                if s.link_up {
+                    "UP".into()
+                } else {
+                    "DOWN".into()
+                },
+            ),
             (
                 "CURRENT IP".to_string(),
-                s.current_ip.map(m::fmt_ip).unwrap_or_else(|| "--".to_string()),
+                s.current_ip
+                    .map(m::fmt_ip)
+                    .unwrap_or_else(|| "--".to_string()),
             ),
-            ("DHCP".to_string(), if s.net.dhcp { "ON".into() } else { "OFF".into() }),
+            (
+                "DHCP".to_string(),
+                if s.net.dhcp {
+                    "ON".into()
+                } else {
+                    "OFF".into()
+                },
+            ),
             ("STATIC IP".to_string(), m::fmt_ip(s.net.ip)),
             ("MASK".to_string(), m::fmt_ip(s.net.mask)),
             ("GATEWAY".to_string(), m::fmt_ip(s.net.gateway)),
@@ -905,12 +1092,28 @@ fn render_network(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     }
     render_sub_header(fb, lay, "NETWORK · ETHERNET 100 MBPS");
     let rows: Vec<(String, String)> = vec![
-        ("LINK".to_string(), if s.link_up { "UP".into() } else { "DOWN".into() }),
+        (
+            "LINK".to_string(),
+            if s.link_up {
+                "UP".into()
+            } else {
+                "DOWN".into()
+            },
+        ),
         (
             "CURRENT IP".to_string(),
-            s.current_ip.map(m::fmt_ip).unwrap_or_else(|| "--".to_string()),
+            s.current_ip
+                .map(m::fmt_ip)
+                .unwrap_or_else(|| "--".to_string()),
         ),
-        ("DHCP".to_string(), if s.net.dhcp { "ON".into() } else { "OFF".into() }),
+        (
+            "DHCP".to_string(),
+            if s.net.dhcp {
+                "ON".into()
+            } else {
+                "OFF".into()
+            },
+        ),
         ("STATIC IP".to_string(), m::fmt_ip(s.net.ip)),
         ("MASK".to_string(), m::fmt_ip(s.net.mask)),
         ("GATEWAY".to_string(), m::fmt_ip(s.net.gateway)),
@@ -951,13 +1154,19 @@ fn render_settings(fb: &mut Fb, _s: &m::SystemState, lay: &Layout) {
 
 fn settings_rows() -> Vec<(String, String)> {
     vec![
-        ("SYSTEM".to_string(), "OPENSOLARPI ESP32 · AGC VARIANT".into()),
+        (
+            "SYSTEM".to_string(),
+            "OPENSOLARPI ESP32 · AGC VARIANT".into(),
+        ),
         ("DEVICES".to_string(), "RX-12K · 10 X RX-LFP48100".into()),
         ("POWER".to_string(), "OFF-GRID · 12 KW · 51.2 KWH".into()),
         ("ALERTS".to_string(), "STALE DATA 5 S · WATCHDOG ON".into()),
         ("CONNECTIONS".to_string(), "ETHERNET · MODBUS RS485".into()),
         ("DISPLAY".to_string(), "AGC GREEN WIREFRAME · STATIC".into()),
-        ("SECURITY".to_string(), "NO PASSWORD · TAILSCALE ONLY".into()),
+        (
+            "SECURITY".to_string(),
+            "NO PASSWORD · TAILSCALE ONLY".into(),
+        ),
     ]
 }
 
@@ -1016,12 +1225,25 @@ pub fn render(fb: &mut Fb, s: &m::SystemState, screen: AgcScreen, menu_open: boo
 // Hit-testing (tap targets match what is drawn)
 // ---------------------------------------------------------------------------
 
-pub fn hit(x: i32, y: i32, s: &m::SystemState, screen: AgcScreen, menu_open: bool) -> Option<Action> {
+pub fn hit(
+    x: i32,
+    y: i32,
+    s: &m::SystemState,
+    screen: AgcScreen,
+    menu_open: bool,
+) -> Option<Action> {
     let lay = Layout::for_size(1280, 800);
     hit_at(x, y, s, screen, menu_open, &lay)
 }
 
-pub fn hit_at(x: i32, y: i32, s: &m::SystemState, screen: AgcScreen, menu_open: bool, lay: &Layout) -> Option<Action> {
+pub fn hit_at(
+    x: i32,
+    y: i32,
+    s: &m::SystemState,
+    screen: AgcScreen,
+    menu_open: bool,
+    lay: &Layout,
+) -> Option<Action> {
     let (hw, hh) = if lay.small { (40, 44) } else { (56, 48) };
     let hy = (lay.title_h - hh) / 2;
     let hamburger = Rect {
@@ -1031,15 +1253,29 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, screen: AgcScreen, menu_open: 
         h: hh,
     };
     let menu_close = if lay.small {
-        Rect { x: 636, y: 12, w: 140, h: 40 }
+        Rect {
+            x: 636,
+            y: 12,
+            w: 140,
+            h: 40,
+        }
     } else {
-        Rect { x: 1100, y: 16, w: 164, h: 48 }
+        Rect {
+            x: 1100,
+            y: 16,
+            w: 164,
+            h: 48,
+        }
     };
     if menu_open {
         if menu_close.contains(x, y) {
             return Some(Action::CloseMenu);
         }
-        let (row_y, row_pitch, row_h) = if lay.small { (72, 44, 36) } else { (96, 72, 60) };
+        let (row_y, row_pitch, row_h) = if lay.small {
+            (72, 44, 36)
+        } else {
+            (96, 72, 60)
+        };
         for (i, sc) in AgcScreen::ALL.iter().enumerate() {
             let row = Rect {
                 x: lay.margin,
@@ -1064,19 +1300,99 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, screen: AgcScreen, menu_open: 
         AgcScreen::Flow => {
             let cards: [(Rect, AgcScreen); 5] = if lay.small {
                 [
-                    (Rect { x: 12, y: 64, w: 384, h: 192 }, AgcScreen::Solar),
-                    (Rect { x: 12, y: 264, w: 384, h: 208 }, AgcScreen::Generator),
-                    (Rect { x: 404, y: 64, w: 384, h: 192 }, AgcScreen::Inverter),
-                    (Rect { x: 404, y: 264, w: 384, h: 108 }, AgcScreen::Battery),
-                    (Rect { x: 404, y: 380, w: 384, h: 92 }, AgcScreen::HomeLoad),
+                    (
+                        Rect {
+                            x: 12,
+                            y: 64,
+                            w: 384,
+                            h: 192,
+                        },
+                        AgcScreen::Solar,
+                    ),
+                    (
+                        Rect {
+                            x: 12,
+                            y: 264,
+                            w: 384,
+                            h: 208,
+                        },
+                        AgcScreen::Generator,
+                    ),
+                    (
+                        Rect {
+                            x: 404,
+                            y: 64,
+                            w: 384,
+                            h: 192,
+                        },
+                        AgcScreen::Inverter,
+                    ),
+                    (
+                        Rect {
+                            x: 404,
+                            y: 264,
+                            w: 384,
+                            h: 108,
+                        },
+                        AgcScreen::Battery,
+                    ),
+                    (
+                        Rect {
+                            x: 404,
+                            y: 380,
+                            w: 384,
+                            h: 92,
+                        },
+                        AgcScreen::HomeLoad,
+                    ),
                 ]
             } else {
                 [
-                    (Rect { x: 16, y: 80, w: 364, h: 468 }, AgcScreen::Solar),
-                    (Rect { x: 16, y: 564, w: 364, h: 220 }, AgcScreen::Generator),
-                    (Rect { x: 404, y: 80, w: 472, h: 704 }, AgcScreen::Inverter),
-                    (Rect { x: 900, y: 80, w: 364, h: 468 }, AgcScreen::Battery),
-                    (Rect { x: 900, y: 564, w: 364, h: 220 }, AgcScreen::HomeLoad),
+                    (
+                        Rect {
+                            x: 16,
+                            y: 80,
+                            w: 364,
+                            h: 468,
+                        },
+                        AgcScreen::Solar,
+                    ),
+                    (
+                        Rect {
+                            x: 16,
+                            y: 564,
+                            w: 364,
+                            h: 220,
+                        },
+                        AgcScreen::Generator,
+                    ),
+                    (
+                        Rect {
+                            x: 404,
+                            y: 80,
+                            w: 472,
+                            h: 704,
+                        },
+                        AgcScreen::Inverter,
+                    ),
+                    (
+                        Rect {
+                            x: 900,
+                            y: 80,
+                            w: 364,
+                            h: 468,
+                        },
+                        AgcScreen::Battery,
+                    ),
+                    (
+                        Rect {
+                            x: 900,
+                            y: 564,
+                            w: 364,
+                            h: 220,
+                        },
+                        AgcScreen::HomeLoad,
+                    ),
                 ]
             };
             for (r, target) in cards {
@@ -1088,7 +1404,7 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, screen: AgcScreen, menu_open: 
         }
         _ => {
             // Same geometry as render_sub_header's BACK box.
-            let bw = font::text_width("< BACK", lay.body) as i32 + 32;
+            let bw = BitmapFont.text_width("< BACK", lay.body) as i32 + 32;
             let back = Rect {
                 x: lay.margin,
                 y: lay.content_top + 8,
@@ -1123,7 +1439,13 @@ mod tests {
             assert!(p.cpu.x + p.cpu.w < p.sound.x);
             // Pills start clear of the clock + pylon (pylon ends ~x 203
             // at 800 px, ~x 223 at 1280 px).
-            assert!(p.nominal.x > 210, "pills start {} at {}x{}", p.nominal.x, w, h);
+            assert!(
+                p.nominal.x > 210,
+                "pills start {} at {}x{}",
+                p.nominal.x,
+                w,
+                h
+            );
         }
     }
 
@@ -1167,7 +1489,13 @@ mod tests {
         let lay = Layout::for_size(1280, 800);
         let pills = title_pills(&s, &lay);
         assert_eq!(
-            hit(pills.sound.x + 10, pills.sound.y + 10, &s, AgcScreen::Flow, false),
+            hit(
+                pills.sound.x + 10,
+                pills.sound.y + 10,
+                &s,
+                AgcScreen::Flow,
+                false
+            ),
             Some(Action::ToggleSound)
         );
         // Harness tap coordinates (esp-emulator-perf-harness): the
@@ -1206,7 +1534,14 @@ mod tests {
         );
         let sp = title_pills(&s, &small);
         assert_eq!(
-            hit_at(sp.sound.x + 10, sp.sound.y + 10, &s, AgcScreen::Flow, false, &small),
+            hit_at(
+                sp.sound.x + 10,
+                sp.sound.y + 10,
+                &s,
+                AgcScreen::Flow,
+                false,
+                &small
+            ),
             Some(Action::ToggleSound)
         );
         assert_eq!(
