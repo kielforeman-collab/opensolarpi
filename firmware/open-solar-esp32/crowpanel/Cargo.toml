@@ -48,3 +48,7 @@ exclude = []
 # feature unification from esp-idf-sys; this crate's host build does
 # not pull in the ESP deps, so it must be named here.)
 embuild = { version = "0.33.7", features = ["espidf"] }
+# Build-time only: rasterizes the Inter subsets (assets/) into the
+# glyph atlas the firmware blits. ab_glyph NEVER ships in the
+# firmware — no runtime TTF parsing on the S3, by design (Kiel).
+ab_glyph = "0.2"

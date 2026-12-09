@@ -211,8 +211,10 @@ project bootloader and the partition table in `partitions.csv`
   map, slave ids, and baud rate** (all placeholders pending the
   Phase 3 live scan).
 - **Type legibility at arm's length** on the physical panel (the
-  mockup's 56–72 px SoC, 28–40 px kW, ≥16 px labels map to the 5×7
-  bitmap font at scales 8 / 4–5 / 2–3 here).
+  mockup's 56–72 px SoC, 28–40 px kW, ≥16 px labels map to the
+  pre-rasterized Inter atlas at scales 8 / 4–5 / 2–3 here —
+  `build.rs` bakes it from the subsets in `assets/`, no TTF parsing
+  on the S3).
 - The ESP-target code in `src/display.rs`, `src/touch.rs`,
   `src/modbus.rs` (UART half) and the `#[cfg(target_os =
   "espidf")]` half of `src/main.rs` has **not been compiled on the

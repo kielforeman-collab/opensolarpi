@@ -33,6 +33,10 @@ pub struct Fb {
     /// Set when any draw call was clipped at the frame edge. Screens must
     /// never clip; the host renderer asserts this per screen.
     pub clipped: bool,
+    /// E-ink mode: text blits threshold coverage to 1-bit instead of
+    /// alpha-blending, so E-ink output stays pure black-on-white.
+    /// Set by `screens::render` from the active theme.
+    pub mono: bool,
 }
 
 impl Fb {
@@ -46,7 +50,13 @@ impl Fb {
             w,
             h,
             clipped: false,
+            mono: false,
         }
+    }
+
+    /// E-ink (1-bit text) on or off. Colour themes leave this false.
+    pub fn set_mono(&mut self, mono: bool) {
+        self.mono = mono;
     }
 
     pub fn width(&self) -> usize {
@@ -79,6 +89,40 @@ impl Fb {
         } else {
             self.clipped = true;
         }
+    }
+
+    /// Alpha-blend `fg` over the pixel already in the framebuffer
+    /// (`alpha` 0 = keep, 255 = replace). This is what makes the
+    /// pre-rasterized glyphs look smooth: edge pixels are partial
+    /// coverage, so they land as an in-between shade instead of a
+    /// hard stair-step.
+    pub fn blend_pixel(&mut self, x: i32, y: i32, fg: u16, alpha: u8) {
+        if !self.in_bounds(x, y) {
+            self.clipped = true;
+            return;
+        }
+        if alpha == 0 {
+            return;
+        }
+        let idx = y as usize * self.w + x as usize;
+        if alpha == 255 {
+            self.buf[idx] = fg;
+            return;
+        }
+        let dst = self.buf[idx];
+        let a = alpha as u32;
+        let inv = 255 - a;
+        // Expand both colours to 8-bit channels, lerp, repack to 565.
+        let fr = ((fg >> 11) & 0x1F) as u32;
+        let fg6 = ((fg >> 5) & 0x3F) as u32;
+        let fb5 = (fg & 0x1F) as u32;
+        let dr = ((dst >> 11) & 0x1F) as u32;
+        let dg6 = ((dst >> 5) & 0x3F) as u32;
+        let db5 = (dst & 0x1F) as u32;
+        let r8 = ((((fr << 3) | (fr >> 2)) * a) + (((dr << 3) | (dr >> 2)) * inv)) / 255;
+        let g8 = ((((fg6 << 2) | (fg6 >> 4)) * a) + (((dg6 << 2) | (dg6 >> 4)) * inv)) / 255;
+        let b8 = ((((fb5 << 3) | (fb5 >> 2)) * a) + (((db5 << 3) | (db5 >> 2)) * inv)) / 255;
+        self.buf[idx] = (((r8 & 0xF8) << 8) | ((g8 & 0xFC) << 3) | (b8 >> 3)) as u16;
     }
 
     pub fn hline(&mut self, x0: i32, x1: i32, y: i32, c: u16) {
@@ -334,24 +378,13 @@ impl Fb {
         }
     }
 
-    /// Text at `scale` (1 = 5x7 px per glyph). Scales 2/3/4/5/8 for the
-    /// clean-room UI: body text is scale 2 (14 px), labels scale 3
-    /// (21 px), live kW scale 4 (28 px), hero values scale 5 (35 px),
-    /// battery SoC scale 8 (56 px).
-    pub fn text(&mut self, mut x: i32, y: i32, s: &str, scale: u8, c: u16) {
-        let sc = scale as i32;
-        for ch in s.chars() {
-            let g = font::glyph_for(ch.to_ascii_uppercase());
-            for col in 0..5 {
-                let bits = g[col];
-                for row in 0..7 {
-                    if bits & (1 << row) != 0 {
-                        self.fill_rect(x + col as i32 * sc, y + row * sc, sc, sc, c);
-                    }
-                }
-            }
-            x += 6 * sc;
-        }
+    /// Text from the pre-rasterized Inter atlas (see `font.rs`): `y`
+    /// is the cap-top. Scales are the legacy 1..8 numbers — body text
+    /// is scale 2 (19 px em), labels scale 3 (29 px), live kW scale 4
+    /// (38 px), hero values scale 5 (48 px), battery SoC scale 8
+    /// (77 px). Scale 2 renders Regular, scale >= 3 SemiBold.
+    pub fn text(&mut self, x: i32, y: i32, s: &str, scale: u8, c: u16) {
+        font::draw_text(self, x, y, s, scale, c);
     }
 
     /// Text right-aligned so its right edge is at `x_right`.
@@ -384,6 +417,28 @@ mod tests {
         fb.rect(10, 10, 100, 50, WHITE);
         assert!(!fb.clipped);
         fb.rect(750, 400, 200, 200, WHITE);
+        assert!(fb.clipped);
+    }
+
+    #[test]
+    fn blend_pixel_lerps_and_clamps() {
+        let mut fb = Fb::new();
+        fb.clear_with(WHITE);
+        // Alpha 0 keeps the background.
+        fb.blend_pixel(10, 10, BLACK, 0);
+        assert_eq!(fb.buf[10 * W + 10], WHITE);
+        // Alpha 255 replaces.
+        fb.blend_pixel(10, 10, BLACK, 255);
+        assert_eq!(fb.buf[10 * W + 10], BLACK);
+        // Half black over white lands mid-grey (565 green channel
+        // rounds to 31 or 32 out of 63 — accept either).
+        fb.clear_with(WHITE);
+        fb.blend_pixel(10, 10, BLACK, 128);
+        let p = fb.buf[10 * W + 10];
+        let g = (p >> 5) & 0x3F;
+        assert!((30..=33).contains(&g), "mid blend green {g}");
+        // Out of bounds flags clipped, like pixel().
+        fb.blend_pixel(-1, 10, BLACK, 128);
         assert!(fb.clipped);
     }
 

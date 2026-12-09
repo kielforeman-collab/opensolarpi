@@ -12,8 +12,11 @@
 //! Differences from the web mockup, all deliberate and documented:
 //! - Square corners in firmware (the mockup's rounded corners are a web
 //!   nicety; square is faster and the first mockup was square anyway).
-//! - The 5x7 bitmap font gives 14 px (scale 2) or 21 px (scale 3) type,
-//!   so the mockup's ~16 px secondary text renders at 14 px.
+//! - Type is pre-rasterized Inter (Regular body, SemiBold values —
+//!   build.rs bakes the atlas from the subsets in `assets/`; no TTF
+//!   parsing on the S3). Cap heights match the old 5x7 bitmap font's
+//!   7 px * scale, so the mockup's ~16 px secondary text renders at
+//!   ~14 px cap height.
 //! - Values come from the shared model sample/demo ticker, not the
 //!   mockup's own simulated numbers (solar 6.4 kW vs the mockup's 4.2,
 //!   gen 142 h vs 128 h, etc.). The mockup's numbers are layout data;
@@ -262,6 +265,9 @@ fn mppt_kw(s: &m::SystemState, mppt: u8) -> f32 {
 
 pub fn render(fb: &mut Fb, s: &m::SystemState, ui: &Ui) {
     let pal = ui.theme.palette();
+    // E-ink text is 1-bit thresholded (see font.rs); colour themes
+    // alpha-blend the atlas coverage.
+    fb.set_mono(ui.theme == Theme::EInk);
     fb.clear_with(pal.bg);
     match ui.screen {
         CrowScreen::Flow => render_flow(fb, s, ui, &pal),
