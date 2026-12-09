@@ -24,9 +24,17 @@ cargo build --release
 
 ELF="target/riscv32imafc-esp-espidf/release/open-solar-esp32"
 BIN="dist/open-solar-esp32.bin"
+BOOTLOADER="target/riscv32imafc-esp-espidf/release/bootloader.bin"
 
 echo "== merge flash image =="
-espflash save-image --chip esp32p4 --merge --flash-size 32mb "$ELF" "$BIN"
+# NOTE (Dec 8, 2026): --bootloader MUST be explicit. Without it, espflash
+# 4.7.0 silently merges a bundled IDF v6.1 bootloader (rev-1 target) instead
+# of the one this build produced (IDF v5.5.5, rev-3 target). The mismatched
+# image boots its v6.1 bootloader, then the v5.5.5 app faults with an
+# Illegal-instruction panic in early heap init — in esp-emu and, almost
+# certainly, on rev-3 hardware too. Verified by comparing the merged
+# bootloader region against target/.../release/bootloader.bin.
+espflash save-image --chip esp32p4 --merge --flash-size 32mb --bootloader "$BOOTLOADER" "$ELF" "$BIN"
 
 echo
 echo "== sizes =="
