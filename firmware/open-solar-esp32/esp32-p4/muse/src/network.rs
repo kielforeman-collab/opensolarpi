@@ -15,7 +15,9 @@
 //! generate it, switch to `RmiiClockConfig::Output`.
 
 use embedded_svc::ipv4::{ClientConfiguration, ClientSettings, Configuration as IpConfiguration};
-use esp_idf_svc::eth::{EspEth, EthConfiguration, EthDriver, RmiiClockConfig, RmiiEth, RmiiEthChipset};
+use esp_idf_svc::eth::{
+    EspEth, EthConfiguration, EthDriver, RmiiClockConfig, RmiiEth, RmiiEthChipset,
+};
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::gpio::{AnyIOPin, AnyInputPin};
 use esp_idf_svc::hal::mac::MAC;

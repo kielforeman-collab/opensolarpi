@@ -21,6 +21,10 @@ debug = true
 opt-level = "z"
 
 [dependencies]
+# Shared code for all ESP32 variants (cpu, DSI display, GT911 touch,
+# Modbus frame layer) — see ../../common/src/lib.rs. Variant-specific
+# bits (Slint UI + glue, network, chirp, platform) stay here.
+open-solar-esp32-common = { path = "../../common" }
 open-solar-esp32-model = { path = "../../common/model" }
 log = "0.4"
 anyhow = "1"

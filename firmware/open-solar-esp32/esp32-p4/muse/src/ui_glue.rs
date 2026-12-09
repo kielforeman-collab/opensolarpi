@@ -91,8 +91,7 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     // --- power flow ---
     let solar_kw = live(s.solar_kw, inv_stale);
     let solar_today = live(s.solar_today_kwh, inv_stale);
-    let strings: [Option<m::PvString>; m::STRING_COUNT] =
-        s.strings.map(|p| live(p, inv_stale));
+    let strings: [Option<m::PvString>; m::STRING_COUNT] = s.strings.map(|p| live(p, inv_stale));
     let gen_kw = live(s.gen_kw, inv_stale);
     let batt_soc = live(s.batt_soc, packs_stale);
     let batt_v = live(s.batt_v, packs_stale);
@@ -104,20 +103,30 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
         (Some(t), Some(_)) => format!("Today {:.1} kWh · MPPT 1 + 2 active", t),
         _ => "—".to_string(),
     }));
-    model.set_string_kw(arr_str(strings.iter().map(|p| {
-        p.map(|x| m::fmt_kw(x.kw)).unwrap_or_else(|| "—".into())
-    })));
+    model.set_string_kw(arr_str(
+        strings
+            .iter()
+            .map(|p| p.map(|x| m::fmt_kw(x.kw)).unwrap_or_else(|| "—".into())),
+    ));
     model.set_string_pct(arr_f32(strings.iter().map(|p| {
         // Bar scale: 2.1 kWp per string (8.4 kWp array / 4 strings).
         p.map(|x| (x.kw / 2.1).clamp(0.0, 1.0)).unwrap_or(0.0)
     })));
-    model.set_string_v(arr_str(strings.iter().map(|p| {
-        p.map(|x| m::fmt_v0(x.volts)).unwrap_or_else(|| "—".into())
-    })));
-    model.set_string_a(arr_str(strings.iter().map(|p| {
-        p.map(|x| m::fmt_v1(x.amps)).unwrap_or_else(|| "—".into())
-    })));
-    model.set_string_mppt(arr_i32(strings.iter().map(|p| p.map(|x| x.mppt as i32).unwrap_or(0))));
+    model.set_string_v(arr_str(
+        strings
+            .iter()
+            .map(|p| p.map(|x| m::fmt_v0(x.volts)).unwrap_or_else(|| "—".into())),
+    ));
+    model.set_string_a(arr_str(
+        strings
+            .iter()
+            .map(|p| p.map(|x| m::fmt_v1(x.amps)).unwrap_or_else(|| "—".into())),
+    ));
+    model.set_string_mppt(arr_i32(
+        strings
+            .iter()
+            .map(|p| p.map(|x| x.mppt as i32).unwrap_or(0)),
+    ));
     model.set_string_meta(arr_str(strings.iter().map(|p| {
         p.map(|x| {
             format!(
@@ -131,7 +140,10 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     })));
 
     model.set_gen_kw(SharedString::from(m::opt_or_dash(gen_kw, m::fmt_kw)));
-    model.set_gen_v(SharedString::from(m::opt_or_dash(live(s.gen_v, inv_stale), m::fmt_v1)));
+    model.set_gen_v(SharedString::from(m::opt_or_dash(
+        live(s.gen_v, inv_stale),
+        m::fmt_v1,
+    )));
     model.set_gen_status(SharedString::from(match gen_kw {
         Some(kw) if kw > 0.05 => "Running",
         _ => "Standby",
@@ -140,9 +152,18 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
         "Auto-start at {}% SOC · Stops at {}% · Last run {}",
         s.gen.start_soc, s.gen.stop_soc, s.gen_last_run
     )));
-    model.set_inv_ac_v(SharedString::from(m::opt_or_dash(live(s.ac_v, inv_stale), m::fmt_v1)));
-    model.set_inv_hz(SharedString::from(m::opt_or_dash(live(s.ac_hz, inv_stale), m::fmt_v1)));
-    model.set_inv_temp(SharedString::from(m::opt_or_dash(live(s.inv_temp_c, inv_stale), |t| format!("{:.0}", t))));
+    model.set_inv_ac_v(SharedString::from(m::opt_or_dash(
+        live(s.ac_v, inv_stale),
+        m::fmt_v1,
+    )));
+    model.set_inv_hz(SharedString::from(m::opt_or_dash(
+        live(s.ac_hz, inv_stale),
+        m::fmt_v1,
+    )));
+    model.set_inv_temp(SharedString::from(m::opt_or_dash(
+        live(s.inv_temp_c, inv_stale),
+        |t| format!("{:.0}", t),
+    )));
 
     model.set_batt_soc(SharedString::from(m::opt_or_dash(batt_soc, m::fmt_pct)));
     model.set_batt_soc_num(batt_soc.unwrap_or(0.0));
@@ -158,18 +179,31 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
         _ => "—".to_string(),
     }));
     model.set_pack_dev(arr_i32(s.packs.iter().map(|p| {
-        live(*p, packs_stale).map(|x| x.deviation() as i32).unwrap_or(0)
+        live(*p, packs_stale)
+            .map(|x| x.deviation() as i32)
+            .unwrap_or(0)
     })));
     model.set_pack_dev_v(arr_f32(s.packs.iter().map(|p| {
-        live(*p, packs_stale).map(|x| x.deviation_v()).unwrap_or(0.0)
+        live(*p, packs_stale)
+            .map(|x| x.deviation_v())
+            .unwrap_or(0.0)
     })));
 
     model.set_load_kw(SharedString::from(m::opt_or_dash(load_kw, m::fmt_kw)));
-    model.set_load_foot(SharedString::from(match (live(s.load_today_kwh, inv_stale), live(s.load_peak_kw, inv_stale)) {
-        (Some(t), Some(p)) => format!("Today {:.1} kWh · Peak {:.1} kW", t, p),
-        _ => "—".to_string(),
-    }));
-    let load_curve = if inv_stale { None } else { s.load_curve.as_ref() };
+    model.set_load_foot(SharedString::from(
+        match (
+            live(s.load_today_kwh, inv_stale),
+            live(s.load_peak_kw, inv_stale),
+        ) {
+            (Some(t), Some(p)) => format!("Today {:.1} kWh · Peak {:.1} kW", t, p),
+            _ => "—".to_string(),
+        },
+    ));
+    let load_curve = if inv_stale {
+        None
+    } else {
+        s.load_curve.as_ref()
+    };
     let (load_line, load_area) = match load_curve {
         Some(samples) => m::load_curve_paths(samples),
         None => (String::new(), String::new()),
@@ -193,7 +227,10 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
         (Some(kw), Some(v)) if v > 0.0 => format!("{:+.0}", kw * 1000.0 / v),
         _ => "—".to_string(),
     }));
-    model.set_batt_kwh(SharedString::from(m::opt_or_dash(live(s.batt_kwh, packs_stale), m::fmt_kw1)));
+    model.set_batt_kwh(SharedString::from(m::opt_or_dash(
+        live(s.batt_kwh, packs_stale),
+        m::fmt_kw1,
+    )));
     let packs: Vec<PackData> = s
         .packs
         .iter()
@@ -265,10 +302,19 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
 
     // --- home load detail ---
     model.set_load_now(SharedString::from(m::opt_or_dash(load_kw, m::fmt_kw)));
-    model.set_load_today2(SharedString::from(m::opt_or_dash(live(s.load_today_kwh, inv_stale), m::fmt_kw1)));
-    model.set_load_peak2(SharedString::from(m::opt_or_dash(live(s.load_peak_kw, inv_stale), m::fmt_kw1)));
+    model.set_load_today2(SharedString::from(m::opt_or_dash(
+        live(s.load_today_kwh, inv_stale),
+        m::fmt_kw1,
+    )));
+    model.set_load_peak2(SharedString::from(m::opt_or_dash(
+        live(s.load_peak_kw, inv_stale),
+        m::fmt_kw1,
+    )));
     model.set_load_peak_unit(SharedString::from(" kW · 19:40"));
-    model.set_load_avg(SharedString::from(m::opt_or_dash(live(s.load_avg_kw, inv_stale), m::fmt_kw)));
+    model.set_load_avg(SharedString::from(m::opt_or_dash(
+        live(s.load_avg_kw, inv_stale),
+        m::fmt_kw,
+    )));
 
     // --- settings / network ---
     model.set_dhcp(s.net.dhcp);

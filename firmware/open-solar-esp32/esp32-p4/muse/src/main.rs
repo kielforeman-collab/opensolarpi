@@ -12,12 +12,9 @@
 //! (Q1) — a wrong pin fails safe (no link, stale readings), never a crash.
 
 mod chirp;
-mod cpu;
-mod display;
 mod modbus;
 mod network;
 mod platform;
-mod touch;
 mod ui_glue;
 
 slint::include_modules!();
@@ -33,11 +30,12 @@ use open_solar_esp32_model as m;
 use slint::platform::software_renderer::Rgb565Pixel;
 use slint::ComponentHandle;
 
+use open_solar_esp32_common::cpu::CpuMeter;
+use open_solar_esp32_common::dsi::{Display, DsiConfig};
+use open_solar_esp32_common::touch::Touch;
+
 use crate::chirp::Chirp;
-use crate::cpu::CpuMeter;
-use crate::display::Display;
 use crate::platform::EspPlatform;
-use crate::touch::Touch;
 use crate::ui_glue::{push_state, tick_ui, wire_callbacks, UiActions};
 
 /// NVS namespace for this monitor's settings.
@@ -314,8 +312,8 @@ fn main() -> anyhow::Result<()> {
         ui.global::<Model>().set_menu_open(false);
     }
 
-    // --- display ---
-    let display = match Display::new() {
+    // --- display (10.1-inch DSI panel, 1280x800) ---
+    let display = match Display::new(DsiConfig::p4_1280x800()) {
         Ok(d) => Some(d),
         Err(e) => {
             log::error!("display: init failed ({:?}) — UI runs headless", e);
@@ -327,13 +325,20 @@ fn main() -> anyhow::Result<()> {
     let mut touch = Touch::disabled();
 
     // --- network (may fail on placeholder pins — UI shows Disconnected) ---
-    let network = match network::Network::bring_up(peripherals.mac, sysloop, &shared.lock().unwrap().state.net) {
+    let network = match network::Network::bring_up(
+        peripherals.mac,
+        sysloop,
+        &shared.lock().unwrap().state.net,
+    ) {
         Ok(n) => {
             log::info!("network: up");
             Some(n)
         }
         Err(e) => {
-            log::error!("network: bring-up failed ({:?}) — continuing without Ethernet", e);
+            log::error!(
+                "network: bring-up failed ({:?}) — continuing without Ethernet",
+                e
+            );
             None
         }
     };
@@ -380,7 +385,8 @@ fn main() -> anyhow::Result<()> {
                     // Clock is uptime until SNTP lands (Phase 4). Honest,
                     // not a real wall clock yet.
                     let secs = uptime.as_secs();
-                    g.state.clock_hhmm = format!("{:02}:{:02}", (secs / 3600) % 24, (secs / 60) % 60);
+                    g.state.clock_hhmm =
+                        format!("{:02}:{:02}", (secs / 3600) % 24, (secs / 60) % 60);
                     // Staleness clock (PLAN.md §4).
                     g.state.now_ms = uptime.as_millis() as u64;
                     if g.state.demo_mode {
@@ -458,9 +464,7 @@ fn main() -> anyhow::Result<()> {
                         position: pos,
                         button: PointerEventButton::Left,
                     },
-                    m::TouchEvent::Moved { .. } => {
-                        WindowEvent::PointerMoved { position: pos }
-                    }
+                    m::TouchEvent::Moved { .. } => WindowEvent::PointerMoved { position: pos },
                     m::TouchEvent::Released { .. } => WindowEvent::PointerReleased {
                         position: pos,
                         button: PointerEventButton::Left,

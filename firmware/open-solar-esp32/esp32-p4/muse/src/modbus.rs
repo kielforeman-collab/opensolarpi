@@ -19,37 +19,13 @@ use esp_idf_hal::uart::{config::Config, Uart, UartDriver};
 use esp_idf_hal::units::Hertz;
 use esp_idf_svc::hal::gpio::AnyIOPin;
 
+use open_solar_esp32_common::modbus as common;
+use open_solar_esp32_common::modbus::{
+    ModbusError, UartIo, FC_READ_HOLDING, FC_READ_INPUT, FC_WRITE_SINGLE,
+};
 use open_solar_esp32_model as m;
 
 use std::time::{Duration, Instant};
-
-/// Modbus function codes we use.
-pub const FC_READ_HOLDING: u8 = 0x03;
-pub const FC_READ_INPUT: u8 = 0x04;
-pub const FC_WRITE_SINGLE: u8 = 0x06;
-
-/// A Modbus slave that has not answered (or has not been scanned yet).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModbusError {
-    /// No response within the timeout (nothing wired, or wrong slave id).
-    Timeout,
-    /// Response CRC did not match.
-    BadCrc,
-    /// Response was too short / malformed.
-    BadFrame,
-    /// The bus is busy (another transaction in flight).
-    Busy,
-    /// Write refused: the register mapping is not verified (PLAN.md §4).
-    NotVerified,
-    /// UART error.
-    Uart,
-}
-
-impl From<esp_idf_hal::sys::EspError> for ModbusError {
-    fn from(_: esp_idf_hal::sys::EspError) -> Self {
-        ModbusError::Uart
-    }
-}
 
 /// One RS485 channel: a UART plus a DE/RE direction pin.
 pub struct Rs485Channel<'d> {
@@ -86,101 +62,29 @@ impl<'d> Rs485Channel<'d> {
         })
     }
 
-    /// One Modbus RTU transaction: send the frame, wait for the response.
-    /// `request` is the PDU without slave id / CRC; `response` is filled
-    /// with the response PDU (function + data). Returns the response length.
-    fn transact(&mut self, request: &[u8], response: &mut [u8], timeout: Duration) -> Result<usize, ModbusError> {
-        // Flush any stale bytes first.
-        let mut junk = [0u8; 64];
-        while let Ok(n) = self.uart.read(&mut junk, 1) {
-            if n == 0 {
-                break;
-            }
-        }
-        // Build the frame: [slave][pdu][crc lo][crc hi].
-        let mut frame = [0u8; 264];
-        frame[0] = self.slave_id;
-        frame[1..1 + request.len()].copy_from_slice(request);
-        let crc = m::crc16_modbus(&frame[..1 + request.len()]);
-        frame[1 + request.len()] = (crc & 0xff) as u8;
-        frame[2 + request.len()] = (crc >> 8) as u8;
-        let len = request.len() + 3;
-
-        // Transmit: DE high, write, wait for the TX FIFO to drain, DE low.
-        self.de_re.set_high()?;
-        self.uart.write(&frame[..len])?;
-        self.uart.wait_tx_done(timeout.as_millis() as u32)?;
-        self.de_re.set_low()?;
-
-        // Receive: slave id + PDU + CRC. 3.5-char gap is handled by the
-        // slave; we just wait for the full frame with a deadline.
-        let mut n = 0usize;
-        let deadline = std::time::Instant::now() + timeout;
-        while n < response.len() + 3 {
-            let remain = deadline.saturating_duration_since(std::time::Instant::now());
-            if remain.is_zero() {
-                return Err(ModbusError::Timeout);
-            }
-            match self.uart.read(&mut response[n..], remain.min(Duration::from_millis(50)).as_millis() as u32) {
-                Ok(0) => continue,
-                Ok(m) => n += m,
-                Err(_) => return Err(ModbusError::Uart),
-            }
-            // A complete frame ends with the CRC; once we have at least
-            // 5 bytes and the byte count matches the PDU length, stop.
-            if n >= 5 {
-                let pdu_len = response[2] as usize;
-                if response[1] == FC_READ_HOLDING || response[1] == FC_READ_INPUT {
-                    if n >= 3 + pdu_len + 2 {
-                        break;
-                    }
-                } else if n >= 8 {
-                    break;
-                }
-            }
-        }
-        if n < 5 || response[0] != self.slave_id {
-            return Err(ModbusError::BadFrame);
-        }
-        let crc = m::crc16_modbus(&response[..n - 2]);
-        if response[n - 2] as u16 | ((response[n - 1] as u16) << 8) != crc {
-            return Err(ModbusError::BadCrc);
-        }
-        // Copy the PDU (without slave id / CRC) to the front of `response`
-        // and return its length.
-        let pdu_len = n - 3;
-        response.copy_within(1..1 + pdu_len, 0);
-        Ok(pdu_len)
-    }
-
     /// Read `count` input/holding registers starting at `addr`.
     /// Returns the register values (big-endian u16s).
-    pub fn read_registers(&mut self, fc: u8, addr: u16, count: u16, out: &mut [u16]) -> Result<usize, ModbusError> {
-        let req = [
-            fc,
-            (addr >> 8) as u8,
-            (addr & 0xff) as u8,
-            (count >> 8) as u8,
-            (count & 0xff) as u8,
-        ];
-        let mut resp = [0u8; 256];
-        let n = self.transact(&req, &mut resp, Duration::from_millis(500))?;
-        if n < 2 || resp[0] != fc {
-            return Err(ModbusError::BadFrame);
-        }
-        let bytes = resp[1] as usize;
-        let got = (bytes / 2).min(out.len()).min(count as usize);
-        for i in 0..got {
-            out[i] = ((resp[2 + i * 2] as u16) << 8) | (resp[3 + i * 2] as u16);
-        }
+    /// The transaction core lives in common (`UartIo` below adapts this
+    /// channel to it); only the `last_ok` bookkeeping stays here.
+    pub fn read_registers(
+        &mut self,
+        fc: u8,
+        addr: u16,
+        count: u16,
+        out: &mut [u16],
+    ) -> Result<usize, ModbusError> {
+        let n = common::read_registers(self, self.slave_id, fc, addr, count, out)?;
         self.last_ok = Some(Instant::now());
-        Ok(got)
+        Ok(n)
     }
 
     /// Write one holding register. Refused while the mapping is unverified.
     pub fn write_register(&mut self, addr: u16, value: u16) -> Result<(), ModbusError> {
         if !self.verified {
-            log::warn!("modbus: write to 0x{:04x} refused — mapping not verified", addr);
+            log::warn!(
+                "modbus: write to 0x{:04x} refused — mapping not verified",
+                addr
+            );
             return Err(ModbusError::NotVerified);
         }
         let req = [
@@ -191,11 +95,46 @@ impl<'d> Rs485Channel<'d> {
             (value & 0xff) as u8,
         ];
         let mut resp = [0u8; 256];
-        let n = self.transact(&req, &mut resp, Duration::from_millis(500))?;
+        let n = common::transact(
+            self,
+            self.slave_id,
+            &req,
+            &mut resp,
+            Duration::from_millis(500),
+        )?;
         if n != 5 || resp[0] != FC_WRITE_SINGLE {
             return Err(ModbusError::BadFrame);
         }
         Ok(())
+    }
+}
+
+/// Adapt this channel to the common Modbus transaction core: raw UART
+/// reads/writes plus the mandatory DE/RE direction pin.
+impl<'d> UartIo for Rs485Channel<'d> {
+    fn read(&mut self, buf: &mut [u8], timeout_ms: u32) -> Result<usize, ModbusError> {
+        self.uart
+            .read(buf, timeout_ms)
+            .map_err(|_| ModbusError::Uart)
+    }
+
+    fn write(&mut self, buf: &[u8]) -> Result<usize, ModbusError> {
+        self.uart.write(buf).map_err(|_| ModbusError::Uart)
+    }
+
+    fn wait_tx_done(&mut self, timeout_ms: u32) -> Result<(), ModbusError> {
+        self.uart
+            .wait_tx_done(timeout_ms)
+            .map_err(|_| ModbusError::Uart)
+    }
+
+    fn set_de(&mut self, high: bool) -> Result<(), ModbusError> {
+        if high {
+            self.de_re.set_high()
+        } else {
+            self.de_re.set_low()
+        }
+        .map_err(|_| ModbusError::Uart)
     }
 }
 
