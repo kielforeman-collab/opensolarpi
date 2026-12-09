@@ -1,6 +1,0 @@
-/target
-/screenshots
-*.swp
-.embuild
-sdkconfig
-sdkconfig.old
