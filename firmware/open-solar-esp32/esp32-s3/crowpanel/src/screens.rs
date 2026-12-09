@@ -35,9 +35,11 @@
 //!   History and Generator content is laid out to end clear above the
 //!   tabbar in every theme, and the host renderer asserts it.
 
-use crate::demo;
+use open_solar_esp32_common::demo;
+use open_solar_esp32_common::font::Font;
+
 use crate::fb::Fb;
-use crate::font;
+use crate::font::AtlasFont;
 use crate::theme::{Palette, Theme};
 use open_solar_esp32_model as m;
 
@@ -213,7 +215,7 @@ pub fn wrap(s: &str, max_w: i32, scale: u8) -> Vec<String> {
         } else {
             format!("{} {}", cur, word)
         };
-        if font::text_width(&trial, scale) as i32 <= max_w {
+        if AtlasFont.text_width(&trial, scale) as i32 <= max_w {
             cur = trial;
         } else {
             if !cur.is_empty() {
@@ -352,7 +354,7 @@ fn render_strip(fb: &mut Fb, s: &m::SystemState, _ui: &Ui, pal: &Palette) {
 
     // Right-aligned group: alarm pill | freshness | clock.
     let clock = &s.clock_hhmm;
-    let clock_w = font::text_width(clock, 2) as i32;
+    let clock_w = AtlasFont.text_width(clock, 2) as i32;
     let clock_x = W - MARGIN - clock_w;
     fb.text(clock_x, 21, clock, 2, pal.ink);
 
@@ -371,7 +373,7 @@ fn render_strip(fb: &mut Fb, s: &m::SystemState, _ui: &Ui, pal: &Palette) {
         };
         format!("LIVE - {} S AGO", secs)
     };
-    let fresh_w = font::text_width(&fresh, 2) as i32;
+    let fresh_w = AtlasFont.text_width(&fresh, 2) as i32;
     let fresh_x = clock_x - 16 - fresh_w;
     // Freshness dot (green in colour themes; E-ink has none — the word
     // carries it).
@@ -382,7 +384,7 @@ fn render_strip(fb: &mut Fb, s: &m::SystemState, _ui: &Ui, pal: &Palette) {
 
     // Alarm pill: worst alarm only (none in demo — "✓ NO ALARMS").
     let pill_text = "✓ NO ALARMS";
-    let pill_w = font::text_width(pill_text, 2) as i32 + 24;
+    let pill_w = AtlasFont.text_width(pill_text, 2) as i32 + 24;
     let pill_x = fresh_x - 12 - pill_w;
     fb.fill_rect(pill_x, 10, pill_w, 36, pal.alarm_bg);
     fb.rect_thick(pill_x, 10, pill_w, 36, pal.line, pal.outline_w);
@@ -898,7 +900,7 @@ fn render_history(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
             _ => format!("{} {:.0}% TO {:.0}%", name, batt[0], batt[16]),
         };
         fb.text(lx, ly, &val, 2, pal.ink);
-        lx += font::text_width(&val, 2) as i32 + 24;
+        lx += AtlasFont.text_width(&val, 2) as i32 + 24;
     }
 }
 
@@ -1204,7 +1206,7 @@ mod tests {
                 theme,
                 ..Default::default()
             };
-            let mut fb = Fb::new();
+            let mut fb = Fb::new_sized(800, 480);
             render(&mut fb, &s, &ui);
             assert!(!fb.clipped, "screen {:?} theme {:?} clipped", screen, theme);
             out.push(fb);
@@ -1223,7 +1225,7 @@ mod tests {
     fn drawer_and_battery_page_two_render_without_clipping() {
         let s = state();
         for theme in [Theme::Light, Theme::Dark, Theme::EInk] {
-            let mut fb = Fb::new();
+            let mut fb = Fb::new_sized(800, 480);
             let ui = Ui {
                 screen: CrowScreen::Flow,
                 theme,
@@ -1232,7 +1234,7 @@ mod tests {
             };
             render(&mut fb, &s, &ui);
             assert!(!fb.clipped, "drawer theme {:?} clipped", theme);
-            let mut fb = Fb::new();
+            let mut fb = Fb::new_sized(800, 480);
             let ui = Ui {
                 screen: CrowScreen::Battery,
                 theme,
@@ -1251,7 +1253,7 @@ mod tests {
         s.gen_v = Some(121.0);
         s.gen_locked = false;
         for theme in [Theme::Light, Theme::Dark, Theme::EInk] {
-            let mut fb = Fb::new();
+            let mut fb = Fb::new_sized(800, 480);
             let ui = Ui {
                 screen: CrowScreen::Generator,
                 theme,
@@ -1259,7 +1261,7 @@ mod tests {
             };
             render(&mut fb, &s, &ui);
             assert!(!fb.clipped, "generator running theme {:?} clipped", theme);
-            let mut fb = Fb::new();
+            let mut fb = Fb::new_sized(800, 480);
             let ui = Ui {
                 screen: CrowScreen::Flow,
                 theme,
@@ -1281,7 +1283,7 @@ mod tests {
                 theme: Theme::EInk,
                 ..Default::default()
             };
-            let mut fb = Fb::new();
+            let mut fb = Fb::new_sized(800, 480);
             render(&mut fb, &s, &ui);
             assert!(!fb.clipped);
             // No non-background pixel in the strip just above the tabbar
@@ -1385,7 +1387,7 @@ mod tests {
         );
         for line in &lines {
             assert!(
-                font::text_width(line, 2) as i32 <= 352,
+                AtlasFont.text_width(line, 2) as i32 <= 352,
                 "line too wide: {}",
                 line
             );

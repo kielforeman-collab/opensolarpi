@@ -22,7 +22,8 @@
 //! uppercase their input, and the atlas only bakes A-Z (plus digits,
 //! space and the punctuation/markers the screens use).
 
-use crate::fb::Fb;
+use open_solar_esp32_common::fb::Fb;
+use open_solar_esp32_common::font::Font;
 
 /// Coverage atlas baked by build.rs (one u8 per pixel, row-major).
 static ATLAS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/atlas.bin"));
@@ -42,67 +43,75 @@ pub const fn cap_px(scale: u8) -> i32 {
     em_px(scale) * 1490 / 2048
 }
 
-/// Pixel width of `s` at `scale`: the right edge of the last glyph's
-/// ink (no trailing advance), matching the old fixed-width metric's
-/// convention so centred/right-aligned call sites keep working.
-pub fn text_width(s: &str, scale: u8) -> usize {
-    let mut pen = 0.0f32;
-    let mut right = 0.0f32;
-    for ch in s.chars().map(|c| c.to_ascii_uppercase()) {
-        let Some(m) = glyph_meta(scale, ch) else {
-            debug_assert!(
-                false,
-                "crowpanel: glyph {ch:?} not in atlas at scale {scale}"
-            );
-            continue;
-        };
-        right = right.max(pen + m.dx as f32 + m.w as f32);
-        pen += m.advance;
-    }
-    if right <= 0.0 {
-        0
-    } else {
-        right.ceil() as usize
-    }
-}
+/// The pre-rasterized Inter atlas as a `Font`: the firmware never
+/// parses a font and never rasterizes a curve at runtime — it only
+/// looks glyphs up in the build-time atlas and blits coverage bytes.
+#[derive(Default, Clone, Copy)]
+pub struct AtlasFont;
 
-/// Draw `s` with its cap-top at (`x`, `y`). In colour themes each
-/// coverage byte alpha-blends over the framebuffer; in E-ink mode
-/// (`fb.mono`) coverage >= 128 paints ink and anything less is left
-/// alone, so the output stays pure black-on-white.
-pub fn draw_text(fb: &mut Fb, x: i32, y: i32, s: &str, scale: u8, color: u16) {
-    let baseline = y + cap_px(scale);
-    let mut pen = x as f32;
-    for ch in s.chars().map(|c| c.to_ascii_uppercase()) {
-        let Some(m) = glyph_meta(scale, ch) else {
-            debug_assert!(
-                false,
-                "crowpanel: glyph {ch:?} not in atlas at scale {scale}"
-            );
-            continue;
-        };
-        if m.w > 0 && m.h > 0 {
-            let ox = (pen + m.dx as f32).round() as i32;
-            let oy = (baseline as f32 + m.dy as f32).round() as i32;
-            let base = m.offset as usize;
-            let w = m.w as usize;
-            for row in 0..m.h as usize {
-                for col in 0..w {
-                    let cov = ATLAS[base + row * w + col];
-                    if cov == 0 {
-                        continue;
-                    }
-                    if fb.mono {
-                        if cov >= 128 {
-                            fb.pixel(ox + col as i32, oy + row as i32, color);
+impl Font for AtlasFont {
+    /// Pixel width of `s` at `scale`: the right edge of the last glyph's
+    /// ink (no trailing advance), matching the old fixed-width metric's
+    /// convention so centred/right-aligned call sites keep working.
+    fn text_width(&self, s: &str, scale: u8) -> usize {
+        let mut pen = 0.0f32;
+        let mut right = 0.0f32;
+        for ch in s.chars().map(|c| c.to_ascii_uppercase()) {
+            let Some(m) = glyph_meta(scale, ch) else {
+                debug_assert!(
+                    false,
+                    "crowpanel: glyph {ch:?} not in atlas at scale {scale}"
+                );
+                continue;
+            };
+            right = right.max(pen + m.dx as f32 + m.w as f32);
+            pen += m.advance;
+        }
+        if right <= 0.0 {
+            0
+        } else {
+            right.ceil() as usize
+        }
+    }
+
+    /// Draw `s` with its cap-top at (`x`, `y`). In colour themes each
+    /// coverage byte alpha-blends over the framebuffer; in E-ink mode
+    /// (`fb.mono`) coverage >= 128 paints ink and anything less is left
+    /// alone, so the output stays pure black-on-white.
+    fn draw_text(&self, fb: &mut Fb<Self>, x: i32, y: i32, s: &str, scale: u8, color: u16) {
+        let baseline = y + cap_px(scale);
+        let mut pen = x as f32;
+        for ch in s.chars().map(|c| c.to_ascii_uppercase()) {
+            let Some(m) = glyph_meta(scale, ch) else {
+                debug_assert!(
+                    false,
+                    "crowpanel: glyph {ch:?} not in atlas at scale {scale}"
+                );
+                continue;
+            };
+            if m.w > 0 && m.h > 0 {
+                let ox = (pen + m.dx as f32).round() as i32;
+                let oy = (baseline as f32 + m.dy as f32).round() as i32;
+                let base = m.offset as usize;
+                let w = m.w as usize;
+                for row in 0..m.h as usize {
+                    for col in 0..w {
+                        let cov = ATLAS[base + row * w + col];
+                        if cov == 0 {
+                            continue;
                         }
-                    } else {
-                        fb.blend_pixel(ox + col as i32, oy + row as i32, color, cov);
+                        if fb.mono {
+                            if cov >= 128 {
+                                fb.pixel(ox + col as i32, oy + row as i32, color);
+                            }
+                        } else {
+                            fb.blend_pixel(ox + col as i32, oy + row as i32, color, cov);
+                        }
                     }
                 }
             }
+            pen += m.advance;
         }
-        pen += m.advance;
     }
 }
 
@@ -155,14 +164,17 @@ mod tests {
 
     #[test]
     fn text_width_is_proportional_and_monotonic() {
-        assert_eq!(text_width("", 2), 0);
-        assert!(text_width("AB", 2) > 0);
-        assert!(text_width("WWWWW", 2) > text_width("IIIII", 2));
-        assert!(text_width("AB", 5) > text_width("AB", 2));
+        assert_eq!(AtlasFont.text_width("", 2), 0);
+        assert!(AtlasFont.text_width("AB", 2) > 0);
+        assert!(AtlasFont.text_width("WWWWW", 2) > AtlasFont.text_width("IIIII", 2));
+        assert!(AtlasFont.text_width("AB", 5) > AtlasFont.text_width("AB", 2));
         // Scale 8 only bakes digits + '%' (it only ever renders a
         // percentage), so compare widths with a percentage there.
-        assert!(text_width("82%", 8) > text_width("82%", 5));
+        assert!(AtlasFont.text_width("82%", 8) > AtlasFont.text_width("82%", 5));
         // Same string, same width regardless of input case (uppercased).
-        assert_eq!(text_width("solar", 2), text_width("SOLAR", 2));
+        assert_eq!(
+            AtlasFont.text_width("solar", 2),
+            AtlasFont.text_width("SOLAR", 2)
+        );
     }
 }

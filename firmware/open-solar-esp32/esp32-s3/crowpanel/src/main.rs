@@ -24,8 +24,6 @@
 //! renders disabled with a "LOCKED - NO LIVE LINK" note, and taps on it
 //! do nothing. There is no write path in this crate at all.
 
-mod cpu;
-mod demo;
 #[cfg(target_os = "espidf")]
 mod display;
 mod fb;
@@ -33,16 +31,17 @@ mod font;
 mod modbus;
 mod screens;
 mod theme;
-#[cfg(target_os = "espidf")]
-mod touch;
 
 #[cfg(target_os = "espidf")]
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::cpu::{CpuMeter, CpuTemp};
+use open_solar_esp32_common::demo;
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::touch::{Gt911Config, Touch, TOUCH_ADDR, TOUCH_ADDR_ALT};
 use open_solar_esp32_model as m;
 
-#[cfg(target_os = "espidf")]
-use crate::cpu::{CpuMeter, CpuTemp};
 #[cfg(target_os = "espidf")]
 use crate::display::Display;
 use crate::fb::Fb;
@@ -155,10 +154,20 @@ fn main() -> anyhow::Result<()> {
     // Touch (GT911 on I2C0, SDA GPIO19 / SCL GPIO20, 0x5D with 0x14
     // fallback — Elecrow wiki, hardware-unverified). If init or the
     // probe fails, log and continue with touch disabled; never panic.
-    let mut touch = match touch::Touch::new(
+    let mut touch = match Touch::new(
         peripherals.i2c0,
         peripherals.pins.gpio19.into(),
         peripherals.pins.gpio20.into(),
+        // GT911 wiring (Elecrow wiki, hardware-unverified). The touch
+        // IC's coordinate range is the panel size, 800x480.
+        Gt911Config {
+            addr: TOUCH_ADDR,
+            addr_alt: TOUCH_ADDR_ALT,
+            touch_w: 800.0,
+            touch_h: 480.0,
+            display_w: 800.0,
+            display_h: 480.0,
+        },
     ) {
         Ok(t) => t,
         Err(e) => {
@@ -166,7 +175,7 @@ fn main() -> anyhow::Result<()> {
                 "touch: init failed ({:?}) — continuing with touch disabled",
                 e
             );
-            touch::Touch::disabled()
+            Touch::disabled()
         }
     };
     // Modbus shared bus (UART1, TX 43 / RX 44, DE 38 if the module needs
@@ -359,7 +368,9 @@ fn main() {
 
 #[cfg(not(target_os = "espidf"))]
 fn render_one(path: &std::path::Path, s: &m::SystemState, ui: &Ui, failed: &mut bool) {
-    let mut fb = Fb::new();
+    // The common framebuffer defaults to the 1280x800 P4 panel; this
+    // panel is 800x480.
+    let mut fb = Fb::new_sized(800, 480);
     render(&mut fb, s, ui);
     write_ppm(path, &fb);
     if fb.clipped {
