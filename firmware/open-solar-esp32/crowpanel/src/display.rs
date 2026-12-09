@@ -201,11 +201,25 @@ impl<'d> Display<'d> {
             config.flags.set_fb_in_psram(1);
 
             let mut panel: esp_idf_svc::sys::esp_lcd_panel_handle_t = std::ptr::null_mut();
-            esp!(esp_idf_svc::sys::esp_lcd_new_rgb_panel(&config, &mut panel))?;
+            if let Err(e) = esp!(esp_idf_svc::sys::esp_lcd_new_rgb_panel(&config, &mut panel)) {
+                log::error!("crowpanel: esp_lcd_new_rgb_panel failed: {:?}", e);
+                return Err(e);
+            }
             // No reset op on the RGB driver (esp_lcd_panel_reset would
             // return ESP_ERR_NOT_SUPPORTED); init straight away.
-            esp!(esp_idf_svc::sys::esp_lcd_panel_init(panel))?;
-            esp!(esp_idf_svc::sys::esp_lcd_panel_disp_on_off(panel, true))?;
+            if let Err(e) = esp!(esp_idf_svc::sys::esp_lcd_panel_init(panel)) {
+                log::error!("crowpanel: esp_lcd_panel_init failed: {:?}", e);
+                return Err(e);
+            }
+            // No disp_on_off call, deliberately: the RGB driver returns
+            // ESP_ERR_NOT_SUPPORTED from disp_on_off when disp_gpio_num
+            // is -1 ([IDF] rgb_panel_disp_on_off, "disp_gpio_num < 0"),
+            // and this module has no DISP pin routed — the panel is
+            // enabled by its own power/reset circuit (RSTB is RC-reset
+            // on-module, STBYB=1 by default), and the backlight is
+            // driven separately via GPIO2 above. Calling disp_on_off
+            // here failed the whole init in the emulator (and would
+            // fail identically on real hardware) with error 262.
 
             Ok(Self {
                 panel,
