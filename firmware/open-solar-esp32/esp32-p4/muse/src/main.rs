@@ -80,7 +80,10 @@ impl UiActions for Actions {
     }
     fn toggle_theme(&self) {
         self.tap();
-        self.with_state(|s| s.light_theme = !s.light_theme);
+        self.with_state(|s| {
+            s.light_theme = !s.light_theme;
+            s.eink_theme = false;
+        });
     }
     fn toggle_sound(&self) {
         self.tap();
@@ -176,6 +179,43 @@ impl UiActions for Actions {
         let mut g = self.shared.lock().unwrap();
         g.gen_stop = true;
     }
+    fn crow_navigate(&self, screen: i32) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.state.crow_screen = m::CrowScreen::from_index(screen);
+        g.state.crow_drawer_open = false;
+    }
+    fn crow_toggle_drawer(&self) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.state.crow_drawer_open = !g.state.crow_drawer_open;
+    }
+    fn crow_set_theme(&self, theme: i32) {
+        self.tap();
+        self.with_state(|s| match theme {
+            0 => {
+                s.light_theme = true;
+                s.eink_theme = false;
+            }
+            1 => {
+                s.light_theme = false;
+                s.eink_theme = false;
+            }
+            2 => s.eink_theme = true,
+            _ => {}
+        });
+    }
+    fn crow_battery_page(&self, page: i32) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.state.crow_battery_page = page.clamp(0, 1) as u8;
+    }
+    fn crow_set_mode(&self, crow: bool) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.state.crow_mode = crow;
+        g.state.crow_drawer_open = false;
+    }
 }
 
 impl Actions {
@@ -217,6 +257,9 @@ fn load_settings(nvs: &EspDefaultNvs, state: &mut m::SystemState) {
     if let Ok(Some(v)) = nvs.get_u8("light") {
         state.light_theme = v != 0;
     }
+    if let Ok(Some(v)) = nvs.get_u8("eink") {
+        state.eink_theme = v != 0;
+    }
     if let Ok(Some(v)) = nvs.get_u8("sound") {
         state.sound_on = v != 0;
     }
@@ -257,6 +300,7 @@ fn load_settings(nvs: &EspDefaultNvs, state: &mut m::SystemState) {
 /// Write the settings that changed back to NVS.
 fn save_settings(nvs: &EspDefaultNvs, s: &m::SystemState) {
     let _ = nvs.set_u8("light", s.light_theme as u8);
+    let _ = nvs.set_u8("eink", s.eink_theme as u8);
     let _ = nvs.set_u8("sound", s.sound_on as u8);
     let _ = nvs.set_u8("dhcp", s.net.dhcp as u8);
     let _ = nvs.set_u8("start_soc", s.gen.start_soc);

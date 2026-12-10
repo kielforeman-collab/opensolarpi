@@ -83,6 +83,50 @@ impl Screen {
     }
 }
 
+/// Clean-room UI screens (the Crow UI, default UI of the Slint port).
+/// The four bottom tabs are Flow / Battery / History / Generator;
+/// Charging has no tab — it is reached from the drawer (and from the
+/// Flow screen's battery card).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrowScreen {
+    Flow,
+    Charging,
+    Battery,
+    History,
+    Generator,
+}
+
+impl CrowScreen {
+    pub fn index(self) -> i32 {
+        match self {
+            CrowScreen::Flow => 0,
+            CrowScreen::Charging => 1,
+            CrowScreen::Battery => 2,
+            CrowScreen::History => 3,
+            CrowScreen::Generator => 4,
+        }
+    }
+    pub fn from_index(i: i32) -> CrowScreen {
+        match i {
+            1 => CrowScreen::Charging,
+            2 => CrowScreen::Battery,
+            3 => CrowScreen::History,
+            4 => CrowScreen::Generator,
+            _ => CrowScreen::Flow,
+        }
+    }
+    /// Bottom-tab index, or None for Charging (drawer only).
+    pub fn tab_index(self) -> Option<usize> {
+        match self {
+            CrowScreen::Flow => Some(0),
+            CrowScreen::Battery => Some(1),
+            CrowScreen::History => Some(2),
+            CrowScreen::Generator => Some(3),
+            CrowScreen::Charging => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pack {
     pub soc: f32,    // percent
@@ -181,6 +225,18 @@ impl GeneratorSettings {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SystemState {
     pub screen: Screen,
+    /// Clean-room UI (the default UI of the Slint port): navigation
+    /// state for the Crow screens. Session-only like `screen` — the
+    /// port boots into the Crow UI (crow_mode = true) every time.
+    pub crow_mode: bool,
+    pub crow_screen: CrowScreen,
+    pub crow_drawer_open: bool,
+    /// Battery detail page: 0 = packs 1-5, 1 = packs 6-10.
+    pub crow_battery_page: u8,
+    /// E-ink theme (the third Crow theme). Crow theme = E-ink when
+    /// this is set, else Light/Dark from `light_theme`. Persisted
+    /// to NVS alongside `light_theme` by the firmware.
+    pub eink_theme: bool,
     /// true at 640x480 (essentials-only layout, charts dropped).
     pub small_layout: bool,
     /// Sample data on screen, labelled "SAMPLE DATA". True in the simulator
@@ -317,6 +373,11 @@ impl SystemState {
     pub fn empty() -> Self {
         Self {
             screen: Screen::PowerFlow,
+            crow_mode: true,
+            crow_screen: CrowScreen::Flow,
+            crow_drawer_open: false,
+            crow_battery_page: 0,
+            eink_theme: false,
             small_layout: false,
             demo_mode: false,
             light_theme: false,

@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use open_solar_esp32_common::demo;
 use open_solar_esp32_model as m;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -31,6 +32,14 @@ pub trait UiActions: Send + Sync {
     fn set_min_run(&self, v: i32);
     fn gen_start(&self);
     fn gen_stop(&self);
+    // Clean-room UI: navigate (0 flow, 1 charging, 2 battery, 3 history,
+    // 4 generator), toggle the drawer, set the theme (0 light, 1 dark,
+    // 2 e-ink), pick a battery page (0/1), switch Crow/classic mode.
+    fn crow_navigate(&self, screen: i32);
+    fn crow_toggle_drawer(&self);
+    fn crow_set_theme(&self, theme: i32);
+    fn crow_battery_page(&self, page: i32);
+    fn crow_set_mode(&self, crow: bool);
 }
 
 pub fn wire_callbacks(ui: &crate::MainWindow, actions: Arc<dyn UiActions>) {
@@ -61,6 +70,16 @@ pub fn wire_callbacks(ui: &crate::MainWindow, actions: Arc<dyn UiActions>) {
     model.on_gen_start(move || a.gen_start());
     let a = actions.clone();
     model.on_gen_stop(move || a.gen_stop());
+    let a = actions.clone();
+    model.on_crow_navigate(move |s| a.crow_navigate(s));
+    let a = actions.clone();
+    model.on_crow_toggle_drawer(move || a.crow_toggle_drawer());
+    let a = actions.clone();
+    model.on_crow_set_theme(move |t| a.crow_set_theme(t));
+    let a = actions.clone();
+    model.on_crow_set_battery_page(move |p| a.crow_battery_page(p));
+    let a = actions.clone();
+    model.on_crow_set_mode(move |c| a.crow_set_mode(c));
 }
 
 /// Push a whole system state into the UI. Stale readings (never polled,
@@ -72,6 +91,20 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     let palette = ui.global::<Palette>();
     palette.set_small(s.small_layout);
     palette.set_light(s.light_theme);
+    palette.set_crow_eink(s.eink_theme);
+
+    // --- clean-room UI state ---
+    model.set_crow_mode(s.crow_mode);
+    model.set_crow_screen(s.crow_screen.index());
+    model.set_crow_drawer(s.crow_drawer_open);
+    model.set_crow_battery_page(s.crow_battery_page as i32);
+    model.set_crow_theme(if s.eink_theme {
+        2
+    } else if s.light_theme {
+        0
+    } else {
+        1
+    });
 
     // --- staleness (PLAN.md §4) + generator lock (PLAN.md §7) ---
     let inv_stale = s.inverter_is_stale();
@@ -336,6 +369,107 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     model.set_gateway(SharedString::from(&s.net_edit[2]));
     model.set_dns(SharedString::from(&s.net_edit[3]));
     model.set_keypad_field(s.keypad_field as i32);
+
+    // --- clean-room UI strings (uppercase, 1 decimal, AGC wording) ---
+    model.set_crow_solar_kw(SharedString::from(crow_kw(solar_kw)));
+    model.set_crow_solar_today(SharedString::from(match solar_today {
+        Some(t) => format!("{:.1} KWH TODAY", t),
+        None => "— KWH TODAY".to_string(),
+    }));
+    let (mppt1, mppt2) = mppt_totals(&strings);
+    model.set_crow_mppt1(SharedString::from(mppt1));
+    model.set_crow_mppt2(SharedString::from(mppt2));
+    model.set_crow_flow_dir(SharedString::from(flow_direction(s)));
+    model.set_crow_self_consumed(SharedString::from(self_consumed_line(s)));
+    model.set_crow_load_kw(SharedString::from(crow_kw(load_kw)));
+    model.set_crow_load_today(SharedString::from(match live(
+        s.load_today_kwh,
+        inv_stale,
+    ) {
+        Some(t) => format!("{:.1} KWH TODAY", t),
+        None => "— KWH TODAY".to_string(),
+    }));
+    let discharge = match batt_kw {
+        Some(kw) if kw < 0.0 => -kw,
+        _ => 0.0,
+    };
+    model.set_crow_backup(SharedString::from(format!("BACKUP {:.1} KW", discharge)));
+    let gen_running = demo::gen_running(s);
+    model.set_crow_gen_running(gen_running);
+    model.set_crow_gen_state(SharedString::from(if gen_running {
+        "RUNNING"
+    } else {
+        "OFF"
+    }));
+    model.set_crow_gen_kw(SharedString::from(crow_kw(gen_kw)));
+    model.set_crow_gen_runtime(SharedString::from(format!(
+        "{} H RUN TOTAL",
+        s.gen_runtime_h
+    )));
+    let (gs_line, gs_line2) = gen_state_lines(gen_running, gen_kw);
+    model.set_crow_gen_state_line(SharedString::from(gs_line));
+    model.set_crow_gen_state_line2(SharedString::from(gs_line2));
+    model.set_crow_gen_last_run(SharedString::from(format!(
+        "LAST RUN {}",
+        s.gen_last_run.to_uppercase()
+    )));
+    model.set_crow_gen_last_dur(SharedString::from(format!(
+        "DURATION {}",
+        s.gen_last_run_h_text().to_uppercase()
+    )));
+    let (dir_word, dir_kw) = demo::batt_direction(s);
+    model.set_crow_batt_dir(SharedString::from(match dir_word {
+        "IDLE" => format!("{} - {:.1} KW", dir_word, dir_kw.abs()),
+        "CHARGING" => format!("▲ {} - {:.1} KW", dir_word, dir_kw.abs()),
+        _ => format!("▼ {} - {:.1} KW", dir_word, dir_kw.abs()),
+    }));
+    model.set_crow_batt_kwh_line(SharedString::from(format!(
+        "{} OF 51.2 KWH STORED",
+        crow_f1(live(s.batt_kwh, packs_stale))
+    )));
+    model.set_crow_batt_eta(SharedString::from(match demo::hours_to_full(s) {
+        Some(h) => format!("ETA {:.1} H TO FULL - RESERVE 20%", h),
+        None => "NOT CHARGING - RESERVE 20%".to_string(),
+    }));
+    model.set_crow_batt_kw(SharedString::from(crow_kw(batt_kw)));
+    model.set_crow_charge_eta(SharedString::from(match demo::hours_to_full(s) {
+        Some(h) => format!("{:.1} H", h),
+        None => "— H".to_string(),
+    }));
+    model.set_crow_batt_kwh(SharedString::from(crow_kwh(live(
+        s.batt_kwh,
+        packs_stale,
+    ))));
+    model.set_crow_pack_health(arr_str(s.packs.iter().map(|p| {
+        match live(*p, packs_stale) {
+            Some(x) if demo::pack_healthy(&x) => "HEALTHY".to_string(),
+            Some(_) => "CHECK".to_string(),
+            None => "—".to_string(),
+        }
+    })));
+
+    // --- clean-room history chart (viewBox 100x30, 0..6 kW) ---
+    let (hist_solar, hist_solar_area, hist_home, hist_batt, s_leg, h_leg, b_leg) =
+        if inv_stale {
+            (
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                "SOLAR — KWH".to_string(),
+                "HOME — KWH".to_string(),
+                "BATTERY —% TO —%".to_string(),
+            )
+        } else {
+            history_paths(s)
+        };
+    model.set_crow_hist_solar(SharedString::from(hist_solar));
+    model.set_crow_hist_solar_area(SharedString::from(hist_solar_area));
+    model.set_crow_hist_home(SharedString::from(hist_home));
+    model.set_crow_hist_batt(SharedString::from(hist_batt));
+    model.set_crow_hist_solar_leg(SharedString::from(s_leg));
+    model.set_crow_hist_home_leg(SharedString::from(h_leg));
+    model.set_crow_hist_batt_leg(SharedString::from(b_leg));
 }
 
 /// 100 ms UI tick: refresh the clock and CPU meter. Called from the main
@@ -367,4 +501,110 @@ fn arr_f32<I: Iterator<Item = f32>>(it: I) -> ModelRc<f32> {
 }
 fn arr_i32<I: Iterator<Item = i32>>(it: I) -> ModelRc<i32> {
     ModelRc::new(VecModel::from(it.collect::<Vec<_>>()))
+}
+
+/// Crow formatting (AGC `kw` / `kwh` / `fmt1`): uppercase units, 1 decimal.
+fn crow_kw(v: Option<f32>) -> String {
+    match v {
+        Some(x) => format!("{:.1} KW", x),
+        None => "— KW".to_string(),
+    }
+}
+fn crow_kwh(v: Option<f32>) -> String {
+    match v {
+        Some(x) => format!("{:.1} KWH", x),
+        None => "— KWH".to_string(),
+    }
+}
+fn crow_f1(v: Option<f32>) -> String {
+    match v {
+        Some(x) => format!("{:.1}", x),
+        None => "—".to_string(),
+    }
+}
+
+/// MPPT totals: PV1 = strings 1+2, PV2 = strings 3+4 (AGC `mppt_kw`).
+/// "—" when no string is live.
+fn mppt_totals(strings: &[Option<m::PvString>; m::STRING_COUNT]) -> (String, String) {
+    let any = strings.iter().any(|p| p.is_some());
+    if !any {
+        return ("PV1 — KW".to_string(), "PV2 — KW".to_string());
+    }
+    let sum = |mppt: u8| -> f32 {
+        strings
+            .iter()
+            .flatten()
+            .filter(|st| st.mppt == mppt)
+            .map(|st| st.kw)
+            .sum()
+    };
+    (
+        format!("PV1 {:.1} KW", sum(1)),
+        format!("PV2 {:.1} KW", sum(2)),
+    )
+}
+
+/// Inverter direction word for the Flow screen (AGC `render_flow`).
+fn flow_direction(s: &m::SystemState) -> &'static str {
+    if demo::gen_running(s) {
+        "GEN / BATTERY"
+    } else if demo::batt_direction(s).0 == "DISCHARGING" {
+        "BATTERY / HOME"
+    } else {
+        "SOLAR / BATTERY"
+    }
+}
+
+/// "SELF-CONSUMED TODAY 100%" (the 100% form drops "TODAY": one char too
+/// wide for the card — same rule as the AGC).
+fn self_consumed_line(s: &m::SystemState) -> String {
+    match demo::self_consumed_pct(s) {
+        Some(v) if v >= 99.5 => format!("SELF-CONSUMED {:.0}%", v),
+        Some(v) => format!("SELF-CONSUMED TODAY {:.0}%", v),
+        None => "SELF-CONSUMED TODAY —%".to_string(),
+    }
+}
+
+/// Generator state card lines (AGC `render_generator`).
+fn gen_state_lines(running: bool, gen_kw: Option<f32>) -> (String, String) {
+    if running {
+        (format!("{} - CHARGING BATTERY", crow_kw(gen_kw)), String::new())
+    } else {
+        (
+            "0.0 KW - OUTPUT IDLE,".to_string(),
+            "SHOWN EXPLICITLY".to_string(),
+        )
+    }
+}
+
+/// History chart paths in a 100x30 viewBox, 0..6 kW (AGC `render_history`:
+/// battery SoC plotted on the kW axis as soc/100*6). Returns
+/// (solar line, solar area, home line, battery line, solar legend,
+/// home legend, battery legend).
+fn history_paths(
+    s: &m::SystemState,
+) -> (String, String, String, String, String, String, String) {
+    const W: f32 = 100.0;
+    const H: f32 = 30.0;
+    const MAX_KW: f32 = 6.0;
+    let (solar, home, batt) = demo::history_curves(s);
+    let x_of = |i: usize| -> f32 { i as f32 / 16.0 * W };
+    let y_of = |kw: f32| -> f32 { (1.0 - kw.clamp(0.0, MAX_KW) / MAX_KW) * H };
+    let solar_pts: Vec<(f32, f32)> = (0..17).map(|i| (x_of(i), y_of(solar[i]))).collect();
+    let home_pts: Vec<(f32, f32)> = (0..17).map(|i| (x_of(i), y_of(home[i]))).collect();
+    let batt_pts: Vec<(f32, f32)> = (0..17)
+        .map(|i| (x_of(i), y_of(batt[i] / 100.0 * MAX_KW)))
+        .collect();
+    let s_leg = format!("SOLAR {}", crow_kwh(s.solar_today_kwh));
+    let h_leg = format!("HOME {}", crow_kwh(s.load_today_kwh));
+    let b_leg = format!("BATTERY {:.0}% TO {:.0}%", batt[0], batt[16]);
+    (
+        m::line_path(&solar_pts),
+        m::area_path(&solar_pts, H),
+        m::line_path(&home_pts),
+        m::line_path(&batt_pts),
+        s_leg,
+        h_leg,
+        b_leg,
+    )
 }
