@@ -37,8 +37,9 @@ pub const PACK_MINI_CENTRE_V: f32 = 53.0;
 pub const PACK_MINI_NOMINAL_TOL_V: f32 = 0.1;
 /// Bank capacity (kWh): 10 × RX-LFP48100 × 5.12 kWh.
 pub const BANK_KWH: f32 = 51.2;
-/// Inverter rating (kW).
-pub const INVERTER_KW: f32 = 12.0;
+/// Inverter rating (kW) lives in the brand module now:
+/// `open_solar_esp32_common::inverters::ruixu::RATING_KW`.
+/// (The model crate stays dependency-free, so it cannot own it.)
 
 /// How far a pack voltage may sit from the mini-track centre before it is
 /// flagged under (yellow, left) or over (red, right). Kept for reference;

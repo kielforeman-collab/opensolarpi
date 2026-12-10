@@ -1,7 +1,9 @@
 //! Modbus RTU master over the isolated RS485 channels (PLAN.md §5).
 //!
 //! Two UARTs, one per channel, each with a DE/RE direction GPIO:
-//!   - Channel A (UART1): RX-12K inverter (registers TBD by the Phase 3 scan).
+//!   - Channel A (UART1): RX-12K inverter (brand facts in
+//!     `open_solar_esp32_common::inverters::ruixu`; registers TBD
+//!     by the Phase 3 scan).
 //!   - Channel B (UART2): battery-pack bus via Pack 1 master (BMS registers
 //!     TBD by the Phase 3 scan).
 //!

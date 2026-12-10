@@ -12,6 +12,9 @@
 //! - Fonts: the 5x7 bitmap font lives here (`font::BitmapFont`); the
 //!   pre-rasterized Inter atlas stays in crowpanel with its build.rs
 //!   and assets, implementing the same `font::Font` trait.
+//! - Inverters: one module per brand (`inverters::ruixu`,
+//!   `inverters::victron`, ...) — name, rating, register map, poll
+//!   identity. The Modbus transport stays in `modbus`.
 //!
 //! ESP-only modules (`dsi`, `touch`, the UART half of `modbus`) are
 //! `cfg(target_os = "espidf")`-gated so the host test builds — which
@@ -23,6 +26,7 @@ pub mod demo;
 pub mod dsi;
 pub mod fb;
 pub mod font;
+pub mod inverters;
 pub mod modbus;
 #[cfg(target_os = "espidf")]
 pub mod touch;
