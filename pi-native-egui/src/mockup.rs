@@ -11,7 +11,7 @@
 //! two-tap arm pattern as the hand-coded Controls view and needs an
 //! Edge Admin sign-in, like every other write.
 
-use crate::Sample;
+use crate::sample::Sample;
 use crate::View;
 use egui::{Align, Color32, Layout, Pos2, Rect, RichText, Stroke, UiBuilder, Vec2};
 use serde_json::Value;

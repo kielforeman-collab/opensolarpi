@@ -35,7 +35,8 @@
 //! helpers so the sub-views in `main.rs` share exactly the same frame.
 
 use crate::lcars::{self, AlertMode, Palette};
-use crate::{Sample, View};
+use crate::sample::Sample;
+use crate::View;
 use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Vec2};
 
 /// A point in the 1024x600 design space, mapped into the live rect.
