@@ -29,18 +29,51 @@ hardware modules — the DSI driver (`src/display.rs`), CPU meter/temp
 (`src/cpu.rs`) and touch driver (`src/touch.rs`) are small local modules
 adapted from the muse equivalents.
 
+## Second UI: clean-room CrowPanel UI
+
+The S3 CrowPanel clean-room UI (`../../esp32-s3/crowpanel/`) is ported into this
+crate as a second UI option (`src/crow_screens.rs`, theme in
+`src/crow_theme.rs`). It is NOT a replacement: the wireframe UI above
+stays intact and is still the boot default.
+
+- **Style:** Light theme by default (dark ink on a pale panel); Dark
+  and E-ink switchable from the drawer. Flow-only home screen, four
+  bottom tabs (FLOW / BATTERY / HISTORY / GENERATOR), hamburger drawer,
+  Battery detail with 10 packs on 2 pages of 5.
+- **Switching:** the AGC menu's ninth row ("CLEAN-ROOM UI") switches
+  into it; the Crow drawer's sixth row ("AGC UI") switches back.
+- **Scaling:** the Crow layout is hardcoded 800x480. It draws in
+  800x480 *logical* coordinates through a `CrowFb` scaling wrapper —
+  identity at 800x480, uniform 1.6x (vertically centred) at 1280x800,
+  with font scales mapped the same way (2 -> 3, 3 -> 5, 4 -> 6, 5 -> 8,
+  8 -> 13). Hit-testing maps physical taps back to logical coordinates.
+- **P4 differences from S3:** the drawer has a third theme button,
+  E-INK — on S3 the theme is fixed by an outside switch, on P4 there
+  is no such switch so all three themes are switchable in the GUI, in
+  every theme. The flow dots crawl on a 200 ms cadence (E-ink has no
+  animation). Generator Start/Stop stays LOCKED on its own screen,
+  same as the wireframe UI — no write path anywhere.
+- **What was reused vs rewritten:** theme, demo helpers, font glyphs
+  (plus the ▲ ▼ ✓ markers) and the framebuffer primitives live in the
+  shared `common` crate; the screens module is the S3 source adapted
+  to draw through `CrowFb`; the scaling wrapper, mode switching and
+  the sixth drawer row are new.
+
 ## Build
 
 ```bash
 ./build.sh        # ESP target -> dist/open-solar-esp32-agc.bin
 ./flash.sh        # flash over USB-C
-cargo run --release   # host: renders all 8 screens + menu to out/*.ppm
-cargo test            # host unit tests (font, framebuffer, screens, demo)
+cargo run --release --target x86_64-unknown-linux-gnu   # host: renders both UIs to out/*.ppm
+cargo test --target x86_64-unknown-linux-gnu            # host unit tests (font, framebuffer, screens, demo)
 ```
 
-Host rendering is the visual verification path: convert the PPMs to PNG
-and check each screen fits with no clipped draws (the renderer asserts
-this per screen).
+The `--target` matters: `.cargo/config.toml` defaults the build to
+the ESP target, so a bare `cargo test` / `cargo run` builds firmware
+instead of the host harness. Host rendering is the visual verification
+path: convert the PPMs to PNG and check each screen fits with no
+clipped draws (the renderer asserts this per screen, for both UIs,
+both sizes, all three Crow themes).
 
 ## Status / what remains
 
