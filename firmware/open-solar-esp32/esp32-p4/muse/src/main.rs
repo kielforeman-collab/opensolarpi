@@ -15,9 +15,6 @@ mod chirp;
 mod modbus;
 mod network;
 mod platform;
-mod ui_glue;
-
-slint::include_modules!();
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -36,7 +33,8 @@ use open_solar_esp32_common::touch::Touch;
 
 use crate::chirp::Chirp;
 use crate::platform::EspPlatform;
-use crate::ui_glue::{push_state, tick_ui, wire_callbacks, UiActions};
+use open_solar_esp32::ui_glue::{push_state, tick_ui, wire_callbacks, UiActions};
+use open_solar_esp32::{MainWindow, Model};
 
 /// NVS namespace for this monitor's settings.
 const NVS_NAMESPACE: &str = "osp32";

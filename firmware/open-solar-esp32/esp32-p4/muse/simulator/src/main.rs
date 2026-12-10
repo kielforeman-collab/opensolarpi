@@ -1,6 +1,7 @@
 //! Headless simulator: renders the shared Slint UI (same `.slint` files
-//! the firmware uses, same `ui_glue.rs` copy) to PNG screenshots, so the
-//! six screens can be verified at 1280x800 and 640x480 without hardware.
+//! the firmware uses, same `ui_glue` from the firmware's lib — one copy,
+//! not a second one) to PNG screenshots, so the six screens can be
+//! verified at 1280x800 and 640x480 without hardware.
 //!
 //! Usage:
 //!   cargo run --release [-- --out DIR] [--all | --screen N] [--small] [--light]
@@ -9,19 +10,16 @@
 //! the flow screen in light mode, plus interaction shots (menu open,
 //! settings with DHCP off and the keypad typing).
 
-mod ui_glue;
-
-slint::include_modules!();
-
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use open_solar_esp32::ui_glue::{push_state, tick_ui, wire_callbacks, UiActions};
+use open_solar_esp32::{MainWindow, Model};
 use open_solar_esp32_model as m;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
 use slint::platform::{Platform, WindowAdapter};
 use slint::ComponentHandle;
-use ui_glue::{push_state, tick_ui, wire_callbacks, UiActions};
 
 /// Minimal headless platform (same shape as the firmware's `EspPlatform`).
 struct SimPlatform {
@@ -98,10 +96,8 @@ impl UiActions for Sim {
                         cur.push('.');
                     }
                 }
-                d if d.len() == 1 && d.chars().all(|c| c.is_ascii_digit()) => {
-                    if cur.len() < 15 {
-                        cur.push_str(d);
-                    }
+                d if d.len() == 1 && d.chars().all(|c| c.is_ascii_digit()) && cur.len() < 15 => {
+                    cur.push_str(d);
                 }
                 _ => {}
             }
@@ -157,11 +153,22 @@ fn rgb565_to_rgb8(px: Rgb565Pixel) -> [u8; 3] {
     let r = ((v >> 11) & 0x1F) as u8;
     let g = ((v >> 5) & 0x3F) as u8;
     let b = (v & 0x1F) as u8;
-    [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)]
+    [
+        (r << 3) | (r >> 2),
+        (g << 2) | (g >> 4),
+        (b << 3) | (b >> 2),
+    ]
 }
 
 /// Render the current state to a PNG at (w, h).
-fn render(ui: &MainWindow, window: &MinimalSoftwareWindow, state: &m::SystemState, w: usize, h: usize, path: &str) {
+fn render(
+    ui: &MainWindow,
+    window: &MinimalSoftwareWindow,
+    state: &m::SystemState,
+    w: usize,
+    h: usize,
+    path: &str,
+) {
     push_state(ui, state);
     window.set_size(slint::PhysicalSize::new(w as u32, h as u32));
     tick_ui(ui, state);
@@ -193,9 +200,7 @@ fn screen_name(screen: m::Screen) -> &'static str {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let mut out_dir = std::env::current_dir()
-        .unwrap()
-        .join("out");
+    let mut out_dir = std::env::current_dir().unwrap().join("out");
     let mut only_screen: Option<i32> = None;
     let mut small_only = false;
     let mut light_only = false;
@@ -403,7 +408,8 @@ mod tests {
                 Err(_) => {
                     // Lock held by the dispatch site: the real callback
                     // would block here forever. Record it, don't hang.
-                    self.lock_free_during_callback.store(false, Ordering::SeqCst);
+                    self.lock_free_during_callback
+                        .store(false, Ordering::SeqCst);
                 }
             }
         }

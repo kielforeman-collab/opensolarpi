@@ -28,15 +28,6 @@ open-solar-esp32-common = { path = "../../common" }
 open-solar-esp32-model = { path = "../../common/model" }
 log = "0.4"
 anyhow = "1"
-esp-idf-svc = { version = "0.54", features = ["critical-section", "embassy-time-driver", "embassy-sync"] }
-# Direct dep: the firmware uses `esp_idf_hal::` paths (chirp/modbus/touch)
-# and `embedded_svc::` paths (network) directly, so both crates must be
-# listed here — relying on them as transitive deps of esp-idf-svc does
-# not make their names resolvable.
-esp-idf-hal = "0.48"
-embedded-svc = "0.29"
-# Remove `generic-queue-8` if you plan to use `embassy-time` WITH `embassy-executor`
-embassy-time = { version = "0.5", features = ["generic-queue-8"] }
 # Slint on the MCU feature set (no `std`): slint's `std` feature pulls
 # parley -> fontique/std -> memmap2, which needs libc::madvise / MADV_*,
 # absent from ESP-IDF's newlib — the target build fails in memmap2.
@@ -46,8 +37,27 @@ embassy-time = { version = "0.5", features = ["generic-queue-8"] }
 # housekeeping thread only locks the shared Arc<Mutex<Shared>> state.
 slint = { version = "1.19", default-features = false, features = ["compat-1-2", "unsafe-single-threaded", "libm", "renderer-software", "software-renderer-path"] }
 
+[target.'cfg(target_os = "espidf")'.dependencies]
+# ESP-IDF only: the lib half of this package (ui_glue, used by the
+# headless simulator on host) must build without ESP-IDF, so these
+# crates are gated to the ESP target. The firmware bin still gets them
+# all — its code is ESP-only and never host-built.
+esp-idf-svc = { version = "0.54", features = ["critical-section", "embassy-time-driver", "embassy-sync"] }
+# Direct dep: the firmware uses `esp_idf_hal::` paths (chirp/modbus/touch)
+# and `embedded_svc::` paths (network) directly, so both crates must be
+# listed here — relying on them as transitive deps of esp-idf-svc does
+# not make their names resolvable.
+esp-idf-hal = "0.48"
+embedded-svc = "0.29"
+# Remove `generic-queue-8` if you plan to use `embassy-time` WITH `embassy-executor`
+embassy-time = { version = "0.5", features = ["generic-queue-8"] }
+
 [build-dependencies]
-embuild = "0.33.7"
+# The `espidf` feature is required explicitly: the `embuild::espidf`
+# module is cfg'd out without it. (It used to arrive implicitly through
+# feature unification from esp-idf-sys; the ESP deps are now target-gated,
+# so the host build has no esp-idf-sys to unify from.)
+embuild = { version = "0.33.7", features = ["espidf"] }
 slint-build = "1.19"
 
 [workspace]
