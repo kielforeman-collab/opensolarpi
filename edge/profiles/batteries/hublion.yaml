@@ -1,0 +1,43 @@
+id: hublion
+vendor: HUBLiON
+model: RMH rackmount / enclosed
+kind: battery_bms
+
+firmware:
+  support: via_inverter
+  support_note: "RMH: CAN/RS485 fitted, closed-loop available, no pinout/baud/map published — request the protocol document from HubPower; enclosed models are Bluetooth-app only"
+  brand_key: hublion
+  poll_fc: input
+  pack_access: via_master
+  nominal_v: 51.2
+  capacity_kwh: 5.12
+  capacity_ah: 100
+  charge_tables:
+    - name: enclosed
+      primary: true
+      chemistry: "LiFePO4 (enclosed, Bluetooth app only)"
+      temp_comp_mv_per_c_per_cell: 0.0
+      sets:
+        - bank_v: 12.8
+          bulk_v: 14.5
+          absorb_v: 14.6
+          float_v: 13.7
+        - bank_v: 25.6
+          bulk_v: 29.0
+          absorb_v: 29.2
+          float_v: 27.4
+        - bank_v: 51.2
+          bulk_v: 58.0
+          absorb_v: 58.4
+          float_v: 54.8
+
+description: >
+  HUBLiON RMH rackmount (51.2 V) and enclosed models. RMH: CAN/RS485 fitted, closed-loop
+  available, no pinout/baud/map published — request the protocol document from HubPower;
+  enclosed models are Bluetooth-app only. The enclosed charge-voltage table (Manual v2,
+  Dec 2025) IS the integration surface for the enclosed line.
+transport_defaults: {}
+
+read_blocks: []
+
+metrics: []

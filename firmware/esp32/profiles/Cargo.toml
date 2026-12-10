@@ -1,0 +1,23 @@
+[package]
+name = "open-solar-esp32-profiles"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Generated inverter/battery register tables for the OpenSolarPi ESP32 light monitor: the YAML profiles under edge/profiles/ are the single source of truth, and build.rs generates the Rust tables from them. No hand-maintained tables live here."
+license = "GPL-3.0-only"
+
+[dependencies]
+
+[build-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
+# The reference-pack cross-check (10 x RX-LFP48100 = 51.2 kWh).
+open-solar-esp32-model = { path = "../common/model" }
+
+[workspace]
+# Standalone crate (like common/model): keeps cargo from walking up to
+# the repo-root workspace when run from inside this directory.

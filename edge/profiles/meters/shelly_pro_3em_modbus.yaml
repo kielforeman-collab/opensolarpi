@@ -27,19 +27,24 @@ metrics:
     space: input
     address: 31013
     data_type: i32_be
+    unit: "W"
   - field: grid_voltage_l1
     space: input
     address: 31020
     scale: 0.1
+    unit: "V"
   - field: grid_frequency
     space: input
     address: 31025
     scale: 0.01
+    unit: "Hz"
   - field: grid_power_l2
     space: input
     address: 31040
     data_type: i32_be
+    unit: "W"
   - field: grid_voltage_l2
     space: input
     address: 31041
     scale: 0.1
+    unit: "V"

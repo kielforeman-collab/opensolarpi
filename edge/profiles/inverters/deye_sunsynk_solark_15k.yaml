@@ -2,6 +2,10 @@ id: deye_sunsynk_solark_15k
 vendor: Deye / SunSynk / Sol-Ark
 model: 15K / 12K / 8K Hybrid (Split-Phase & Single-Phase Modbus)
 kind: inverter
+
+firmware:
+  support: unverified_map
+  support_note: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 phase_config: split_phase120_240
 description: >
   Unified Modbus RTU/TCP profile for Deye SUN-xxK-SG01LP1/SG04LP3, SunSynk ECCO/MAX, and Sol-Ark 12K/15K
@@ -39,6 +43,7 @@ metrics:
   - field: device_mode
     space: holding
     address: 500
+    unit: ""
     enum_map:
       0: Standby
       1: Self-Check
@@ -50,90 +55,112 @@ metrics:
     address: 586
     data_type: i16
     scale: 0.1
+    unit: "°C"
     offset: -100.0
   - field: battery_voltage
     space: holding
     address: 587
     scale: 0.01
+    unit: "V"
   - field: battery_soc
     space: holding
     address: 588
+    unit: "%"
   - field: battery_power
     space: holding
     address: 590
     data_type: i16
+    unit: "W"
     invert_sign: true
   - field: battery_current
     space: holding
     address: 591
     data_type: i16
     scale: 0.01
+    unit: "A"
     invert_sign: true
   - field: grid_voltage_l1
     space: holding
     address: 598
     scale: 0.1
+    unit: "V"
   - field: grid_voltage_l2
     space: holding
     address: 599
     scale: 0.1
+    unit: "V"
   - field: grid_frequency
     space: holding
     address: 609
     scale: 0.01
+    unit: "Hz"
   - field: grid_power_l1
     space: holding
     address: 616
     data_type: i16
+    unit: "W"
   - field: grid_power_l2
     space: holding
     address: 617
     data_type: i16
+    unit: "W"
   - field: load_voltage_l1
     space: holding
     address: 644
     scale: 0.1
+    unit: "V"
   - field: load_voltage_l2
     space: holding
     address: 645
     scale: 0.1
+    unit: "V"
   - field: load_power_l1
     space: holding
     address: 650
     data_type: i16
+    unit: "W"
   - field: load_power_l2
     space: holding
     address: 651
     data_type: i16
+    unit: "W"
   - field: gen_power
     space: holding
     address: 667
     data_type: i16
+    unit: "W"
   - field: pv_power_1
     space: holding
     address: 672
+    unit: "W"
   - field: pv_power_2
     space: holding
     address: 673
+    unit: "W"
   - field: pv_power_3
     space: holding
     address: 674
+    unit: "W"
   - field: pv_voltage_1
     space: holding
     address: 676
     scale: 0.1
+    unit: "V"
   - field: pv_current_1
     space: holding
     address: 677
     scale: 0.1
+    unit: "A"
   - field: pv_voltage_2
     space: holding
     address: 678
     scale: 0.1
+    unit: "V"
   - field: pv_current_2
     space: holding
     address: 679
     scale: 0.1
+    unit: "A"
 
 settings:
   - key: work_mode

@@ -2,6 +2,10 @@ id: voltronic_axpert_max
 vendor: Voltronic / MPP Solar
 model: Axpert MAX / King / LV6548 / PIP-5048 (Modbus Bridge)
 kind: inverter
+
+firmware:
+  support: unverified_map
+  support_note: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 phase_config: single_phase230
 description: >
   Voltronic / Axpert MAX, Axpert King, MPP Solar PIP/LV6548, and EG4 6500EX Modbus register profile
@@ -33,6 +37,7 @@ metrics:
     space: input
     address: 100
     data_type: u16
+    unit: ""
     enum_map:
       0: Power On
       1: Standby
@@ -44,55 +49,69 @@ metrics:
     space: input
     address: 101
     scale: 0.1
+    unit: "V"
   - field: grid_frequency
     space: input
     address: 102
     scale: 0.1
+    unit: "Hz"
   - field: load_voltage_l1
     space: input
     address: 103
     scale: 0.1
+    unit: "V"
   - field: load_power_l1
     space: input
     address: 105
+    unit: "W"
   - field: battery_voltage
     space: input
     address: 108
     scale: 0.01
+    unit: "V"
   - field: battery_current
     space: input
     address: 109
     data_type: i16
     scale: 0.1
+    unit: "A"
   - field: battery_soc
     space: input
     address: 110
+    unit: "%"
   - field: inverter_temp
     space: input
     address: 111
     data_type: i16
+    unit: "°C"
   - field: pv_voltage_1
     space: input
     address: 112
     scale: 0.1
+    unit: "V"
   - field: pv_power_1
     space: input
     address: 113
+    unit: "W"
   - field: pv_voltage_2
     space: input
     address: 114
     scale: 0.1
+    unit: "V"
   - field: pv_power_2
     space: input
     address: 115
+    unit: "W"
   - field: battery_power
     space: input
     address: 116
     data_type: i16
+    unit: "W"
   - field: grid_power_l1
     space: input
     address: 117
     data_type: i16
+    unit: "W"
 
 settings:
   - key: output_source_priority

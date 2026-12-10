@@ -1,0 +1,22 @@
+id: canbat_cli100_48lt
+vendor: Canbat
+model: CLI100-48LT
+kind: battery_bms
+
+firmware:
+  support: via_inverter
+  support_note: "CAN/RS485; no vendor-published Modbus register map found"
+  brand_key: canbat
+  poll_fc: input
+  pack_access: not_on_pack_bus
+  nominal_v: 51.2
+  capacity_kwh: 5.12
+
+description: >
+  Canbat CLI100-48LT — heated 51.2 V LiFePO4. CAN/RS485; no vendor-published Modbus
+  register map found — read via the inverter.
+transport_defaults: {}
+
+read_blocks: []
+
+metrics: []

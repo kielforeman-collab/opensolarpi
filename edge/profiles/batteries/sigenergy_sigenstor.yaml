@@ -1,0 +1,269 @@
+id: sigenergy_sigenstor
+vendor: Sigenergy
+model: SigenStor
+kind: battery_bms
+
+firmware:
+  support: documented
+  support_note: "register map from Sigenergy Modbus Protocol V1.7 (2024-04-09), unverified by live scan"
+  brand_key: sigenergy
+  poll_fc: input
+  pack_access: via_master
+  rtu:
+    baud: 9600
+    parity: none
+    stop_bits: 1
+
+description: >
+  Sigenergy SigenStor — modular high-voltage stack (installer-only).
+  Plant running information at slave 247 (Modbus TCP port 502) plus per-inverter
+  running information at the inverter's own slave id (1-246). NOTE: plant registers
+  are only accessible at slave 247; per-inverter registers at the inverter's own
+  slave id — a single-unit poll at 247 answers the plant block only.
+  Gain semantics: the doc's "Gain" column is a DIVISOR (value = raw / Gain); scale
+  here is a multiplier (scale = 1 / Gain). Omitted on purpose: the U64 lifetime-energy
+  accumulators (no 64-bit kind in the firmware tables) and the RW plant-setting
+  registers (40000-40036, incl. Start/Stop at 40000 and inverter Start/Stop at 40500)
+  — writes are out of scope; the scanner and gateway are read-only.
+wiring_notes: >
+  Modbus TCP port 502, plant slave 247; Modbus RTU over RS485, 9600 bps (default),
+  1 start bit, 8 data bits, no parity, 1 stop bit, half duplex. Read-only registers
+  use function code 0x04; interaction timeout 1000 ms.
+source_reference: "Sigenergy \"Sigenergy Modbus Protocol\" V1.7 (2024-04-09), https://github.com/user-attachments/files/18277239/Modbus.pdf"
+transport_defaults:
+  baud_rate: 9600
+  unit_id: 247
+  inter_frame_delay_ms: 60
+  timeout_ms: 1500
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: sigenstor_plant
+    space: input
+    start: 30005
+    count: 66
+  - name: sigenstor_inverter
+    space: input
+    start: 30500
+    count: 105
+  - name: sigenstor_pack_count
+    space: input
+    start: 31024
+    count: 1
+
+metrics:
+  - field: grid_power_kw
+    space: input
+    address: 30005
+    data_type: i32_be
+    scale: 0.001
+    unit: "kW"
+    label: "Grid active power"
+  - field: soc
+    space: input
+    address: 30014
+    data_type: u16
+    scale: 0.1
+    unit: "%"
+    label: "Energy storage system SOC"
+  - field: pv_power_kw
+    space: input
+    address: 30035
+    data_type: i32_be
+    scale: 0.001
+    unit: "kW"
+    label: "Photovoltaic power"
+  - field: power
+    space: input
+    address: 30037
+    data_type: i32_be
+    scale: 0.001
+    unit: "kW"
+    label: "ESS power (<0 discharging, >0 charging)"
+  - field: max_charge_power_kw
+    space: input
+    address: 30047
+    data_type: u32_be
+    scale: 0.001
+    unit: "kW"
+    label: "Available max charging power"
+  - field: max_discharge_power_kw
+    space: input
+    address: 30049
+    data_type: u32_be
+    scale: 0.001
+    unit: "kW"
+    label: "Available max discharging power"
+  - field: rated_charge_power_kw
+    space: input
+    address: 30068
+    data_type: u32_be
+    scale: 0.001
+    unit: "kW"
+    label: "Rated ESS charging power"
+  - field: rated_discharge_power_kw
+    space: input
+    address: 30070
+    data_type: u32_be
+    scale: 0.001
+    unit: "kW"
+    label: "Rated ESS discharging power"
+  - field: model_type
+    space: input
+    address: 30500
+    data_type: str
+    count: 15
+    unit: ""
+    label: "Model type"
+  - field: serial_number
+    space: input
+    address: 30515
+    data_type: str
+    count: 10
+    unit: ""
+    label: "Serial number"
+  - field: machine_firmware_version
+    space: input
+    address: 30525
+    data_type: str
+    count: 15
+    unit: ""
+    label: "Machine firmware version"
+  - field: rated_active_power_kw
+    space: input
+    address: 30540
+    data_type: u32_be
+    scale: 0.001
+    unit: "kW"
+    label: "Rated active power"
+  - field: rated_battery_capacity_kwh
+    space: input
+    address: 30548
+    data_type: u32_be
+    scale: 0.01
+    unit: "kWh"
+    label: "Rated battery capacity"
+  - field: ess_rated_charge_power_kw
+    space: input
+    address: 30550
+    data_type: u32_be
+    scale: 0.001
+    unit: "kW"
+    label: "[ESS] Rated charge power"
+  - field: ess_rated_discharge_power_kw
+    space: input
+    address: 30552
+    data_type: u32_be
+    scale: 0.001
+    unit: "kW"
+    label: "[ESS] Rated discharge power"
+  - field: daily_export_energy_kwh
+    space: input
+    address: 30554
+    data_type: u32_be
+    scale: 0.01
+    unit: "kWh"
+    label: "Daily export energy"
+  - field: battery_charge_energy_daily_kwh
+    space: input
+    address: 30566
+    data_type: u32_be
+    scale: 0.01
+    unit: "kWh"
+    label: "Battery charge energy daily"
+  - field: battery_discharge_energy_daily_kwh
+    space: input
+    address: 30572
+    data_type: u32_be
+    scale: 0.01
+    unit: "kWh"
+    label: "Battery discharge energy daily"
+  - field: running_state
+    space: input
+    address: 30578
+    data_type: u16
+    unit: ""
+    label: "Running state"
+  - field: active_power_kw
+    space: input
+    address: 30587
+    data_type: i32_be
+    scale: 0.001
+    unit: "kW"
+    label: "Active power"
+  - field: reactive_power_kvar
+    space: input
+    address: 30589
+    data_type: i32_be
+    scale: 0.001
+    unit: "kVar"
+    label: "Reactive power"
+  - field: ess_max_charge_power_kw
+    space: input
+    address: 30591
+    data_type: u32_be
+    scale: 0.001
+    unit: "kW"
+    label: "[ESS] Max battery charge power"
+  - field: ess_max_discharge_power_kw
+    space: input
+    address: 30593
+    data_type: u32_be
+    scale: 0.001
+    unit: "kW"
+    label: "[ESS] Max battery discharge power"
+  - field: ess_available_charge_energy_kwh
+    space: input
+    address: 30595
+    data_type: u32_be
+    scale: 0.01
+    unit: "kWh"
+    label: "[ESS] Available battery charge energy"
+  - field: ess_available_discharge_energy_kwh
+    space: input
+    address: 30597
+    data_type: u32_be
+    scale: 0.01
+    unit: "kWh"
+    label: "[ESS] Available battery discharge energy"
+  - field: ess_battery_power_kw
+    space: input
+    address: 30599
+    data_type: i32_be
+    scale: 0.001
+    unit: "kW"
+    label: "[ESS] Battery charge/discharge power"
+  - field: battery_soc
+    space: input
+    address: 30601
+    data_type: u16
+    scale: 0.1
+    unit: "%"
+    label: "[ESS] Battery SOC"
+  - field: battery_soh
+    space: input
+    address: 30602
+    data_type: u16
+    scale: 0.1
+    unit: "%"
+    label: "[ESS] Battery SOH"
+  - field: avg_cell_temp
+    space: input
+    address: 30603
+    data_type: i16
+    scale: 0.1
+    unit: "°C"
+    label: "[ESS] Average cell temperature"
+  - field: avg_cell_voltage
+    space: input
+    address: 30604
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "[ESS] Average cell voltage"
+  - field: pack_count
+    space: input
+    address: 31024
+    data_type: u16
+    unit: ""
+    label: "PACK count"

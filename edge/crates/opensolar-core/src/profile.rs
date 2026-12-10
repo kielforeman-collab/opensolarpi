@@ -31,6 +31,174 @@ pub struct DeviceProfile {
     pub metrics: Vec<MetricBinding>,
     #[serde(default)]
     pub settings: Vec<SettingBinding>,
+    /// Firmware-side metadata for the shared-profile system: the ESP32
+    /// light monitor generates its Rust register tables from this same
+    /// YAML (see `firmware/esp32/profiles/`). Absent means
+    /// "derive": support from `source_reference` / metric presence,
+    /// poll function code from the metric spaces, pack access and RTU
+    /// from the transport defaults. The daemon ignores this block.
+    #[serde(default)]
+    pub firmware: Option<FirmwareMeta>,
+}
+
+/// How far a profile's register map has actually been verified, in the
+/// firmware's terms. Shared by the daemon schema (for validation) and
+/// the firmware codegen (which turns it into the generated `Support`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirmwareSupport {
+    /// Vendor-published Modbus register map transcribed into the YAML.
+    /// Unverified by live scan.
+    Documented,
+    /// Register map present in the YAML, but its provenance is not a
+    /// cited vendor document and no live scan has verified it.
+    UnverifiedMap,
+    /// No battery-direct map: read through a paired inverter's
+    /// closed-loop CAN/RS485 link.
+    ViaInverter,
+    /// No bus at all: the published charge-voltage table is the
+    /// integration surface.
+    ChargeTable,
+    /// Named placeholder: no map, no table — interface or protocol
+    /// status unverified.
+    #[default]
+    Stub,
+    /// Register map confirmed by a live scan on real hardware.
+    Verified,
+}
+
+/// How the ESP32 reaches the packs on the pack bus (battery profiles).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirmwarePackAccess {
+    /// The Pack 1 BMS master aggregates all packs — poll the master.
+    #[default]
+    ViaMaster,
+    /// Each pack is its own Modbus slave — sweep slaves `0..max_packs`.
+    PerPackSlave,
+    /// No pack-bus access: read via the inverter, or no bus at all.
+    NotOnPackBus,
+}
+
+/// Modbus function code to poll with (firmware side).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirmwarePollFc {
+    /// FC03, holding registers.
+    #[default]
+    Holding,
+    /// FC04, input registers.
+    Input,
+}
+
+/// Parity for a Modbus RTU bus (firmware side).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirmwareParity {
+    /// No parity (8N1 etc.).
+    None,
+    /// Even parity.
+    Even,
+    /// Odd parity.
+    Odd,
+    /// The vendor doc does not state the parity — not assumed.
+    #[default]
+    Unknown,
+}
+
+/// RS485 RTU settings for a bus, when the vendor publishes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirmwareRtu {
+    /// Baud rate.
+    pub baud: u32,
+    /// Parity.
+    #[serde(default)]
+    pub parity: FirmwareParity,
+    /// Stop bits (1 or 2); `None` when the doc does not state it.
+    #[serde(default)]
+    pub stop_bits: Option<u8>,
+}
+
+/// One published charge-voltage setpoint set for a bank voltage
+/// (firmware side — mirrors the firmware `ChargeSetpoint`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FirmwareChargeSetpoint {
+    /// Bank voltage this setpoint is for (12.0, 24.0, 48.0, 51.2).
+    pub bank_v: f32,
+    /// Bulk voltage, V.
+    pub bulk_v: f32,
+    /// Absorption voltage, V.
+    pub absorb_v: f32,
+    /// Float voltage, V.
+    pub float_v: f32,
+    /// Equalization voltage range, V — `None` if the vendor publishes none.
+    #[serde(default)]
+    pub equalize_v: Option<(f32, f32)>,
+}
+
+/// A published charge-voltage table: one chemistry, one temperature
+/// compensation, one setpoint set per bank voltage (firmware side).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FirmwareChargeTable {
+    /// Table name within the profile (`flooded`, `agm`, ...).
+    pub name: String,
+    /// This is the profile's primary table (exactly one per profile).
+    #[serde(default)]
+    pub primary: bool,
+    /// Chemistry this table is for ("flooded lead-acid", ...).
+    pub chemistry: String,
+    /// Temperature compensation, mV/°C/cell.
+    pub temp_comp_mv_per_c_per_cell: f32,
+    /// Setpoint sets, one per bank voltage.
+    pub sets: Vec<FirmwareChargeSetpoint>,
+}
+
+/// Firmware-side metadata for one YAML profile. Everything here is
+/// optional: the firmware codegen derives what is missing from the
+/// rest of the YAML (see the profiles crate docs for the rules).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FirmwareMeta {
+    /// Honest support level. Absent = derived (see codegen rules).
+    #[serde(default)]
+    pub support: Option<FirmwareSupport>,
+    /// What is still missing, in the firmware's words. Absent = a
+    /// generated note naming the YAML file and its verification state.
+    #[serde(default)]
+    pub support_note: Option<String>,
+    /// Firmware brand-registry key this profile serves (battery
+    /// profiles only). At most one YAML per brand key.
+    #[serde(default)]
+    pub brand_key: Option<String>,
+    /// Modbus function code to poll with. Absent = derived from the
+    /// metric spaces (all holding → FC03, all input → FC04).
+    #[serde(default)]
+    pub poll_fc: Option<FirmwarePollFc>,
+    /// How the packs are reached on the pack bus (battery profiles).
+    /// Absent = `via_master` for battery BMS, `not_on_pack_bus` else.
+    #[serde(default)]
+    pub pack_access: Option<FirmwarePackAccess>,
+    /// How many pack slaves to sweep (`per_pack_slave` only).
+    #[serde(default)]
+    pub pack_max_slaves: Option<u8>,
+    /// RTU settings when the vendor publishes them. Absent = baud
+    /// from `transport_defaults`, parity unknown, stop bits unset.
+    #[serde(default)]
+    pub rtu: Option<FirmwareRtu>,
+    /// Nominal DC bus voltage, V (e.g. 51.2 for a 16S LFP pack).
+    #[serde(default)]
+    pub nominal_v: Option<f32>,
+    /// Capacity, kWh.
+    #[serde(default)]
+    pub capacity_kwh: Option<f32>,
+    /// Capacity, Ah.
+    #[serde(default)]
+    pub capacity_ah: Option<u16>,
+    /// Continuous AC rating, kW (inverters).
+    #[serde(default)]
+    pub rating_kw: Option<f32>,
+    /// Published charge-voltage tables (battery profiles only).
+    #[serde(default)]
+    pub charge_tables: Vec<FirmwareChargeTable>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +273,8 @@ pub enum DataType {
     I32Be,
     U32Le,
     I32Le,
+    /// Packed ASCII string, `count` registers, two chars each.
+    Str,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,6 +294,24 @@ pub struct MetricBinding {
     /// Optional enum lookup for status/mode registers.
     #[serde(default)]
     pub enum_map: HashMap<u16, String>,
+    /// Display unit for the decoded value ("V", "A", "W", "%", "°C",
+    /// "kWh", "" for unitless). The daemon does not need it — it maps
+    /// fields to typed metrics — but the firmware's generated register
+    /// tables carry it, and the gateway's power decode keys off it
+    /// ("kW" vs "W"). Absent = derived from the field name by the
+    /// firmware codegen; always explicit in the canonical YAML.
+    #[serde(default)]
+    pub unit: Option<String>,
+    /// Human-readable register name for the firmware's generated
+    /// tables (e.g. "Charging cycles count"). Absent = the field name.
+    /// The daemon ignores it.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Registers to read, for `str` (and 32-bit) values. Absent = 1
+    /// for 16-bit kinds, 2 for 32-bit kinds. The daemon reads whole
+    /// blocks and ignores it.
+    #[serde(default)]
+    pub count: Option<u8>,
 }
 
 fn default_scale() -> f64 {

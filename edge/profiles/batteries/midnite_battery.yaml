@@ -1,0 +1,30 @@
+id: midnite_battery
+vendor: MidNite Solar
+model: LiFePO4 (Pylontech-protocol)
+kind: battery_bms
+
+firmware:
+  support: via_inverter
+  support_note: "CAN/RS485/RS232 Pylontech-protocol closed-loop, published absorb 56.4 V / float 54 V; no MidNite-published register map"
+  brand_key: midnite
+  poll_fc: input
+  pack_access: not_on_pack_bus
+  charge_tables:
+    - name: charge
+      primary: true
+      chemistry: "LiFePO4"
+      temp_comp_mv_per_c_per_cell: 0.0
+      sets:
+        - bank_v: 51.2
+          bulk_v: 56.4
+          absorb_v: 56.4
+          float_v: 54.0
+
+description: >
+  MidNite Solar LiFePO4. CAN/RS485/RS232 Pylontech-protocol closed-loop, published
+  absorb 56.4 V / float 54 V; no MidNite-published register map — read via the inverter.
+transport_defaults: {}
+
+read_blocks: []
+
+metrics: []

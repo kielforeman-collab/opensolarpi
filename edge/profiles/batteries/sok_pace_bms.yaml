@@ -1,0 +1,297 @@
+id: sok_pace_bms
+vendor: SOK
+model: SK48V100 (PACE BMS, RS485)
+kind: battery_bms
+
+firmware:
+  support: documented
+  support_note: "register map from PACE-BMS-Modbus-Protocol-for-RS485-V1.3 (via ESPHome PACE-BMS), unverified by live scan"
+  brand_key: sok
+  pack_access: per_pack_slave
+  pack_max_slaves: 16
+  rtu:
+    baud: 9600
+    parity: unknown
+  nominal_v: 51.2
+  capacity_kwh: 5.12
+  capacity_ah: 100
+
+description: >
+  SOK 48 V 100 Ah LFP pack (PACE BMS) over RS485 Modbus. Each pack is its own
+  Modbus slave (DIP-selected address 0x00-0x0F) — sweep slaves 0..15.
+  Battery temperature 1 is address 31 — outside the head block; the full-block
+  read is the gateway's job, not the scan's. The sign of the BMS current (+ charging)
+  is unverified for PACE — the live scan confirms it.
+wiring_notes: >
+  RS485, 9600 bps. Pack slaves DIP-selected 0-15 (first slave 0, last slave 15).
+source_reference: "PACE-BMS-Modbus-Protocol-for-RS485-V1.3 (via ESPHome PACE-BMS)."
+transport_defaults:
+  baud_rate: 9600
+  unit_id: 0
+  inter_frame_delay_ms: 60
+  timeout_ms: 1500
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: sok_head
+    space: holding
+    start: 0
+    count: 37
+  - name: sok_strings
+    space: holding
+    start: 150
+    count: 41
+
+metrics:
+  - field: current
+    space: holding
+    address: 0
+    data_type: i16
+    scale: 0.01
+    unit: "A"
+    label: "Current"
+  - field: voltage
+    space: holding
+    address: 1
+    data_type: u16
+    scale: 0.01
+    unit: "V"
+    label: "Voltage of pack"
+  - field: soc
+    space: holding
+    address: 2
+    data_type: u16
+    unit: "%"
+    label: "State of charge"
+  - field: soh
+    space: holding
+    address: 3
+    data_type: u16
+    unit: "%"
+    label: "SOH"
+  - field: remaining_ah
+    space: holding
+    address: 4
+    data_type: u16
+    scale: 0.01
+    unit: "Ah"
+    label: "Remain capacity"
+  - field: full_ah
+    space: holding
+    address: 5
+    data_type: u16
+    scale: 0.01
+    unit: "Ah"
+    label: "Full capacity"
+  - field: design_capacity_ah
+    space: holding
+    address: 6
+    data_type: u16
+    scale: 0.01
+    unit: "Ah"
+    label: "Design capacity"
+  - field: cycles
+    space: holding
+    address: 7
+    data_type: u16
+    unit: ""
+    label: "Charging cycles count"
+  - field: warning_flag
+    space: holding
+    address: 9
+    data_type: u16
+    unit: ""
+    label: "Warning flag"
+  - field: protection_flag
+    space: holding
+    address: 10
+    data_type: u16
+    unit: ""
+    label: "Protection flag"
+  - field: status_flag
+    space: holding
+    address: 11
+    data_type: u16
+    unit: ""
+    label: "Status/Fault flag"
+  - field: balance_status
+    space: holding
+    address: 12
+    data_type: u16
+    unit: ""
+    label: "Balance status"
+  - field: cell_voltage_1
+    space: holding
+    address: 15
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 1"
+  - field: cell_voltage_2
+    space: holding
+    address: 16
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 2"
+  - field: cell_voltage_3
+    space: holding
+    address: 17
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 3"
+  - field: cell_voltage_4
+    space: holding
+    address: 18
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 4"
+  - field: cell_voltage_5
+    space: holding
+    address: 19
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 5"
+  - field: cell_voltage_6
+    space: holding
+    address: 20
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 6"
+  - field: cell_voltage_7
+    space: holding
+    address: 21
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 7"
+  - field: cell_voltage_8
+    space: holding
+    address: 22
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 8"
+  - field: cell_voltage_9
+    space: holding
+    address: 23
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 9"
+  - field: cell_voltage_10
+    space: holding
+    address: 24
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 10"
+  - field: cell_voltage_11
+    space: holding
+    address: 25
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 11"
+  - field: cell_voltage_12
+    space: holding
+    address: 26
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 12"
+  - field: cell_voltage_13
+    space: holding
+    address: 27
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 13"
+  - field: cell_voltage_14
+    space: holding
+    address: 28
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 14"
+  - field: cell_voltage_15
+    space: holding
+    address: 29
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 15"
+  - field: cell_voltage_16
+    space: holding
+    address: 30
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 16"
+  - field: temp_1
+    space: holding
+    address: 31
+    data_type: i16
+    scale: 0.1
+    unit: "°C"
+    label: "Battery temperature 1"
+  - field: temp_2
+    space: holding
+    address: 32
+    data_type: i16
+    scale: 0.1
+    unit: "°C"
+    label: "Battery temperature 2"
+  - field: temp_3
+    space: holding
+    address: 33
+    data_type: i16
+    scale: 0.1
+    unit: "°C"
+    label: "Battery temperature 3"
+  - field: temp_4
+    space: holding
+    address: 34
+    data_type: i16
+    scale: 0.1
+    unit: "°C"
+    label: "Battery temperature 4"
+  - field: mosfet_temp
+    space: holding
+    address: 35
+    data_type: i16
+    scale: 0.1
+    unit: "°C"
+    label: "MOSFET temperature"
+  - field: environment_temp
+    space: holding
+    address: 36
+    data_type: i16
+    scale: 0.1
+    unit: "°C"
+    label: "Environment temperature"
+  - field: version_info
+    space: holding
+    address: 150
+    data_type: str
+    count: 20
+    unit: ""
+    label: "Version information"
+  - field: model_sn
+    space: holding
+    address: 160
+    data_type: str
+    count: 20
+    unit: ""
+    label: "Model SN (BMS manufacturer)"
+  - field: pack_sn
+    space: holding
+    address: 170
+    data_type: str
+    count: 20
+    unit: ""
+    label: "PACK SN (pack manufacturer)"

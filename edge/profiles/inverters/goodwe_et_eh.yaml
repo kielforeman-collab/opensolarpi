@@ -2,6 +2,10 @@ id: goodwe_et_eh
 vendor: GoodWe
 model: ET / EH / ES / SBP Hybrid Series
 kind: inverter
+
+firmware:
+  support: unverified_map
+  support_note: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 phase_config: three_phase
 description: >
   GoodWe ET (3-phase), EH/ES (single-phase), and SBP AC-coupled hybrid inverter Modbus RTU/TCP
@@ -41,55 +45,68 @@ metrics:
     space: holding
     address: 35103
     scale: 0.1
+    unit: "V"
   - field: pv_power_1
     space: holding
     address: 35105
     data_type: u32_be
+    unit: "W"
   - field: pv_voltage_2
     space: holding
     address: 35107
     scale: 0.1
+    unit: "V"
   - field: pv_power_2
     space: holding
     address: 35109
     data_type: u32_be
+    unit: "W"
   - field: grid_voltage_l1
     space: holding
     address: 35121
     scale: 0.1
+    unit: "V"
   - field: grid_frequency
     space: holding
     address: 35123
     scale: 0.01
+    unit: "Hz"
   - field: grid_power_l1
     space: holding
     address: 35139
     data_type: i32_be
+    unit: "W"
   - field: load_power_l1
     space: holding
     address: 35171
     data_type: i32_be
+    unit: "W"
   - field: inverter_temp
     space: holding
     address: 35174
     data_type: i16
     scale: 0.1
+    unit: "°C"
   - field: battery_voltage
     space: holding
     address: 35180
     scale: 0.1
+    unit: "V"
   - field: battery_current
     space: holding
     address: 35181
     data_type: i16
     scale: 0.1
+    unit: "A"
   - field: battery_power
     space: holding
     address: 35182
     data_type: i32_be
+    unit: "W"
   - field: device_mode
     space: holding
     address: 35187
+    unit: ""
     enum_map:
       0: Wait
       1: Normal (On-Grid)
@@ -98,6 +115,7 @@ metrics:
   - field: battery_soc
     space: holding
     address: 37007
+    unit: "%"
 
 settings:
   - key: work_mode

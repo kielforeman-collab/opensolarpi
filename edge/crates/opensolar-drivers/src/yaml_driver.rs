@@ -335,6 +335,11 @@ pub(crate) fn decode_metric(
     binding: &MetricBinding,
     raw: &HashMap<(RegisterSpace, u16), u16>,
 ) -> Option<(f64, u16)> {
+    // String registers (model name, serial number, ...) are identity
+    // info, not telemetry: no numeric decode exists for them.
+    if binding.data_type == DataType::Str {
+        return None;
+    }
     let r0 = *raw.get(&(binding.space, binding.address))?;
     let base: f64 = match binding.data_type {
         DataType::U16 => r0 as f64,
@@ -355,6 +360,8 @@ pub(crate) fn decode_metric(
             let r1 = *raw.get(&(binding.space, binding.address.wrapping_add(1)))?;
             ((((r1 as u32) << 16) | (r0 as u32)) as i32) as f64
         }
+        // Handled by the early return above: strings have no numeric decode.
+        DataType::Str => unreachable!("string metrics return early in decode_metric"),
     };
     let mut val = base * binding.scale + binding.offset;
     if binding.invert_sign {

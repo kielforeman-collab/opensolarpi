@@ -1,0 +1,20 @@
+id: eguana_evolve
+vendor: Eguana
+model: Evolve LFP / Max
+kind: battery_bms
+
+firmware:
+  support: stub
+  support_note: "comms not publicly documented as Modbus (RS485 energy meter; IEEE 2030.5 in utility testing only) — needs vendor doc or live scan"
+  brand_key: eguana
+  poll_fc: input
+  pack_access: not_on_pack_bus
+
+description: >
+  Eguana Evolve LFP / Max. Comms not publicly documented as Modbus (RS485 energy meter;
+  IEEE 2030.5 in utility testing only) — needs a vendor doc or a live scan.
+transport_defaults: {}
+
+read_blocks: []
+
+metrics: []

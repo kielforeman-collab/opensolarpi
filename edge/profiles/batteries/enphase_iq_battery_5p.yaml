@@ -1,0 +1,31 @@
+id: enphase_iq_battery_5p
+vendor: Enphase
+model: IQ Battery 5P
+kind: battery_bms
+
+firmware:
+  support: via_inverter
+  support_note: "SunSpec via IQ Gateway (port 502, unit 1); gateway Modbus must be enabled remotely by Enphase Support; battery model 802 at chain-discovered offset; unverified by live scan"
+  brand_key: enphase
+  poll_fc: holding
+  pack_access: not_on_pack_bus
+  no_rtu: true
+  capacity_kwh: 5.0
+
+description: >
+  Enphase IQ Battery 5P — AC-coupled LFP modules (installer-only).
+  The battery itself has no CAN / RS485 / Modbus port for owners — it talks to the IQ
+  Gateway / Envoy. Third-party monitoring is via the gateway: Modbus TCP (SunSpec, port
+  502, usually unit 1), but ONLY on Envoy-S Metered / IQ Gateway Metered, and ONLY after
+  Enphase Support enables it remotely — disabled by default, can take up to 10 business
+  days, and may need re-enabling after firmware updates. A local Envoy REST API (token
+  via Enlighten) also exists. Enphase publishes no battery-level register map; the SunSpec
+  model is the public standard, and the battery model (802) sits at a chain-discovered
+  offset — see the sunspec_common profile.
+wiring_notes: >
+  Modbus TCP port 502, unit 1, on the IQ Gateway (Envoy-S Metered / IQ Gateway Metered).
+transport_defaults: {}
+
+read_blocks: []
+
+metrics: []
