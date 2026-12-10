@@ -1,7 +1,0 @@
-# Pinned Rust toolchain for ESP32-P4 ESP-IDF builds (Tier 3 target: riscv32imafc-esp-espidf).
-# Used by scripts/build-firmware.sh via RUSTUP_TOOLCHAIN or copied to rust-toolchain.toml
-# when building firmware. Kept separate so host `cargo test` / desktop simulator runs on
-# any standard stable Rust toolchain without requiring nightly.
-[toolchain]
-channel = "nightly-2026-07-15"
-components = ["rust-src", "rustfmt", "clippy"]

@@ -1,0 +1,58 @@
+[package]
+name = "open-solar-esp32-crowpanel"
+version = "0.1.0"
+edition = "2021"
+resolver = "2"
+rust-version = "1.82"
+description = "OpenSolarPi ESP32 light monitor — CrowPanel variant: clean-room best-practices UI (Light/Dark/E-ink) for the Elecrow CrowPanel 7-inch ESP32-S3 RGB display, direct framebuffer drawing, no Slint, no LVGL"
+# GPL-3.0-only, matching the muse/agc firmware (same repo, same UI lineage).
+license = "GPL-3.0-only"
+
+[[bin]]
+name = "open-solar-esp32-crowpanel"
+path = "src/main.rs"
+# NOTE: no `harness = false` here (unlike muse). Host unit tests run with
+# `cargo test --target x86_64-unknown-linux-gnu`; the ESP target is never
+# test-built, so the built-in harness costs nothing there.
+
+[profile.release]
+opt-level = "s"
+
+[profile.dev]
+debug = true
+opt-level = "z"
+
+[dependencies]
+# Shared code for all ESP32 variants (cpu, demo, fb, font, touch,
+# modbus) — see ../../common/src/lib.rs. Variant-specific bits (RGB
+# driver, Inter atlas font, this UI) stay here.
+open-solar-esp32-common = { path = "../../common" }
+# Shared system model (state, sample data, Modbus CRC, touch transitions),
+# from common/ — the only shared code this crate uses besides common itself.
+open-solar-esp32-model = { path = "../../common/model" }
+log = "0.4"
+anyhow = "1"
+
+[target.'cfg(target_os = "espidf")'.dependencies]
+esp-idf-svc = { version = "0.54", features = ["critical-section", "embassy-time-driver", "embassy-sync"] }
+# Direct deps: the firmware uses `esp_idf_hal::` paths (touch, modbus)
+# and `embedded_svc::` paths directly, so both crates must be listed here.
+esp-idf-hal = "0.48"
+embedded-svc = "0.29"
+embassy-time = { version = "0.5", features = ["generic-queue-8"] }
+
+[workspace]
+# Standalone crate with its own lockfile, like muse/agc (the firmware
+# target settings must never leak into a host build).
+exclude = []
+
+[build-dependencies]
+# The `espidf` feature is required explicitly: the `embuild::espidf`
+# module is cfg'd out without it. (muse gets it implicitly through
+# feature unification from esp-idf-sys; this crate's host build does
+# not pull in the ESP deps, so it must be named here.)
+embuild = { version = "0.33.7", features = ["espidf"] }
+# Build-time only: rasterizes the Inter subsets (assets/) into the
+# glyph atlas the firmware blits. ab_glyph NEVER ships in the
+# firmware — no runtime TTF parsing on the S3, by design (Kiel).
+ab_glyph = "0.2"

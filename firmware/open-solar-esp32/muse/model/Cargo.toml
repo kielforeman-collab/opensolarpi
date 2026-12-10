@@ -1,8 +1,0 @@
-[package]
-name = "open-solar-esp32-model"
-version = "0.1.0"
-edition = "2021"
-description = "Shared system model for the OpenSolarPi ESP32 light monitor: readings, settings, sample data, chart paths. Dependency-free (core only) so firmware, simulator and tests all share it."
-license = "MIT OR Apache-2.0"
-
-[dependencies]

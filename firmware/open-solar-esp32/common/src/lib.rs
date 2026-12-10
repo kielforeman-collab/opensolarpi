@@ -1,0 +1,28 @@
+//! Shared code for the OpenSolarPi ESP32 light-monitor variants.
+//!
+//! One crate, one copy of each piece of genuinely shared logic — a fix
+//! here lands in every variant (P4 muse/agc, S3 crowpanel). What stays
+//! out, on purpose:
+//!
+//! - Panel timings, touch/UART pins, display drivers that differ by
+//!   hardware (the RGB driver lives in `esp32-s3/crowpanel`, the DSI
+//!   driver here is P4-only and takes its panel size as a parameter).
+//! - The UIs themselves: muse's Slint screens, agc's wireframe screens
+//!   and crowpanel's clean-room screens are different products.
+//! - Fonts: the 5x7 bitmap font lives here (`font::BitmapFont`); the
+//!   pre-rasterized Inter atlas stays in crowpanel with its build.rs
+//!   and assets, implementing the same `font::Font` trait.
+//!
+//! ESP-only modules (`dsi`, `touch`, the UART half of `modbus`) are
+//! `cfg(target_os = "espidf")`-gated so the host test builds — which
+//! render every screen and run the unit tests — never see ESP-IDF.
+
+pub mod cpu;
+pub mod demo;
+#[cfg(target_os = "espidf")]
+pub mod dsi;
+pub mod fb;
+pub mod font;
+pub mod modbus;
+#[cfg(target_os = "espidf")]
+pub mod touch;

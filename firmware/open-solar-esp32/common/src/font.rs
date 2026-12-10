@@ -1,0 +1,272 @@
+//! Fonts for the direct-draw UIs: one trait, two implementations.
+//!
+//! `Font` is the interface every framebuffer text call uses —
+//! `text_width` for layout, `draw_text` for blitting. The implementations
+//! are genuinely different and stay in their own crates:
+//!
+//! - `BitmapFont` (here): the 5x7 bitmap font for the AGC wireframe UI.
+//!   Glyphs are written as 7 rows of 5 `#`/`.` characters (top to
+//!   bottom) and converted to column bytes at compile time, so the art
+//!   is what you read — no hand-computed hex tables to get wrong. Bit
+//!   `r` of column `c` is row `r` (bit 0 = top row). One pixel of
+//!   spacing between characters; scale 2x/3x/4x is applied by the
+//!   framebuffer text routines.
+//! - The pre-rasterized Inter atlas (`AtlasFont`) lives in
+//!   `esp32-s3/crowpanel` with its build.rs and assets and implements
+//!   the same trait — the firmware never parses a font at runtime.
+//!
+//! Charset is deliberately small and all-caps: A–Z, 0–9, space and the
+//! punctuation the screens need.
+
+use crate::fb::Fb;
+
+/// The text interface: measure first, then blit. `draw_text` takes the
+/// cap-top as `y`, matching the old bitmap convention so call sites in
+/// every variant keep their meaning.
+pub trait Font: Default + Copy {
+    /// Pixel width of `s` at `scale` (no trailing spacing after the
+    /// last char).
+    fn text_width(&self, s: &str, scale: u8) -> usize;
+    /// Draw `s` with its cap-top at (`x`, `y`).
+    fn draw_text(&self, fb: &mut Fb<Self>, x: i32, y: i32, s: &str, scale: u8, color: u16);
+}
+
+/// The 5x7 bitmap font (AGC wireframe UI). All-caps by design.
+#[derive(Default, Clone, Copy)]
+pub struct BitmapFont;
+
+impl Font for BitmapFont {
+    fn text_width(&self, s: &str, scale: u8) -> usize {
+        let n = s.chars().count();
+        if n == 0 {
+            0
+        } else {
+            (n * CHAR_ADV - 1) * scale as usize
+        }
+    }
+
+    fn draw_text(&self, fb: &mut Fb<Self>, x: i32, y: i32, s: &str, scale: u8, color: u16) {
+        let sc = scale as i32;
+        let mut x = x;
+        for ch in s.chars() {
+            let g = glyph_for(ch.to_ascii_uppercase());
+            for (col, bits) in g.iter().enumerate() {
+                for row in 0..7 {
+                    if bits & (1 << row) != 0 {
+                        fb.fill_rect(x + col as i32 * sc, y + row * sc, sc, sc, color);
+                    }
+                }
+            }
+            x += 6 * sc;
+        }
+    }
+}
+
+pub const CHAR_W: usize = 5;
+pub const CHAR_H: usize = 7;
+/// Advance per character (glyph + 1 px spacing).
+pub const CHAR_ADV: usize = 6;
+
+const fn glyph(rows: [&str; 7]) -> [u8; 5] {
+    let mut cols = [0u8; 5];
+    let mut r = 0;
+    while r < 7 {
+        let b = rows[r].as_bytes();
+        let mut c = 0;
+        while c < 5 {
+            if b[c] == b'#' {
+                cols[c] |= 1 << r;
+            }
+            c += 1;
+        }
+        r += 1;
+    }
+    cols
+}
+
+/// Column bytes for `ch`. Unknown characters render as blank.
+pub fn glyph_for(ch: char) -> [u8; 5] {
+    match ch {
+        'A' => glyph([
+            ".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#",
+        ]),
+        'B' => glyph([
+            "####.", "#...#", "#...#", "####.", "#...#", "#...#", "####.",
+        ]),
+        'C' => glyph([
+            ".###.", "#...#", "#....", "#....", "#....", "#...#", ".###.",
+        ]),
+        'D' => glyph([
+            "####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####.",
+        ]),
+        'E' => glyph([
+            "#####", "#....", "#....", "####.", "#....", "#....", "#####",
+        ]),
+        'F' => glyph([
+            "#####", "#....", "#....", "####.", "#....", "#....", "#....",
+        ]),
+        'G' => glyph([
+            ".###.", "#...#", "#....", "#.###", "#...#", "#...#", ".###.",
+        ]),
+        'H' => glyph([
+            "#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#",
+        ]),
+        'I' => glyph([
+            ".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###.",
+        ]),
+        'J' => glyph([
+            "..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##..",
+        ]),
+        'K' => glyph([
+            "#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#",
+        ]),
+        'L' => glyph([
+            "#....", "#....", "#....", "#....", "#....", "#....", "#####",
+        ]),
+        'M' => glyph([
+            "#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#",
+        ]),
+        'N' => glyph([
+            "#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#",
+        ]),
+        'O' => glyph([
+            ".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###.",
+        ]),
+        'P' => glyph([
+            "####.", "#...#", "#...#", "####.", "#....", "#....", "#....",
+        ]),
+        'Q' => glyph([
+            ".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#",
+        ]),
+        'R' => glyph([
+            "####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#",
+        ]),
+        'S' => glyph([
+            ".####", "#....", "#....", ".###.", "....#", "....#", "####.",
+        ]),
+        'T' => glyph([
+            "#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#..",
+        ]),
+        'U' => glyph([
+            "#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###.",
+        ]),
+        'V' => glyph([
+            "#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#..",
+        ]),
+        'W' => glyph([
+            "#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#",
+        ]),
+        'X' => glyph([
+            "#...#", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "#...#",
+        ]),
+        'Y' => glyph([
+            "#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#..",
+        ]),
+        'Z' => glyph([
+            "#####", "....#", "...#.", "..#..", ".#...", "#....", "#####",
+        ]),
+        '0' => glyph([
+            ".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###.",
+        ]),
+        '1' => glyph([
+            "..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###.",
+        ]),
+        '2' => glyph([
+            ".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####",
+        ]),
+        '3' => glyph([
+            "#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###.",
+        ]),
+        '4' => glyph([
+            "...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#.",
+        ]),
+        '5' => glyph([
+            "#####", "#....", "####.", "....#", "....#", "#...#", ".###.",
+        ]),
+        '6' => glyph([
+            "..##.", ".#...", "#....", "####.", "#...#", "#...#", ".###.",
+        ]),
+        '7' => glyph([
+            "#####", "....#", "...#.", "..#..", "..#..", "..#..", "..#..",
+        ]),
+        '8' => glyph([
+            ".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###.",
+        ]),
+        '9' => glyph([
+            ".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##..",
+        ]),
+        ' ' => glyph([
+            ".....", ".....", ".....", ".....", ".....", ".....", ".....",
+        ]),
+        '.' => glyph([
+            ".....", ".....", ".....", ".....", ".....", ".##..", ".##..",
+        ]),
+        ':' => glyph([
+            ".....", ".##..", ".##..", ".....", ".##..", ".##..", ".....",
+        ]),
+        '%' => glyph([
+            "##..#", "##.#.", "...#.", "..#..", ".#...", "#.##.", "#..##",
+        ]),
+        '/' => glyph([
+            "....#", "...#.", "...#.", "..#..", ".#...", ".#...", "#....",
+        ]),
+        '-' => glyph([
+            ".....", ".....", ".....", "#####", ".....", ".....", ".....",
+        ]),
+        '+' => glyph([
+            ".....", "..#..", "..#..", "#####", "..#..", "..#..", ".....",
+        ]),
+        '(' => glyph([
+            "...##", "..#..", ".#...", ".#...", ".#...", "..#..", "...##",
+        ]),
+        ')' => glyph([
+            "##...", "..#..", "...#.", "...#.", "...#.", "..#..", "##...",
+        ]),
+        '<' => glyph([
+            "...#.", "..#..", ".#...", "#....", ".#...", "..#..", "...#.",
+        ]),
+        '>' => glyph([
+            ".#...", "..#..", "...#.", "....#", "...#.", "..#..", ".#...",
+        ]),
+        '=' => glyph([
+            ".....", ".....", "#####", ".....", "#####", ".....", ".....",
+        ]),
+        // Degree sign (small ring, top rows only).
+        '°' => glyph([
+            ".###.", "#...#", "#...#", ".###.", ".....", ".....", ".....",
+        ]),
+        // Middle dot.
+        '·' => glyph([
+            ".....", ".....", ".##..", ".##..", ".....", ".....", ".....",
+        ]),
+        '!' => glyph([
+            "..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#..",
+        ]),
+        _ => [0; 5],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_glyphs_fit_5x7() {
+        // Every supported char must map to exactly 5 columns; spot-check
+        // a few glyphs have pixels (i.e. the row art parsed).
+        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:%/-+()<>=°·!".chars() {
+            let g = glyph_for(ch);
+            assert_eq!(g.len(), 5);
+        }
+        assert_ne!(glyph_for('A'), [0; 5]);
+        assert_ne!(glyph_for('8'), [0; 5]);
+        assert_eq!(glyph_for(' '), [0; 5]);
+    }
+
+    #[test]
+    fn text_width_scales() {
+        assert_eq!(BitmapFont.text_width("AB", 1), 11);
+        assert_eq!(BitmapFont.text_width("AB", 2), 22);
+        assert_eq!(BitmapFont.text_width("", 3), 0);
+    }
+}

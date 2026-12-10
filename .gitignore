@@ -10,3 +10,6 @@ web/tests/.compiled
 *.db-shm
 .env
 .DS_Store
+
+# Cargo build output (any crate, any depth) — regenerable, never tracked.
+target/

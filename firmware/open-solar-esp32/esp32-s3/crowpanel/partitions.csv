@@ -1,0 +1,7 @@
+# CrowPanel 7.0 (ESP32-S3-WROOM-1-N4R8, 4 MB flash) partition table.
+# Single factory app, no OTA slot yet (OTA policy is RSA-3072 only and
+# no silent updates — see PLAN.md; an OTA slot comes with that work).
+# nvs,phy_init,factory
+nvs,      data, nvs,     0x9000,  0x6000,
+phy_init, data, phy,     0xf000,  0x1000,
+factory,  app,  factory, 0x10000, 0x3F0000,

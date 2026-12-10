@@ -1,0 +1,26 @@
+[package]
+name = "open-solar-esp32-common"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Shared code for the OpenSolarPi ESP32 light-monitor variants (P4 muse/agc, S3 crowpanel): CPU meter, demo ticker, RGB565 framebuffer + fonts, GT911 touch, DSI display, Modbus RTU. Variant-specific bits (panel timings, pins, UI flavour) stay in their own subfolder."
+license = "GPL-3.0-only"
+
+[dependencies]
+# Shared system model (state, sample data, Modbus CRC, touch transitions).
+open-solar-esp32-model = { path = "model" }
+
+[target.'cfg(target_os = "espidf")'.dependencies]
+# log is only used by the ESP-gated modules (touch, dsi); keeping it
+# here keeps host builds free of an unused dependency.
+log = "0.4"
+esp-idf-svc = { version = "0.54", features = ["critical-section", "embassy-time-driver", "embassy-sync"] }
+# Direct dep: touch/dsi/modbus use `esp_idf_hal::` paths directly.
+esp-idf-hal = "0.48"
+
+[workspace]
+# Standalone crate (like agc/crowpanel): keeps cargo from walking up to
+# the repo-root workspace when run from inside this directory. `model/`
+# is a path dependency, not a workspace member (same shape as muse had);
+# exclude it so its own [workspace] root does not collide with this one.
+exclude = ["model"]

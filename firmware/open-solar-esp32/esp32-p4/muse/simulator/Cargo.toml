@@ -1,0 +1,22 @@
+[package]
+name = "open-solar-esp32-simulator"
+version = "0.1.0"
+edition = "2021"
+description = "Headless desktop simulator for the OpenSolarPi ESP32 light monitor: renders the shared Slint UI to PNG screenshots (1280x800 and 640x480, dark/light) so the screens can be verified without hardware."
+# GPL-3.0-only: the UI is Slint (GPLv3).
+license = "GPL-3.0-only"
+
+[[bin]]
+name = "open-solar-esp32-simulator"
+path = "src/main.rs"
+
+[workspace]
+
+[dependencies]
+# The firmware's lib half: the one copy of ui_glue + the generated
+# Slint types. The simulator no longer keeps its own ui_glue.rs or its
+# own slint-build step (the lib compiles ui/main.slint).
+open-solar-esp32 = { path = ".." }
+open-solar-esp32-model = { path = "../../../common/model" }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
+image = "0.25"
