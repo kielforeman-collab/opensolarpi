@@ -5,11 +5,10 @@
 > checked to exist; counts were counted, not guessed. Anything marked
 > *unverified* was not checked.
 >
-> **Pending rename note:** the firmware folder is still
-> `firmware/open-solar-esp32/` at this head. A rename to `firmware/esp32/` is
-> in flight on branch `firmware/rename-esp32` (not merged). All paths below
-> use the current on-disk name; mentally substitute `firmware/esp32/` once
-> that lands.
+> **Rename landed:** the firmware folder was renamed from
+> `firmware/open-solar-esp32/` to `firmware/esp32/` in PR #75 (main
+> `2d5f4b8`). All paths below use the new name. Crate/package names
+> (`open-solar-esp32-*`) were not renamed and still carry the old prefix.
 
 ## 0. Top level
 
@@ -77,7 +76,7 @@ and `opensolar-voice` carry a doc comment stating their role in-tree.)
 
 ## 2. `firmware/` — ESP32 touchscreen monitor
 
-`firmware/open-solar-esp32/` (rename to `firmware/esp32/` pending).
+`firmware/esp32/`.
 `PLAN.md` is the implementation plan (review draft, Dec 8, 2026) — note it
 still says "no firmware exists yet" in its header; that is stale, the
 firmware below is built and running.
@@ -156,15 +155,15 @@ Key boundaries:
 | Claim | Status |
 |---|---|
 | `edge/profiles/*.yaml` is canonical for the **daemon** | ✅ Landed, in use by `opensolar-drivers`. |
-| Firmware `.rs` tables generated from YAML | 🟡 **In progress, NOT landed.** `firmware/open-solar-esp32/profiles/` exists only as an **untracked** skeleton: a single `Cargo.toml` whose description says `build.rs` generates the Rust tables from `edge/profiles/` — but no `build.rs` and no `src/` files exist yet. The hand-maintained tables in `common/src/batteries/` (19 brands) and `common/src/inverters/` (4 brands) are still what the firmware compiles. |
+| Firmware `.rs` tables generated from YAML | 🟡 **In progress, NOT landed.** `firmware/esp32/profiles/` exists only as an **untracked** skeleton: a single `Cargo.toml` whose description says `build.rs` generates the Rust tables from `edge/profiles/` — but no `build.rs` and no `src/` files exist yet. The hand-maintained tables in `common/src/batteries/` (19 brands) and `common/src/inverters/` (4 brands) are still what the firmware compiles. |
 | Phase 2 shared-profiles work | 🟡 **Uncommitted working tree** on branch `firmware/shared-profiles` (byte-identical to `firmware/connect-gateway-ui` at `bd079c5` — zero commits of its own). Uncommitted changes in this clone: 20 modified YAML files + 17 new untracked YAML files (15 batteries, 2 inverters incl. Schneider + SunSpec common) + 4 modified edge crate files (`profile.rs`, `registry.rs`, `write_pipeline.rs`, `yaml_driver.rs`). Do not treat any of this as landed. |
-| Folder rename `open-solar-esp32` → `esp32` | 🟡 In flight on `firmware/rename-esp32`, not merged. |
+| Folder rename `open-solar-esp32` → `esp32` | ✅ Landed (PR #75, main `2d5f4b8`). |
 | Gateway wiring (PR #73, main `cfb9451`) | ✅ Landed. |
 | Battery profiles / scanner / gateway (PR #72) | ✅ Landed. |
 
 ## 6. Surprises found while surveying
 
-1. **`firmware/open-solar-esp32/profiles/` is a one-file skeleton.**
+1. **`firmware/esp32/profiles/` is a one-file skeleton.**
    Only `Cargo.toml` exists; the `build.rs` its own description promises is
    absent, as is any generated output. Phase 2's generated-tables crate has
    not been written yet, only named.
