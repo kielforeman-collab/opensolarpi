@@ -4,12 +4,13 @@
 //! (1280x800, RGB565 in PSRAM), driven from this thread; Modbus poll and
 //! housekeeping run on their own FreeRTOS-backed std threads.
 //!
-//! First flash (Phase 2) shows the six screens with **sample data**
-//! (`demo_mode`, labelled SAMPLE DATA) because no Modbus link exists yet.
-//! Live readings replace the samples once the Phase 3 scan wires the
-//! channels up. No hardware is in hand while this is written, so the
-//! display / touch / Ethernet / RS485 pins are the plan's placeholders
-//! (Q1) — a wrong pin fails safe (no link, stale readings), never a crash.
+//! Live mode (Phase 4): the firmware boots into an empty state
+//! (`SystemState::empty`, `demo_mode` false) and the poll thread fills
+//! it from the Modbus gateway — readings the gateway cannot decode yet
+//! stay stale ("—"), never sample numbers. No hardware is in hand while
+//! this is written, so the display / touch / Ethernet / RS485 pins are
+//! the plan's placeholders (Q1) — a wrong pin fails safe (no link,
+//! stale readings), never a crash.
 
 mod chirp;
 mod modbus;
@@ -19,6 +20,7 @@ mod platform;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use esp_idf_hal::units::Hertz;
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::log::EspLogger;
 use esp_idf_svc::nvs::{EspDefaultNvs, EspDefaultNvsPartition, EspNvs};
@@ -29,6 +31,9 @@ use slint::ComponentHandle;
 
 use open_solar_esp32_common::cpu::CpuMeter;
 use open_solar_esp32_common::dsi::{Display, DsiConfig};
+use open_solar_esp32_common::gateway::{Gateway, PollPlan};
+use open_solar_esp32_common::inverters::ruixu;
+use open_solar_esp32_common::scanner::{self, ScanConfig, ScanTarget};
 use open_solar_esp32_common::touch::Touch;
 
 use crate::chirp::Chirp;
@@ -323,8 +328,10 @@ fn main() -> anyhow::Result<()> {
     let nvs_partition = EspDefaultNvsPartition::take()?;
     let nvs = EspNvs::new(nvs_partition, NVS_NAMESPACE, true)?;
 
-    // --- state: sample data until Modbus goes live (Phase 2 demo mode) ---
-    let mut state = m::sample_state();
+    // --- state: live mode — empty until the poll thread fills it.
+    // --- No demo fallback in firmware: a reading with no verified
+    // --- map stays stale ("—") rather than showing a sample number.
+    let mut state = m::SystemState::empty();
     load_settings(&nvs, &mut state);
     let shared = Arc::new(Mutex::new(Shared {
         state,
@@ -386,11 +393,103 @@ fn main() -> anyhow::Result<()> {
     };
     let network = Arc::new(Mutex::new(network));
 
-    // --- Modbus channels: not wired yet (Phase 3 scan). The tasks below
-    // --- exist so the structure is in place; they report "no link".
+    // --- Modbus channels + gateway poll thread (Phase 4, live mode).
+    // --- UART1 = inverter bus, UART2 = pack bus (PLAN.md §5). Pins
+    // --- are the Q1 placeholders in `modbus` — set them from the
+    // --- schematic; a wrong pin fails safe (no link, stale readings).
     // --- Shared with housekeeping so it can evaluate the fail-safe
     // --- generator re-lock from live link state (PLAN.md §7).
-    let modbus = Arc::new(Mutex::new(modbus::Modbus::unconfigured()));
+    // --- Brands are hardcoded to the reference install ("ruixu" /
+    // --- "ruixu"); brand selection from settings is future work.
+    let plan = PollPlan::for_system("ruixu", "ruixu", ruixu::SLAVE_ID, modbus::SLAVE_PACK_MASTER);
+    if plan.shared_bus_conflict {
+        log::warn!("modbus: inverter/pack RTU settings conflict — separate UARTs in use");
+    }
+    let baud_inv = plan.inverter_rtu.map(|c| c.baud).unwrap_or(9600);
+    let baud_packs = plan.packs_rtu.map(|c| c.baud).unwrap_or(9600);
+    log::info!(
+        "modbus: UART1 TX/RX/DE GPIO {}/{}/{} @ {} baud; UART2 TX/RX/DE GPIO {}/{}/{} @ {} baud",
+        modbus::UART1_TX_GPIO,
+        modbus::UART1_RX_GPIO,
+        modbus::UART1_DE_GPIO,
+        baud_inv,
+        modbus::UART2_TX_GPIO,
+        modbus::UART2_RX_GPIO,
+        modbus::UART2_DE_GPIO,
+        baud_packs
+    );
+    let mut modbus = modbus::Modbus::unconfigured();
+    match modbus::Rs485Channel::new(
+        peripherals.uart1,
+        peripherals.pins.gpio4.into(),
+        peripherals.pins.gpio5.into(),
+        peripherals.pins.gpio6.into(),
+        Hertz(baud_inv),
+    ) {
+        Ok(ch) => modbus.inverter = Some(ch),
+        Err(e) => log::error!("modbus: UART1 init failed ({:?}) — inverter bus dead", e),
+    }
+    match modbus::Rs485Channel::new(
+        peripherals.uart2,
+        peripherals.pins.gpio9.into(),
+        peripherals.pins.gpio10.into(),
+        peripherals.pins.gpio11.into(),
+        Hertz(baud_packs),
+    ) {
+        Ok(ch) => modbus.packs = Some(ch),
+        Err(e) => log::error!("modbus: UART2 init failed ({:?}) — pack bus dead", e),
+    }
+    let modbus = Arc::new(Mutex::new(modbus));
+
+    // --- poll thread: one scan at boot, then gateway steps at 10 Hz.
+    // --- Owns the `Gateway`; locks the shared `Modbus` per step, then
+    // --- applies the view under the shared-state lock. Lock order is
+    // --- modbus -> shared, same as housekeeping — never nested the
+    // --- other way round. A step that times out (500 ms per dead bus)
+    // --- still advances the round-robin cursor, so a dead device
+    // --- cannot stall the other bus.
+    let shared_poll = shared.clone();
+    let modbus_poll = modbus.clone();
+    let boot_poll = shared.lock().unwrap().boot;
+    std::thread::Builder::new()
+        .name("modbus-poll".into())
+        .stack_size(8192)
+        .spawn(move || {
+            let mut gateway = Gateway::new(plan, "ruixu", "ruixu");
+            // One scan at boot (targeted probes, no sweep): logs what
+            // is actually wired up, then polling starts.
+            {
+                let mut mb = modbus_poll.lock().unwrap();
+                let target = ScanTarget {
+                    inverter_brand: "ruixu",
+                    battery_brand: "ruixu",
+                    inverter_slave: ruixu::SLAVE_ID,
+                    pack_master_slave: modbus::SLAVE_PACK_MASTER,
+                };
+                let report = scanner::run(&mut *mb, &target, &ScanConfig::default());
+                log::info!("modbus scan: {:?}", report);
+                if let Some(base) = report.sunspec_802_base {
+                    gateway.set_sunspec_802_base(base);
+                }
+            }
+            let mut link_was_live = false;
+            loop {
+                let now_ms = boot_poll.elapsed().as_millis() as u64;
+                {
+                    let mut mb = modbus_poll.lock().unwrap();
+                    gateway.step(&mut *mb, now_ms);
+                }
+                {
+                    let mut g = shared_poll.lock().unwrap();
+                    gateway.apply_to_state(&mut g.state);
+                    if g.state.modbus_link_live != link_was_live {
+                        link_was_live = g.state.modbus_link_live;
+                        log::info!("modbus: link {}", if link_was_live { "UP" } else { "DOWN" });
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })?;
 
     // --- speaker: none fitted (SPEAKER_GPIO = -1) ---
     let mut chirp: Chirp<esp_idf_hal::ledc::LowSpeed> = Chirp::new(None);
@@ -418,8 +517,9 @@ fn main() -> anyhow::Result<()> {
                         None => (false, None),
                     }
                 };
-                // Live Modbus link state (false until the Phase 3 poll
-                // tasks exist — the safe answer until then).
+                // Live Modbus link state, from the poll thread's
+                // channel activity (false while no bus answers — the
+                // safe answer until then).
                 let modbus_live = modbus_hk.lock().unwrap().link_live();
                 {
                     let mut g = shared_hk.lock().unwrap();

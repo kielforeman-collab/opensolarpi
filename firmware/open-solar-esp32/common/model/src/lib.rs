@@ -37,9 +37,9 @@ pub const PACK_MINI_CENTRE_V: f32 = 53.0;
 pub const PACK_MINI_NOMINAL_TOL_V: f32 = 0.1;
 /// Bank capacity (kWh): 10 × RX-LFP48100 × 5.12 kWh.
 pub const BANK_KWH: f32 = 51.2;
-/// Inverter rating (kW) lives in the brand module now:
-/// `open_solar_esp32_common::inverters::ruixu::RATING_KW`.
-/// (The model crate stays dependency-free, so it cannot own it.)
+// Inverter rating (kW) lives in the brand module now:
+// `open_solar_esp32_common::inverters::ruixu::RATING_KW`.
+// (The model crate stays dependency-free, so it cannot own it.)
 
 /// How far a pack voltage may sit from the mini-track centre before it is
 /// flagged under (yellow, left) or over (red, right). Kept for reference;
@@ -348,6 +348,45 @@ impl SystemState {
     /// True when any live reading domain is stale.
     pub fn any_stale(&self) -> bool {
         self.inverter_is_stale() || self.packs_is_stale()
+    }
+
+    /// A copy with every stale reading domain nulled out (PLAN.md §4):
+    /// inverter-domain readings when the inverter poll is stale, pack-
+    /// domain readings when the pack poll is stale. Renderers show
+    /// "—" / "--" for the nulled values instead of a frozen number
+    /// presented as live. Fresh domains pass through untouched, and
+    /// demo data is never stale (the demo keeps its timestamps fresh),
+    /// so this is a no-op for the simulator. Settings, navigation,
+    /// counters, clock and CPU are not live readings and are never
+    /// nulled. The gateway's `apply_to_state` is the only writer of
+    /// live readings in firmware; this is the readers' side of the
+    /// same rule.
+    pub fn gated_for_display(&self) -> Self {
+        let mut g = self.clone();
+        if self.inverter_is_stale() {
+            g.solar_kw = None;
+            g.solar_today_kwh = None;
+            g.strings = [None; STRING_COUNT];
+            g.load_kw = None;
+            g.load_today_kwh = None;
+            g.load_peak_kw = None;
+            g.load_avg_kw = None;
+            g.load_curve = None;
+            g.gen_kw = None;
+            g.gen_v = None;
+            g.ac_v = None;
+            g.ac_hz = None;
+            g.inv_temp_c = None;
+            g.grid_on = false;
+        }
+        if self.packs_is_stale() {
+            g.batt_soc = None;
+            g.batt_v = None;
+            g.batt_kw = None;
+            g.batt_kwh = None;
+            g.packs = [None; PACK_COUNT];
+        }
+        g
     }
 
     /// Record a valid inverter-channel poll at `now_ms`.
@@ -916,6 +955,45 @@ mod tests {
         assert!(s.gen_locked);
         assert_eq!(s.packs.iter().filter(|p| p.is_some()).count(), 10);
         assert_eq!(s.strings.iter().filter(|p| p.is_some()).count(), 4);
+    }
+
+    #[test]
+    fn gated_for_display_nulls_only_the_stale_domain() {
+        let mut s = sample_state();
+        // Demo data is fresh: gating is a no-op.
+        assert_eq!(s.gated_for_display(), s);
+
+        // Age the pack domain past the threshold: only pack readings go.
+        s.now_ms = 10_000;
+        s.inverter_ts_ms = Some(10_000);
+        s.packs_ts_ms = Some(10_000 - STALE_AFTER_MS - 1);
+        let g = s.gated_for_display();
+        assert_eq!(g.solar_kw, s.solar_kw);
+        assert_eq!(g.gen_kw, s.gen_kw);
+        assert_eq!(g.grid_on, s.grid_on);
+        assert_eq!(g.batt_soc, None);
+        assert_eq!(g.batt_v, None);
+        assert_eq!(g.batt_kw, None);
+        assert_eq!(g.batt_kwh, None);
+        assert!(g.packs.iter().all(|p| p.is_none()));
+        // Settings, counters and navigation survive the gating.
+        assert_eq!(g.gen.start_soc, s.gen.start_soc);
+        assert_eq!(g.gen_runtime_h, s.gen_runtime_h);
+        assert_eq!(g.screen, s.screen);
+
+        // Age the inverter domain too: everything live goes, and the
+        // grid pylon goes grey with it.
+        s.inverter_ts_ms = Some(10_000 - STALE_AFTER_MS - 1);
+        let g = s.gated_for_display();
+        assert_eq!(g.solar_kw, None);
+        assert_eq!(g.strings, [None; STRING_COUNT]);
+        assert_eq!(g.load_curve, None);
+        assert_eq!(g.gen_kw, None);
+        assert_eq!(g.ac_v, None);
+        assert!(!g.grid_on);
+        // An empty live state gates to itself (nothing to null).
+        let e = SystemState::empty();
+        assert_eq!(e.gated_for_display(), e);
     }
 
     #[test]

@@ -56,8 +56,9 @@ use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont};
 /// scale 13 (the 1.6x image of logical scale 8, the battery SoC) is
 /// percentage-only.
 const CHARSET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:%/-+()<>=°·!▲▼✓—,;";
-/// Scale 13 only ever renders a percentage ("82%").
-const CHARSET_BIG: &str = "0123456789%";
+/// Scale 13 only ever renders a percentage ("82%") — or "—%" when
+/// no live SoC has been polled yet (live mode boots empty).
+const CHARSET_BIG: &str = "0123456789%—";
 
 /// Physical scales baked for the 800x480 panel (identity).
 const SCALES_SMALL: [u8; 5] = [2, 3, 4, 5, 8];

@@ -3707,6 +3707,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "open-solar-esp32",
+ "open-solar-esp32-common",
  "open-solar-esp32-model",
  "slint",
 ]

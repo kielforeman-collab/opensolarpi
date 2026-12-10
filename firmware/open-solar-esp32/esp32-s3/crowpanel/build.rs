@@ -41,8 +41,9 @@ use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont};
 /// (`,` and `;` are in there because the Flow and Charging cards
 /// actually use them — the old 5x7 font silently dropped both.)
 const CHARSET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:%/-+()<>=°·!▲▼✓—,;";
-/// Scale 8 only ever renders a percentage ("82%").
-const CHARSET_BIG: &str = "0123456789%";
+/// Scale 8 only ever renders a percentage ("82%") — or "—%" when
+/// no live SoC has been polled yet (live mode boots empty).
+const CHARSET_BIG: &str = "0123456789%—";
 /// Legacy scale -> baked sizes (em px). See module docs.
 const SCALES: [u8; 5] = [2, 3, 4, 5, 8];
 

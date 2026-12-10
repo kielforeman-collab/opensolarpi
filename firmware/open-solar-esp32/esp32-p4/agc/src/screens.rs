@@ -392,6 +392,30 @@ fn opt1(v: Option<f32>, f: impl Fn(f32) -> String) -> String {
     }
 }
 
+/// One PV string row: ("S1  1.72 KW", "342 V") or ("S1  -- KW", "-- V")
+/// when the string has no live reading.
+fn string_kw(i: usize, st: Option<m::PvString>) -> (String, String) {
+    match st {
+        Some(st) => (
+            format!("S{}  {:.2} KW", i + 1, st.kw),
+            format!("{:.0} V", st.volts),
+        ),
+        None => (format!("S{}  -- KW", i + 1), "-- V".to_string()),
+    }
+}
+
+/// Battery direction as a word (mockup rule R1): "CHARGING +3.2 KW",
+/// "DISCHARGING -1.5 KW", "IDLE +0.0 KW", or "BATTERY -- KW" with no
+/// live reading — never a bare sign and never a zero for missing data.
+fn batt_kw_line(batt_kw: Option<f32>) -> String {
+    match batt_kw {
+        Some(kw) if kw > 0.05 => format!("CHARGING {:+.1} KW", kw),
+        Some(kw) if kw < -0.05 => format!("DISCHARGING {:+.1} KW", kw),
+        Some(kw) => format!("IDLE {:+.1} KW", kw),
+        None => "BATTERY -- KW".to_string(),
+    }
+}
+
 /// Label/value row: dim label on the left, value right-aligned at `x+w`.
 /// Both at body scale.
 fn kv(fb: &mut Fb, lay: &Layout, x: i32, y: i32, w: i32, label: &str, value: &str) {
@@ -416,10 +440,10 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     // --- Solar card ---
     fb.rect(16, 80, 364, 468, GREEN);
     fb.text(32, 96, "SOLAR", lay.head, GREEN);
-    let solar = s.solar_kw.unwrap_or(0.0);
-    fb.text(32, 132, &format!("{:.2}", solar), lay.hero, GREEN);
+    let solar = opt1(s.solar_kw, |x| format!("{:.2}", x));
+    fb.text(32, 132, &solar, lay.hero, GREEN);
     fb.text(
-        32 + BitmapFont.text_width(&format!("{:.2}", solar), lay.hero) as i32 + 8,
+        32 + BitmapFont.text_width(&solar, lay.hero) as i32 + 8,
         132 + Layout::text_h(lay.hero) - Layout::text_h(b),
         "KW",
         b,
@@ -427,19 +451,17 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     );
     let rows_y = [216, 276, 336, 396];
     for (i, y) in rows_y.iter().enumerate() {
-        let st = s.strings[i].unwrap_or(m::PvString {
-            kw: 0.0,
-            volts: 0.0,
-            amps: 0.0,
-            mppt: 1,
-        });
-        fb.text(32, y + 8, &format!("S{}  {:.2} KW", i + 1, st.kw), b, GREEN);
-        fb.text_right(364, y + 8, &format!("{:.0} V", st.volts), b, GREEN);
+        let (kw_line, v_line) = string_kw(i, s.strings[i]);
+        fb.text(32, y + 8, &kw_line, b, GREEN);
+        fb.text_right(364, y + 8, &v_line, b, GREEN);
     }
     fb.text(
         32,
         488,
-        &format!("TODAY {:.1} KWH", s.solar_today_kwh.unwrap_or(0.0)),
+        &format!(
+            "TODAY {} KWH",
+            opt1(s.solar_today_kwh, |x| format!("{:.1}", x))
+        ),
         b,
         GREEN,
     );
@@ -538,16 +560,10 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     // --- Battery card ---
     fb.rect(900, 80, 364, 468, GREEN);
     fb.text(916, 96, "BATTERY", lay.head, GREEN);
+    let soc = opt1(s.batt_soc, |x| format!("{:.0}", x));
+    fb.text(916, 132, &soc, lay.hero, GREEN);
     fb.text(
-        916,
-        132,
-        &format!("{:.0}", s.batt_soc.unwrap_or(0.0)),
-        lay.hero,
-        GREEN,
-    );
-    fb.text(
-        916 + BitmapFont.text_width(&format!("{:.0}", s.batt_soc.unwrap_or(0.0)), lay.hero) as i32
-            + 8,
+        916 + BitmapFont.text_width(&soc, lay.hero) as i32 + 8,
         132 + Layout::text_h(lay.hero) - Layout::text_h(b),
         "%",
         b,
@@ -556,22 +572,16 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     fb.text_right(
         1248,
         140,
-        &format!("{:.1} V", s.batt_v.unwrap_or(0.0)),
+        &format!("{} V", opt1(s.batt_v, |x| format!("{:.1}", x))),
         lay.head,
         GREEN,
     );
     fb.text_right(1248, 176, "NOMINAL 51.2 V", b, DIM);
-    fb.text(
-        916,
-        272,
-        &format!("CHARGING {:+.1} KW", s.batt_kw.unwrap_or(0.0)),
-        b,
-        GREEN,
-    );
+    fb.text(916, 272, &batt_kw_line(s.batt_kw), b, GREEN);
     fb.text(
         916,
         336,
-        &format!("{:.1} KWH IN BANK", s.batt_kwh.unwrap_or(0.0)),
+        &format!("{} KWH IN BANK", opt1(s.batt_kwh, |x| format!("{:.1}", x))),
         b,
         GREEN,
     );
@@ -580,16 +590,10 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     // --- Home Load card ---
     fb.rect(900, 564, 364, 220, GREEN);
     fb.text(916, 580, "HOME LOAD", lay.head, GREEN);
+    let load = opt1(s.load_kw, |x| format!("{:.2}", x));
+    fb.text(916, 620, &load, lay.hero, GREEN);
     fb.text(
-        916,
-        620,
-        &format!("{:.2}", s.load_kw.unwrap_or(0.0)),
-        lay.hero,
-        GREEN,
-    );
-    fb.text(
-        916 + BitmapFont.text_width(&format!("{:.2}", s.load_kw.unwrap_or(0.0)), lay.hero) as i32
-            + 8,
+        916 + BitmapFont.text_width(&load, lay.hero) as i32 + 8,
         620 + Layout::text_h(lay.hero) - Layout::text_h(b),
         "KW",
         b,
@@ -598,21 +602,27 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     fb.text(
         916,
         692,
-        &format!("TODAY {:.1} KWH", s.load_today_kwh.unwrap_or(0.0)),
+        &format!(
+            "TODAY {} KWH",
+            opt1(s.load_today_kwh, |x| format!("{:.1}", x))
+        ),
         b,
         GREEN,
     );
     fb.text(
         916,
         720,
-        &format!("PEAK {:.1} KW", s.load_peak_kw.unwrap_or(0.0)),
+        &format!("PEAK {} KW", opt1(s.load_peak_kw, |x| format!("{:.1}", x))),
         b,
         GREEN,
     );
     fb.text(
         916,
         748,
-        &format!("AVERAGE {:.2} KW", s.load_avg_kw.unwrap_or(0.0)),
+        &format!(
+            "AVERAGE {} KW",
+            opt1(s.load_avg_kw, |x| format!("{:.2}", x))
+        ),
         b,
         GREEN,
     );
@@ -624,26 +634,24 @@ fn render_flow_small(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     // --- Solar card ---
     fb.rect(12, 64, 384, 192, GREEN);
     fb.text(24, 76, "SOLAR", lay.head, GREEN);
-    let solar = s.solar_kw.unwrap_or(0.0);
-    fb.text(24, 104, &format!("{:.2}", solar), lay.hero, GREEN);
+    let solar = opt1(s.solar_kw, |x| format!("{:.2}", x));
+    fb.text(24, 104, &solar, lay.hero, GREEN);
     fb.text(
-        24 + BitmapFont.text_width(&format!("{:.2}", solar), lay.hero) as i32 + 8,
+        24 + BitmapFont.text_width(&solar, lay.hero) as i32 + 8,
         104 + Layout::text_h(lay.hero) - Layout::text_h(b),
         "KW",
         b,
         GREEN,
     );
     for (i, y) in [148, 172, 196, 220].iter().enumerate() {
-        let st = s.strings[i].unwrap_or(m::PvString {
-            kw: 0.0,
-            volts: 0.0,
-            amps: 0.0,
-            mppt: 1,
-        });
+        let st = s.strings[i];
         fb.text(
             24,
             *y,
-            &format!("S{} {:.2}KW {:.0}V", i + 1, st.kw, st.volts),
+            &match st {
+                Some(st) => format!("S{} {:.2}KW {:.0}V", i + 1, st.kw, st.volts),
+                None => format!("S{} --KW --V", i + 1),
+            },
             b,
             GREEN,
         );
@@ -651,7 +659,13 @@ fn render_flow_small(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     // --- Generator card ---
     fb.rect(12, 264, 384, 208, GREEN);
     fb.text(24, 276, "GENERATOR", lay.head, GREEN);
-    fb.text(24, 308, "STANDBY · LOCKED", b, GREEN);
+    fb.text(
+        24,
+        308,
+        &format!("{} · LOCKED", s.gen_status().to_uppercase()),
+        b,
+        GREEN,
+    );
     kv(
         fb,
         lay,
@@ -713,9 +727,9 @@ fn render_flow_small(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
         416,
         304,
         &format!(
-            "{:.0} % · {:.1} V",
-            s.batt_soc.unwrap_or(0.0),
-            s.batt_v.unwrap_or(0.0)
+            "{} % · {} V",
+            opt1(s.batt_soc, |x| format!("{:.0}", x)),
+            opt1(s.batt_v, |x| format!("{:.1}", x))
         ),
         lay.hero,
         GREEN,
@@ -723,16 +737,10 @@ fn render_flow_small(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     // --- Home Load card ---
     fb.rect(404, 380, 384, 92, GREEN);
     fb.text(416, 392, "HOME LOAD", lay.head, GREEN);
+    let load = opt1(s.load_kw, |x| format!("{:.2}", x));
+    fb.text(416, 420, &load, lay.hero, GREEN);
     fb.text(
-        416,
-        420,
-        &format!("{:.2}", s.load_kw.unwrap_or(0.0)),
-        lay.hero,
-        GREEN,
-    );
-    fb.text(
-        416 + BitmapFont.text_width(&format!("{:.2}", s.load_kw.unwrap_or(0.0)), lay.hero) as i32
-            + 8,
+        416 + BitmapFont.text_width(&load, lay.hero) as i32 + 8,
         420 + Layout::text_h(lay.hero) - Layout::text_h(b),
         "KW",
         b,
@@ -741,7 +749,7 @@ fn render_flow_small(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     fb.text_right(
         776,
         428,
-        &format!("PEAK {:.1} KW", s.load_peak_kw.unwrap_or(0.0)),
+        &format!("PEAK {} KW", opt1(s.load_peak_kw, |x| format!("{:.1}", x))),
         b,
         DIM,
     );
@@ -763,24 +771,48 @@ fn render_battery(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
                 let i = row * 5 + col;
                 let x = 12 + col as i32 * 156;
                 let y = 128 + row as i32 * 176;
-                let p = s.packs[i].unwrap_or(m::Pack {
-                    soc: 0.0,
-                    volts: 0.0,
-                    temp_c: 0.0,
-                    cycles: 0,
-                });
+                let p = s.packs[i];
                 fb.rect(x, y, 152, 160, GREEN);
                 fb.text(x + 8, y + 10, &format!("P{}", i + 1), b, GREEN);
-                fb.text_right(x + 144, y + 10, &format!("{:.0} %", p.soc), b, GREEN);
-                fb.text(x + 8, y + 40, &format!("{:.1} V", p.volts), b, GREEN);
-                fb.text(x + 8, y + 70, &format!("{:.0} C", p.temp_c), b, GREEN);
-                fb.text(x + 8, y + 100, &format!("{} CYC", p.cycles), b, GREEN);
-                let dev = match p.deviation() {
-                    -1 => "UNDER",
-                    1 => "OVER",
-                    _ => "NOMINAL",
+                fb.text_right(
+                    x + 144,
+                    y + 10,
+                    &format!("{} %", opt1(p.map(|p| p.soc), |v| format!("{:.0}", v))),
+                    b,
+                    GREEN,
+                );
+                fb.text(
+                    x + 8,
+                    y + 40,
+                    &format!("{} V", opt1(p.map(|p| p.volts), |v| format!("{:.1}", v))),
+                    b,
+                    GREEN,
+                );
+                fb.text(
+                    x + 8,
+                    y + 70,
+                    &format!("{} C", opt1(p.map(|p| p.temp_c), |v| format!("{:.0}", v))),
+                    b,
+                    GREEN,
+                );
+                fb.text(
+                    x + 8,
+                    y + 100,
+                    &match p {
+                        Some(p) => format!("{} CYC", p.cycles),
+                        None => "-- CYC".to_string(),
+                    },
+                    b,
+                    GREEN,
+                );
+                let (dev, c) = match p {
+                    Some(p) => match p.deviation() {
+                        -1 => ("UNDER", DIM),
+                        1 => ("OVER", DIM),
+                        _ => ("NOMINAL", GREEN),
+                    },
+                    None => ("--", DIM),
                 };
-                let c = if p.deviation() == 0 { GREEN } else { DIM };
                 fb.text(x + 8, y + 130, dev, b, c);
             }
         }
@@ -794,24 +826,48 @@ fn render_battery(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
             let i = row * 5 + col;
             let x = 16 + col as i32 * 252;
             let y = 168 + row as i32 * 296;
-            let p = s.packs[i].unwrap_or(m::Pack {
-                soc: 0.0,
-                volts: 0.0,
-                temp_c: 0.0,
-                cycles: 0,
-            });
+            let p = s.packs[i];
             fb.rect(x, y, 240, 280, GREEN);
             fb.text(x + 12, y + 16, &format!("PACK {}", i + 1), b, GREEN);
-            fb.text(x + 12, y + 68, &format!("{:.1} V", p.volts), b, GREEN);
-            fb.text_right(x + 228, y + 68, &format!("{:.0} %", p.soc), b, GREEN);
-            fb.text(x + 12, y + 120, &format!("{:.0} C", p.temp_c), b, GREEN);
-            fb.text(x + 12, y + 172, &format!("{} CYCLES", p.cycles), b, GREEN);
-            let dev = match p.deviation() {
-                -1 => "UNDER",
-                1 => "OVER",
-                _ => "NOMINAL",
+            fb.text(
+                x + 12,
+                y + 68,
+                &format!("{} V", opt1(p.map(|p| p.volts), |v| format!("{:.1}", v))),
+                b,
+                GREEN,
+            );
+            fb.text_right(
+                x + 228,
+                y + 68,
+                &format!("{} %", opt1(p.map(|p| p.soc), |v| format!("{:.0}", v))),
+                b,
+                GREEN,
+            );
+            fb.text(
+                x + 12,
+                y + 120,
+                &format!("{} C", opt1(p.map(|p| p.temp_c), |v| format!("{:.0}", v))),
+                b,
+                GREEN,
+            );
+            fb.text(
+                x + 12,
+                y + 172,
+                &match p {
+                    Some(p) => format!("{} CYCLES", p.cycles),
+                    None => "-- CYCLES".to_string(),
+                },
+                b,
+                GREEN,
+            );
+            let (dev, c) = match p {
+                Some(p) => match p.deviation() {
+                    -1 => ("UNDER", DIM),
+                    1 => ("OVER", DIM),
+                    _ => ("NOMINAL", GREEN),
+                },
+                None => ("--", DIM),
             };
-            let c = if p.deviation() == 0 { GREEN } else { DIM };
             fb.text(x + 12, y + 224, dev, b, c);
         }
     }
@@ -825,17 +881,15 @@ fn render_solar(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
             .iter()
             .enumerate()
         {
-            let st = s.strings[i].unwrap_or(m::PvString {
-                kw: 0.0,
-                volts: 0.0,
-                amps: 0.0,
-                mppt: 1,
-            });
+            let st = s.strings[i];
             fb.rect(*cx, *cy, 384, 168, GREEN);
             fb.text(
                 *cx + 12,
                 *cy + 10,
-                &format!("STRING {} · MPPT {}", i + 1, st.mppt),
+                &match st {
+                    Some(st) => format!("STRING {} · MPPT {}", i + 1, st.mppt),
+                    None => format!("STRING {} · --", i + 1),
+                },
                 b,
                 GREEN,
             );
@@ -843,7 +897,7 @@ fn render_solar(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
             // and the per-string today split would show one number four
             // times. Each fact in one place only.
             fb.text(*cx + 12, *cy + 60, "AMPS", b, DIM);
-            let amps = format!("{:.1}", st.amps);
+            let amps = opt1(st.map(|st| st.amps), |x| format!("{:.1}", x));
             fb.text(*cx + 12, *cy + 84, &amps, lay.hero, GREEN);
             fb.text(
                 *cx + 12 + BitmapFont.text_width(&amps, lay.hero) as i32 + 8,
@@ -860,24 +914,22 @@ fn render_solar(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
         .iter()
         .enumerate()
     {
-        let st = s.strings[i].unwrap_or(m::PvString {
-            kw: 0.0,
-            volts: 0.0,
-            amps: 0.0,
-            mppt: 1,
-        });
+        let st = s.strings[i];
         fb.rect(*cx, *cy, 612, 296, GREEN);
         fb.text(
             *cx + 16,
             *cy + 16,
-            &format!("STRING {} · MPPT {}", i + 1, st.mppt),
+            &match st {
+                Some(st) => format!("STRING {} · MPPT {}", i + 1, st.mppt),
+                None => format!("STRING {} · --", i + 1),
+            },
             b,
             GREEN,
         );
         // Amps only here: kW and volts live on the Flow Solar box, and
         // the per-string today split would show one number four times.
         fb.text(*cx + 16, *cy + 120, "AMPS", b, DIM);
-        let amps = format!("{:.1}", st.amps);
+        let amps = opt1(st.map(|st| st.amps), |x| format!("{:.1}", x));
         fb.text(*cx + 16, *cy + 144, &amps, lay.hero, GREEN);
         fb.text(
             *cx + 16 + BitmapFont.text_width(&amps, lay.hero) as i32 + 8,
@@ -913,7 +965,7 @@ fn render_generator(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
         fb.text(
             24,
             316,
-            &format!("{:.1} KW", s.gen_kw.unwrap_or(0.0)),
+            &format!("{} KW", opt1(s.gen_kw, |x| format!("{:.1}", x))),
             lay.head,
             GREEN,
         );
@@ -959,7 +1011,7 @@ fn render_generator(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     fb.text(
         32,
         480,
-        &format!("{:.1} KW", s.gen_kw.unwrap_or(0.0)),
+        &format!("{} KW", opt1(s.gen_kw, |x| format!("{:.1}", x))),
         lay.head,
         GREEN,
     );
@@ -1216,20 +1268,25 @@ fn render_menu(fb: &mut Fb, current: AgcScreen, lay: &Layout) {
 pub fn render(fb: &mut Fb, s: &m::SystemState, screen: AgcScreen, menu_open: bool) {
     let lay = Layout::for_size(fb.width() as i32, fb.height() as i32);
     fb.clear();
-    render_title(fb, s, &lay);
+    // Stale readings render "--", never a frozen or zero number: gate
+    // the state once here, so every screen below reads gated values
+    // and `opt1` only has to handle "never polled". Demo data is
+    // fresh by construction, so this is a no-op for the simulator.
+    let s = s.gated_for_display();
+    render_title(fb, &s, &lay);
     if menu_open {
         render_menu(fb, screen, &lay);
         return;
     }
     match screen {
-        AgcScreen::Flow => render_flow(fb, s, &lay),
-        AgcScreen::Battery => render_battery(fb, s, &lay),
-        AgcScreen::Solar => render_solar(fb, s, &lay),
-        AgcScreen::Generator => render_generator(fb, s, &lay),
-        AgcScreen::HomeLoad => render_home_load(fb, s, &lay),
-        AgcScreen::Inverter => render_inverter(fb, s, &lay),
-        AgcScreen::Network => render_network(fb, s, &lay),
-        AgcScreen::Settings => render_settings(fb, s, &lay),
+        AgcScreen::Flow => render_flow(fb, &s, &lay),
+        AgcScreen::Battery => render_battery(fb, &s, &lay),
+        AgcScreen::Solar => render_solar(fb, &s, &lay),
+        AgcScreen::Generator => render_generator(fb, &s, &lay),
+        AgcScreen::HomeLoad => render_home_load(fb, &s, &lay),
+        AgcScreen::Inverter => render_inverter(fb, &s, &lay),
+        AgcScreen::Network => render_network(fb, &s, &lay),
+        AgcScreen::Settings => render_settings(fb, &s, &lay),
     }
 }
 
@@ -1497,6 +1554,32 @@ mod tests {
             let mut fb = Fb::new_sized(w, h);
             render(&mut fb, &s, AgcScreen::Flow, true);
             assert!(!fb.clipped, "menu clipped a draw at {}x{}", w, h);
+        }
+    }
+
+    #[test]
+    fn live_empty_and_stale_states_render_without_clipping() {
+        // Firmware live mode boots into an empty state (no readings
+        // yet) and goes stale when polls stop: every screen must render
+        // "--" without clipping at either size.
+        for (w, h) in [(1280, 800), (800, 480)] {
+            let mut live = m::SystemState::empty();
+            live.now_ms = 120_000;
+            for sc in AgcScreen::ALL {
+                let mut fb = Fb::new_sized(w, h);
+                render(&mut fb, &live, sc, false);
+                assert!(!fb.clipped, "live-empty {:?} clipped at {}x{}", sc, w, h);
+            }
+            let mut stale = open_solar_esp32_common::gateway::fixture_live_state(
+                "ruixu", "ruixu", 1, 2, 120_000,
+            );
+            stale.now_ms = 120_000 + m::STALE_AFTER_MS + 1;
+            assert!(stale.any_stale(), "aged fixture must be stale");
+            for sc in AgcScreen::ALL {
+                let mut fb = Fb::new_sized(w, h);
+                render(&mut fb, &stale, sc, false);
+                assert!(!fb.clipped, "stale {:?} clipped at {}x{}", sc, w, h);
+            }
         }
     }
 

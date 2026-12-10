@@ -120,9 +120,11 @@ pub fn pack_healthy(p: &m::Pack) -> bool {
 }
 
 /// Hours to a full bank at the current charge rate, if charging.
-/// `None` while discharging or idle. Derived, not a live reading.
-pub fn hours_to_full(s: &m::SystemState) -> Option<f32> {
-    match (s.batt_kw, s.batt_kwh) {
+/// `None` while discharging, idle, or without a live reading. Takes
+/// the (staleness-gated) readings, not the state, so a stale kW can
+/// never produce an ETA from frozen numbers.
+pub fn hours_to_full(batt_kw: Option<f32>, batt_kwh: Option<f32>) -> Option<f32> {
+    match (batt_kw, batt_kwh) {
         (Some(kw), Some(kwh)) if kw > 0.1 => Some(((m::BANK_KWH - kwh) / kw).max(0.0)),
         _ => None,
     }
@@ -130,28 +132,32 @@ pub fn hours_to_full(s: &m::SystemState) -> Option<f32> {
 
 /// Self-consumed share of today's solar, as a percentage.
 /// Off-grid, nothing is exported, so this is load-today / solar-today
-/// clamped to 100%. Derived, not a live reading.
-pub fn self_consumed_pct(s: &m::SystemState) -> Option<f32> {
-    match (s.load_today_kwh, s.solar_today_kwh) {
+/// clamped to 100%. `None` without live today-totals. Takes the
+/// (staleness-gated) readings, not the state, for the same reason.
+pub fn self_consumed_pct(load_today_kwh: Option<f32>, solar_today_kwh: Option<f32>) -> Option<f32> {
+    match (load_today_kwh, solar_today_kwh) {
         (Some(load), Some(solar)) if solar > 0.0 => Some((load / solar * 100.0).clamp(0.0, 100.0)),
         _ => None,
     }
 }
 
 /// Battery direction as a word — never a bare +/- sign (mockup rule R1).
-/// Returns ("CHARGING" | "DISCHARGING" | "IDLE", signed kW).
-pub fn batt_direction(s: &m::SystemState) -> (&'static str, f32) {
-    match s.batt_kw {
-        Some(kw) if kw > 0.05 => ("CHARGING", kw),
-        Some(kw) if kw < -0.05 => ("DISCHARGING", kw),
-        Some(kw) => ("IDLE", kw),
-        None => ("IDLE", 0.0),
+/// Returns ("CHARGING" | "DISCHARGING" | "IDLE", signed kW). `None`
+/// (no live reading) is IDLE with no kW — callers render "—" for it.
+/// Takes the (staleness-gated) reading, not the state.
+pub fn batt_direction(batt_kw: Option<f32>) -> (&'static str, Option<f32>) {
+    match batt_kw {
+        Some(kw) if kw > 0.05 => ("CHARGING", Some(kw)),
+        Some(kw) if kw < -0.05 => ("DISCHARGING", Some(kw)),
+        Some(kw) => ("IDLE", Some(kw)),
+        None => ("IDLE", None),
     }
 }
 
-/// Generator state word for the status strip.
-pub fn gen_running(s: &m::SystemState) -> bool {
-    matches!(s.gen_kw, Some(kw) if kw > 0.05)
+/// Generator state word for the status strip. Takes the
+/// (staleness-gated) reading, not the state.
+pub fn gen_running(gen_kw: Option<f32>) -> bool {
+    matches!(gen_kw, Some(kw) if kw > 0.05)
 }
 
 #[cfg(test)]
@@ -209,30 +215,36 @@ mod tests {
     fn hours_to_full_matches_sample_values() {
         let s = m::sample_state();
         // (51.2 - 39.9) / 3.18 ≈ 3.55 h.
-        let h = hours_to_full(&s).unwrap();
+        let h = hours_to_full(s.batt_kw, s.batt_kwh).unwrap();
         assert!((h - 3.55).abs() < 0.05);
-        let mut d = s.clone();
-        d.batt_kw = Some(-1.0);
-        assert!(hours_to_full(&d).is_none());
+        assert!(hours_to_full(Some(-1.0), s.batt_kwh).is_none());
+        // No live reading: no ETA, never a number from nothing.
+        assert!(hours_to_full(None, s.batt_kwh).is_none());
+        assert!(hours_to_full(s.batt_kw, None).is_none());
     }
 
     #[test]
     fn self_consumed_is_load_over_solar() {
         let s = m::sample_state();
         // 18.6 / 31.8 ≈ 58%.
-        let p = self_consumed_pct(&s).unwrap();
+        let p = self_consumed_pct(s.load_today_kwh, s.solar_today_kwh).unwrap();
         assert!((p - 58.5).abs() < 0.5);
+        assert!(self_consumed_pct(None, s.solar_today_kwh).is_none());
+        assert!(self_consumed_pct(s.load_today_kwh, None).is_none());
     }
 
     #[test]
     fn batt_direction_words() {
         let mut s = m::sample_state();
-        assert_eq!(batt_direction(&s).0, "CHARGING");
+        assert_eq!(batt_direction(s.batt_kw).0, "CHARGING");
         s.batt_kw = Some(-1.5);
-        assert_eq!(batt_direction(&s).0, "DISCHARGING");
+        assert_eq!(batt_direction(s.batt_kw).0, "DISCHARGING");
         s.batt_kw = Some(0.0);
-        assert_eq!(batt_direction(&s).0, "IDLE");
-        s.batt_kw = None;
-        assert_eq!(batt_direction(&s).0, "IDLE");
+        assert_eq!(batt_direction(s.batt_kw).0, "IDLE");
+        // No live reading: IDLE with no kW to print.
+        assert_eq!(batt_direction(None), ("IDLE", None));
+        assert!(gen_running(Some(1.8)));
+        assert!(!gen_running(Some(0.0)));
+        assert!(!gen_running(None));
     }
 }

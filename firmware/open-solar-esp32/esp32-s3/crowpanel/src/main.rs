@@ -6,10 +6,12 @@
 //! own crate, own `Cargo.toml`, own `.bin`. The only shared code is the
 //! model crate (state, sample data, CRC, touch transitions).
 //!
-//! First flash shows the demo ticker (sample values, gently varied) with
-//! the strip reading "DEMO - SAMPLE" — the demo is labelled on screen,
-//! unlike AGC. Live Modbus readings replace the ticker in Phase 3; the
-//! render path does not care where the numbers came from.
+//! First flash shows live data (Phase 4): the firmware boots into an
+//! empty state (`SystemState::empty`, `demo_mode` false) and the Modbus
+//! gateway polls the inverter and the BMS master on the shared bus —
+//! readings the gateway cannot decode yet stay stale ("—"), never
+//! sample numbers. The old demo ticker is gone from firmware; the host
+//! build still renders the sample day for visual regression checks.
 //!
 //! Touch is ENABLED (GT911 on I2C0, SDA GPIO19 / SCL GPIO20, 0x5D with
 //! 0x14 fallback — Elecrow wiki, accepted by Kiel but still
@@ -38,7 +40,12 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::cpu::{CpuMeter, CpuTemp};
 use open_solar_esp32_common::demo;
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::gateway::{Gateway, PollPlan, StepOutcome};
+#[cfg(target_os = "espidf")]
 use open_solar_esp32_common::inverters::ruixu;
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::scanner::{self, ScanConfig, ScanTarget};
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::touch::{Gt911Config, Touch, TOUCH_ADDR, TOUCH_ADDR_ALT};
 use open_solar_esp32_model as m;
@@ -149,7 +156,7 @@ fn main() -> anyhow::Result<()> {
         }
     );
 
-    let mut state = m::sample_state();
+    let mut state = m::SystemState::empty();
     let mut meter = CpuMeter::new();
     let mut temp = CpuTemp::new();
     // Touch (GT911 on I2C0, SDA GPIO19 / SCL GPIO20, 0x5D with 0x14
@@ -180,8 +187,8 @@ fn main() -> anyhow::Result<()> {
         }
     };
     // Modbus shared bus (UART1, TX 43 / RX 44, DE 38 if the module needs
-    // one). Read-only probing only; the register map is unverified, so
-    // the UI stays on demo data regardless of what answers.
+    // one). Read-only: the gateway polls it in the loop below. A bus
+    // that answers nothing leaves the UI on stale ("—") readings.
     let mut bus = match modbus::SharedBus::new(
         peripherals.uart1,
         peripherals.pins.gpio43.into(),
@@ -190,16 +197,27 @@ fn main() -> anyhow::Result<()> {
     ) {
         Ok(b) => Some(b),
         Err(e) => {
-            log::error!("modbus: UART1 init failed ({:?}) — demo data only", e);
+            log::error!("modbus: UART1 init failed ({:?}) — no live data", e);
             None
         }
     };
+    // --- Gateway poll plan (Phase 4, live mode). The inverter and the
+    // --- BMS master share one bus, so their RTU settings must agree —
+    // --- a conflict means they cannot share these wires at all.
+    // --- Brands are hardcoded to the reference install ("ruixu" /
+    // --- "ruixu"); brand selection from settings is future work.
+    let plan = PollPlan::for_system("ruixu", "ruixu", ruixu::SLAVE_ID, modbus::SLAVE_BMS);
+    if plan.shared_bus_conflict {
+        log::warn!("modbus: inverter/pack RTU settings conflict — the two devices cannot share one bus; use the second bus (UART2) fallback");
+    }
+    let mut gateway = Gateway::new(plan, "ruixu", "ruixu");
 
     let mut ui = Ui::default();
     let mut touch_pressed = false;
     let boot = Instant::now();
     let mut last_tick = Instant::now();
     let mut last_anim = Instant::now();
+    let mut last_poll = Instant::now();
     let mut dirty = true;
     let mut probed = false;
 
@@ -218,10 +236,33 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        // 1 s tick: demo values, clock, CPU load + temp.
+        // Gateway poll, at most once per 100 ms: one slot per step,
+        // round-robin, slave id per call on the shared bus. A step
+        // that times out (500 ms per dead bus) still advances the
+        // cursor, so a dead device cannot stall the other. A
+        // successful poll marks the screen dirty. No bus: skip.
+        if last_poll.elapsed() >= Duration::from_millis(100) {
+            last_poll = Instant::now();
+            if let Some(b) = &mut bus {
+                let now_ms = boot.elapsed().as_millis() as u64;
+                let outcome = gateway.step(b, now_ms);
+                gateway.apply_to_state(&mut state);
+                if matches!(outcome, StepOutcome::Polled { ok: true, .. }) {
+                    dirty = true;
+                }
+            }
+        }
+
+        // 1 s tick: clock, CPU load + temp. (No demo ticker in
+        // firmware — the poll above is the only source of readings.)
         if last_tick.elapsed() >= Duration::from_secs(1) {
             last_tick = Instant::now();
-            demo::tick_demo(&mut state, boot.elapsed().as_secs_f64());
+            // Clock is uptime until SNTP lands (Phase 4). Honest,
+            // not a real wall clock yet.
+            let secs = boot.elapsed().as_secs();
+            state.clock_hhmm = format!("{:02}:{:02}", (secs / 3600) % 24, (secs / 60) % 60);
+            // Staleness clock (PLAN.md §4).
+            state.now_ms = boot.elapsed().as_millis() as u64;
             state.cpu_pct = meter.sample();
             if let Some(t) = temp.sample() {
                 state.cpu_temp_c = Some(t);
@@ -248,18 +289,25 @@ fn main() -> anyhow::Result<()> {
                     log::error!("crowpanel: panel push failed ({:?})", e);
                 }
             }
-            // One read-only probe after the first frame, so a wired bus
-            // is discovered without delaying the first paint. Answering
-            // does NOT make the link live for the UI (the register map
-            // is still unverified — see modbus.rs).
+            // One scan at boot, after the first frame is up (targeted
+            // probes, no sweep): logs what is actually wired up, then
+            // polling (already running above) starts decoding what the
+            // scan found. Answering does NOT make the link live for the
+            // UI — only decoded polls with fresh timestamps do.
             if !probed {
                 probed = true;
                 if let Some(b) = &mut bus {
-                    let found = b.probe_slaves(ruixu::SLAVE_ID..=modbus::SLAVE_BMS);
-                    log::info!(
-                        "crowpanel: modbus probe found slaves {:?} (register map unverified — staying on demo)",
-                        found
-                    );
+                    let target = ScanTarget {
+                        inverter_brand: "ruixu",
+                        battery_brand: "ruixu",
+                        inverter_slave: ruixu::SLAVE_ID,
+                        pack_master_slave: modbus::SLAVE_BMS,
+                    };
+                    let report = scanner::run(b, &target, &ScanConfig::default());
+                    log::info!("modbus scan: {:?}", report);
+                    if let Some(base) = report.sunspec_802_base {
+                        gateway.set_sunspec_802_base(base);
+                    }
                 }
             }
         }
@@ -360,6 +408,44 @@ fn main() {
         &mut failed,
     );
     n += 1;
+
+    // --- live pass: the gateway's two host fixtures, Flow/Battery/
+    // --- History/Generator x 3 themes. No demo data anywhere: the
+    // --- fixtures come from the gateway's fake transport.
+    for (prefix, fixture) in [
+        (
+            "live-sigenergy-sok",
+            open_solar_esp32_common::gateway::fixture_live_state(
+                "sigenergy",
+                "sok",
+                247,
+                2,
+                120_000,
+            ),
+        ),
+        (
+            "live-ruixu",
+            open_solar_esp32_common::gateway::fixture_live_state("ruixu", "ruixu", 1, 2, 120_000),
+        ),
+    ] {
+        for sc in [
+            CrowScreen::Flow,
+            CrowScreen::Battery,
+            CrowScreen::History,
+            CrowScreen::Generator,
+        ] {
+            for theme in [Theme::Light, Theme::Dark, Theme::EInk] {
+                let ui = Ui {
+                    screen: sc,
+                    theme,
+                    ..Default::default()
+                };
+                let name = format!("{}-crowpanel-{:?}-{:?}.ppm", prefix, sc, theme).to_lowercase();
+                render_one(&out.join(name), &fixture, &ui, &mut failed);
+                n += 1;
+            }
+        }
+    }
 
     if failed {
         std::process::exit(1);

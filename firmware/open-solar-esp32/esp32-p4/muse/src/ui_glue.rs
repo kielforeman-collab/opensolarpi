@@ -243,10 +243,18 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     };
     model.set_load_line(SharedString::from(load_line));
     model.set_load_area(SharedString::from(load_area));
-    let (gen_line, gen_area) = (
-        m::line_path(&m::GEN_CURVE_POINTS),
-        m::area_path(&m::GEN_CURVE_POINTS, m::GEN_CURVE_VIEWBOX.1),
-    );
+    // The generator last-run curve is preview sample data: it only ever
+    // draws in demo mode. In live mode there is no recorded last run
+    // yet, so the chart stays empty instead of showing a fabricated
+    // curve.
+    let (gen_line, gen_area) = if s.demo_mode {
+        (
+            m::line_path(&m::GEN_CURVE_POINTS),
+            m::area_path(&m::GEN_CURVE_POINTS, m::GEN_CURVE_VIEWBOX.1),
+        )
+    } else {
+        (String::new(), String::new())
+    };
     model.set_gen_line(SharedString::from(gen_line));
     model.set_gen_area(SharedString::from(gen_area));
     model.set_gen_chart_cap(SharedString::from(format!(
@@ -343,7 +351,13 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
         live(s.load_peak_kw, inv_stale),
         m::fmt_kw1,
     )));
-    model.set_load_peak_unit(SharedString::from(" kW · 19:40"));
+    // The peak time (19:40) is preview sample data: it only ever shows
+    // in demo mode. In live mode the peak has no recorded time yet.
+    model.set_load_peak_unit(SharedString::from(if s.demo_mode {
+        " kW · 19:40"
+    } else {
+        " kW"
+    }));
     model.set_load_avg(SharedString::from(m::opt_or_dash(
         live(s.load_avg_kw, inv_stale),
         m::fmt_kw,
@@ -379,22 +393,28 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     let (mppt1, mppt2) = mppt_totals(&strings);
     model.set_crow_mppt1(SharedString::from(mppt1));
     model.set_crow_mppt2(SharedString::from(mppt2));
-    model.set_crow_flow_dir(SharedString::from(flow_direction(s)));
-    model.set_crow_self_consumed(SharedString::from(self_consumed_line(s)));
+    model.set_crow_flow_dir(SharedString::from(flow_direction(gen_kw, batt_kw)));
+    model.set_crow_self_consumed(SharedString::from(self_consumed_line(
+        live(s.load_today_kwh, inv_stale),
+        solar_today,
+    )));
     model.set_crow_load_kw(SharedString::from(crow_kw(load_kw)));
-    model.set_crow_load_today(SharedString::from(match live(
-        s.load_today_kwh,
-        inv_stale,
-    ) {
-        Some(t) => format!("{:.1} KWH TODAY", t),
-        None => "— KWH TODAY".to_string(),
-    }));
+    model.set_crow_load_today(SharedString::from(
+        match live(s.load_today_kwh, inv_stale) {
+            Some(t) => format!("{:.1} KWH TODAY", t),
+            None => "— KWH TODAY".to_string(),
+        },
+    ));
     let discharge = match batt_kw {
-        Some(kw) if kw < 0.0 => -kw,
-        _ => 0.0,
+        Some(kw) if kw < 0.0 => Some(-kw),
+        Some(_) => Some(0.0),
+        None => None,
     };
-    model.set_crow_backup(SharedString::from(format!("BACKUP {:.1} KW", discharge)));
-    let gen_running = demo::gen_running(s);
+    model.set_crow_backup(SharedString::from(match discharge {
+        Some(d) => format!("BACKUP {:.1} KW", d),
+        None => "BACKUP — KW".to_string(),
+    }));
+    let gen_running = demo::gen_running(gen_kw);
     model.set_crow_gen_running(gen_running);
     model.set_crow_gen_state(SharedString::from(if gen_running {
         "RUNNING"
@@ -417,29 +437,30 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
         "DURATION {}",
         s.gen_last_run_h_text().to_uppercase()
     )));
-    let (dir_word, dir_kw) = demo::batt_direction(s);
+    let (dir_word, dir_kw) = demo::batt_direction(batt_kw);
     model.set_crow_batt_dir(SharedString::from(match dir_word {
-        "IDLE" => format!("{} - {:.1} KW", dir_word, dir_kw.abs()),
-        "CHARGING" => format!("▲ {} - {:.1} KW", dir_word, dir_kw.abs()),
-        _ => format!("▼ {} - {:.1} KW", dir_word, dir_kw.abs()),
+        "IDLE" => format!("{} - {} KW", dir_word, crow_f1(dir_kw.map(|k| k.abs()))),
+        "CHARGING" => format!("▲ {} - {} KW", dir_word, crow_f1(dir_kw.map(|k| k.abs()))),
+        _ => format!("▼ {} - {} KW", dir_word, crow_f1(dir_kw.map(|k| k.abs()))),
     }));
     model.set_crow_batt_kwh_line(SharedString::from(format!(
         "{} OF 51.2 KWH STORED",
         crow_f1(live(s.batt_kwh, packs_stale))
     )));
-    model.set_crow_batt_eta(SharedString::from(match demo::hours_to_full(s) {
-        Some(h) => format!("ETA {:.1} H TO FULL - RESERVE 20%", h),
-        None => "NOT CHARGING - RESERVE 20%".to_string(),
-    }));
+    model.set_crow_batt_eta(SharedString::from(
+        match demo::hours_to_full(batt_kw, live(s.batt_kwh, packs_stale)) {
+            Some(h) => format!("ETA {:.1} H TO FULL - RESERVE 20%", h),
+            None => "NOT CHARGING - RESERVE 20%".to_string(),
+        },
+    ));
     model.set_crow_batt_kw(SharedString::from(crow_kw(batt_kw)));
-    model.set_crow_charge_eta(SharedString::from(match demo::hours_to_full(s) {
-        Some(h) => format!("{:.1} H", h),
-        None => "— H".to_string(),
-    }));
-    model.set_crow_batt_kwh(SharedString::from(crow_kwh(live(
-        s.batt_kwh,
-        packs_stale,
-    ))));
+    model.set_crow_charge_eta(SharedString::from(
+        match demo::hours_to_full(batt_kw, live(s.batt_kwh, packs_stale)) {
+            Some(h) => format!("{:.1} H", h),
+            None => "— H".to_string(),
+        },
+    ));
+    model.set_crow_batt_kwh(SharedString::from(crow_kwh(live(s.batt_kwh, packs_stale))));
     model.set_crow_pack_health(arr_str(s.packs.iter().map(|p| {
         match live(*p, packs_stale) {
             Some(x) if demo::pack_healthy(&x) => "HEALTHY".to_string(),
@@ -449,8 +470,12 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     })));
 
     // --- clean-room history chart (viewBox 100x30, 0..6 kW) ---
+    // Recorded history only: the curves are synthesised from the
+    // sample day in demo mode, and the gateway records no history yet
+    // in live mode — so without a load curve the chart stays empty
+    // instead of showing a fabricated day.
     let (hist_solar, hist_solar_area, hist_home, hist_batt, s_leg, h_leg, b_leg) =
-        if inv_stale {
+        if inv_stale || s.load_curve.is_none() {
             (
                 String::new(),
                 String::new(),
@@ -545,10 +570,11 @@ fn mppt_totals(strings: &[Option<m::PvString>; m::STRING_COUNT]) -> (String, Str
 }
 
 /// Inverter direction word for the Flow screen (AGC `render_flow`).
-fn flow_direction(s: &m::SystemState) -> &'static str {
-    if demo::gen_running(s) {
+/// Takes the (staleness-gated) readings, not the state.
+fn flow_direction(gen_kw: Option<f32>, batt_kw: Option<f32>) -> &'static str {
+    if demo::gen_running(gen_kw) {
         "GEN / BATTERY"
-    } else if demo::batt_direction(s).0 == "DISCHARGING" {
+    } else if demo::batt_direction(batt_kw).0 == "DISCHARGING" {
         "BATTERY / HOME"
     } else {
         "SOLAR / BATTERY"
@@ -557,8 +583,9 @@ fn flow_direction(s: &m::SystemState) -> &'static str {
 
 /// "SELF-CONSUMED TODAY 100%" (the 100% form drops "TODAY": one char too
 /// wide for the card — same rule as the AGC).
-fn self_consumed_line(s: &m::SystemState) -> String {
-    match demo::self_consumed_pct(s) {
+/// Takes the (staleness-gated) today-totals, not the state.
+fn self_consumed_line(load_today_kwh: Option<f32>, solar_today_kwh: Option<f32>) -> String {
+    match demo::self_consumed_pct(load_today_kwh, solar_today_kwh) {
         Some(v) if v >= 99.5 => format!("SELF-CONSUMED {:.0}%", v),
         Some(v) => format!("SELF-CONSUMED TODAY {:.0}%", v),
         None => "SELF-CONSUMED TODAY —%".to_string(),
@@ -568,7 +595,10 @@ fn self_consumed_line(s: &m::SystemState) -> String {
 /// Generator state card lines (AGC `render_generator`).
 fn gen_state_lines(running: bool, gen_kw: Option<f32>) -> (String, String) {
     if running {
-        (format!("{} - CHARGING BATTERY", crow_kw(gen_kw)), String::new())
+        (
+            format!("{} - CHARGING BATTERY", crow_kw(gen_kw)),
+            String::new(),
+        )
     } else {
         (
             "0.0 KW - OUTPUT IDLE,".to_string(),
@@ -581,9 +611,7 @@ fn gen_state_lines(running: bool, gen_kw: Option<f32>) -> (String, String) {
 /// battery SoC plotted on the kW axis as soc/100*6). Returns
 /// (solar line, solar area, home line, battery line, solar legend,
 /// home legend, battery legend).
-fn history_paths(
-    s: &m::SystemState,
-) -> (String, String, String, String, String, String, String) {
+fn history_paths(s: &m::SystemState) -> (String, String, String, String, String, String, String) {
     const W: f32 = 100.0;
     const H: f32 = 30.0;
     const MAX_KW: f32 = 6.0;
