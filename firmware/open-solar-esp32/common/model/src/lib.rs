@@ -200,10 +200,10 @@ pub struct SystemState {
     pub solar_kw: Option<f32>,
     pub solar_today_kwh: Option<f32>,
     pub strings: [Option<PvString>; STRING_COUNT],
-    pub batt_soc: Option<f32>,     // percent
-    pub batt_v: Option<f32>,       // live bus voltage, V
-    pub batt_kw: Option<f32>,      // + charging / - discharging, kW
-    pub batt_kwh: Option<f32>,     // stored energy, kWh
+    pub batt_soc: Option<f32>, // percent
+    pub batt_v: Option<f32>,   // live bus voltage, V
+    pub batt_kw: Option<f32>,  // + charging / - discharging, kW
+    pub batt_kwh: Option<f32>, // stored energy, kWh
     pub packs: [Option<Pack>; PACK_COUNT],
     pub load_kw: Option<f32>,
     pub load_today_kwh: Option<f32>,
@@ -378,10 +378,30 @@ pub fn sample_state() -> SystemState {
     s.solar_kw = Some(6.42);
     s.solar_today_kwh = Some(31.8);
     s.strings = [
-        Some(PvString { kw: 1.72, volts: 342.0, amps: 5.0, mppt: 1 }),
-        Some(PvString { kw: 1.68, volts: 338.0, amps: 5.0, mppt: 1 }),
-        Some(PvString { kw: 1.55, volts: 345.0, amps: 4.5, mppt: 2 }),
-        Some(PvString { kw: 1.47, volts: 336.0, amps: 4.4, mppt: 2 }),
+        Some(PvString {
+            kw: 1.72,
+            volts: 342.0,
+            amps: 5.0,
+            mppt: 1,
+        }),
+        Some(PvString {
+            kw: 1.68,
+            volts: 338.0,
+            amps: 5.0,
+            mppt: 1,
+        }),
+        Some(PvString {
+            kw: 1.55,
+            volts: 345.0,
+            amps: 4.5,
+            mppt: 2,
+        }),
+        Some(PvString {
+            kw: 1.47,
+            volts: 336.0,
+            amps: 4.4,
+            mppt: 2,
+        }),
     ];
     s.batt_soc = Some(78.0);
     s.batt_v = Some(53.1);
@@ -483,7 +503,7 @@ pub fn load_curve_sample() -> Vec<f32> {
     let mut out = Vec::with_capacity(288);
     for i in 0..288 {
         let t = i as f32 / 287.0 * 100.0; // viewBox x
-        // find the segment
+                                          // find the segment
         let mut y = LOAD_CURVE_POINTS[25].1;
         for w in LOAD_CURVE_POINTS.windows(2) {
             let (x0, y0) = w[0];
@@ -518,7 +538,10 @@ pub fn line_path(points: &[(f32, f32)]) -> String {
 pub fn area_path(points: &[(f32, f32)], h: f32) -> String {
     let mut s = line_path(points);
     if let (Some(first), Some(last)) = (points.first(), points.last()) {
-        s.push_str(&format!(" L {:.1} {:.1} L {:.1} {:.1} Z", last.0, h, first.0, h));
+        s.push_str(&format!(
+            " L {:.1} {:.1} L {:.1} {:.1} Z",
+            last.0, h, first.0, h
+        ));
     }
     s
 }
@@ -697,7 +720,9 @@ mod tests {
             &[0x02, 0x03, 0x00, 0x64, 0x00, 0x08],
             &[0x11, 0x06, 0x00, 0x01, 0x00, 0x03],
             &[0xFF; 32],
-            &[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B],
+            &[
+                0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B,
+            ],
         ];
         for f in frames {
             assert_eq!(crc16_modbus(f), crc16_bitwise(f), "frame {f:02x?}");
@@ -790,14 +815,34 @@ mod tests {
 
     #[test]
     fn pack_deviation_flags_under_and_over_nominal() {
-        let on = Pack { soc: 78.0, volts: 53.0, temp_c: 21.0, cycles: 212 };
+        let on = Pack {
+            soc: 78.0,
+            volts: 53.0,
+            temp_c: 21.0,
+            cycles: 212,
+        };
         assert_eq!(on.deviation(), 0);
-        let under = Pack { soc: 78.0, volts: 52.6, temp_c: 21.0, cycles: 212 };
+        let under = Pack {
+            soc: 78.0,
+            volts: 52.6,
+            temp_c: 21.0,
+            cycles: 212,
+        };
         assert_eq!(under.deviation(), -1);
-        let over = Pack { soc: 78.0, volts: 53.4, temp_c: 21.0, cycles: 212 };
+        let over = Pack {
+            soc: 78.0,
+            volts: 53.4,
+            temp_c: 21.0,
+            cycles: 212,
+        };
         assert_eq!(over.deviation(), 1);
         // Inside the 0.1 V tolerance counts as nominal.
-        let edge = Pack { soc: 78.0, volts: 53.05, temp_c: 21.0, cycles: 212 };
+        let edge = Pack {
+            soc: 78.0,
+            volts: 53.05,
+            temp_c: 21.0,
+            cycles: 212,
+        };
         assert_eq!(edge.deviation(), 0);
     }
 

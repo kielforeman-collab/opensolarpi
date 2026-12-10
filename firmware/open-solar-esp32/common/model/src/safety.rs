@@ -81,7 +81,9 @@ mod tests {
     fn generator_controls_stay_compile_time_locked() {
         // The lock is a constant, not a setting: this fails to compile
         // the moment anyone flips it without also updating this test.
-        const { assert!(!GEN_CONTROL_VERIFIED); }
+        const {
+            assert!(!GEN_CONTROL_VERIFIED);
+        }
         assert_eq!(
             evaluate_gen_lock(true, false),
             GenLockReason::ModbusUnverified

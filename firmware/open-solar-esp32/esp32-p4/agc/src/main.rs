@@ -37,9 +37,9 @@ use open_solar_esp32_common::fb::Fb;
 use open_solar_esp32_common::touch::{Gt911Config, Touch, TOUCH_ADDR, TOUCH_ADDR_ALT};
 use open_solar_esp32_model as m;
 
-use crate::screens::{render, AgcScreen};
 #[cfg(target_os = "espidf")]
 use crate::screens::{hit_at, Action, Layout};
+use crate::screens::{render, AgcScreen};
 
 /// Apply one tap action. Returns true if the visible screen changed.
 /// ESP only: the host build renders without input.

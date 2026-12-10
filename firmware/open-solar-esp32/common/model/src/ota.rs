@@ -38,7 +38,10 @@ pub enum OtaPolicyError {
 
 /// Validate an OTA update request against PLAN.md §3 and §9 policy before
 /// touching flash. Policy only — no download, verify, or apply happens here.
-pub const fn validate_ota_request(alg: OtaSigning, trigger: OtaTrigger) -> Result<(), OtaPolicyError> {
+pub const fn validate_ota_request(
+    alg: OtaSigning,
+    trigger: OtaTrigger,
+) -> Result<(), OtaPolicyError> {
     match alg {
         OtaSigning::Rsa3072 => {}
         OtaSigning::EcdsaP256 | OtaSigning::EcdsaP384 => {
