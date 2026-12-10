@@ -796,7 +796,7 @@ impl crate::App {
                     }
                 }
                 right.add_space(8.0 * s);
-                if crate::lcars_button(
+                if crate::lcars_widgets::lcars_button(
                     &mut right,
                     "REGENERATE LOGIN QR",
                     lcars::bright_blue(),
