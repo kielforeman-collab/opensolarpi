@@ -5,10 +5,18 @@
 //!
 //! Usage:
 //!   cargo run --release [-- --out DIR] [--all | --screen N] [--small] [--light]
+//!   cargo run --release [-- --out DIR] --live
 //! Defaults: --all into `out/` next to this binary's crate dir.
 //! Renders every screen at 1280x800 dark, every screen at 640x480 dark,
 //! the flow screen in light mode, plus interaction shots (menu open,
 //! settings with DHCP off and the keypad typing).
+//!
+//! `--live` renders the gateway's two host fixtures instead of the demo
+//! day — a documented-brand install (Sigenergy inverter + SOK packs,
+//! values flow) and the reference RUiXU install (probes answer, nothing
+//! decodes, every reading "—") — through the same Slint UI the firmware
+//! uses. It proves the live path shows real values where mapped and
+//! "—" where not, with no sample numbers anywhere.
 
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -239,6 +247,7 @@ fn main() {
     let mut only_screen: Option<i32> = None;
     let mut small_only = false;
     let mut light_only = false;
+    let mut live = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -252,6 +261,7 @@ fn main() {
             }
             "--small" => small_only = true,
             "--light" => light_only = true,
+            "--live" => live = true,
             _ => {}
         }
         i += 1;
@@ -267,6 +277,79 @@ fn main() {
         menu_open: Mutex::new(false),
     });
     wire_callbacks(&ui, sim.clone());
+
+    if live {
+        // Live-data pass: the gateway's two host fixtures through the
+        // same Slint UI the firmware uses — classic Flow/Battery/
+        // Generator/HomeLoad (dark, 1280x800) + Crow Flow/Battery/
+        // History/Generator (light, 1280x800). No demo data anywhere:
+        // the fixtures come from `common::gateway::fixture_live_state`,
+        // the same fake transport the host tests use. The demo renders
+        // below are skipped — run without --live for those.
+        let fixtures = [
+            (
+                "live-sigenergy-sok",
+                open_solar_esp32_common::gateway::fixture_live_state(
+                    "sigenergy",
+                    "sok",
+                    247,
+                    2,
+                    120_000,
+                ),
+            ),
+            (
+                "live-ruixu",
+                open_solar_esp32_common::gateway::fixture_live_state(
+                    "ruixu", "ruixu", 1, 2, 120_000,
+                ),
+            ),
+        ];
+        for (prefix, fixture) in fixtures {
+            for screen in [
+                m::Screen::PowerFlow,
+                m::Screen::Battery,
+                m::Screen::Generator,
+                m::Screen::HomeLoad,
+            ] {
+                sim.with_state(|s| {
+                    *s = fixture.clone();
+                    s.crow_mode = false;
+                    s.screen = screen;
+                    s.small_layout = false;
+                    s.light_theme = false;
+                });
+                let state = sim.state.lock().unwrap().clone();
+                let path = out_dir.join(format!(
+                    "{}-{}-1280x800-dark.png",
+                    prefix,
+                    screen_name(screen)
+                ));
+                render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
+            }
+            for (screen, name) in [
+                (m::CrowScreen::Flow, "crow-flow"),
+                (m::CrowScreen::Battery, "crow-battery"),
+                (m::CrowScreen::History, "crow-history"),
+                (m::CrowScreen::Generator, "crow-generator"),
+            ] {
+                sim.with_state(|s| {
+                    *s = fixture.clone();
+                    s.crow_mode = true;
+                    s.crow_screen = screen;
+                    s.crow_drawer_open = false;
+                    s.crow_battery_page = 0;
+                    s.small_layout = false;
+                    s.light_theme = true;
+                    s.eink_theme = false;
+                });
+                let state = sim.state.lock().unwrap().clone();
+                let path = out_dir.join(format!("{}-{}-1280x800-light.png", prefix, name));
+                render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
+            }
+        }
+        println!("done — live screenshots in {}", out_dir.display());
+        return;
+    }
 
     let screens: Vec<m::Screen> = match only_screen {
         Some(n) => vec![m::Screen::from_index(n)],

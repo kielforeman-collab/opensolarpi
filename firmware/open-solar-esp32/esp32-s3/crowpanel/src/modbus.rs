@@ -14,17 +14,21 @@
 //! isolated A/B signals cross the barrier. Nothing here writes to the
 //! inverter or packs until a live scan has proven the register mapping
 //! safe (PLAN.md §4) — there is no write function at all in this crate.
-//! Until the Phase 3 scan runs, every poll is a read-only probe and the
-//! UI stays on demo data. That is the correct behaviour, not a bug.
+//! The bus feeds the common gateway (`Gateway::step` in main.rs,
+//! Phase 4): one poll per bus per step, round-robin, slave id per call.
+//! Until the scan runs, every poll is a read-only probe and the UI
+//! shows stale ("—") readings. That is the correct behaviour, not a bug.
 //!
 //! VERIFY (Phase 3 scan): slave ids, baud rate, and every register
 //! address below are placeholders. The scan records the real map in the
-//! repo first; only then does `poll_live` map readings into the model.
+//! repo first; only then do the gateway's decoded values mean anything.
 
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::modbus as common;
 #[cfg(target_os = "espidf")]
-use open_solar_esp32_common::modbus::{ModbusError, UartIo, FC_READ_INPUT};
+use open_solar_esp32_common::modbus::{ModbusError, UartIo};
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::scanner::{Bus, ScanTransport};
 
 /// Slave id of the RX-12K inverter on the shared bus lives in the
 /// brand module: `open_solar_esp32_common::inverters::ruixu::SLAVE_ID`
@@ -48,8 +52,8 @@ pub const UART_DE_GPIO: i32 = 38;
 /// The shared bus (ESP32-S3 only): UART1 plus an optional DE/RE pin.
 ///
 /// `verified` stays false until the Phase 3 scan records the register
-/// map in the repo and it is compiled in. While false, `poll_live`
-/// refuses to map anything — the UI stays on demo data.
+/// map in the repo and it is compiled in. While false, the gateway
+/// decodes nothing — the UI shows stale ("—") readings.
 #[cfg(target_os = "espidf")]
 pub struct SharedBus<'d> {
     uart: esp_idf_hal::uart::UartDriver<'d>,
@@ -115,27 +119,6 @@ impl<'d> SharedBus<'d> {
         self.last_ok = Some(std::time::Instant::now());
         Ok(n)
     }
-
-    /// Probe which slaves answer on the shared bus: read one input
-    /// register (address 0) from each id in `slave_ids`. Read-only and
-    /// harmless — the Phase 3 entry point. Returns the answering ids.
-    /// The caller logs the result; answering does NOT make the link
-    /// live for the UI (the register map is still unverified).
-    pub fn probe_slaves(&mut self, slave_ids: std::ops::RangeInclusive<u8>) -> Vec<u8> {
-        let mut found = Vec::new();
-        let mut regs = [0u16; 1];
-        for id in slave_ids {
-            match self.read_registers(id, FC_READ_INPUT, 0, 1, &mut regs) {
-                Ok(_) => {
-                    log::info!("modbus: slave {} answers", id);
-                    found.push(id);
-                }
-                Err(ModbusError::Timeout) => {}
-                Err(e) => log::debug!("modbus: slave {} -> {:?}", id, e),
-            }
-        }
-        found
-    }
 }
 
 /// Adapt this bus to the common Modbus transaction core: raw UART
@@ -164,5 +147,27 @@ impl<'d> UartIo for SharedBus<'d> {
             if high { de.set_high() } else { de.set_low() }.map_err(|_| ModbusError::Uart)?;
         }
         Ok(())
+    }
+}
+
+/// The gateway and the boot scanner read through this `SharedBus`:
+/// one `read` per bus, the slave id selecting the device on the shared
+/// wires. `Bus` only picks which device the gateway thinks it is
+/// polling — both buses ride the same UART here, so the two `read`
+/// arms are identical by design. A `Timeout` (no answer) is a dead
+/// bus, not a crash — the poll loop keeps stepping and the UI shows
+/// stale readings.
+#[cfg(target_os = "espidf")]
+impl<'d> ScanTransport for SharedBus<'d> {
+    fn read(
+        &mut self,
+        _bus: Bus,
+        slave: u8,
+        fc: u8,
+        addr: u16,
+        count: u16,
+        out: &mut [u16],
+    ) -> Result<usize, ModbusError> {
+        self.read_registers(slave, fc, addr, count, out)
     }
 }

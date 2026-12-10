@@ -221,6 +221,12 @@ pub fn glyph_for(ch: char) -> [u8; 5] {
         '-' => glyph([
             ".....", ".....", ".....", "#####", ".....", ".....", ".....",
         ]),
+        // Em dash — same full-width bar as the hyphen. Live mode renders
+        // "—" for unknown readings (e.g. generator last run); a missing
+        // glyph would render as a blank and read as a bug.
+        '—' => glyph([
+            ".....", ".....", ".....", "#####", ".....", ".....", ".....",
+        ]),
         '+' => glyph([
             ".....", "..#..", "..#..", "#####", "..#..", "..#..", ".....",
         ]),
@@ -274,13 +280,13 @@ mod tests {
     fn all_glyphs_fit_5x7() {
         // Every supported char must map to exactly 5 columns; spot-check
         // a few glyphs have pixels (i.e. the row art parsed).
-        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:%/-+()<>=°·!▲▼✓".chars() {
+        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:%/-+()<>=°·!▲▼✓—".chars() {
             let g = glyph_for(ch);
             assert_eq!(g.len(), 5);
         }
         // Marker glyphs the clean-room UI draws must have pixels —
         // a missing marker renders as a blank and reads as a bug.
-        for ch in "▲▼✓".chars() {
+        for ch in "▲▼✓—".chars() {
             assert!(
                 glyph_for(ch).iter().any(|c| *c != 0),
                 "marker {ch} has no pixels"

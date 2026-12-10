@@ -13,6 +13,8 @@
 //! `write_holding_register` exists but refuses to run while `verified` is
 //! false, and the generator Start/Stop stays locked until then (§7).
 //!
+//! The channels feed the common gateway (`Gateway::step` in the poll
+//! thread in main.rs, Phase 4): one poll per bus per step, round-robin.
 //! Until the scan runs, every read returns `Err(LinkDown)` and the UI shows
 //! stale ("—") readings. That is the correct behaviour, not a bug.
 
@@ -25,9 +27,26 @@ use open_solar_esp32_common::modbus as common;
 use open_solar_esp32_common::modbus::{
     ModbusError, UartIo, FC_READ_HOLDING, FC_READ_INPUT, FC_WRITE_SINGLE,
 };
+use open_solar_esp32_common::scanner::{Bus, ScanTransport};
 use open_solar_esp32_model as m;
 
 use std::time::{Duration, Instant};
+
+/// RS485 UART pins (PLAN.md Q1 — UNVERIFIED placeholders). Set them
+/// from the board schematic once the isolated RS485 transceivers are
+/// wired. `main.rs` opens exactly these pins and logs them at boot, so
+/// a wrong pin fails safe (no link, stale readings), never a crash.
+pub const UART1_TX_GPIO: u8 = 4;
+pub const UART1_RX_GPIO: u8 = 5;
+pub const UART1_DE_GPIO: u8 = 6;
+pub const UART2_TX_GPIO: u8 = 9;
+pub const UART2_RX_GPIO: u8 = 10;
+pub const UART2_DE_GPIO: u8 = 11;
+
+/// Slave id of the Pack 1 BMS master on the pack bus (crowpanel's
+/// `SLAVE_BMS`). VERIFY against the install — the boot scan confirms
+/// whether the master answers at this id.
+pub const SLAVE_PACK_MASTER: u8 = 2;
 
 /// One RS485 channel: a UART plus a DE/RE direction pin.
 pub struct Rs485Channel<'d> {
@@ -148,6 +167,32 @@ pub struct Modbus {
     pub packs: Option<Rs485Channel<'static>>,
 }
 
+/// The gateway and the boot scanner read through this `Modbus`: one
+/// `read` per bus, the slave id set per call. A missing channel
+/// answers `Timeout` — a dead bus, not a crash — so the poll loop
+/// keeps stepping the other bus and the UI shows stale readings.
+impl ScanTransport for Modbus {
+    fn read(
+        &mut self,
+        bus: Bus,
+        slave: u8,
+        fc: u8,
+        addr: u16,
+        count: u16,
+        out: &mut [u16],
+    ) -> Result<usize, ModbusError> {
+        let ch = match bus {
+            Bus::Inverter => self.inverter.as_mut(),
+            Bus::Packs => self.packs.as_mut(),
+        };
+        let Some(ch) = ch else {
+            return Err(ModbusError::Timeout);
+        };
+        ch.slave_id = slave;
+        ch.read_registers(fc, addr, count, out)
+    }
+}
+
 impl Modbus {
     pub fn unconfigured() -> Self {
         Self {
@@ -159,8 +204,8 @@ impl Modbus {
     /// True while a channel is actively communicating: a channel exists
     /// and its last good read is within the staleness window. This is the
     /// live-link half of the fail-safe generator re-lock (PLAN.md §7);
-    /// until the Phase 3 poll tasks exist it is always false, which is
-    /// the safe answer.
+    /// the poll thread keeps `last_ok` fresh, so this is false exactly
+    /// when the bus is dead — the safe answer.
     pub fn link_live(&self) -> bool {
         let now = Instant::now();
         let window = Duration::from_millis(m::STALE_AFTER_MS);

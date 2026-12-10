@@ -487,6 +487,14 @@ Kiel (or Gemini, reviewing) can check.
   network second — but it is Kiel's call.
 - The panel must never auto-update without an explicit action. An update is
   started from the Settings screen or over USB, never silently.
+- **Status Dec 9, 2026 — correction:** no OTA download/apply code exists yet.
+  `common/model/src/ota.rs` is policy-only: it validates that an update is
+  RSA-3072 signed (ECDSA forbidden per advisory AR2026-006) and explicitly
+  triggered, and rejects silent background auto-updates — but it downloads
+  nothing and writes no flash. The working update path today is USB flash via
+  `espflash` with a prebuilt `.bin` (goal 6). Downloading updates over the
+  internet from Settings is not built; it stays a future option under the
+  undecided source question (Q9, §11).
 
 ## 10. Risks & open questions
 

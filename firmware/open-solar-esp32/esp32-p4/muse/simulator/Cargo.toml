@@ -17,6 +17,7 @@ path = "src/main.rs"
 # Slint types. The simulator no longer keeps its own ui_glue.rs or its
 # own slint-build step (the lib compiles ui/main.slint).
 open-solar-esp32 = { path = ".." }
+open-solar-esp32-common = { path = "../../../common" }
 open-solar-esp32-model = { path = "../../../common/model" }
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
 image = "0.25"

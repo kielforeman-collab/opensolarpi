@@ -538,6 +538,190 @@ fn set_pack_cycles(view: &mut GatewayView, idx: u8, cycles: u32) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Host-only fixture: a live state for an install, built by driving the
+// gateway over a fake transport that answers from the brands' own
+// published tables. The host renderers (simulator `--live`, agc and
+// crowpanel host mains) use it to pixel-check what the firmware screens
+// show once live data flows — and what they show when it cannot (the
+// reference RUiXU pair has no register map, so its fixture answers the
+// probes and decodes nothing: every reading stays "—"). Never compiled
+// into firmware: the values are canned, and canned values must never
+// ship on the panel.
+// ---------------------------------------------------------------------------
+
+/// Fixture value for one headline register: the sample day's values,
+/// so live renders are comparable to the demo renders. Per-pack
+/// brands vary by pack index (the slave id on the pack bus).
+#[cfg(not(target_os = "espidf"))]
+fn fixture_headline_value(
+    p: &batteries::Profile,
+    addr: u16,
+    pack_index: Option<u8>,
+) -> Option<f32> {
+    let i = pack_index.unwrap_or(0) as usize;
+    if Some(addr) == p.soc_addr {
+        return Some(match pack_index {
+            Some(_) => [79.0, 78.0, 78.0, 77.0, 79.0, 78.0, 76.0, 78.0, 79.0, 77.0][i % 10],
+            None => 78.0,
+        });
+    }
+    if Some(addr) == p.voltage_addr {
+        return Some(match pack_index {
+            Some(_) => 52.6 + (i % 5) as f32 * 0.2,
+            None => 53.1,
+        });
+    }
+    if Some(addr) == p.current_addr {
+        return Some(6.0);
+    }
+    if Some(addr) == p.power_addr {
+        let unit = p
+            .registers
+            .iter()
+            .find(|r| r.addr == addr)
+            .map(|r| r.unit)
+            .unwrap_or("W");
+        return Some(match unit {
+            "kW" => 3.18,
+            _ => 3180.0,
+        });
+    }
+    if Some(addr) == p.pack_count_addr {
+        return Some(10.0);
+    }
+    if Some(addr) == p.temp_addr {
+        return Some(match pack_index {
+            Some(_) => 21.0 + (i % 4) as f32,
+            None => 24.5,
+        });
+    }
+    if Some(addr) == p.cycles_addr {
+        return Some((212 + i * 3) as f32);
+    }
+    None
+}
+
+/// Fake transport for the fixture: answers every read in range from
+/// the brand profile for that bus, so the gateway decodes exactly
+/// what the published tables publish. Per-pack slaves past the 10
+/// installed packs stay silent; a brand with no table (reference
+/// RUiXU) answers the probe with a single register and decodes
+/// nothing.
+#[cfg(not(target_os = "espidf"))]
+struct FixtureTransport {
+    inverter_brand: &'static str,
+    battery_brand: &'static str,
+}
+
+#[cfg(not(target_os = "espidf"))]
+impl ScanTransport for FixtureTransport {
+    fn read(
+        &mut self,
+        bus: Bus,
+        slave: u8,
+        _fc: u8,
+        addr: u16,
+        count: u16,
+        out: &mut [u16],
+    ) -> Result<usize, crate::modbus::ModbusError> {
+        use crate::inverters::RegKind;
+        use crate::modbus::ModbusError;
+        let n = (count as usize).min(out.len());
+        for v in out[..n].iter_mut() {
+            *v = 0;
+        }
+        let (brand, pack_index) = match bus {
+            Bus::Inverter => (self.inverter_brand, None),
+            Bus::Packs => {
+                let access = batteries::profile(self.battery_brand).map(|p| p.pack_access);
+                match access {
+                    Some(batteries::PackAccess::PerPackSlave { max_packs })
+                        if slave < max_packs =>
+                    {
+                        // Only 10 packs installed; higher DIP addresses
+                        // stay silent.
+                        if slave as usize >= m::PACK_COUNT {
+                            return Err(ModbusError::Timeout);
+                        }
+                        (self.battery_brand, Some(slave))
+                    }
+                    _ => (self.battery_brand, None),
+                }
+            }
+        };
+        let Some(p) = batteries::profile(brand) else {
+            return Err(ModbusError::Timeout);
+        };
+        for r in p.registers {
+            if r.addr < addr || r.addr + r.count as u16 > addr + n as u16 {
+                continue;
+            }
+            let Some(value) = fixture_headline_value(p, r.addr, pack_index) else {
+                continue;
+            };
+            let raw = ((value - r.offset) / r.scale).round() as i32;
+            let off = (r.addr - addr) as usize;
+            match r.kind {
+                RegKind::U16 | RegKind::I16 => out[off] = raw as u16,
+                RegKind::U32 | RegKind::I32 => {
+                    let u = raw as u32;
+                    out[off] = (u >> 16) as u16;
+                    out[off + 1] = (u & 0xffff) as u16;
+                }
+                RegKind::Str => {}
+            }
+        }
+        // A brand with no table still answers the probe: something is
+        // wired, the map is just unknown.
+        if p.registers.is_empty() && addr == 0 && n >= 1 {
+            out[0] = 1;
+        }
+        Ok(n)
+    }
+}
+
+/// Build a live `SystemState` for an install by running the gateway
+/// over the fixture transport for three full poll cycles, then
+/// applying the view. `now_ms` is the uptime at the end (the clock
+/// reads as the firmware's uptime clock would). The state is what the
+/// firmware screens would show on that install: decoded values where
+/// the brands publish them, "—" everywhere else, `demo_mode` false.
+#[cfg(not(target_os = "espidf"))]
+pub fn fixture_live_state(
+    inverter_brand: &'static str,
+    battery_brand: &'static str,
+    inverter_slave: u8,
+    pack_master_slave: u8,
+    now_ms: u64,
+) -> m::SystemState {
+    let plan = PollPlan::for_system(
+        inverter_brand,
+        battery_brand,
+        inverter_slave,
+        pack_master_slave,
+    );
+    let mut gw = Gateway::new(plan, inverter_brand, battery_brand);
+    let mut transport = FixtureTransport {
+        inverter_brand,
+        battery_brand,
+    };
+    let mut state = m::SystemState::empty();
+    let cycles = gw.plan().slots.len().max(1) * 3;
+    let mut now = now_ms.saturating_sub(cycles as u64 * 100);
+    for _ in 0..cycles {
+        state.now_ms = now;
+        gw.step(&mut transport, now);
+        gw.apply_to_state(&mut state);
+        now += 100;
+    }
+    state.now_ms = now;
+    // Uptime clock, as the firmware housekeeping formats it.
+    let secs = now / 1000;
+    state.clock_hhmm = format!("{:02}:{:02}", (secs / 3600) % 24, (secs / 60) % 60);
+    state
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -766,6 +950,65 @@ mod tests {
         assert!(state.modbus_link_live);
         // The gateway never touches the generator lock.
         assert!(state.gen_locked);
+    }
+
+    #[test]
+    fn fixture_sigenergy_sok_decodes_live_values() {
+        // Documented-brand install: the fixture answers from the
+        // published tables, so the gateway decodes real values and the
+        // state shows them — no demo data anywhere.
+        let s = fixture_live_state("sigenergy", "sok", 247, 2, 120_000);
+        assert!(!s.demo_mode);
+        // Bank SOC/voltage/power are the last per-pack slot decoded
+        // (pack 10: SOC 77%, 53.4 V) — the gateway's bank value is the
+        // last pack read, not a mean. Stable across cycles.
+        assert_eq!(s.batt_soc, Some(77.0));
+        assert!((s.batt_v.unwrap() - 53.4).abs() < 0.05);
+        // Pack-bus power is V x I from the head block: 53.4 V x 6 A.
+        assert!((s.batt_kwh.unwrap() - 39.424).abs() < 0.05);
+        assert!((s.batt_kw.unwrap() - 0.3204).abs() < 0.001);
+        assert_eq!(s.packs.iter().filter(|p| p.is_some()).count(), 10);
+        let p0 = s.packs[0].unwrap();
+        assert!((p0.soc - 79.0).abs() < 0.01);
+        assert!((p0.volts - 52.6).abs() < 0.01);
+        assert_eq!(p0.cycles, 212);
+        // Inverter domain: Sigenergy SOC + ESS power.
+        assert!(s.inverter_ts_ms.is_some());
+        assert!(!s.inverter_is_stale());
+        assert!(!s.packs_is_stale());
+        assert!(s.modbus_link_live);
+        // Nothing the gateway does not map is filled: solar, load and
+        // generator stay unknown, never sample values.
+        assert_eq!(s.solar_kw, None);
+        assert_eq!(s.load_kw, None);
+        assert_eq!(s.gen_kw, None);
+        assert_eq!(s.strings, [None; m::STRING_COUNT]);
+        assert_eq!(s.load_curve, None);
+    }
+
+    #[test]
+    fn fixture_ruixu_reference_answers_probes_but_decodes_nothing() {
+        // The reference system has no register map: the probes answer,
+        // the timestamps go fresh, and every reading stays unknown.
+        let s = fixture_live_state("ruixu", "ruixu", 1, 2, 120_000);
+        assert!(!s.demo_mode);
+        assert_eq!(s.batt_soc, None);
+        assert_eq!(s.batt_v, None);
+        assert_eq!(s.batt_kw, None);
+        assert!(s.packs.iter().all(|p| p.is_none()));
+        assert_eq!(s.solar_kw, None);
+        // The link is live (devices answered) even with no values.
+        assert!(!s.inverter_is_stale());
+        assert!(!s.packs_is_stale());
+        assert!(s.modbus_link_live);
+        // And it goes stale again once the polls stop.
+        let mut aged = s.clone();
+        aged.now_ms = 120_000 + m::STALE_AFTER_MS + 1;
+        assert!(aged.any_stale());
+        assert!(aged.inverter_is_stale());
+        assert!(aged.packs_is_stale());
+        let gated = aged.gated_for_display();
+        assert_eq!(gated.batt_soc, None);
     }
 
     #[test]

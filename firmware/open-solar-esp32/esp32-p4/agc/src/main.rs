@@ -9,10 +9,12 @@
 //! own `Cargo.toml`, own `.bin`. The only shared code is the model crate
 //! (state, sample data, CRC, touch transitions).
 //!
-//! First flash shows the demo ticker (sample values, gently varied) with
-//! NO sample-data badge — the AGC never labels its data. Live Modbus
-//! readings replace the ticker in Phase 3; the render path does not care
-//! where the numbers came from.
+//! Live mode (Phase 4): the firmware boots into an empty state
+//! (`SystemState::empty`, `demo_mode` false) and the Modbus gateway
+//! polls the inverter and pack buses in the main loop — readings the
+//! gateway cannot decode yet stay stale ("—"), never sample numbers.
+//! The old demo ticker is gone from firmware; the host build still
+//! renders the sample day for visual regression checks.
 //!
 //! Touch is ENABLED (GT911 on I2C0, SDA GPIO7 / SCL GPIO8, 0x5D with
 //! 0x14 fallback — Waveshare docs, accepted by Kiel but still
@@ -25,17 +27,26 @@
 mod crow_screens;
 mod crow_theme;
 mod font;
+mod modbus;
 mod screens;
 
 #[cfg(target_os = "espidf")]
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "espidf")]
+use esp_idf_hal::units::Hertz;
+#[cfg(target_os = "espidf")]
 use open_solar_esp32_common::cpu::{CpuMeter, CpuTemp};
 use open_solar_esp32_common::demo;
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::dsi::{Display, DsiConfig};
 use open_solar_esp32_common::fb::Fb;
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::gateway::{Gateway, PollPlan, StepOutcome};
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::inverters::ruixu;
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::scanner::{self, ScanConfig, ScanTarget};
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::touch::{Gt911Config, Touch, TOUCH_ADDR, TOUCH_ADDR_ALT};
 use open_solar_esp32_model as m;
@@ -175,7 +186,7 @@ fn main() -> anyhow::Result<()> {
         }
     );
 
-    let mut state = m::sample_state();
+    let mut state = m::SystemState::empty();
     let mut meter = CpuMeter::new();
     let mut temp = CpuTemp::new();
     // Touch (GT911 on I2C0, SDA GPIO7 / SCL GPIO8, 0x5D with 0x14
@@ -208,6 +219,54 @@ fn main() -> anyhow::Result<()> {
             Touch::disabled()
         }
     };
+    // --- Modbus channels + gateway (Phase 4, live mode). UART1 =
+    // --- inverter bus, UART2 = pack bus (PLAN.md §5). Pins are the Q1
+    // --- placeholders in `modbus` — set them from the schematic; a
+    // --- wrong pin fails safe (no link, stale readings). Brands are
+    // --- hardcoded to the reference install ("ruixu" / "ruixu");
+    // --- brand selection from settings is future work. Same UARTs as
+    // --- the muse variant — the two binaries never run at once.
+    let plan = PollPlan::for_system("ruixu", "ruixu", ruixu::SLAVE_ID, modbus::SLAVE_PACK_MASTER);
+    if plan.shared_bus_conflict {
+        log::warn!("modbus: inverter/pack RTU settings conflict — separate UARTs in use");
+    }
+    let baud_inv = plan.inverter_rtu.map(|c| c.baud).unwrap_or(9600);
+    let baud_packs = plan.packs_rtu.map(|c| c.baud).unwrap_or(9600);
+    log::info!(
+        "modbus: UART1 TX/RX/DE GPIO {}/{}/{} @ {} baud; UART2 TX/RX/DE GPIO {}/{}/{} @ {} baud",
+        modbus::UART1_TX_GPIO,
+        modbus::UART1_RX_GPIO,
+        modbus::UART1_DE_GPIO,
+        baud_inv,
+        modbus::UART2_TX_GPIO,
+        modbus::UART2_RX_GPIO,
+        modbus::UART2_DE_GPIO,
+        baud_packs
+    );
+    let mut modbus = modbus::Modbus::unconfigured();
+    match modbus::Rs485Channel::new(
+        peripherals.uart1,
+        peripherals.pins.gpio4.into(),
+        peripherals.pins.gpio5.into(),
+        peripherals.pins.gpio6.into(),
+        Hertz(baud_inv),
+    ) {
+        Ok(ch) => modbus.inverter = Some(ch),
+        Err(e) => log::error!("modbus: UART1 init failed ({:?}) — inverter bus dead", e),
+    }
+    match modbus::Rs485Channel::new(
+        peripherals.uart2,
+        peripherals.pins.gpio9.into(),
+        peripherals.pins.gpio10.into(),
+        peripherals.pins.gpio11.into(),
+        Hertz(baud_packs),
+    ) {
+        Ok(ch) => modbus.packs = Some(ch),
+        Err(e) => log::error!("modbus: UART2 init failed ({:?}) — pack bus dead", e),
+    }
+    let mut gateway = Gateway::new(plan, "ruixu", "ruixu");
+    let mut scanned = false;
+    let mut last_poll = Instant::now();
     let mut touch_pressed = false;
     let mut screen = AgcScreen::Flow;
     let mut menu_open = false;
@@ -256,10 +315,30 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        // 1 s tick: demo values, clock, CPU load + temp.
+        // Gateway poll, at most once per 100 ms: one slot per step,
+        // round-robin. A step that times out (500 ms per dead bus)
+        // still advances the cursor, so a dead device cannot stall
+        // the other bus. A successful poll marks the screen dirty.
+        if last_poll.elapsed() >= Duration::from_millis(100) {
+            last_poll = Instant::now();
+            let now_ms = boot.elapsed().as_millis() as u64;
+            let outcome = gateway.step(&mut modbus, now_ms);
+            gateway.apply_to_state(&mut state);
+            if matches!(outcome, StepOutcome::Polled { ok: true, .. }) {
+                dirty = true;
+            }
+        }
+
+        // 1 s tick: clock, CPU load + temp. (No demo ticker in
+        // firmware — the poll above is the only source of readings.)
         if last_tick.elapsed() >= Duration::from_secs(1) {
             last_tick = Instant::now();
-            demo::tick_demo(&mut state, boot.elapsed().as_secs_f64());
+            // Clock is uptime until SNTP lands (Phase 4). Honest,
+            // not a real wall clock yet.
+            let secs = boot.elapsed().as_secs();
+            state.clock_hhmm = format!("{:02}:{:02}", (secs / 3600) % 24, (secs / 60) % 60);
+            // Staleness clock (PLAN.md §4).
+            state.now_ms = boot.elapsed().as_millis() as u64;
             state.cpu_pct = meter.sample();
             if let Some(t) = temp.sample() {
                 state.cpu_temp_c = Some(t);
@@ -277,6 +356,22 @@ fn main() -> anyhow::Result<()> {
             if let Some(d) = &display {
                 if let Err(e) = d.push(&fb.buf) {
                     log::error!("agc: panel push failed ({:?})", e);
+                }
+            }
+            // One scan at boot, after the first frame is up (targeted
+            // probes, no sweep): logs what is actually wired up.
+            if !scanned {
+                scanned = true;
+                let target = ScanTarget {
+                    inverter_brand: "ruixu",
+                    battery_brand: "ruixu",
+                    inverter_slave: ruixu::SLAVE_ID,
+                    pack_master_slave: modbus::SLAVE_PACK_MASTER,
+                };
+                let report = scanner::run(&mut modbus, &target, &ScanConfig::default());
+                log::info!("modbus scan: {:?}", report);
+                if let Some(base) = report.sunspec_802_base {
+                    gateway.set_sunspec_802_base(base);
                 }
             }
         }
@@ -410,6 +505,64 @@ fn main() {
         if fb.clipped {
             eprintln!("FAIL: crow generator running clipped at {}x{}", w, h);
             failed = true;
+        }
+    }
+    // --- live pass: the gateway's two host fixtures, same screens.
+    // --- Wireframe Flow/Battery/HomeLoad/Generator x 2 sizes, Crow
+    // --- Flow/Battery/History/Generator x Light theme. No demo data:
+    // --- the fixtures come from the gateway's fake transport.
+    for (prefix, fixture) in [
+        (
+            "live-sigenergy-sok",
+            open_solar_esp32_common::gateway::fixture_live_state(
+                "sigenergy",
+                "sok",
+                247,
+                2,
+                120_000,
+            ),
+        ),
+        (
+            "live-ruixu",
+            open_solar_esp32_common::gateway::fixture_live_state("ruixu", "ruixu", 1, 2, 120_000),
+        ),
+    ] {
+        for (w, h) in [(1280, 800), (800, 480)] {
+            for sc in [
+                AgcScreen::Flow,
+                AgcScreen::Battery,
+                AgcScreen::HomeLoad,
+                AgcScreen::Generator,
+            ] {
+                let mut fb = Fb::new_sized(w, h);
+                render(&mut fb, &fixture, sc, false);
+                let name = format!("{}-agc-{:?}-{}x{}.ppm", prefix, sc, w, h).to_lowercase();
+                write_ppm(&out.join(name), &fb);
+                if fb.clipped {
+                    eprintln!("FAIL: live {:?} clipped a draw at {}x{}", sc, w, h);
+                    failed = true;
+                }
+            }
+            for sc in [
+                crow_screens::CrowScreen::Flow,
+                crow_screens::CrowScreen::Battery,
+                crow_screens::CrowScreen::History,
+                crow_screens::CrowScreen::Generator,
+            ] {
+                let mut fb = Fb::new_sized(w, h);
+                let ui = crow_screens::Ui {
+                    screen: sc,
+                    theme: crow_theme::Theme::Light,
+                    ..Default::default()
+                };
+                crow_screens::render(&mut fb, &fixture, &ui);
+                let name = format!("{}-crow-{:?}-light-{}x{}.ppm", prefix, sc, w, h).to_lowercase();
+                write_ppm(&out.join(name), &fb);
+                if fb.clipped {
+                    eprintln!("FAIL: live crow {:?} clipped a draw at {}x{}", sc, w, h);
+                    failed = true;
+                }
+            }
         }
     }
     if failed {

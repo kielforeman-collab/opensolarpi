@@ -253,13 +253,22 @@ fn kwh(v: Option<f32>) -> String {
 }
 
 /// MPPT totals: PV1 = strings 1+2, PV2 = strings 3+4.
-fn mppt_kw(s: &m::SystemState, mppt: u8) -> f32 {
-    s.strings
-        .iter()
-        .flatten()
-        .filter(|st| st.mppt == mppt)
-        .map(|st| st.kw)
-        .sum()
+/// `None` when no string on that MPPT is live — "PV1 — KW", never a
+/// 0.0 total for missing data.
+fn mppt_kw(s: &m::SystemState, mppt: u8) -> Option<f32> {
+    let mut sum = 0.0f32;
+    let mut any = false;
+    for st in s.strings.iter().flatten() {
+        if st.mppt == mppt {
+            sum += st.kw;
+            any = true;
+        }
+    }
+    if any {
+        Some(sum)
+    } else {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -272,14 +281,19 @@ pub fn render(fb: &mut Fb, s: &m::SystemState, ui: &Ui) {
     // alpha-blend the atlas coverage.
     fb.set_mono(ui.theme == Theme::EInk);
     fb.clear_with(pal.bg);
+    // Stale readings render "—", never a frozen or zero number: gate
+    // the state once here, so every screen below reads gated values.
+    // Demo data is fresh by construction, so this is a no-op for the
+    // simulator and the host renders.
+    let s = s.gated_for_display();
     match ui.screen {
-        CrowScreen::Flow => render_flow(fb, s, ui, &pal),
-        CrowScreen::Charging => render_charging(fb, s, ui, &pal),
-        CrowScreen::Battery => render_battery(fb, s, ui, &pal),
-        CrowScreen::History => render_history(fb, s, ui, &pal),
-        CrowScreen::Generator => render_generator(fb, s, ui, &pal),
+        CrowScreen::Flow => render_flow(fb, &s, ui, &pal),
+        CrowScreen::Charging => render_charging(fb, &s, ui, &pal),
+        CrowScreen::Battery => render_battery(fb, &s, ui, &pal),
+        CrowScreen::History => render_history(fb, &s, ui, &pal),
+        CrowScreen::Generator => render_generator(fb, &s, ui, &pal),
     }
-    render_strip(fb, s, ui, &pal);
+    render_strip(fb, &s, ui, &pal);
     render_tabbar(fb, ui, &pal);
     if ui.drawer_open {
         render_drawer(fb, ui, &pal);
@@ -331,11 +345,11 @@ fn render_strip(fb: &mut Fb, s: &m::SystemState, _ui: &Ui, pal: &Palette) {
     }
 
     // State word + dot.
-    let running = demo::gen_running(s);
+    let running = demo::gen_running(s.gen_kw);
     let (word, dot_c) = if running {
         ("GEN RUNNING", pal.gen)
     } else {
-        match demo::batt_direction(s).0 {
+        match demo::batt_direction(s.batt_kw).0 {
             "CHARGING" => ("CHARGING", pal.batt),
             "DISCHARGING" => ("DISCHARGING", pal.batt),
             _ => ("IDLE", pal.muted),
@@ -359,27 +373,43 @@ fn render_strip(fb: &mut Fb, s: &m::SystemState, _ui: &Ui, pal: &Palette) {
     let clock_x = W - MARGIN - clock_w;
     fb.text(clock_x, 21, clock, 2, pal.ink);
 
-    let fresh: String = if s.demo_mode {
-        if pal.outline_w > 1 {
-            "DEMO - STATIC".to_string()
-        } else {
-            "DEMO - SAMPLE".to_string()
-        }
+    // Never "LIVE - 0 S AGO" with no poll yet, and never "LIVE" for a
+    // stale poll: the word is the freshness truth on the strip.
+    let (fresh, fresh_live): (String, bool) = if s.demo_mode {
+        (
+            if pal.outline_w > 1 {
+                "DEMO - STATIC".to_string()
+            } else {
+                "DEMO - SAMPLE".to_string()
+            },
+            true,
+        )
     } else if pal.outline_w > 1 {
-        "STATIC - FULL REFRESH".to_string()
+        ("STATIC - FULL REFRESH".to_string(), true)
     } else {
-        let secs = match s.inverter_ts_ms {
-            Some(ts) => (s.now_ms.saturating_sub(ts) / 1000).min(99),
-            None => 0,
-        };
-        format!("LIVE - {} S AGO", secs)
+        match s.inverter_ts_ms {
+            None => ("NO LIVE DATA".to_string(), false),
+            Some(ts) => {
+                let secs = (s.now_ms.saturating_sub(ts) / 1000).min(99);
+                if s.inverter_is_stale() {
+                    (format!("STALE - {} S AGO", secs), false)
+                } else {
+                    (format!("LIVE - {} S AGO", secs), true)
+                }
+            }
+        }
     };
     let fresh_w = AtlasFont.text_width(&fresh, 2) as i32;
     let fresh_x = clock_x - 16 - fresh_w;
-    // Freshness dot (green in colour themes; E-ink has none — the word
-    // carries it).
+    // Freshness dot (green in colour themes when live, dim otherwise;
+    // E-ink has none — the word carries it).
     if pal.outline_w == 1 {
-        fb.disc(fresh_x - 12, 28, 4, pal.alarm_dot);
+        fb.disc(
+            fresh_x - 12,
+            28,
+            4,
+            if fresh_live { pal.alarm_dot } else { pal.muted },
+        );
     }
     fb.text(fresh_x, 21, &fresh, 2, pal.muted);
 
@@ -446,14 +476,14 @@ fn render_flow(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     fb.text(
         r.x + 12,
         r.y + 122,
-        &format!("PV1 {:.1} KW", mppt_kw(s, 1)),
+        &format!("PV1 {}", kw(mppt_kw(s, 1))),
         2,
         pal.muted,
     );
     fb.text(
         r.x + 12,
         r.y + 142,
-        &format!("PV2 {:.1} KW", mppt_kw(s, 2)),
+        &format!("PV2 {}", kw(mppt_kw(s, 2))),
         2,
         pal.muted,
     );
@@ -462,10 +492,16 @@ fn render_flow(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     let r = lay.flow_inv;
     fb.fill_rect(r.x, r.y, r.w, r.h, pal.inv_bg);
     fb.rect_thick(r.x, r.y, r.w, r.h, pal.line, pal.outline_w);
-    fb.text(r.x + 12, r.y + 16, ruixu::INVERTER_CARD_TITLE, 2, pal.inv_label);
-    let dir = if demo::gen_running(s) {
+    fb.text(
+        r.x + 12,
+        r.y + 16,
+        ruixu::INVERTER_CARD_TITLE,
+        2,
+        pal.inv_label,
+    );
+    let dir = if demo::gen_running(s.gen_kw) {
         "GEN / BATTERY"
-    } else if demo::batt_direction(s).0 == "DISCHARGING" {
+    } else if demo::batt_direction(s.batt_kw).0 == "DISCHARGING" {
         "BATTERY / HOME"
     } else {
         "SOLAR / BATTERY"
@@ -478,7 +514,7 @@ fn render_flow(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         2,
         pal.inv_label,
     );
-    let sc = demo::self_consumed_pct(s);
+    let sc = demo::self_consumed_pct(s.load_today_kwh, s.solar_today_kwh);
     // "SELF-CONSUMED TODAY 100%" is one char too wide for the card, so
     // the 100% form drops "TODAY".
     let sc_line = match sc {
@@ -506,13 +542,17 @@ fn render_flow(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         pal.muted,
     );
     let discharge = match s.batt_kw {
-        Some(kw) if kw < 0.0 => -kw,
-        _ => 0.0,
+        Some(kw) if kw < 0.0 => Some(-kw),
+        Some(_) => Some(0.0),
+        None => None,
     };
     fb.text(
         r.x + 12,
         r.y + 122,
-        &format!("BACKUP {:.1} KW", discharge),
+        &match discharge {
+            Some(d) => format!("BACKUP {:.1} KW", d),
+            None => "BACKUP — KW".to_string(),
+        },
         2,
         pal.muted,
     );
@@ -521,12 +561,12 @@ fn render_flow(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     let r = lay.flow_gen;
     card_outline(fb, r, pal);
     top_rule(fb, r, pal.gen, pal);
-    if pal.outline_w > 1 && !demo::gen_running(s) {
+    if pal.outline_w > 1 && !demo::gen_running(s.gen_kw) {
         // E-ink: generator node is dashed while idle.
         fb.rect_dashed(r.x, r.y, r.w, r.h, pal.line, 8);
     }
     fb.text(r.x + 12, r.y + 16, "GENERATOR", 2, pal.muted);
-    if demo::gen_running(s) {
+    if demo::gen_running(s.gen_kw) {
         fb.text(r.x + 12, r.y + 48, "RUNNING", 4, pal.ink);
         fb.text(r.x + 12, r.y + 92, &kw(s.gen_kw), 3, pal.ink);
     } else {
@@ -552,23 +592,29 @@ fn render_flow(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     fb.text(
         r.x + 12,
         r.y + 48,
-        &format!("{:.0}%", s.batt_soc.unwrap_or(0.0)),
+        &match s.batt_soc {
+            Some(v) => format!("{:.0}%", v),
+            None => "—%".to_string(),
+        },
         8,
         pal.ink,
     );
-    let (dir_word, dir_kw) = demo::batt_direction(s);
+    let (dir_word, dir_kw) = demo::batt_direction(s.batt_kw);
     let dir_line = if dir_word == "IDLE" {
-        format!("{} - {:.1} KW", dir_word, dir_kw.abs())
+        format!("{} - {} KW", dir_word, fmt1(dir_kw.map(|k| k.abs())))
     } else if dir_word == "CHARGING" {
-        format!("▲ {} - {:.1} KW", dir_word, dir_kw.abs())
+        format!("▲ {} - {} KW", dir_word, fmt1(dir_kw.map(|k| k.abs())))
     } else {
-        format!("▼ {} - {:.1} KW", dir_word, dir_kw.abs())
+        format!("▼ {} - {} KW", dir_word, fmt1(dir_kw.map(|k| k.abs())))
     };
     fb.text(r.x + 166, r.y + 52, &dir_line, 3, pal.batt);
-    // Progress bar (SoC).
+    // Progress bar (SoC). No live SoC: the bar stays empty under "—%".
     let bar = Rect::new(r.x + 166, r.y + 88, 340, 16);
     fb.rect_thick(bar.x, bar.y, bar.w, bar.h, pal.line, pal.outline_w);
-    let frac = s.batt_soc.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0;
+    let frac = s
+        .batt_soc
+        .map(|v| v.clamp(0.0, 100.0) / 100.0)
+        .unwrap_or(0.0);
     let fill_w = ((bar.w - 2 * pal.outline_w) as f32 * frac) as i32;
     if fill_w > 0 {
         fb.fill_rect(
@@ -587,7 +633,7 @@ fn render_flow(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         2,
         pal.muted,
     );
-    let eta = demo::hours_to_full(s);
+    let eta = demo::hours_to_full(s.batt_kw, s.batt_kwh);
     let eta_line = match eta {
         Some(h) => format!("ETA {:.1} H TO FULL - RESERVE 20%", h),
         None => "NOT CHARGING - RESERVE 20%".to_string(),
@@ -600,14 +646,19 @@ fn render_flow(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
 fn draw_flow_lines(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     // Segments are source -> target, so the crawl dot and the arrowhead
     // both travel toward the receiving node.
-    let running = demo::gen_running(s);
-    let (dir_word, _) = demo::batt_direction(s);
+    let running = demo::gen_running(s.gen_kw);
+    let (dir_word, _) = demo::batt_direction(s.batt_kw);
     let charging = dir_word == "CHARGING";
+    // Solar and home segments are live only while those readings exist
+    // and flow: a "— KW" card must not sit at the end of a crawling
+    // dot. (Demo data is always live, so demo renders are unchanged.)
+    let solar_live = s.solar_kw.is_some_and(|kw| kw > 0.0);
+    let home_live = s.load_kw.is_some_and(|kw| kw > 0.0);
     let segs: [(i32, i32, i32, i32, u16, bool, &str); 4] = [
-        (228, 145, 242, 145, pal.solar, true, "right"), // solar -> inverter
-        (556, 145, 570, 145, pal.home, true, "right"),  // inverter -> home
-        (400, 234, 400, 244, pal.batt, charging, "down"), // inverter -> battery
-        (120, 246, 120, 234, pal.gen, running, "up"),   // generator -> inverter
+        (228, 145, 242, 145, pal.solar, solar_live, "right"), // solar -> inverter
+        (556, 145, 570, 145, pal.home, home_live, "right"),   // inverter -> home
+        (400, 234, 400, 244, pal.batt, charging, "down"),     // inverter -> battery
+        (120, 246, 120, 234, pal.gen, running, "up"),         // generator -> inverter
     ];
     for (x0, y0, x1, y1, c, active, dir) in segs {
         if active {
@@ -693,7 +744,7 @@ fn render_charging(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     let r = cards[2];
     card_outline(fb, r, pal);
     fb.text(r.x + 12, r.y + 10, "TIME TO FULL", 2, pal.muted);
-    let eta = demo::hours_to_full(s);
+    let eta = demo::hours_to_full(s.batt_kw, s.batt_kwh);
     fb.text(
         r.x + 12,
         r.y + 34,
@@ -757,12 +808,18 @@ fn render_battery(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         fb.text(r.x + 8, r.y + 12, &format!("PACK {}", idx + 1), 2, pal.ink);
         fb.text(r.x + 6, r.y + 34, "RX-LFP48100", 2, pal.muted);
         let pack = s.packs[idx];
-        let soc = pack.map(|p| p.soc).unwrap_or(0.0);
-        fb.text(r.x + 8, r.y + 62, &format!("{:.0}%", soc), 5, pal.batt);
-        // Mini SoC bar.
+        let soc_txt = match pack {
+            Some(p) => format!("{:.0}%", p.soc),
+            None => "—%".to_string(),
+        };
+        fb.text(r.x + 8, r.y + 62, &soc_txt, 5, pal.batt);
+        // Mini SoC bar. No live pack: the bar stays empty under "—%".
         let bar = Rect::new(r.x + 8, r.y + 112, 129, 10);
         fb.rect_thick(bar.x, bar.y, bar.w, bar.h, pal.line, 1);
-        let fill_w = ((bar.w - 2) as f32 * (soc.clamp(0.0, 100.0) / 100.0)) as i32;
+        let fill_w = match pack {
+            Some(p) => ((bar.w - 2) as f32 * (p.soc.clamp(0.0, 100.0) / 100.0)) as i32,
+            None => 0,
+        };
         if fill_w > 0 {
             fb.fill_rect(bar.x + 1, bar.y + 1, fill_w, bar.h - 2, pal.batt);
         }
@@ -828,25 +885,36 @@ fn render_history(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     };
     let x_of = |i: usize| -> i32 { px0 + (i as i32) * (px1 - px0) / 16 };
 
-    let (solar, home, batt) = demo::history_curves(s);
-    // Solar: filled under-curve in colour themes, dashed in E-ink.
-    // (Fill first, gridlines after, so the fill cannot paint over them.)
-    let solar_pts: Vec<(i32, i32)> = (0..17).map(|i| (x_of(i), y_of(solar[i]))).collect();
-    if pal.outline_w > 1 {
-        fb.polyline_dashed(&solar_pts, pal.solar, 6);
+    // Recorded history only: the curves are synthesised from the
+    // sample day in demo mode, and the gateway records no history yet
+    // in live mode — so without a load curve the chart stays empty
+    // (gridlines + axes only) instead of showing a fabricated day.
+    let have_history = s.demo_mode || s.load_curve.is_some();
+    let (solar, home, batt) = if have_history {
+        demo::history_curves(s)
     } else {
-        // Simple scanline fill: fill between curve and bottom per x.
-        for i in 0..16 {
-            let (x0, y0) = solar_pts[i];
-            let (x1, y1) = solar_pts[i + 1];
-            let steps = (x1 - x0).max(1);
-            for k in 0..=steps {
-                let x = x0 + k;
-                let y = y0 + (y1 - y0) * k / steps;
-                fb.vline(x, y, py_bot, pal.solar_tint);
+        ([0.0; 17], [0.0; 17], [0.0; 17])
+    };
+    if have_history {
+        // Solar: filled under-curve in colour themes, dashed in E-ink.
+        // (Fill first, gridlines after, so the fill cannot paint over them.)
+        let solar_pts: Vec<(i32, i32)> = (0..17).map(|i| (x_of(i), y_of(solar[i]))).collect();
+        if pal.outline_w > 1 {
+            fb.polyline_dashed(&solar_pts, pal.solar, 6);
+        } else {
+            // Simple scanline fill: fill between curve and bottom per x.
+            for i in 0..16 {
+                let (x0, y0) = solar_pts[i];
+                let (x1, y1) = solar_pts[i + 1];
+                let steps = (x1 - x0).max(1);
+                for k in 0..=steps {
+                    let x = x0 + k;
+                    let y = y0 + (y1 - y0) * k / steps;
+                    fb.vline(x, y, py_bot, pal.solar_tint);
+                }
             }
+            fb.polyline(&solar_pts, pal.solar, false);
         }
-        fb.polyline(&solar_pts, pal.solar, false);
     }
     // Gridlines at 0/2/4/6 kW.
     for g in [0.0f32, 2.0, 4.0, 6.0] {
@@ -861,14 +929,24 @@ fn render_history(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     // Last label right-aligned to the plot edge (centring it would run
     // off the frame).
     fb.text_right(px1, 318, "22:00", 2, pal.muted);
-    // Home: solid blue.
-    let home_pts: Vec<(i32, i32)> = (0..17).map(|i| (x_of(i), y_of(home[i]))).collect();
-    fb.polyline(&home_pts, pal.home, false);
-    // Battery: SoC plotted on the kW axis (soc/100 * 6). Thick in E-ink.
-    let batt_pts: Vec<(i32, i32)> = (0..17)
-        .map(|i| (x_of(i), y_of(batt[i] / 100.0 * 6.0)))
-        .collect();
-    fb.polyline(&batt_pts, pal.batt, pal.outline_w > 1);
+    if have_history {
+        // Home: solid blue.
+        let home_pts: Vec<(i32, i32)> = (0..17).map(|i| (x_of(i), y_of(home[i]))).collect();
+        fb.polyline(&home_pts, pal.home, false);
+        // Battery: SoC plotted on the kW axis (soc/100 * 6). Thick in E-ink.
+        let batt_pts: Vec<(i32, i32)> = (0..17)
+            .map(|i| (x_of(i), y_of(batt[i] / 100.0 * 6.0)))
+            .collect();
+        fb.polyline(&batt_pts, pal.batt, pal.outline_w > 1);
+    } else {
+        fb.text_center(
+            (px0 + px1) / 2,
+            220,
+            "NO HISTORY RECORDED YET",
+            2,
+            pal.muted,
+        );
+    }
 
     // Legend, one row under the card. Line styles are E-ink-only:
     // in colour themes every sample is a solid line in its node colour
@@ -898,7 +976,13 @@ fn render_history(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         let val = match name {
             "SOLAR" => format!("{} {}", name, kwh(s.solar_today_kwh)),
             "HOME" => format!("{} {}", name, kwh(s.load_today_kwh)),
-            _ => format!("{} {:.0}% TO {:.0}%", name, batt[0], batt[16]),
+            _ => {
+                if have_history {
+                    format!("{} {:.0}% TO {:.0}%", name, batt[0], batt[16])
+                } else {
+                    format!("{} —% TO —%", name)
+                }
+            }
         };
         fb.text(lx, ly, &val, 2, pal.ink);
         lx += AtlasFont.text_width(&val, 2) as i32 + 24;
@@ -927,7 +1011,7 @@ fn render_generator(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         Rect::new(12, 276, 376, 124),
         Rect::new(412, 276, 376, 124),
     ];
-    let running = demo::gen_running(s);
+    let running = demo::gen_running(s.gen_kw);
 
     // Card 1: state.
     let r = cards[0];
@@ -1176,7 +1260,7 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Opti
                 if s.gen_locked {
                     return Some(Action::GenLocked);
                 }
-                return Some(if demo::gen_running(s) {
+                return Some(if demo::gen_running(s.gen_kw) {
                     Action::GenStop
                 } else {
                     Action::GenStart
@@ -1394,5 +1478,38 @@ mod tests {
             );
         }
         assert!(lines.len() >= 2);
+    }
+
+    #[test]
+    fn live_fixture_states_render_without_clipping() {
+        // Firmware live mode: a documented-brand install (values flow)
+        // and the reference RUiXU install (probes answer, nothing
+        // decodes — every reading "—"), plus both gone stale. Every
+        // screen in every theme must render without clipping.
+        let live = open_solar_esp32_common::gateway::fixture_live_state(
+            "sigenergy",
+            "sok",
+            247,
+            2,
+            120_000,
+        );
+        let mut ruixu =
+            open_solar_esp32_common::gateway::fixture_live_state("ruixu", "ruixu", 1, 2, 120_000);
+        ruixu.now_ms = 120_000 + m::STALE_AFTER_MS + 1;
+        assert!(ruixu.any_stale(), "aged reference fixture must be stale");
+        for s in [&live, &ruixu] {
+            for sc in CrowScreen::ALL {
+                for theme in [Theme::Light, Theme::Dark, Theme::EInk] {
+                    let mut fb = Fb::new_sized(800, 480);
+                    let ui = Ui {
+                        screen: sc,
+                        theme,
+                        ..Default::default()
+                    };
+                    render(&mut fb, s, &ui);
+                    assert!(!fb.clipped, "live {:?} theme {:?} clipped", sc, theme);
+                }
+            }
+        }
     }
 }

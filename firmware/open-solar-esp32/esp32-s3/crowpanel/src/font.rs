@@ -155,7 +155,8 @@ mod tests {
                 }
             }
         }
-        for ch in "0123456789%".chars() {
+        // Scale 8 is percentage-only (plus "—" for the no-live-SoC hero).
+        for ch in "0123456789%—".chars() {
             assert!(glyph_meta(8, ch).is_some(), "missing {ch:?} at scale 8");
         }
         // Lowercase is never baked — the UI uppercases before lookup.

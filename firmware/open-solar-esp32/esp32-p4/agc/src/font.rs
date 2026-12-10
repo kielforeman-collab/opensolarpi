@@ -186,10 +186,13 @@ mod tests {
         }
         // Scale 8 is the full charset too: at 1280x800 it renders
         // logical scale 5 (hero values), which are full strings.
-        // Only scale 13 is percentage-only.
+        // Only scale 13 is percentage-only (plus "—" for the no-live-SoC hero).
         for scale in [13u8] {
-            for ch in "0123456789%".chars() {
-                assert!(glyph_meta(scale, ch).is_some(), "missing {ch:?} at scale {scale}");
+            for ch in "0123456789%—".chars() {
+                assert!(
+                    glyph_meta(scale, ch).is_some(),
+                    "missing {ch:?} at scale {scale}"
+                );
             }
         }
         // Lowercase is never baked — the UI uppercases before lookup.
