@@ -13,3 +13,6 @@ web/tests/.compiled
 
 # Cargo build output (any crate, any depth) — regenerable, never tracked.
 target/
+
+# Build-script run logs (per-part logs + timings.tsv) — regenerable.
+build-logs/
