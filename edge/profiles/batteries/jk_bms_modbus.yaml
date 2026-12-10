@@ -2,6 +2,12 @@ id: jk_bms_modbus
 vendor: JK BMS (Jikong)
 model: JK-PB2A16S20P / Inverter BMS (16S RS485 Modbus)
 kind: battery_bms
+
+firmware:
+  support: unverified_map
+  support_note: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
+  brand_key: jk_bms
+  pack_access: via_master
 phase_config: single_phase230
 description: >
   Jikong (JK) Inverter BMS native RS485 Modbus register map (V14/V15 firmware). Exposes all 16
@@ -29,100 +35,129 @@ metrics:
   - field: cell_voltage_1
     space: holding
     address: 4608
+    unit: "V"
   - field: cell_voltage_2
     space: holding
     address: 4609
+    unit: "V"
   - field: cell_voltage_3
     space: holding
     address: 4610
+    unit: "V"
   - field: cell_voltage_4
     space: holding
     address: 4611
+    unit: "V"
   - field: cell_voltage_5
     space: holding
     address: 4612
+    unit: "V"
   - field: cell_voltage_6
     space: holding
     address: 4613
+    unit: "V"
   - field: cell_voltage_7
     space: holding
     address: 4614
+    unit: "V"
   - field: cell_voltage_8
     space: holding
     address: 4615
+    unit: "V"
   - field: cell_voltage_9
     space: holding
     address: 4616
+    unit: "V"
   - field: cell_voltage_10
     space: holding
     address: 4617
+    unit: "V"
   - field: cell_voltage_11
     space: holding
     address: 4618
+    unit: "V"
   - field: cell_voltage_12
     space: holding
     address: 4619
+    unit: "V"
   - field: cell_voltage_13
     space: holding
     address: 4620
+    unit: "V"
   - field: cell_voltage_14
     space: holding
     address: 4621
+    unit: "V"
   - field: cell_voltage_15
     space: holding
     address: 4622
+    unit: "V"
   - field: cell_voltage_16
     space: holding
     address: 4623
+    unit: "V"
   - field: voltage
     space: holding
     address: 4700
     scale: 0.01
+    unit: "V"
   - field: current
     space: holding
     address: 4701
     data_type: i16
     scale: 0.01
+    unit: "A"
   - field: soc
     space: holding
     address: 4702
+    unit: "%"
   - field: soh
     space: holding
     address: 4703
+    unit: "%"
   - field: remaining_ah
     space: holding
     address: 4704
     scale: 0.1
+    unit: "Ah"
   - field: full_ah
     space: holding
     address: 4705
     scale: 0.1
+    unit: "Ah"
   - field: cycles
     space: holding
     address: 4706
+    unit: ""
   - field: balancing_active
     space: holding
     address: 4707
+    unit: ""
   - field: mosfet_status
     space: holding
     address: 4708
+    unit: ""
   - field: temp_1
     space: holding
     address: 4710
     data_type: i16
     scale: 0.1
+    unit: "°C"
   - field: temp_2
     space: holding
     address: 4711
     data_type: i16
     scale: 0.1
+    unit: "°C"
   - field: temp_3
     space: holding
     address: 4712
     data_type: i16
     scale: 0.1
+    unit: "°C"
   - field: temp_4
     space: holding
     address: 4713
     data_type: i16
     scale: 0.1
+    unit: "°C"

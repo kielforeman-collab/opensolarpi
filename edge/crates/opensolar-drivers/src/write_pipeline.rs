@@ -544,6 +544,10 @@ fn register_width(dt: DataType) -> u16 {
     match dt {
         DataType::U16 | DataType::I16 => 1,
         DataType::U32Be | DataType::I32Be | DataType::U32Le | DataType::I32Le => 2,
+        // Str settings are rejected by profile validation (the write
+        // pipeline is numeric-only), so this is unreachable for a valid
+        // profile; 1 keeps the width sane if one ever slips through.
+        DataType::Str => 1,
     }
 }
 
@@ -575,6 +579,9 @@ fn decode_setting_value(setting: &SettingBinding, regs: &[u16]) -> Option<f64> {
             }
             ((((regs[1] as u32) << 16) | (regs[0] as u32)) as i32) as f64
         }
+        // Str settings are rejected by profile validation; a string
+        // has no numeric decode.
+        DataType::Str => return None,
     };
     Some((base * setting.scale * 1000.0).round() / 1000.0)
 }
@@ -625,6 +632,9 @@ fn encode_setting_value(setting: &SettingBinding, value: f64) -> Result<Vec<u16>
             let raw = (scaled as i32) as u32;
             Ok(vec![(raw & 0xFFFF) as u16, (raw >> 16) as u16])
         }
+        // The write pipeline is numeric-only; string settings are
+        // rejected by profile validation.
+        DataType::Str => Err("string settings are not supported by the write pipeline".into()),
     }
 }
 

@@ -1,0 +1,22 @@
+id: discover_helios_ess
+vendor: Discover
+model: Helios ESS
+kind: battery_bms
+
+firmware:
+  support: via_inverter
+  support_note: "CAN/RS485 closed-loop via LYNK gateway; no public Modbus register map found"
+  brand_key: discover
+  poll_fc: input
+  pack_access: not_on_pack_bus
+  nominal_v: 51.2
+  capacity_kwh: 16.08
+
+description: >
+  Discover Helios ESS. CAN/RS485 closed-loop via LYNK gateway; no public Modbus
+  register map found — read via the inverter.
+transport_defaults: {}
+
+read_blocks: []
+
+metrics: []

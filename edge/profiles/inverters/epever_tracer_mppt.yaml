@@ -2,6 +2,10 @@ id: epever_tracer_mppt
 vendor: EPEVER / EPSolar
 model: Tracer AN / BN / XTRA MPPT Solar Charge Controller
 kind: inverter
+
+firmware:
+  support: unverified_map
+  support_note: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 phase_config: single_phase230
 description: >
   Standalone DC-coupled MPPT solar charge controller profile for EPEVER Tracer AN/BN/XTRA series
@@ -28,39 +32,48 @@ metrics:
     space: input
     address: 12544
     scale: 0.01
+    unit: "V"
   - field: pv_current_1
     space: input
     address: 12545
     scale: 0.01
+    unit: "A"
   - field: pv_power_1
     space: input
     address: 12546
     data_type: u32_le
     scale: 0.01
+    unit: "W"
   - field: battery_voltage
     space: input
     address: 12548
     scale: 0.01
+    unit: "V"
   - field: battery_current
     space: input
     address: 12549
     scale: 0.01
+    unit: "A"
   - field: battery_power
     space: input
     address: 12550
     data_type: u32_le
     scale: 0.01
+    unit: "W"
   - field: battery_temp
     space: input
     address: 12560
     data_type: i16
     scale: 0.01
+    unit: "°C"
   - field: inverter_temp
     space: input
     address: 12561
     data_type: i16
     scale: 0.01
+    unit: "°C"
   - field: battery_soc
     space: input
     address: 12570
     scale: 1.0
+    unit: "%"

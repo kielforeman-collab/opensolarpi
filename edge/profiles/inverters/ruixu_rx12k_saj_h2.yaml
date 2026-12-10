@@ -2,6 +2,12 @@ id: ruixu_rx12k_saj_h2
 vendor: RUiXU
 model: RX-12K (11.4kW Split-Phase Hybrid / SAJ H2)
 kind: inverter
+
+firmware:
+  support: unverified_map
+  support_note: "designed-for inverter (RX-12K, SAJ H2); map from this YAML, provenance not vendor-cited, unverified by live scan — needs Phase 3 live scan"
+  nominal_v: 48.0
+  rating_kw: 12.0
 phase_config: split_phase120_240
 description: >
   RUiXU RX-12K 11.4kW US Split-Phase (120/240V, 60Hz) Hybrid Inverter with 4 MPPTs
@@ -34,6 +40,7 @@ metrics:
     space: holding
     address: 16388
     data_type: u16
+    unit: ""
     enum_map:
       1: Wait / Standby
       2: Self-Use (Normal)
@@ -47,64 +54,76 @@ metrics:
     address: 16390
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: pv_current_1
     space: holding
     address: 16391
     data_type: u16
     scale: 0.01
+    unit: "A"
   - field: pv_power_1
     space: holding
     address: 16392
     data_type: u16
     scale: 1.0
+    unit: "W"
 
   - field: pv_voltage_2
     space: holding
     address: 16393
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: pv_current_2
     space: holding
     address: 16394
     data_type: u16
     scale: 0.01
+    unit: "A"
   - field: pv_power_2
     space: holding
     address: 16395
     data_type: u16
     scale: 1.0
+    unit: "W"
 
   - field: pv_voltage_3
     space: holding
     address: 16396
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: pv_current_3
     space: holding
     address: 16397
     data_type: u16
     scale: 0.01
+    unit: "A"
   - field: pv_power_3
     space: holding
     address: 16398
     data_type: u16
     scale: 1.0
+    unit: "W"
 
   - field: pv_voltage_4
     space: holding
     address: 16399
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: pv_current_4
     space: holding
     address: 16400
     data_type: u16
     scale: 0.01
+    unit: "A"
   - field: pv_power_4
     space: holding
     address: 16401
     data_type: u16
     scale: 1.0
+    unit: "W"
 
   # Split-Phase 120/240V Grid AC
   - field: grid_voltage_l1
@@ -112,26 +131,31 @@ metrics:
     address: 16404
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: grid_voltage_l2
     space: holding
     address: 16405
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: grid_frequency
     space: holding
     address: 16406
     data_type: u16
     scale: 0.01
+    unit: "Hz"
   - field: grid_power_l1
     space: holding
     address: 16407
     data_type: i16
     scale: 1.0
+    unit: "W"
   - field: grid_power_l2
     space: holding
     address: 16408
     data_type: i16
     scale: 1.0
+    unit: "W"
 
   # Split-Phase 120/240V Load AC
   - field: load_voltage_l1
@@ -139,31 +163,37 @@ metrics:
     address: 16412
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: load_voltage_l2
     space: holding
     address: 16413
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: load_frequency
     space: holding
     address: 16414
     data_type: u16
     scale: 0.01
+    unit: "Hz"
   - field: load_power_l1
     space: holding
     address: 16415
     data_type: u16
     scale: 1.0
+    unit: "W"
   - field: load_power_l2
     space: holding
     address: 16416
     data_type: u16
     scale: 1.0
+    unit: "W"
   - field: load_percentage
     space: holding
     address: 16417
     data_type: u16
     scale: 0.1
+    unit: "%"
 
   # Closed-loop Battery Telemetry
   - field: battery_voltage
@@ -171,26 +201,31 @@ metrics:
     address: 16420
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: battery_current
     space: holding
     address: 16421
     data_type: i16
     scale: 0.1
+    unit: "A"
   - field: battery_power
     space: holding
     address: 16422
     data_type: i16
     scale: 1.0
+    unit: "W"
   - field: battery_soc
     space: holding
     address: 16423
     data_type: u16
     scale: 0.1
+    unit: "%"
   - field: battery_temp
     space: holding
     address: 16424
     data_type: i16
     scale: 0.1
+    unit: "°C"
 
   # Generator & Smart Load
   - field: gen_power
@@ -198,16 +233,19 @@ metrics:
     address: 16428
     data_type: u16
     scale: 1.0
+    unit: "W"
   - field: gen_voltage
     space: holding
     address: 16429
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: smart_load_power
     space: holding
     address: 16430
     data_type: u16
     scale: 1.0
+    unit: "W"
 
   # Inverter Internal Health
   - field: inverter_temp
@@ -215,16 +253,19 @@ metrics:
     address: 16434
     data_type: i16
     scale: 0.1
+    unit: "°C"
   - field: mppt_temp
     space: holding
     address: 16435
     data_type: i16
     scale: 0.1
+    unit: "°C"
   - field: dc_bus_voltage
     space: holding
     address: 16436
     data_type: u16
     scale: 0.1
+    unit: "V"
 
 settings:
   - key: work_mode

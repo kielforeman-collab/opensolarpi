@@ -1,0 +1,23 @@
+id: fortress_eflex
+vendor: Fortress Power
+model: eFlex 5.4
+kind: battery_bms
+
+firmware:
+  support: via_inverter
+  support_note: "RS485 Modbus on the wire (Modbus ID 5, CAN ID 6); no vendor-published register map — read via the inverter"
+  brand_key: fortress
+  poll_fc: input
+  pack_access: not_on_pack_bus
+  nominal_v: 51.2
+  capacity_kwh: 5.37
+  capacity_ah: 105
+
+description: >
+  Fortress Power eFlex 5.4. RS485 Modbus on the wire (Modbus ID 5, CAN ID 6); no
+  vendor-published register map — read via the inverter.
+transport_defaults: {}
+
+read_blocks: []
+
+metrics: []

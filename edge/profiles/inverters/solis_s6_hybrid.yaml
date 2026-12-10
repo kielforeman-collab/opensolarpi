@@ -2,6 +2,10 @@ id: solis_s6_hybrid
 vendor: Solis (Ginlong)
 model: S5 / S6-EH1P / S6-EH3P Hybrid
 kind: inverter
+
+firmware:
+  support: unverified_map
+  support_note: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 phase_config: split_phase120_240
 description: >
   Solis S5 & S6 Hybrid inverter Modbus RTU/TCP register profile covering MPPT 1-4, battery
@@ -41,57 +45,71 @@ metrics:
     space: input
     address: 33049
     scale: 0.1
+    unit: "V"
   - field: pv_voltage_2
     space: input
     address: 33051
     scale: 0.1
+    unit: "V"
   - field: pv_power_1
     space: input
     address: 33057
     data_type: u32_be
+    unit: "W"
   - field: grid_voltage_l1
     space: input
     address: 33073
     scale: 0.1
+    unit: "V"
   - field: grid_voltage_l2
     space: input
     address: 33074
     scale: 0.1
+    unit: "V"
   - field: grid_frequency
     space: input
     address: 33094
     scale: 0.01
+    unit: "Hz"
   - field: inverter_temp
     space: input
     address: 33093
     data_type: i16
     scale: 0.1
+    unit: "°C"
   - field: grid_power_l1
     space: input
     address: 33130
     data_type: i32_be
+    unit: "W"
   - field: battery_voltage
     space: input
     address: 33133
     scale: 0.1
+    unit: "V"
   - field: battery_current
     space: input
     address: 33134
     data_type: i16
     scale: 0.1
+    unit: "A"
   - field: battery_soc
     space: input
     address: 33139
+    unit: "%"
   - field: load_power_l1
     space: input
     address: 33147
+    unit: "W"
   - field: battery_power
     space: input
     address: 33149
     data_type: i32_be
+    unit: "W"
   - field: device_mode
     space: input
     address: 33151
+    unit: ""
     enum_map:
       0: Waiting
       1: OpenLoop

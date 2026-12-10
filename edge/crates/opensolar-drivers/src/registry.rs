@@ -15,6 +15,8 @@ const BUILTIN_PROFILES: &[&str] = &[
     include_str!("../../../profiles/inverters/solis_s6_hybrid.yaml"),
     include_str!("../../../profiles/inverters/goodwe_et_eh.yaml"),
     include_str!("../../../profiles/inverters/victron_venus_vebus.yaml"),
+    include_str!("../../../profiles/inverters/schneider_conext_xw.yaml"),
+    include_str!("../../../profiles/inverters/sunspec_common.yaml"),
     // Standalone DC MPPT Charge Controllers
     include_str!("../../../profiles/inverters/epever_tracer_mppt.yaml"),
     include_str!("../../../profiles/inverters/midnite_classic_mppt.yaml"),
@@ -26,6 +28,23 @@ const BUILTIN_PROFILES: &[&str] = &[
     include_str!("../../../profiles/batteries/jk_bms_modbus.yaml"),
     include_str!("../../../profiles/batteries/seplos_v3_bms.yaml"),
     include_str!("../../../profiles/batteries/jbd_daly_16s_bms.yaml"),
+    include_str!("../../../profiles/batteries/sigenergy_sigenstor.yaml"),
+    include_str!("../../../profiles/batteries/sok_pace_bms.yaml"),
+    // SunSpec / closed-loop batteries (read via the inverter; no direct map)
+    include_str!("../../../profiles/batteries/enphase_iq_battery_5p.yaml"),
+    include_str!("../../../profiles/batteries/solaredge_energy_bank.yaml"),
+    // Via-inverter / charge-table / stub batteries (no direct map)
+    include_str!("../../../profiles/batteries/byd_battery_box.yaml"),
+    include_str!("../../../profiles/batteries/canbat_cli100_48lt.yaml"),
+    include_str!("../../../profiles/batteries/discover_helios_ess.yaml"),
+    include_str!("../../../profiles/batteries/eguana_evolve.yaml"),
+    include_str!("../../../profiles/batteries/canadian_solar_ep_cube.yaml"),
+    include_str!("../../../profiles/batteries/fortress_eflex.yaml"),
+    include_str!("../../../profiles/batteries/hublion.yaml"),
+    include_str!("../../../profiles/batteries/hubpower.yaml"),
+    include_str!("../../../profiles/batteries/midnite_battery.yaml"),
+    include_str!("../../../profiles/batteries/rolls.yaml"),
+    include_str!("../../../profiles/batteries/victron_lithium_gx.yaml"),
     // Smart Meters
     include_str!("../../../profiles/meters/shelly_pro_3em_modbus.yaml"),
 ];
@@ -125,11 +144,46 @@ impl ProfileRegistry {
                 prof.id
             );
         }
-        if prof.read_blocks.is_empty() {
-            anyhow::bail!("Profile `{}` must define at least one read_block", prof.id);
-        }
-        if prof.metrics.is_empty() {
-            anyhow::bail!("Profile `{}` must define at least one metric", prof.id);
+        // Mapless profiles (stub / via-inverter / charge-table) have no
+        // direct register map by design — that is the honest statement,
+        // not a missing table. They must carry no metrics, no
+        // read_blocks and no settings at all; anything else is a
+        // contradiction. Every other profile must define at least one
+        // read_block and one metric.
+        let mapless = matches!(
+            prof.firmware.as_ref().and_then(|f| f.support),
+            Some(
+                opensolar_core::FirmwareSupport::Stub
+                    | opensolar_core::FirmwareSupport::ViaInverter
+                    | opensolar_core::FirmwareSupport::ChargeTable
+            )
+        );
+        if mapless {
+            if !prof.metrics.is_empty() {
+                anyhow::bail!(
+                    "Profile `{}` declares a mapless support level but defines metrics",
+                    prof.id
+                );
+            }
+            if !prof.read_blocks.is_empty() {
+                anyhow::bail!(
+                    "Profile `{}` declares a mapless support level but defines read_blocks",
+                    prof.id
+                );
+            }
+            if !prof.settings.is_empty() {
+                anyhow::bail!(
+                    "Profile `{}` declares a mapless support level but defines settings",
+                    prof.id
+                );
+            }
+        } else {
+            if prof.read_blocks.is_empty() {
+                anyhow::bail!("Profile `{}` must define at least one read_block", prof.id);
+            }
+            if prof.metrics.is_empty() {
+                anyhow::bail!("Profile `{}` must define at least one metric", prof.id);
+            }
         }
         for metric in &prof.metrics {
             let covered = prof.read_blocks.iter().any(|b| {
@@ -162,6 +216,12 @@ impl ProfileRegistry {
             }
         }
         for setting in &prof.settings {
+            if setting.data_type == opensolar_core::DataType::Str {
+                anyhow::bail!(
+                    "Setting `{}` uses `data_type: str` — settings are numeric-only",
+                    setting.key
+                );
+            }
             if !setting.scale.is_finite() || setting.scale == 0.0 {
                 anyhow::bail!(
                     "Setting `{}` has invalid scale {} (must be finite and non-zero)",
@@ -206,8 +266,8 @@ mod tests {
     fn loads_all_builtin_flagship_and_ecosystem_profiles() {
         let reg = ProfileRegistry::load(None).unwrap();
         assert!(
-            reg.list().len() >= 19,
-            "expected at least 19 built-in profiles, got {}",
+            reg.list().len() >= 37,
+            "expected at least 37 built-in profiles, got {}",
             reg.list().len()
         );
 
@@ -222,6 +282,8 @@ mod tests {
             "solis_s6_hybrid",
             "goodwe_et_eh",
             "victron_venus_vebus",
+            "schneider_conext_xw",
+            "sunspec_common",
             "epever_tracer_mppt",
             "midnite_classic_mppt",
             "ruixu_lithi2_16",
@@ -231,6 +293,21 @@ mod tests {
             "jk_bms_modbus",
             "seplos_v3_bms",
             "jbd_daly_16s_bms",
+            "sigenergy_sigenstor",
+            "sok_pace_bms",
+            "enphase_iq_battery_5p",
+            "solaredge_energy_bank",
+            "byd_battery_box",
+            "canbat_cli100_48lt",
+            "discover_helios_ess",
+            "eguana_evolve",
+            "canadian_solar_ep_cube",
+            "fortress_eflex",
+            "hublion",
+            "hubpower",
+            "midnite_battery",
+            "rolls",
+            "victron_lithium_gx",
             "shelly_pro_3em_modbus",
         ];
 
@@ -238,6 +315,25 @@ mod tests {
             let prof = reg
                 .get(id)
                 .unwrap_or_else(|| panic!("missing built-in profile: {id}"));
+            // Mapless profiles (stub / via-inverter / charge-table) have
+            // no direct map by design; every other profile must carry
+            // read_blocks and metrics, with every metric covered.
+            let mapless = matches!(
+                prof.firmware.as_ref().and_then(|f| f.support),
+                Some(
+                    opensolar_core::FirmwareSupport::Stub
+                        | opensolar_core::FirmwareSupport::ViaInverter
+                        | opensolar_core::FirmwareSupport::ChargeTable
+                )
+            );
+            if mapless {
+                assert!(prof.metrics.is_empty(), "{id} is mapless but has metrics");
+                assert!(
+                    prof.read_blocks.is_empty(),
+                    "{id} is mapless but has read_blocks"
+                );
+                continue;
+            }
             assert!(!prof.read_blocks.is_empty(), "{id} has no read_blocks");
             assert!(!prof.metrics.is_empty(), "{id} has no metrics");
             for metric in &prof.metrics {

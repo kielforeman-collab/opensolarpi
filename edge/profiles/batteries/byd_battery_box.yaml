@@ -1,0 +1,20 @@
+id: byd_battery_box
+vendor: BYD
+model: Battery-Box HVL / APX
+kind: battery_bms
+
+firmware:
+  support: via_inverter
+  support_note: "CAN/RS485 via a compatible inverter; no vendor-published battery Modbus register map found"
+  brand_key: byd
+  poll_fc: input
+  pack_access: not_on_pack_bus
+
+description: >
+  BYD Battery-Box HVL / APX. CAN/RS485 via a compatible inverter; no vendor-published
+  battery Modbus register map found — read via the inverter.
+transport_defaults: {}
+
+read_blocks: []
+
+metrics: []

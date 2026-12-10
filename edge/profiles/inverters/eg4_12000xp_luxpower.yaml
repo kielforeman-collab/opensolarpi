@@ -112,6 +112,12 @@ id: eg4_12000xp_luxpower
 vendor: EG4 Electronics
 model: 12000XP (12kW Split-Phase Off-Grid / Luxpower)
 kind: inverter
+
+firmware:
+  support: documented
+  support_note: "register map from EG4 18KPV-12LV Modbus RTU Protocol (official EG4/Luxpower spec), desk-validated, unverified by live scan"
+  nominal_v: 48.0
+  rating_kw: 12.0
 phase_config: split_phase120_240
 description: >
   EG4 12000XP 12kW US Split-Phase (120/240V, 60Hz) Off-Grid Inverter with 2 MPPTs
@@ -183,6 +189,7 @@ metrics:
     space: input
     address: 0
     data_type: u16
+    unit: ""
     enum_map:
       0: Standby
       1: Fault
@@ -205,21 +212,25 @@ metrics:
     address: 1
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: pv_voltage_2
     space: input
     address: 2
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: pv_power_1
     space: input
     address: 7
     data_type: u16
     scale: 1.0
+    unit: "W"
   - field: pv_power_2
     space: input
     address: 8
     data_type: u16
     scale: 1.0
+    unit: "W"
 
   # Battery (closed-loop BMS). Addr 5 packs SOC (low byte) + SOH (high byte);
   # the schema has no byte-select, so the raw packed value is exposed — see header.
@@ -228,25 +239,30 @@ metrics:
     address: 4
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: battery_soc_soh_packed
     space: input
     address: 5
     data_type: u16
     scale: 1.0
+    unit: ""
   - field: internal_fault
     space: input
     address: 6
     data_type: u16
+    unit: ""
   - field: battery_charge_power
     space: input
     address: 10
     data_type: u16
     scale: 1.0
+    unit: "W"
   - field: battery_discharge_power
     space: input
     address: 11
     data_type: u16
     scale: 1.0
+    unit: "W"
 
   # Grid (split-phase L1/L2 = PDF R/S; T-phase addr 14 dropped — see header)
   - field: grid_voltage_l1
@@ -254,31 +270,37 @@ metrics:
     address: 12
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: grid_voltage_l2
     space: input
     address: 13
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: grid_frequency
     space: input
     address: 15
     data_type: u16
     scale: 0.01
+    unit: "Hz"
   - field: inverter_grid_port_power
     space: input
     address: 16
     data_type: u16
     scale: 1.0
+    unit: "W"
   - field: ac_charge_power
     space: input
     address: 17
     data_type: u16
     scale: 1.0
+    unit: "W"
   - field: inverter_current
     space: input
     address: 18
     data_type: u16
     scale: 0.01
+    unit: "A"
   # EPS / load output. Load leg voltages come from the PDF's native
   # split-phase block (127/128), NOT from VepsR/VepsS (20/21): luxmodbus
   # live-confirmed 21/22 read noise on single-phase units, and 20-22 ship
@@ -288,36 +310,43 @@ metrics:
     address: 127
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: load_voltage_l2
     space: input
     address: 128
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: load_frequency
     space: input
     address: 23
     data_type: u16
     scale: 0.01
+    unit: "Hz"
   - field: load_power
     space: input
     address: 24
     data_type: u16
     scale: 1.0
+    unit: "W"
   - field: load_apparent_power
     space: input
     address: 25
     data_type: u16
     scale: 1.0
+    unit: "VA"
   - field: grid_export_power
     space: input
     address: 26
     data_type: u16
     scale: 1.0
+    unit: "W"
   - field: grid_import_power
     space: input
     address: 27
     data_type: u16
     scale: 1.0
+    unit: "W"
 
   # Daily energy (0.1 kWh)
   - field: pv_energy_today_1
@@ -325,46 +354,55 @@ metrics:
     address: 28
     data_type: u16
     scale: 0.1
+    unit: "kWh"
   - field: pv_energy_today_2
     space: input
     address: 29
     data_type: u16
     scale: 0.1
+    unit: "kWh"
   - field: inverter_energy_today
     space: input
     address: 31
     data_type: u16
     scale: 0.1
+    unit: "kWh"
   - field: ac_charge_energy_today
     space: input
     address: 32
     data_type: u16
     scale: 0.1
+    unit: "kWh"
   - field: battery_charge_energy_today
     space: input
     address: 33
     data_type: u16
     scale: 0.1
+    unit: "kWh"
   - field: battery_discharge_energy_today
     space: input
     address: 34
     data_type: u16
     scale: 0.1
+    unit: "kWh"
   - field: load_energy_today
     space: input
     address: 35
     data_type: u16
     scale: 0.1
+    unit: "kWh"
   - field: grid_export_energy_today
     space: input
     address: 36
     data_type: u16
     scale: 0.1
+    unit: "kWh"
   - field: grid_import_energy_today
     space: input
     address: 37
     data_type: u16
     scale: 0.1
+    unit: "kWh"
 
   # DC bus
   - field: bus_voltage_1
@@ -372,11 +410,13 @@ metrics:
     address: 38
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: bus_voltage_2
     space: input
     address: 39
     data_type: u16
     scale: 0.1
+    unit: "V"
 
   # Cumulative energy (32-bit, low word first, 0.1 kWh)
   - field: pv_energy_total_1
@@ -384,46 +424,55 @@ metrics:
     address: 40
     data_type: u32_le
     scale: 0.1
+    unit: "kWh"
   - field: pv_energy_total_2
     space: input
     address: 42
     data_type: u32_le
     scale: 0.1
+    unit: "kWh"
   - field: inverter_energy_total
     space: input
     address: 46
     data_type: u32_le
     scale: 0.1
+    unit: "kWh"
   - field: ac_charge_energy_total
     space: input
     address: 48
     data_type: u32_le
     scale: 0.1
+    unit: "kWh"
   - field: battery_charge_energy_total
     space: input
     address: 50
     data_type: u32_le
     scale: 0.1
+    unit: "kWh"
   - field: battery_discharge_energy_total
     space: input
     address: 52
     data_type: u32_le
     scale: 0.1
+    unit: "kWh"
   - field: load_energy_total
     space: input
     address: 54
     data_type: u32_le
     scale: 0.1
+    unit: "kWh"
   - field: grid_export_energy_total
     space: input
     address: 56
     data_type: u32_le
     scale: 0.1
+    unit: "kWh"
   - field: grid_import_energy_total
     space: input
     address: 58
     data_type: u32_le
     scale: 0.1
+    unit: "kWh"
 
   # Fault / warning codes (32-bit, Table 10 bit definitions) and temperatures
   - field: fault_code
@@ -431,42 +480,50 @@ metrics:
     address: 60
     data_type: u32_le
     scale: 1.0
+    unit: ""
   - field: warning_code
     space: input
     address: 62
     data_type: u32_le
     scale: 1.0
+    unit: ""
   - field: inverter_temp
     space: input
     address: 64
     data_type: i16
     scale: 1.0
+    unit: "°C"
   - field: radiator_temp_1
     space: input
     address: 65
     data_type: i16
     scale: 1.0
+    unit: "°C"
   - field: radiator_temp_2
     space: input
     address: 66
     data_type: i16
     scale: 1.0
+    unit: "°C"
   - field: battery_temp
     space: input
     address: 67
     data_type: i16
     scale: 1.0
+    unit: "°C"
   - field: runtime_seconds
     space: input
     address: 69
     data_type: u32_le
     scale: 1.0
+    unit: "s"
 
   # AC input type (0 Grid, 1 Generator — per PDF, for 12KHybrid)
   - field: ac_input_type
     space: input
     address: 76
     data_type: u16
+    unit: ""
     enum_map:
       0: Grid
       1: Generator
@@ -477,6 +534,7 @@ metrics:
     address: 81
     data_type: u16
     scale: 0.01
+    unit: "A"
     # Scale is model-dependent (0.01 per EG4 PDF vs 0.1 on EU hardware per
     # luxmodbus) — confirm on a live scan; a wrong factor reads 10x off.
   - field: bms_max_discharge_current
@@ -484,32 +542,38 @@ metrics:
     address: 82
     data_type: u16
     scale: 0.01
+    unit: "A"
     # Scale is model-dependent — see bms_max_charge_current above.
   - field: bms_charge_voltage_ref
     space: input
     address: 83
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: bms_discharge_cutoff_voltage
     space: input
     address: 84
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: battery_pack_count
     space: input
     address: 96
     data_type: u16
     scale: 1.0
+    unit: ""
   - field: battery_capacity_ah
     space: input
     address: 97
     data_type: u16
     scale: 1.0
+    unit: "Ah"
   - field: battery_current
     space: input
     address: 98
     data_type: i16
     scale: 0.01
+    unit: "A"
     # Scale is model-dependent (0.01 per EG4 PDF vs 0.1 on EU hardware per
     # luxmodbus) — confirm on a live scan; a wrong factor reads 10x off.
   - field: bms_fault_code
@@ -517,51 +581,61 @@ metrics:
     address: 99
     data_type: u16
     scale: 1.0
+    unit: ""
   - field: bms_warning_code
     space: input
     address: 100
     data_type: u16
     scale: 1.0
+    unit: ""
   - field: max_cell_voltage
     space: input
     address: 101
     data_type: u16
     scale: 0.001
+    unit: "V"
   - field: min_cell_voltage
     space: input
     address: 102
     data_type: u16
     scale: 0.001
+    unit: "V"
   - field: max_cell_temp
     space: input
     address: 103
     data_type: i16
     scale: 0.1
+    unit: "°C"
   - field: min_cell_temp
     space: input
     address: 104
     data_type: i16
     scale: 0.1
+    unit: "°C"
   - field: bms_fw_update_state
     space: input
     address: 105
     data_type: u16
     scale: 1.0
+    unit: ""
   - field: battery_cycle_count
     space: input
     address: 106
     data_type: u16
     scale: 1.0
+    unit: ""
   - field: battery_voltage_sample
     space: input
     address: 107
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: inverter_bt_temp
     space: input
     address: 108
     data_type: i16
     scale: 0.1
+    unit: "°C"
 
   # Half bus voltage and generator
   - field: half_bus_voltage
@@ -569,31 +643,37 @@ metrics:
     address: 120
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: gen_voltage
     space: input
     address: 121
     data_type: u16
     scale: 0.1
+    unit: "V"
   - field: gen_frequency
     space: input
     address: 122
     data_type: u16
     scale: 0.01
+    unit: "Hz"
   - field: gen_power
     space: input
     address: 123
     data_type: u16
     scale: 1.0
+    unit: "W"
   - field: gen_energy_today
     space: input
     address: 124
     data_type: u16
     scale: 0.1
+    unit: "kWh"
   - field: gen_energy_total
     space: input
     address: 125
     data_type: u32_le
     scale: 0.1
+    unit: "kWh"
 
   # EPS split-phase per-leg power/energy (native L1N/L2N block, addrs 129-138).
   # Leg voltages live at 127/128 as load_voltage_l1/l2 above.
@@ -602,41 +682,49 @@ metrics:
     address: 129
     data_type: u16
     scale: 1.0
+    unit: "W"
   - field: eps_power_l2n
     space: input
     address: 130
     data_type: u16
     scale: 1.0
+    unit: "W"
   - field: eps_apparent_power_l1n
     space: input
     address: 131
     data_type: u16
     scale: 1.0
+    unit: "VA"
   - field: eps_apparent_power_l2n
     space: input
     address: 132
     data_type: u16
     scale: 1.0
+    unit: "VA"
   - field: eps_energy_today_l1n
     space: input
     address: 133
     data_type: u16
     scale: 0.1
+    unit: "kWh"
   - field: eps_energy_today_l2n
     space: input
     address: 134
     data_type: u16
     scale: 0.1
+    unit: "kWh"
   - field: eps_energy_total_l1n
     space: input
     address: 135
     data_type: u32_le
     scale: 0.1
+    unit: "kWh"
   - field: eps_energy_total_l2n
     space: input
     address: 137
     data_type: u32_le
     scale: 0.1
+    unit: "kWh"
 
 settings:
   # PV input model — general 0-4 enum (2-MPPT unit). Confirm on live hardware.

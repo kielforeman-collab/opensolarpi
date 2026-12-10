@@ -2,6 +2,10 @@ id: srne_powmr_sungoldpower
 vendor: SRNE / PowMr / SunGoldPower / Anenji
 model: ASF / ASP / SPH 10kW Split-Phase Hybrid (Modbus)
 kind: inverter
+
+firmware:
+  support: unverified_map
+  support_note: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 phase_config: split_phase120_240
 description: >
   Shared SRNE OEM Modbus register map covering SRNE ASF/ASP, SunGoldPower SPH10048P, PowMr, and Anenji hybrid inverters.
@@ -34,36 +38,45 @@ metrics:
   - field: battery_soc
     space: holding
     address: 256
+    unit: "%"
   - field: battery_voltage
     space: holding
     address: 257
     scale: 0.1
+    unit: "V"
   - field: battery_current
     space: holding
     address: 258
     data_type: i16
     scale: 0.1
+    unit: "A"
   - field: battery_power
     space: holding
     address: 264
     data_type: i16
+    unit: "W"
   - field: pv_voltage_1
     space: holding
     address: 263
     scale: 0.1
+    unit: "V"
   - field: pv_power_1
     space: holding
     address: 265
+    unit: "W"
   - field: pv_voltage_2
     space: holding
     address: 267
     scale: 0.1
+    unit: "V"
   - field: pv_power_2
     space: holding
     address: 269
+    unit: "W"
   - field: device_mode
     space: holding
     address: 528
+    unit: ""
     enum_map:
       0: Power On
       1: Standby
@@ -75,26 +88,32 @@ metrics:
     space: holding
     address: 514
     scale: 0.1
+    unit: "V"
   - field: grid_frequency
     space: holding
     address: 515
     scale: 0.01
+    unit: "Hz"
   - field: load_voltage_l1
     space: holding
     address: 534
     scale: 0.1
+    unit: "V"
   - field: load_power
     space: holding
     address: 539
+    unit: "W"
   - field: load_percentage
     space: holding
     address: 543
     scale: 0.1
+    unit: "%"
   - field: inverter_temp
     space: holding
     address: 544
     data_type: i16
     scale: 0.1
+    unit: "°C"
 
 settings:
   - key: output_priority

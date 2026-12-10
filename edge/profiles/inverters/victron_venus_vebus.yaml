@@ -2,6 +2,11 @@ id: victron_venus_vebus
 vendor: Victron Energy
 model: Cerbo GX / Venus OS (MultiPlus-II / Quattro / MPPT)
 kind: inverter
+
+firmware:
+  support: documented
+  support_note: "register map from Victron GX Modbus-TCP Manual + Modbus-TCP register list (Excel), unverified by live scan"
+  no_rtu: true
 phase_config: split_phase120_240
 description: >
   Victron Energy Venus OS (Cerbo GX / Ekrano GX / Raspberry Pi Venus) System & ESS Modbus TCP
@@ -37,50 +42,123 @@ metrics:
   - field: load_power_l1
     space: holding
     address: 817
+    unit: "W"
+    label: "AC consumption L1"
   - field: load_power_l2
     space: holding
     address: 818
+    unit: "W"
+    label: "AC consumption L2"
   - field: grid_power_l1
     space: holding
     address: 820
     data_type: i16
+    unit: "W"
+    label: "Grid L1 (+ import, - export)"
   - field: grid_power_l2
     space: holding
     address: 821
     data_type: i16
+    unit: "W"
+    label: "Grid L2 (+ import, - export)"
   - field: gen_power
     space: holding
     address: 823
     data_type: i16
+    unit: "W"
   - field: battery_voltage
     space: holding
     address: 840
     scale: 0.1
+    unit: "V"
+    label: "Battery voltage"
   - field: battery_current
     space: holding
     address: 841
     data_type: i16
     scale: 0.1
+    unit: "A"
+    label: "Battery current (+ charging)"
   - field: battery_power
     space: holding
     address: 842
     data_type: i16
+    unit: "W"
+    label: "Battery power (+ charging)"
   - field: battery_soc
     space: holding
     address: 843
+    unit: "%"
+    label: "Battery state of charge"
   - field: pv_power_1
     space: holding
     address: 850
+    unit: "W"
+    label: "PV DC-coupled power"
   - field: pv_power_2
     space: holding
     address: 808
+    unit: "W"
+    label: "PV AC-coupled on output L1"
   - field: device_mode
     space: holding
     address: 844
+    unit: ""
+    label: "Battery state (0 idle, 1 charging, 2 discharging)"
     enum_map:
       0: Idle
       1: Charging
       2: Discharging
+
+  - field: pv_ac_power_l2
+    space: holding
+    address: 809
+    data_type: u16
+    unit: "W"
+    label: "PV AC-coupled on output L2"
+  - field: pv_ac_power_l3
+    space: holding
+    address: 810
+    data_type: u16
+    unit: "W"
+    label: "PV AC-coupled on output L3"
+  - field: load_power_l3
+    space: holding
+    address: 819
+    data_type: u16
+    unit: "W"
+    label: "AC consumption L3"
+  - field: grid_power_l3
+    space: holding
+    address: 822
+    data_type: i16
+    unit: "W"
+    label: "Grid L3 (+ import, - export)"
+  - field: active_input_source
+    space: holding
+    address: 826
+    data_type: u16
+    unit: ""
+    label: "Active input source (0 unknown, 1 grid, 2 generator, 3 shore, 240 none)"
+  - field: gx_firmware_version
+    space: holding
+    address: 834
+    data_type: u16
+    unit: ""
+    label: "GX firmware major version (hex, e.g. 0x0324 = v3.24)"
+  - field: pv_dc_current
+    space: holding
+    address: 851
+    data_type: i16
+    scale: 0.1
+    unit: "A"
+    label: "PV DC-coupled current"
+  - field: dc_system_power
+    space: holding
+    address: 860
+    data_type: i16
+    unit: "W"
+    label: "DC system power"
 
 settings:
   - key: ess_grid_setpoint_w

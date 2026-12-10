@@ -1,0 +1,160 @@
+id: schneider_conext_xw
+vendor: Schneider Electric
+model: Conext XW 6048
+kind: inverter
+
+firmware:
+  support: documented
+  support_note: "register map from Schneider Conext XW Modbus Map 503-0246-01-01 Rev A.3, unverified by live scan"
+  no_rtu: true
+  nominal_v: 48.0
+  rating_kw: 6.0
+
+description: >
+  Schneider Electric Conext XW series — XW 6048 as the named reference model.
+  Applicable products include XW 6048-120/240-60, XW 4548, XW 4024 and XW+ 6848/7048.
+  The XW itself does NOT speak Modbus: it speaks Xanbus to a Conext Gateway / ComBox /
+  InsightHome, and THAT box presents the XW registers over Modbus TCP.
+wiring_notes: >
+  Talk Modbus TCP to the gateway, not RS485 to the inverter: ComBox default port 502,
+  InsightHome / Gateway port 503. The Unit/slave id is assigned by the gateway (read it
+  from the gateway's Modbus Address List) — it is not a fixed number in the map.
+source_reference: "Schneider \"Modbus Map: Conext XW/XW+ 503-0246-01-01 Revision A.3\" (also in the Conext Gateway / InsightHome / InsightFacility Modbus Maps pack, solar.se.com)."
+transport_defaults:
+  baud_rate: 9600
+  unit_id: 1
+  inter_frame_delay_ms: 60
+  timeout_ms: 1500
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: conext_identity
+    space: holding
+    start: 0
+    count: 44
+  - name: conext_state
+    space: holding
+    start: 64
+    count: 8
+  - name: conext_battery
+    space: holding
+    start: 80
+    count: 7
+  - name: conext_battery_config
+    space: holding
+    start: 371
+    count: 4
+
+metrics:
+  - field: device_name
+    space: holding
+    address: 0
+    data_type: str
+    count: 8
+    unit: ""
+    label: "Device Name"
+  - field: fga_number
+    space: holding
+    address: 10
+    data_type: str
+    count: 10
+    unit: ""
+    label: "FGA Number"
+  - field: unique_id
+    space: holding
+    address: 20
+    data_type: str
+    count: 10
+    unit: ""
+    label: "Unique ID Number"
+  - field: firmware_version
+    space: holding
+    address: 30
+    data_type: str
+    count: 10
+    unit: ""
+    label: "Firmware Version"
+  - field: modbus_address
+    space: holding
+    address: 40
+    data_type: u16
+    unit: ""
+    label: "Modbus Address"
+  - field: device_number
+    space: holding
+    address: 41
+    data_type: u16
+    unit: ""
+    label: "Device Number"
+  - field: system_instance
+    space: holding
+    address: 42
+    data_type: u16
+    unit: ""
+    label: "System Instance"
+  - field: hardware_serial
+    space: holding
+    address: 43
+    data_type: str
+    count: 10
+    unit: ""
+    label: "Hardware Serial Number"
+  - field: device_state
+    space: holding
+    address: 64
+    data_type: u16
+    unit: ""
+    label: "Device State (see Conext XW Operating State table)"
+  - field: inverter_enabled
+    space: holding
+    address: 71
+    data_type: u16
+    unit: ""
+    label: "Inverter Enabled (0 Disabled, 1 Enabled)"
+  - field: battery_voltage
+    space: holding
+    address: 80
+    data_type: u32_be
+    scale: 0.001
+    unit: "V"
+    label: "Battery Voltage"
+  - field: battery_current
+    space: holding
+    address: 82
+    data_type: i32_be
+    scale: 0.001
+    unit: "A"
+    label: "Battery Current"
+  - field: battery_power
+    space: holding
+    address: 84
+    data_type: i32_be
+    unit: "W"
+    label: "Battery Power"
+  - field: battery_temp
+    space: holding
+    address: 86
+    data_type: u16
+    scale: 0.01
+    offset: -273.0
+    unit: "°C"
+    label: "Battery Temperature"
+  - field: battery_type
+    space: holding
+    address: 371
+    data_type: u16
+    unit: ""
+    label: "Battery Type (see map section 19)"
+  - field: nominal_battery_voltage
+    space: holding
+    address: 372
+    data_type: u32_be
+    scale: 0.001
+    unit: "V"
+    label: "Nominal Battery Voltage (24000 = 24 V, 48000 = 48 V)"
+  - field: battery_bank_capacity_ah
+    space: holding
+    address: 374
+    data_type: u16
+    unit: "Ah"
+    label: "Battery Bank Capacity"

@@ -2,6 +2,10 @@ id: midnite_classic_mppt
 vendor: MidNite Solar
 model: Classic 150 / 200 / 250 MPPT (Modbus TCP)
 kind: inverter
+
+firmware:
+  support: unverified_map
+  support_note: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 phase_config: single_phase230
 description: >
   Standalone high-voltage DC MPPT charge controller profile for MidNite Solar Classic 150/200/250
@@ -26,21 +30,26 @@ metrics:
     space: holding
     address: 4114
     scale: 0.1
+    unit: "V"
   - field: pv_voltage_1
     space: holding
     address: 4115
     scale: 0.1
+    unit: "V"
   - field: battery_current
     space: holding
     address: 4116
     scale: 0.1
+    unit: "A"
   - field: pv_power_1
     space: holding
     address: 4118
     scale: 1.0
+    unit: "W"
   - field: device_mode
     space: holding
     address: 4119
+    unit: ""
     enum_map:
       0: Resting
       3: Absorb
@@ -53,13 +62,16 @@ metrics:
     space: holding
     address: 4120
     scale: 0.1
+    unit: "A"
   - field: battery_temp
     space: holding
     address: 4131
     data_type: i16
     scale: 0.1
+    unit: "°C"
   - field: inverter_temp
     space: holding
     address: 4132
     data_type: i16
     scale: 0.1
+    unit: "°C"

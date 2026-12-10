@@ -2,6 +2,14 @@ id: pylontech_us5000
 vendor: Pylontech
 model: US2000C / US3000C / US5000 (15S LiFePO4 BMS)
 kind: battery_bms
+
+firmware:
+  support: unverified_map
+  support_note: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
+  brand_key: pylontech
+  pack_access: via_master
+  nominal_v: 48.0
+  capacity_kwh: 4.8
 phase_config: single_phase230
 description: >
   Pylontech US2000C / US3000C / US5000 RS485 BMS profile (Modbus-mapped pack telemetry & 15S cell voltages).
@@ -27,82 +35,106 @@ metrics:
     space: holding
     address: 0
     scale: 0.01
+    unit: "V"
   - field: current
     space: holding
     address: 1
     data_type: i16
     scale: 0.01
+    unit: "A"
   - field: soc
     space: holding
     address: 2
     scale: 0.1
+    unit: "%"
   - field: soh
     space: holding
     address: 3
     scale: 0.1
+    unit: "%"
   - field: remaining_ah
     space: holding
     address: 4
     scale: 0.1
+    unit: "Ah"
   - field: full_ah
     space: holding
     address: 5
     scale: 0.1
+    unit: "Ah"
   - field: cycles
     space: holding
     address: 6
+    unit: ""
   - field: temp_1
     space: holding
     address: 8
     data_type: i16
     scale: 0.1
+    unit: "°C"
   - field: temp_2
     space: holding
     address: 9
     data_type: i16
     scale: 0.1
+    unit: "°C"
   - field: cell_voltage_1
     space: holding
     address: 12
+    unit: "V"
   - field: cell_voltage_2
     space: holding
     address: 13
+    unit: "V"
   - field: cell_voltage_3
     space: holding
     address: 14
+    unit: "V"
   - field: cell_voltage_4
     space: holding
     address: 15
+    unit: "V"
   - field: cell_voltage_5
     space: holding
     address: 16
+    unit: "V"
   - field: cell_voltage_6
     space: holding
     address: 17
+    unit: "V"
   - field: cell_voltage_7
     space: holding
     address: 18
+    unit: "V"
   - field: cell_voltage_8
     space: holding
     address: 19
+    unit: "V"
   - field: cell_voltage_9
     space: holding
     address: 20
+    unit: "V"
   - field: cell_voltage_10
     space: holding
     address: 21
+    unit: "V"
   - field: cell_voltage_11
     space: holding
     address: 22
+    unit: "V"
   - field: cell_voltage_12
     space: holding
     address: 23
+    unit: "V"
   - field: cell_voltage_13
     space: holding
     address: 24
+    unit: "V"
   - field: cell_voltage_14
     space: holding
     address: 25
+    unit: "V"
   - field: cell_voltage_15
     space: holding
     address: 26
+    unit: "V"

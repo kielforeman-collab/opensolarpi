@@ -1,0 +1,90 @@
+id: sunspec_common
+vendor: SunSpec Alliance
+model: Common Model (Model 1, 40000-40068)
+kind: inverter
+
+firmware:
+  support: documented
+  support_note: "SunSpec Common Model block from SolarEdge Modbus Communication Technical Note v3.2 (June 2025), unverified by live scan"
+  no_rtu: true
+
+description: >
+  The SunSpec Common Model block — the probe/identity block every SunSpec device
+  answers: the "SunS" marker (0x53756e53) at 40000, then DID, length, manufacturer,
+  model, version, serial number and device Modbus ID. The battery model (802) sits at
+  a chain-discovered offset after this block, not a fixed address: walk the chain
+  from 40069. SunSpec values are integers with a paired _SF register (value = raw x 10^SF);
+  the entries here use scale 1.0 and the reader must combine a value with its _SF register.
+wiring_notes: >
+  Read over whatever the SunSpec device speaks: SolarEdge inverters expose it on Modbus
+  TCP port 1502 (disabled by default; enable in SetApp; default device ID 1) or Modbus
+  RTU over RS485 (SunSpec (Non-SE Logger) protocol, device ID 1-247, default baud 115200).
+  Enphase IQ Gateway exposes it on Modbus TCP port 502, unit 1, only after Enphase
+  Support enables it remotely.
+source_reference: "SolarEdge \"Modbus Communication\" Technical Note v3.2 (June 2025), Register Mapping – Monitoring Data (SunSpec Alliance Interoperability Specification, Inverter Models v1.0)."
+transport_defaults:
+  baud_rate: 115200
+  unit_id: 1
+  inter_frame_delay_ms: 60
+  timeout_ms: 1500
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: sunspec_common
+    space: holding
+    start: 40000
+    count: 69
+
+metrics:
+  - field: sunspec_id
+    space: holding
+    address: 40000
+    data_type: u32_be
+    unit: ""
+    label: "SunSpec ID (\"SunS\" = 0x53756e53)"
+  - field: model_id
+    space: holding
+    address: 40002
+    data_type: u16
+    unit: ""
+    label: "SunSpec DID (0x0001 = Common Model)"
+  - field: block_length
+    space: holding
+    address: 40003
+    data_type: u16
+    unit: ""
+    label: "SunSpec block length (65)"
+  - field: manufacturer
+    space: holding
+    address: 40004
+    data_type: str
+    count: 16
+    unit: ""
+    label: "Manufacturer (\"SolarEdge\")"
+  - field: model
+    space: holding
+    address: 40020
+    data_type: str
+    count: 16
+    unit: ""
+    label: "Model"
+  - field: version
+    space: holding
+    address: 40044
+    data_type: str
+    count: 8
+    unit: ""
+    label: "Version (CPU software version)"
+  - field: serial_number
+    space: holding
+    address: 40052
+    data_type: str
+    count: 16
+    unit: ""
+    label: "Serial number"
+  - field: device_modbus_id
+    space: holding
+    address: 40068
+    data_type: u16
+    unit: ""
+    label: "Device Modbus ID"

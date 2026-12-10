@@ -1,0 +1,84 @@
+id: rolls
+vendor: Rolls (Surrette)
+model: flooded / AGM / gel
+kind: battery_bms
+
+firmware:
+  support: charge_table
+  support_note: "no BMS, no CAN, no RS485, no Modbus — support is the published charge-voltage tables + system-level voltage/current/temperature sensing"
+  brand_key: rolls
+  poll_fc: input
+  pack_access: not_on_pack_bus
+  charge_tables:
+    - name: flooded
+      primary: true
+      chemistry: "flooded lead-acid"
+      temp_comp_mv_per_c_per_cell: 5.0
+      sets:
+        - bank_v: 12.0
+          bulk_v: 15.0
+          absorb_v: 15.0
+          float_v: 13.5
+          equalize_v: [15.6, 15.9]
+        - bank_v: 48.0
+          bulk_v: 60.0
+          absorb_v: 60.0
+          float_v: 54.0
+          equalize_v: [62.4, 63.6]
+    - name: flooded_backup
+      chemistry: "flooded lead-acid (infrequent cycling / backup)"
+      temp_comp_mv_per_c_per_cell: 5.0
+      sets:
+        - bank_v: 12.0
+          bulk_v: 14.7
+          absorb_v: 14.7
+          float_v: 13.5
+          equalize_v: [15.6, 15.9]
+        - bank_v: 48.0
+          bulk_v: 58.8
+          absorb_v: 58.8
+          float_v: 54.0
+          equalize_v: [62.4, 63.6]
+    - name: agm
+      chemistry: "AGM lead-acid (sealed)"
+      temp_comp_mv_per_c_per_cell: 5.0
+      sets:
+        - bank_v: 12.0
+          bulk_v: 14.7
+          absorb_v: 14.7
+          float_v: 13.8
+        - bank_v: 24.0
+          bulk_v: 29.4
+          absorb_v: 29.4
+          float_v: 27.6
+        - bank_v: 48.0
+          bulk_v: 58.8
+          absorb_v: 58.8
+          float_v: 55.2
+    - name: gel
+      chemistry: "OPzV gel lead-acid (sealed)"
+      temp_comp_mv_per_c_per_cell: 5.0
+      sets:
+        - bank_v: 12.0
+          bulk_v: 14.28
+          absorb_v: 14.28
+          float_v: 13.68
+        - bank_v: 24.0
+          bulk_v: 28.56
+          absorb_v: 28.56
+          float_v: 27.36
+        - bank_v: 48.0
+          bulk_v: 57.12
+          absorb_v: 57.12
+          float_v: 54.72
+
+description: >
+  Rolls (Surrette) flooded, AGM and OPzV gel lines. No BMS, no CAN, no RS485, no Modbus
+  — support is the published charge-voltage tables + system-level voltage/current/
+  temperature sensing. Tables from the Rolls Flooded Maintenance Log Book, Rolls AGM
+  Charging Parameters and Surrette OPzV datasheets.
+transport_defaults: {}
+
+read_blocks: []
+
+metrics: []

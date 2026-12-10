@@ -1,0 +1,34 @@
+id: solaredge_energy_bank
+vendor: SolarEdge
+model: Energy Bank (BAT-10K1PS0B-02)
+kind: battery_bms
+
+firmware:
+  support: via_inverter
+  support_note: "transport + SunSpec common block from SolarEdge Tech Note v3.2, unverified by live scan; battery model 802 at chain-discovered offset"
+  brand_key: solaredge
+  poll_fc: holding
+  pack_access: not_on_pack_bus
+  rtu:
+    baud: 115200
+    parity: unknown
+  capacity_kwh: 9.7
+
+description: >
+  SolarEdge Energy Bank — DC-coupled to SolarEdge Home Hub inverters.
+  The battery talks to the inverter over a proprietary DC-coupled link; third-party
+  monitoring is via the inverter's SunSpec Modbus. The battery's state-of-energy /
+  health / power / temperature / status appear as SunSpec battery registers (model 802)
+  via the inverter — but model 802 sits at a chain-discovered offset, not a fixed address:
+  the scanner walks the chain from 40069 and reports where 802 lives. The offsets inside
+  model 802 are per the SunSpec Alliance Battery Model spec, which is not in the cited
+  tech note, so they are not transcribed here — see the sunspec_common profile.
+wiring_notes: >
+  Modbus TCP port 1502 (disabled by default; enable in SetApp; default device ID 1;
+  single connection; 2-minute idle timeout) or Modbus RTU over RS485, SunSpec (Non-SE
+  Logger) protocol, device ID 1-247, default baud 115200 bps.
+transport_defaults: {}
+
+read_blocks: []
+
+metrics: []

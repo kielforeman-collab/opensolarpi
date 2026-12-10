@@ -1,0 +1,24 @@
+id: victron_lithium_gx
+vendor: Victron Energy
+model: lithium via GX (SuperPack / LFP-Smart)
+kind: battery_bms
+
+firmware:
+  support: stub
+  support_note: "GX Modbus-TCP path documented (com.victronenergy.battery, regs 259-319, FC03/04, port 502); per-register table not yet transcribed from the Victron Excel register list"
+  brand_key: victron
+  poll_fc: holding
+  pack_access: not_on_pack_bus
+  no_rtu: true
+
+description: >
+  Victron lithium via GX (SuperPack / LFP-Smart). GX Modbus-TCP path documented
+  (com.victronenergy.battery, regs 259-319, FC03/04, port 502); per-register table not
+  yet transcribed from the Victron Excel register list.
+wiring_notes: >
+  Modbus TCP port 502 on the GX device; com.victronenergy.battery service.
+transport_defaults: {}
+
+read_blocks: []
+
+metrics: []
