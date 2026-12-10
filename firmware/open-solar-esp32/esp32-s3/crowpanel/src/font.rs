@@ -78,7 +78,7 @@ impl Font for AtlasFont {
     /// coverage byte alpha-blends over the framebuffer; in E-ink mode
     /// (`fb.mono`) coverage >= 128 paints ink and anything less is left
     /// alone, so the output stays pure black-on-white.
-    fn draw_text(&self, fb: &mut Fb<Self>, x: i32, y: i32, s: &str, scale: u8, color: u16) {
+    fn draw_text<G: Font>(&self, fb: &mut Fb<G>, x: i32, y: i32, s: &str, scale: u8, color: u16) {
         let baseline = y + cap_px(scale);
         let mut pen = x as f32;
         for ch in s.chars().map(|c| c.to_ascii_uppercase()) {

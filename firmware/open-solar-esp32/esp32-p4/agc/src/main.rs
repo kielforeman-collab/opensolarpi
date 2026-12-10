@@ -24,6 +24,7 @@
 
 mod crow_screens;
 mod crow_theme;
+mod font;
 mod screens;
 
 #[cfg(target_os = "espidf")]
