@@ -14,7 +14,7 @@ to show live readings (network features such as OTA are the exception; see §9).
 
 **Naming:** Kiel named this "open solar ESP32" and asked for that as the
 subfolder name in the repo. This plan lives at
-`firmware/open-solar-esp32/PLAN.md`. There was no `firmware/` directory in the
+`firmware/esp32/PLAN.md`. There was no `firmware/` directory in the
 repo before this — top-level component dirs are `edge/`, `web/`, `cli/`,
 `pi-native/`, `pi-native-egui/`, `simulators/`, etc. — so this creates a new
 top-level `firmware/` directory for firmware projects, with this project as its
@@ -72,7 +72,7 @@ code it will describe.
   constraints.
 - Wintermute (Muse) implements it in `muse/`. Gemini takes this same plan
   and implements it in `gemini/`. Neither touches the other's folder, and
-  neither touches anything outside `firmware/open-solar-esp32/`.
+  neither touches anything outside `firmware/esp32/`.
 - **No cheating.** Neither implementation may look in the other's folder —
   no reading, copying, or peeking at the other one's code until Kiel
   compares them.
@@ -530,7 +530,7 @@ so the review can catch it before code is written.
 Explicit list. Please confirm, correct, or reject each one — silence is not
 approval for the items marked **needs explicit yes**.
 
-1. **Folder:** `firmware/open-solar-esp32/` as the project home, creating a
+1. **Folder:** `firmware/esp32/` as the project home, creating a
    new top-level `firmware/` directory. Alternative: `docs/` plan + code
    elsewhere. (Proposed here because the plan seeds the code location.)
 2. **Toolchain:** ESP-IDF v5.5.x + std Rust + Slint (§3). Includes accepting
