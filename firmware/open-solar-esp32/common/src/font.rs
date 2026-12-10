@@ -242,6 +242,18 @@ pub fn glyph_for(ch: char) -> [u8; 5] {
         '!' => glyph([
             "..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#..",
         ]),
+        // Up triangle (charging direction marker) — from crowpanel.
+        '▲' => glyph([
+            "..#..", ".###.", "#####", "#####", "#####", ".....", ".....",
+        ]),
+        // Down triangle (discharging direction marker) — from crowpanel.
+        '▼' => glyph([
+            ".....", ".....", "#####", "#####", ".###.", "..#..", ".....",
+        ]),
+        // Check mark (no-alarms pill) — from crowpanel.
+        '✓' => glyph([
+            "....#", "....#", "...#.", "#..#.", "#.#..", ".#...", ".....",
+        ]),
         _ => [0; 5],
     }
 }
@@ -254,9 +266,17 @@ mod tests {
     fn all_glyphs_fit_5x7() {
         // Every supported char must map to exactly 5 columns; spot-check
         // a few glyphs have pixels (i.e. the row art parsed).
-        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:%/-+()<>=°·!".chars() {
+        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:%/-+()<>=°·!▲▼✓".chars() {
             let g = glyph_for(ch);
             assert_eq!(g.len(), 5);
+        }
+        // Marker glyphs the clean-room UI draws must have pixels —
+        // a missing marker renders as a blank and reads as a bug.
+        for ch in "▲▼✓".chars() {
+            assert!(
+                glyph_for(ch).iter().any(|c| *c != 0),
+                "marker {ch} has no pixels"
+            );
         }
         assert_ne!(glyph_for('A'), [0; 5]);
         assert_ne!(glyph_for('8'), [0; 5]);

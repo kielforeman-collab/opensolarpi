@@ -150,6 +150,8 @@ pub enum Action {
     Goto(AgcScreen),
     Back,
     ToggleSound,
+    /// Ninth menu row: switch to the clean-room CrowPanel UI.
+    SwitchToCrow,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1170,7 +1172,8 @@ fn settings_rows() -> Vec<(String, String)> {
     ]
 }
 
-/// Hamburger menu overlay: lists all eight screens.
+/// Hamburger menu overlay: lists all eight screens, plus a ninth row
+/// that switches to the clean-room CrowPanel UI (`crow_screens.rs`).
 fn render_menu(fb: &mut Fb, current: AgcScreen, lay: &Layout) {
     let b = lay.body;
     fb.fill_rect(0, 0, lay.w, lay.h, 0x0000);
@@ -1179,13 +1182,17 @@ fn render_menu(fb: &mut Fb, current: AgcScreen, lay: &Layout) {
         fb.rect(636, 12, 140, 40, GREEN);
         fb.text_center(706, 23, "X CLOSE", b, GREEN);
         for (i, sc) in AgcScreen::ALL.iter().enumerate() {
-            let y = 72 + i as i32 * 44;
+            let y = 68 + i as i32 * 40;
             fb.rect(12, y, 776, 36, GREEN);
             let marker = if *sc == current { "> " } else { "  " };
             fb.text(24, y + 8, &format!("{}{}", marker, sc.title()), b, GREEN);
             fb.text_right(776, y + 8, &format!("{}", i + 1), b, DIM);
         }
-        fb.text(12, 436, "TAP A ROW TO OPEN", b, DIM);
+        let y = 68 + 8 * 40;
+        fb.rect(12, y, 776, 36, GREEN);
+        fb.text(24, y + 8, "  CLEAN-ROOM UI", b, GREEN);
+        fb.text_right(776, y + 8, "9", b, DIM);
+        fb.text(12, 440, "TAP A ROW TO OPEN", b, DIM);
         return;
     }
     fb.text(16, 24, "MENU", lay.head, GREEN);
@@ -1198,7 +1205,11 @@ fn render_menu(fb: &mut Fb, current: AgcScreen, lay: &Layout) {
         fb.text(32, y + 18, &format!("{}{}", marker, sc.title()), b, GREEN);
         fb.text_right(1248, y + 18, &format!("{}", i + 1), b, DIM);
     }
-    fb.text(16, 688, "TAP A ROW TO OPEN · TAP X TO CLOSE", b, DIM);
+    let y = 96 + 8 * 72;
+    fb.rect(16, y, 1248, 60, GREEN);
+    fb.text(32, y + 18, "  CLEAN-ROOM UI", b, GREEN);
+    fb.text_right(1248, y + 18, "9", b, DIM);
+    fb.text(16, 744, "TAP A ROW TO OPEN · TAP X TO CLOSE", b, DIM);
 }
 
 pub fn render(fb: &mut Fb, s: &m::SystemState, screen: AgcScreen, menu_open: bool) {
@@ -1272,7 +1283,7 @@ pub fn hit_at(
             return Some(Action::CloseMenu);
         }
         let (row_y, row_pitch, row_h) = if lay.small {
-            (72, 44, 36)
+            (68, 40, 36)
         } else {
             (96, 72, 60)
         };
@@ -1286,6 +1297,16 @@ pub fn hit_at(
             if row.contains(x, y) {
                 return Some(Action::Goto(*sc));
             }
+        }
+        // Ninth row: switch to the clean-room CrowPanel UI.
+        let crow_row = Rect {
+            x: lay.margin,
+            y: row_y + 8 * row_pitch,
+            w: lay.right - lay.margin,
+            h: row_h,
+        };
+        if crow_row.contains(x, y) {
+            return Some(Action::SwitchToCrow);
         }
         return None;
     }
