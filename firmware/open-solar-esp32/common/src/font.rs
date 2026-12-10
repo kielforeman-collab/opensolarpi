@@ -12,7 +12,8 @@
 //!   spacing between characters; scale 2x/3x/4x is applied by the
 //!   framebuffer text routines.
 //! - The pre-rasterized Inter atlas (`AtlasFont`) lives in
-//!   `esp32-s3/crowpanel` with its build.rs and assets and implements
+//!   `esp32-s3/crowpanel` (and, for the P4 Crow UI, in
+//!   `esp32-p4/agc`) with its build.rs and assets and implements
 //!   the same trait — the firmware never parses a font at runtime.
 //!
 //! Charset is deliberately small and all-caps: A–Z, 0–9, space and the
@@ -23,12 +24,19 @@ use crate::fb::Fb;
 /// The text interface: measure first, then blit. `draw_text` takes the
 /// cap-top as `y`, matching the old bitmap convention so call sites in
 /// every variant keep their meaning.
+///
+/// `draw_text` is generic over the framebuffer's font type on purpose:
+/// a crate can share one framebuffer between two UIs that draw text
+/// with different fonts (the AGC crate's `Fb<BitmapFont>` serves both
+/// the wireframe UI and the Crow UI, which draws through `AtlasFont`).
+/// The drawing font is `self`; the framebuffer's own font only matters
+/// for its `text()` convenience calls.
 pub trait Font: Default + Copy {
     /// Pixel width of `s` at `scale` (no trailing spacing after the
     /// last char).
     fn text_width(&self, s: &str, scale: u8) -> usize;
     /// Draw `s` with its cap-top at (`x`, `y`).
-    fn draw_text(&self, fb: &mut Fb<Self>, x: i32, y: i32, s: &str, scale: u8, color: u16);
+    fn draw_text<G: Font>(&self, fb: &mut Fb<G>, x: i32, y: i32, s: &str, scale: u8, color: u16);
 }
 
 /// The 5x7 bitmap font (AGC wireframe UI). All-caps by design.
@@ -45,7 +53,7 @@ impl Font for BitmapFont {
         }
     }
 
-    fn draw_text(&self, fb: &mut Fb<Self>, x: i32, y: i32, s: &str, scale: u8, color: u16) {
+    fn draw_text<G: Font>(&self, fb: &mut Fb<G>, x: i32, y: i32, s: &str, scale: u8, color: u16) {
         let sc = scale as i32;
         let mut x = x;
         for ch in s.chars() {

@@ -37,6 +37,7 @@
 
 use open_solar_esp32_common::demo;
 use open_solar_esp32_common::font::Font;
+use open_solar_esp32_common::inverters::ruixu;
 
 use crate::fb::Fb;
 use crate::font::AtlasFont;
@@ -461,7 +462,7 @@ fn render_flow(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     let r = lay.flow_inv;
     fb.fill_rect(r.x, r.y, r.w, r.h, pal.inv_bg);
     fb.rect_thick(r.x, r.y, r.w, r.h, pal.line, pal.outline_w);
-    fb.text(r.x + 12, r.y + 16, "INVERTER - RX-12K", 2, pal.inv_label);
+    fb.text(r.x + 12, r.y + 16, ruixu::INVERTER_CARD_TITLE, 2, pal.inv_label);
     let dir = if demo::gen_running(s) {
         "GEN / BATTERY"
     } else if demo::batt_direction(s).0 == "DISCHARGING" {

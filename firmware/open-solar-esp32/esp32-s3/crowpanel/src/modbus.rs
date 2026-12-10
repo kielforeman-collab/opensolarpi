@@ -26,10 +26,10 @@ use open_solar_esp32_common::modbus as common;
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::modbus::{ModbusError, UartIo, FC_READ_INPUT};
 
-/// Slave id of the RX-12K inverter on the shared bus.
-/// VERIFY — convention from the build schematic; the Phase 3 scan
-/// confirms it (probe tries 1 first, then falls back to a full scan).
-pub const SLAVE_INVERTER: u8 = 1;
+/// Slave id of the RX-12K inverter on the shared bus lives in the
+/// brand module: `open_solar_esp32_common::inverters::ruixu::SLAVE_ID`
+/// (placeholder from the build schematic — the Phase 3 scan confirms
+/// it; the probe tries it first, then falls back to a full scan).
 /// Slave id of the BMS master pack (Pack 1) on the shared bus.
 /// VERIFY — same caveat.
 pub const SLAVE_BMS: u8 = 2;

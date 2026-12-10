@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::cpu::{CpuMeter, CpuTemp};
 use open_solar_esp32_common::demo;
+use open_solar_esp32_common::inverters::ruixu;
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::touch::{Gt911Config, Touch, TOUCH_ADDR, TOUCH_ADDR_ALT};
 use open_solar_esp32_model as m;
@@ -254,7 +255,7 @@ fn main() -> anyhow::Result<()> {
             if !probed {
                 probed = true;
                 if let Some(b) = &mut bus {
-                    let found = b.probe_slaves(1..=2);
+                    let found = b.probe_slaves(ruixu::SLAVE_ID..=modbus::SLAVE_BMS);
                     log::info!(
                         "crowpanel: modbus probe found slaves {:?} (register map unverified — staying on demo)",
                         found

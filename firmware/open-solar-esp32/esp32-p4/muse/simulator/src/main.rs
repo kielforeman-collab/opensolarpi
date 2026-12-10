@@ -63,7 +63,10 @@ impl UiActions for Sim {
         *self.menu_open.lock().unwrap() = false;
     }
     fn toggle_theme(&self) {
-        self.with_state(|s| s.light_theme = !s.light_theme);
+        self.with_state(|s| {
+            s.light_theme = !s.light_theme;
+            s.eink_theme = false;
+        });
     }
     fn toggle_sound(&self) {
         self.with_state(|s| s.sound_on = !s.sound_on);
@@ -145,6 +148,38 @@ impl UiActions for Sim {
             Ok(_) => eprintln!("sim: generator stop requested"),
             Err(reason) => eprintln!("sim: generator stop refused — {}", reason.banner()),
         }
+    }
+    fn crow_navigate(&self, screen: i32) {
+        self.with_state(|s| {
+            s.crow_screen = m::CrowScreen::from_index(screen);
+            s.crow_drawer_open = false;
+        });
+    }
+    fn crow_toggle_drawer(&self) {
+        self.with_state(|s| s.crow_drawer_open = !s.crow_drawer_open);
+    }
+    fn crow_set_theme(&self, theme: i32) {
+        self.with_state(|s| match theme {
+            0 => {
+                s.light_theme = true;
+                s.eink_theme = false;
+            }
+            1 => {
+                s.light_theme = false;
+                s.eink_theme = false;
+            }
+            2 => s.eink_theme = true,
+            _ => {}
+        });
+    }
+    fn crow_battery_page(&self, page: i32) {
+        self.with_state(|s| s.crow_battery_page = page.clamp(0, 1) as u8);
+    }
+    fn crow_set_mode(&self, crow: bool) {
+        self.with_state(|s| {
+            s.crow_mode = crow;
+            s.crow_drawer_open = false;
+        });
     }
 }
 
@@ -249,6 +284,7 @@ fn main() {
     if !small_only && !light_only {
         for &screen in &screens {
             sim.with_state(|s| {
+                s.crow_mode = false;
                 s.screen = screen;
                 s.small_layout = false;
                 s.light_theme = false;
@@ -263,6 +299,7 @@ fn main() {
     if !light_only {
         for &screen in &screens {
             sim.with_state(|s| {
+                s.crow_mode = false;
                 s.screen = screen;
                 s.small_layout = true;
                 s.light_theme = false;
@@ -276,6 +313,7 @@ fn main() {
     // --- light theme: flow screen, 1280x800 ---
     if !small_only {
         sim.with_state(|s| {
+            s.crow_mode = false;
             s.screen = m::Screen::PowerFlow;
             s.small_layout = false;
             s.light_theme = true;
@@ -288,6 +326,7 @@ fn main() {
     // --- interaction shots ---
     // Menu open over the flow screen.
     sim.with_state(|s| {
+        s.crow_mode = false;
         s.screen = m::Screen::PowerFlow;
         s.small_layout = false;
         s.light_theme = false;
@@ -304,6 +343,7 @@ fn main() {
 
     // Settings with DHCP off and the keypad mid-edit (typed 192.168.1.6).
     sim.with_state(|s| {
+        s.crow_mode = false;
         s.screen = m::Screen::Settings;
         s.small_layout = false;
         s.light_theme = false;
@@ -324,6 +364,7 @@ fn main() {
 
     // Generator screen: exercise the slider callbacks end to end.
     sim.with_state(|s| {
+        s.crow_mode = false;
         s.screen = m::Screen::Generator;
         s.small_layout = false;
         s.light_theme = false;
@@ -345,6 +386,7 @@ fn main() {
     // Stale-data shot: no poll ever arrived — every live reading renders
     // "—" and the STALE DATA badge shows (PLAN.md §4).
     sim.with_state(|s| {
+        s.crow_mode = false;
         s.screen = m::Screen::PowerFlow;
         s.small_layout = false;
         s.light_theme = false;
@@ -357,6 +399,104 @@ fn main() {
         let state = sim.state.lock().unwrap().clone();
         assert!(state.any_stale(), "stale shot must actually be stale");
         let path = out_dir.join("flow-stale-1280x800.png");
+        render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
+    }
+
+    // --- clean-room UI: every Crow screen, 1280x800 light (the default)
+    // --- plus dark and e-ink, and the small layout at 640x480. ---
+    let crow_screens: [(m::CrowScreen, &str); 5] = [
+        (m::CrowScreen::Flow, "crow-flow"),
+        (m::CrowScreen::Charging, "crow-charging"),
+        (m::CrowScreen::Battery, "crow-battery"),
+        (m::CrowScreen::History, "crow-history"),
+        (m::CrowScreen::Generator, "crow-generator"),
+    ];
+    // Light (default theme), 1280x800.
+    for &(screen, name) in &crow_screens {
+        sim.with_state(|s| {
+            s.crow_mode = true;
+            s.crow_screen = screen;
+            s.crow_drawer_open = false;
+            s.crow_battery_page = 0;
+            s.small_layout = false;
+            s.light_theme = true;
+            s.eink_theme = false;
+            s.demo_mode = true;
+            s.now_ms = 10_000;
+            s.mark_all_live();
+        });
+        let state = sim.state.lock().unwrap().clone();
+        let path = out_dir.join(format!("{}-1280x800-light.png", name));
+        render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
+    }
+    // Dark and E-ink, flow screen only, 1280x800.
+    for (light, eink, theme) in [(false, false, "dark"), (false, true, "eink")] {
+        sim.with_state(|s| {
+            s.crow_mode = true;
+            s.crow_screen = m::CrowScreen::Flow;
+            s.crow_drawer_open = false;
+            s.small_layout = false;
+            s.light_theme = light;
+            s.eink_theme = eink;
+            s.demo_mode = true;
+            s.now_ms = 10_000;
+            s.mark_all_live();
+        });
+        let state = sim.state.lock().unwrap().clone();
+        let path = out_dir.join(format!("crow-flow-1280x800-{}.png", theme));
+        render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
+    }
+    // Small layout, every Crow screen, 640x480 light.
+    for &(screen, name) in &crow_screens {
+        sim.with_state(|s| {
+            s.crow_mode = true;
+            s.crow_screen = screen;
+            s.crow_drawer_open = false;
+            s.crow_battery_page = 0;
+            s.small_layout = true;
+            s.light_theme = true;
+            s.eink_theme = false;
+            s.demo_mode = true;
+            s.now_ms = 10_000;
+            s.mark_all_live();
+        });
+        let state = sim.state.lock().unwrap().clone();
+        let path = out_dir.join(format!("{}-640x480-light.png", name));
+        render(&ui, &window, &state, 640, 480, path.to_str().unwrap());
+    }
+    // Drawer open over the flow screen, 1280x800 light.
+    sim.with_state(|s| {
+        s.crow_mode = true;
+        s.crow_screen = m::CrowScreen::Flow;
+        s.crow_drawer_open = true;
+        s.small_layout = false;
+        s.light_theme = true;
+        s.eink_theme = false;
+        s.demo_mode = true;
+        s.now_ms = 10_000;
+        s.mark_all_live();
+    });
+    {
+        let state = sim.state.lock().unwrap().clone();
+        let path = out_dir.join("crow-drawer-open-1280x800.png");
+        render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
+    }
+    // Battery detail page 2 (packs 6-10), 1280x800 light.
+    sim.with_state(|s| {
+        s.crow_mode = true;
+        s.crow_screen = m::CrowScreen::Battery;
+        s.crow_drawer_open = false;
+        s.crow_battery_page = 1;
+        s.small_layout = false;
+        s.light_theme = true;
+        s.eink_theme = false;
+        s.demo_mode = true;
+        s.now_ms = 10_000;
+        s.mark_all_live();
+    });
+    {
+        let state = sim.state.lock().unwrap().clone();
+        let path = out_dir.join("crow-battery-p2-1280x800.png");
         render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
     }
 
@@ -440,6 +580,32 @@ mod tests {
         fn gen_stop(&self) {
             self.inner.gen_stop();
         }
+        fn crow_navigate(&self, screen: i32) {
+            self.inner.crow_navigate(screen);
+        }
+        fn crow_toggle_drawer(&self) {
+            match self.inner.state.try_lock() {
+                Ok(mut s) => {
+                    s.crow_drawer_open = !s.crow_drawer_open;
+                    self.lock_free_during_callback.store(true, Ordering::SeqCst);
+                }
+                Err(_) => {
+                    // Lock held by the dispatch site: the real callback
+                    // would block here forever. Record it, don't hang.
+                    self.lock_free_during_callback
+                        .store(false, Ordering::SeqCst);
+                }
+            }
+        }
+        fn crow_set_theme(&self, theme: i32) {
+            self.inner.crow_set_theme(theme);
+        }
+        fn crow_battery_page(&self, page: i32) {
+            self.inner.crow_battery_page(page);
+        }
+        fn crow_set_mode(&self, crow: bool) {
+            self.inner.crow_set_mode(crow);
+        }
     }
 
     /// Regression test for the touch deadlock (Dec 8, 2026).
@@ -477,12 +643,14 @@ mod tests {
         wire_callbacks(&ui, probe.clone());
 
         // --- phase 1: fixed pattern — snapshot, drop, dispatch, re-lock.
-        // Hamburger pill: x 16..64, y 8..60 in the 1280x800 window.
+        // Crow hamburger: x 19..90, y 10..80 in the 1280x800 window (the
+        // Crow UI is the default now, so the tap hits the Crow drawer,
+        // not the classic menu).
         use slint::platform::{PointerEventButton, WindowEvent};
         let pos = slint::LogicalPosition::new(40.0, 34.0);
         {
-            let g = sim.menu_open.lock().unwrap();
-            assert!(!*g, "menu starts closed");
+            let g = sim.state.lock().unwrap();
+            assert!(!g.crow_drawer_open, "drawer starts closed");
         } // guard dropped before dispatch — this is the fix.
         let _ = window.dispatch_event_with_result(WindowEvent::PointerPressed {
             position: pos,
@@ -496,7 +664,10 @@ mod tests {
             probe.lock_free_during_callback.load(Ordering::SeqCst),
             "callback must run with the shared lock free (guard dropped before dispatch)"
         );
-        assert!(*sim.menu_open.lock().unwrap(), "tap must toggle the menu");
+        assert!(
+            sim.state.lock().unwrap().crow_drawer_open,
+            "tap must toggle the drawer"
+        );
 
         // --- phase 2: the old pattern deadlocks (mechanism proof).
         let (tx, rx) = mpsc::channel();

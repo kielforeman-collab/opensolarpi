@@ -1,0 +1,779 @@
+//! Gateway — the layer between the two Modbus buses and the UI.
+//!
+//! One read-only view of a two-bus system. The panel has two buses
+//! with different devices on them — the inverter bus (muse UART1; on
+//! crowpanel the shared bus, inverter slave) and the pack bus (muse
+//! UART2 via the Pack 1 BMS master; on crowpanel the shared bus, BMS
+//! slave) — and the UI wants one picture: inverter + bank + packs,
+//! each with a freshness timestamp. The gateway is that layer: it
+//! routes and schedules polls across the two buses, one device at a
+//! time by address, and presents the single `GatewayView`.
+//!
+//! What this is NOT: it is not the Waveshare RS485-to-Ethernet
+//! gateway in `docs/WIRING.md` / `plan.md` — that is a physical
+//! transport (Modbus TCP / RTU-over-TCP) for the Pi daemon's HAL,
+//! a different layer. It is not a second Victron GX / Schneider
+//! Conext Gateway either — those are inverter-side boxes that present
+//! a device's registers over Modbus TCP; this gateway schedules polls
+//! over the panel's own two RS485 buses. There was no existing
+//! firmware-side gateway layer to build on — the variant crates poll
+//! their channels directly (`muse::modbus`, `crowpanel::modbus`) —
+//! so this module is new, and it reuses their shape: the same
+//! `ScanTransport` the scanner runs over, the same brand tables.
+//!
+//! Scheduling rules (the shared-bus constraints, from the crowpanel
+//! module docs and the Modbus multidrop model):
+//! - One device at a time per bus: `step` performs exactly ONE poll,
+//!   then advances the round-robin cursor. A slow or dead device
+//!   cannot stall the other bus.
+//! - One shared baud/parity/stop per bus: devices on the same bus
+//!   must agree. `PollPlan::shared_bus_conflict` flags it when the
+//!   installed inverter and battery RTU settings disagree — the
+//!   fallback is the second bus (UART2), as the crowpanel docs say.
+//! - Read-only: there is no write method anywhere in this module.
+//!   Generator Start/Stop stays LOCKED (`model::safety::
+//!   GEN_CONTROL_VERIFIED` is false until a live scan verifies the
+//!   link and the register mapping). The gateway never touches a
+//!   generator register.
+//!
+//! Wiring (variant crates own their channels; the trait is the seam):
+//! - muse: implement `ScanTransport` over the two `Rs485Channel`s,
+//!   dispatching on `Bus` (Inverter → UART1 channel, Packs → UART2).
+//! - crowpanel: implement it over the single `SharedBus`, setting the
+//!   slave id per call.
+//!
+//! The gateway itself is transport-agnostic and host-tested against a
+//! fake transport; the poll tasks that call `step` in a loop are
+//! Phase 4 work (PLAN.md §8 P4), not this module.
+
+use crate::batteries::{self, BusConfig};
+use crate::scanner::{Bus, ScanTransport};
+use open_solar_esp32_model as m;
+
+/// One scheduled poll: a single read of one device.
+#[derive(Clone, Copy, Debug)]
+pub struct PollSlot {
+    /// Which bus to read on.
+    pub bus: Bus,
+    /// Slave id to ask.
+    pub slave: u8,
+    /// Function code (FC03 holding / FC04 input).
+    pub fc: u8,
+    /// First register address.
+    pub addr: u16,
+    /// Registers to read.
+    pub count: u16,
+    /// Brand the slot reads for (decode uses its table).
+    pub brand: &'static str,
+    /// Pack index for per-pack slots (`Some` only when one slave is
+    /// one pack, e.g. PACE DIP addresses); `None` otherwise.
+    pub pack_index: Option<u8>,
+}
+
+/// The poll schedule for an install: every slot, in round-robin
+/// order, plus the per-bus RTU settings and the shared-bus check.
+#[derive(Clone, Debug)]
+pub struct PollPlan {
+    /// Slots in round-robin order (inverter and pack slots interleave
+    /// by construction: inverter slots first, then pack slots, and
+    /// `Gateway::step` walks them in order).
+    pub slots: Vec<PollSlot>,
+    /// RTU settings the inverter bus needs, if published.
+    pub inverter_rtu: Option<BusConfig>,
+    /// RTU settings the pack bus needs, if published.
+    pub packs_rtu: Option<BusConfig>,
+    /// True when the two RTU settings are both published and disagree
+    /// — the devices cannot share one bus; use the second bus (UART2).
+    pub shared_bus_conflict: bool,
+}
+
+impl PollPlan {
+    /// Build the schedule for an install: the installed inverter
+    /// brand on the inverter bus (at `inverter_slave`) and the
+    /// installed battery brand on the pack bus (master at
+    /// `pack_master_slave`, or per-pack slaves for PACE-style brands).
+    /// Unknown brands contribute no slots.
+    pub fn for_system(
+        inverter_brand: &'static str,
+        battery_brand: &'static str,
+        inverter_slave: u8,
+        pack_master_slave: u8,
+    ) -> PollPlan {
+        let mut slots = Vec::new();
+        let mut inverter_rtu = None;
+        let mut packs_rtu = None;
+
+        if let Some(p) = batteries::profile(inverter_brand) {
+            inverter_rtu = p.rtu;
+            slots.extend(slots_for_table(
+                p.brand,
+                Bus::Inverter,
+                inverter_slave,
+                p.poll_fc,
+                p.registers,
+                None,
+            ));
+        }
+        if let Some(p) = batteries::profile(battery_brand) {
+            packs_rtu = p.rtu;
+            match p.pack_access {
+                batteries::PackAccess::ViaMaster => {
+                    slots.extend(slots_for_table(
+                        p.brand,
+                        Bus::Packs,
+                        pack_master_slave,
+                        p.poll_fc,
+                        p.registers,
+                        None,
+                    ));
+                }
+                batteries::PackAccess::PerPackSlave { max_packs } => {
+                    for slave in 0..max_packs {
+                        slots.extend(slots_for_table(
+                            p.brand,
+                            Bus::Packs,
+                            slave,
+                            p.poll_fc,
+                            p.registers,
+                            Some(slave),
+                        ));
+                    }
+                }
+                batteries::PackAccess::NotOnPackBus => {}
+            }
+        }
+
+        let shared_bus_conflict = match (inverter_rtu, packs_rtu) {
+            (Some(a), Some(b)) => rtu_conflicts(a, b),
+            _ => false,
+        };
+        PollPlan {
+            slots,
+            inverter_rtu,
+            packs_rtu,
+            shared_bus_conflict,
+        }
+    }
+}
+
+/// Two RTU settings conflict when both are published and disagree on
+/// baud, on parity (when both are known), or on stop bits (when both
+/// are known). Unknown parity / stop bits never conflict — they are
+/// not assumed.
+fn rtu_conflicts(a: BusConfig, b: BusConfig) -> bool {
+    if a.baud != b.baud {
+        return true;
+    }
+    use batteries::Parity;
+    match (a.parity, b.parity) {
+        (Parity::Unknown, _) | (_, Parity::Unknown) => {}
+        (x, y) if x != y => return true,
+        _ => {}
+    }
+    match (a.stop_bits, b.stop_bits) {
+        (Some(x), Some(y)) if x != y => return true,
+        _ => {}
+    }
+    false
+}
+
+/// Maximum registers in one slot read (Modbus allows 125; 64 keeps
+/// the response inside the 256-byte buffer in `modbus::read_registers`).
+pub const MAX_SLOT_REGS: u16 = 64;
+/// Bridge gaps of up to this many registers inside one slot read.
+pub const MAX_SLOT_GAP: u16 = 8;
+
+/// Group a brand's register table into slot reads: contiguous runs,
+/// bridging gaps of up to `MAX_SLOT_GAP` registers, each run at most
+/// `MAX_SLOT_REGS` registers wide. An empty table becomes one probe
+/// slot (address 0, one register — a live check that something
+/// answers at all).
+fn slots_for_table(
+    brand: &'static str,
+    bus: Bus,
+    slave: u8,
+    fc: u8,
+    table: &[crate::inverters::Register],
+    pack_index: Option<u8>,
+) -> Vec<PollSlot> {
+    if table.is_empty() {
+        return vec![PollSlot {
+            bus,
+            slave,
+            fc,
+            addr: 0,
+            count: 1,
+            brand,
+            pack_index,
+        }];
+    }
+    let mut slots = Vec::new();
+    let mut start = table[0].addr;
+    let mut end = table[0].addr + table[0].count as u16;
+    for r in &table[1..] {
+        let r_end = r.addr + r.count as u16;
+        if r.addr <= end + MAX_SLOT_GAP && r_end - start <= MAX_SLOT_REGS {
+            if r_end > end {
+                end = r_end;
+            }
+        } else {
+            slots.push(PollSlot {
+                bus,
+                slave,
+                fc,
+                addr: start,
+                count: end - start,
+                brand,
+                pack_index,
+            });
+            start = r.addr;
+            end = r_end;
+        }
+    }
+    slots.push(PollSlot {
+        bus,
+        slave,
+        fc,
+        addr: start,
+        count: end - start,
+        brand,
+        pack_index,
+    });
+    slots
+}
+
+/// The single read-only view the gateway presents to the UI.
+#[derive(Clone, Debug)]
+pub struct GatewayView {
+    /// Inverter-domain SOC, % (e.g. Sigenergy plant ESS SOC).
+    pub inverter_soc: Option<f32>,
+    /// Inverter-domain power, kW (+ charging).
+    pub inverter_power_kw: Option<f32>,
+    /// Pack-domain SOC, % (pack bus).
+    pub battery_soc: Option<f32>,
+    /// Pack-domain voltage, V.
+    pub battery_voltage_v: Option<f32>,
+    /// Pack-domain power, kW (+ charging).
+    pub battery_power_kw: Option<f32>,
+    /// Number of packs, where a map reports it.
+    pub pack_count: Option<u16>,
+    /// Per-pack readings (index = pack position).
+    pub packs: [Option<m::Pack>; m::PACK_COUNT],
+    /// Monotonic ms of the last valid inverter-bus poll.
+    pub inverter_ts_ms: Option<u64>,
+    /// Monotonic ms of the last valid pack-bus poll.
+    pub packs_ts_ms: Option<u64>,
+    /// Base address of the SunSpec battery model (802), once the
+    /// scanner has located it (`None` until then).
+    pub sunspec_802_base: Option<u16>,
+}
+
+impl Default for GatewayView {
+    fn default() -> Self {
+        Self {
+            inverter_soc: None,
+            inverter_power_kw: None,
+            battery_soc: None,
+            battery_voltage_v: None,
+            battery_power_kw: None,
+            pack_count: None,
+            packs: [None; m::PACK_COUNT],
+            inverter_ts_ms: None,
+            packs_ts_ms: None,
+            sunspec_802_base: None,
+        }
+    }
+}
+
+/// What one `step` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepOutcome {
+    /// A poll ran: which bus/slave, and whether it answered.
+    Polled { bus: Bus, slave: u8, ok: bool },
+    /// No slots in the plan — nothing to poll.
+    Idle,
+}
+
+/// The gateway: a poll plan, a round-robin cursor, and the view.
+pub struct Gateway {
+    plan: PollPlan,
+    inverter_brand: &'static str,
+    battery_brand: &'static str,
+    cursor: usize,
+    view: GatewayView,
+}
+
+impl Gateway {
+    /// Build a gateway for an install.
+    pub fn new(plan: PollPlan, inverter_brand: &'static str, battery_brand: &'static str) -> Self {
+        Self {
+            plan,
+            inverter_brand,
+            battery_brand,
+            cursor: 0,
+            view: GatewayView::default(),
+        }
+    }
+
+    /// The plan this gateway polls.
+    pub fn plan(&self) -> &PollPlan {
+        &self.plan
+    }
+
+    /// The installed brands this gateway polls for (inverter, battery).
+    pub fn brands(&self) -> (&'static str, &'static str) {
+        (self.inverter_brand, self.battery_brand)
+    }
+
+    /// The current read-only view.
+    pub fn view(&self) -> &GatewayView {
+        &self.view
+    }
+
+    /// Record the SunSpec battery-model base address the scanner
+    /// found, so the UI can show the battery block is located.
+    pub fn set_sunspec_802_base(&mut self, base: u16) {
+        self.view.sunspec_802_base = Some(base);
+    }
+
+    /// Perform exactly ONE poll — the next slot in round-robin order —
+    /// decode it into the view, and advance the cursor. A failed poll
+    /// still advances: a dead device must not stall the other bus.
+    /// `now_ms` is monotonic ms since boot, for the view timestamps.
+    pub fn step(&mut self, transport: &mut impl ScanTransport, now_ms: u64) -> StepOutcome {
+        if self.plan.slots.is_empty() {
+            return StepOutcome::Idle;
+        }
+        let slot = self.plan.slots[self.cursor];
+        self.cursor = (self.cursor + 1) % self.plan.slots.len();
+        let mut buf = [0u16; MAX_SLOT_REGS as usize];
+        let n = (slot.count as usize).min(buf.len());
+        match transport.read(
+            slot.bus,
+            slot.slave,
+            slot.fc,
+            slot.addr,
+            slot.count,
+            &mut buf[..n],
+        ) {
+            Ok(got) => {
+                self.decode(slot, &buf[..got], now_ms);
+                StepOutcome::Polled {
+                    bus: slot.bus,
+                    slave: slot.slave,
+                    ok: true,
+                }
+            }
+            Err(_) => StepOutcome::Polled {
+                bus: slot.bus,
+                slave: slot.slave,
+                ok: false,
+            },
+        }
+    }
+
+    /// Decode one slot's registers into the view, using the slot
+    /// brand's table and headline addresses.
+    fn decode(&mut self, slot: PollSlot, regs: &[u16], now_ms: u64) {
+        let Some(p) = batteries::profile(slot.brand) else {
+            return;
+        };
+        match slot.bus {
+            Bus::Inverter => self.view.inverter_ts_ms = Some(now_ms),
+            Bus::Packs => self.view.packs_ts_ms = Some(now_ms),
+        }
+        // Decode every table entry inside this slot's range.
+        let mut volts: Option<f32> = None;
+        let mut amps: Option<f32> = None;
+        for r in p.registers {
+            if r.addr < slot.addr || r.addr + r.count as u16 > slot.addr + regs.len() as u16 {
+                continue;
+            }
+            let off = (r.addr - slot.addr) as usize;
+            let raw = match r.kind {
+                crate::inverters::RegKind::U16 => regs[off] as i32,
+                crate::inverters::RegKind::I16 => regs[off] as i16 as i32,
+                crate::inverters::RegKind::U32 => {
+                    ((regs[off] as u32) << 16 | regs[off + 1] as u32) as i32
+                }
+                crate::inverters::RegKind::I32 => {
+                    ((regs[off] as u32) << 16 | regs[off + 1] as u32) as i32
+                }
+                crate::inverters::RegKind::Str => continue,
+            };
+            let value = r.decode(raw);
+            if Some(r.addr) == p.soc_addr {
+                match slot.bus {
+                    Bus::Inverter => self.view.inverter_soc = Some(value),
+                    Bus::Packs => self.view.battery_soc = Some(value),
+                }
+                if let Some(idx) = slot.pack_index {
+                    set_pack_soc(&mut self.view, idx, value);
+                }
+            }
+            if Some(r.addr) == p.voltage_addr {
+                if slot.bus == Bus::Packs {
+                    self.view.battery_voltage_v = Some(value);
+                }
+                volts = Some(value);
+                if let Some(idx) = slot.pack_index {
+                    set_pack_volts(&mut self.view, idx, value);
+                }
+            }
+            if Some(r.addr) == p.current_addr {
+                amps = Some(value);
+            }
+            if Some(r.addr) == p.power_addr {
+                let kw = match r.unit {
+                    "kW" => value,
+                    "W" => value / 1000.0,
+                    _ => value,
+                };
+                match slot.bus {
+                    Bus::Inverter => self.view.inverter_power_kw = Some(kw),
+                    Bus::Packs => self.view.battery_power_kw = Some(kw),
+                }
+            }
+            if Some(r.addr) == p.pack_count_addr {
+                self.view.pack_count = Some(value as u16);
+            }
+            if Some(r.addr) == p.temp_addr {
+                if let Some(idx) = slot.pack_index {
+                    set_pack_temp(&mut self.view, idx, value);
+                }
+            }
+            if Some(r.addr) == p.cycles_addr {
+                if let Some(idx) = slot.pack_index {
+                    set_pack_cycles(&mut self.view, idx, value as u32);
+                }
+            }
+        }
+        // No power register? Compute it from V × I when both were in
+        // this slot's read. The sign follows the BMS current sign,
+        // which is unverified for PACE — the live scan confirms it.
+        if p.power_addr.is_none() {
+            if let (Some(v), Some(i)) = (volts, amps) {
+                if slot.bus == Bus::Packs {
+                    self.view.battery_power_kw = Some(v * i / 1000.0);
+                }
+            }
+        }
+    }
+
+    /// Push the view into the system state the UI reads. Battery
+    /// (pack-bus) values win where both buses report; the inverter
+    /// values are the fallback. Stored energy is SOC × the reference
+    /// bank capacity (`model::BANK_KWH`, 10 × RX-LFP48100). Timestamps
+    /// flow through so the model's staleness rule applies. `gen_locked`
+    /// is deliberately NOT touched — housekeeping owns it (PLAN.md §7).
+    pub fn apply_to_state(&self, state: &mut m::SystemState) {
+        let soc = self.view.battery_soc.or(self.view.inverter_soc);
+        state.batt_soc = soc;
+        state.batt_v = self.view.battery_voltage_v;
+        state.batt_kw = self.view.battery_power_kw.or(self.view.inverter_power_kw);
+        state.batt_kwh = soc.map(|s| s / 100.0 * m::BANK_KWH);
+        state.packs = self.view.packs;
+        state.inverter_ts_ms = self.view.inverter_ts_ms;
+        state.packs_ts_ms = self.view.packs_ts_ms;
+        let fresh = |ts: Option<u64>| {
+            ts.is_some_and(|t| state.now_ms.saturating_sub(t) <= m::STALE_AFTER_MS)
+        };
+        state.modbus_link_live = fresh(state.inverter_ts_ms) || fresh(state.packs_ts_ms);
+    }
+}
+
+fn set_pack_soc(view: &mut GatewayView, idx: u8, soc: f32) {
+    let i = idx as usize;
+    if i < m::PACK_COUNT {
+        let mut pack = view.packs[i].unwrap_or(m::Pack {
+            soc: 0.0,
+            volts: 0.0,
+            temp_c: 0.0,
+            cycles: 0,
+        });
+        pack.soc = soc;
+        view.packs[i] = Some(pack);
+    }
+}
+
+fn set_pack_volts(view: &mut GatewayView, idx: u8, volts: f32) {
+    let i = idx as usize;
+    if i < m::PACK_COUNT {
+        let mut pack = view.packs[i].unwrap_or(m::Pack {
+            soc: 0.0,
+            volts: 0.0,
+            temp_c: 0.0,
+            cycles: 0,
+        });
+        pack.volts = volts;
+        view.packs[i] = Some(pack);
+    }
+}
+
+fn set_pack_temp(view: &mut GatewayView, idx: u8, temp_c: f32) {
+    let i = idx as usize;
+    if i < m::PACK_COUNT {
+        let mut pack = view.packs[i].unwrap_or(m::Pack {
+            soc: 0.0,
+            volts: 0.0,
+            temp_c: 0.0,
+            cycles: 0,
+        });
+        pack.temp_c = temp_c;
+        view.packs[i] = Some(pack);
+    }
+}
+
+fn set_pack_cycles(view: &mut GatewayView, idx: u8, cycles: u32) {
+    let i = idx as usize;
+    if i < m::PACK_COUNT {
+        let mut pack = view.packs[i].unwrap_or(m::Pack {
+            soc: 0.0,
+            volts: 0.0,
+            temp_c: 0.0,
+            cycles: 0,
+        });
+        pack.cycles = cycles;
+        view.packs[i] = Some(pack);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modbus::ModbusError;
+    use std::collections::HashMap;
+
+    /// Fake transport: answers for configured (bus, slave, addr) pairs.
+    struct Fake {
+        answers: HashMap<(u8, u8, u16), Vec<u16>>,
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            Self {
+                answers: HashMap::new(),
+            }
+        }
+        fn answer(&mut self, bus: Bus, slave: u8, addr: u16, regs: &[u16]) {
+            self.answers.insert((bus as u8, slave, addr), regs.to_vec());
+        }
+    }
+
+    impl ScanTransport for Fake {
+        fn read(
+            &mut self,
+            bus: Bus,
+            slave: u8,
+            _fc: u8,
+            addr: u16,
+            count: u16,
+            out: &mut [u16],
+        ) -> Result<usize, ModbusError> {
+            match self.answers.get(&(bus as u8, slave, addr)) {
+                Some(regs) => {
+                    let n = (count as usize).min(regs.len()).min(out.len());
+                    out[..n].copy_from_slice(&regs[..n]);
+                    Ok(n)
+                }
+                None => Err(ModbusError::Timeout),
+            }
+        }
+    }
+
+    #[test]
+    fn plan_for_reference_system_is_two_probe_slots() {
+        // RUiXU inverter + RUiXU battery: no tables, so one probe
+        // slot per bus.
+        let plan = PollPlan::for_system("ruixu", "ruixu", 1, 2);
+        assert_eq!(plan.slots.len(), 2);
+        assert_eq!(plan.slots[0].bus, Bus::Inverter);
+        assert_eq!(plan.slots[0].addr, 0);
+        assert_eq!(plan.slots[1].bus, Bus::Packs);
+        assert!(!plan.shared_bus_conflict);
+    }
+
+    #[test]
+    fn sigenergy_plan_groups_registers_into_bounded_slots() {
+        let plan = PollPlan::for_system("sigenergy", "ruixu", 247, 2);
+        let inv_slots: Vec<_> = plan
+            .slots
+            .iter()
+            .filter(|s| s.bus == Bus::Inverter)
+            .collect();
+        // Plant runs + inverter runs, each at most 64 registers wide.
+        assert!(!inv_slots.is_empty());
+        for s in &inv_slots {
+            assert!(s.count <= MAX_SLOT_REGS, "slot {} wide", s.count);
+        }
+        // The 30500–30556 run is the widest; it must fit in one slot.
+        assert!(inv_slots.iter().any(|s| s.addr == 30500 && s.count == 56));
+    }
+
+    #[test]
+    fn pace_plan_has_one_slot_set_per_pack() {
+        let plan = PollPlan::for_system("ruixu", "sok", 1, 2);
+        let pack_slots: Vec<_> = plan.slots.iter().filter(|s| s.bus == Bus::Packs).collect();
+        // Two runs per pack (head block 0..37, strings 150..190).
+        assert_eq!(pack_slots.len(), 32);
+        assert_eq!(pack_slots[0].pack_index, Some(0));
+        assert_eq!(pack_slots[1].pack_index, Some(0));
+        assert_eq!(pack_slots[30].pack_index, Some(15));
+        assert_eq!(pack_slots[31].slave, 15);
+    }
+
+    #[test]
+    fn shared_bus_conflict_flags_baud_mismatch() {
+        // SolarEdge RTU 115200 vs SOK 9600: cannot share one bus.
+        let plan = PollPlan::for_system("solaredge", "sok", 1, 2);
+        assert!(plan.shared_bus_conflict);
+        // Sigenergy 9600 vs SOK 9600: agree.
+        let plan = PollPlan::for_system("sigenergy", "sok", 247, 2);
+        assert!(!plan.shared_bus_conflict);
+        // Unknown RTU on either side: no conflict claimed.
+        let plan = PollPlan::for_system("ruixu", "ruixu", 1, 2);
+        assert!(!plan.shared_bus_conflict);
+    }
+
+    #[test]
+    fn step_decodes_sigenergy_soc_and_power() {
+        let plan = PollPlan::for_system("sigenergy", "ruixu", 247, 2);
+        let mut gw = Gateway::new(plan, "sigenergy", "ruixu");
+        let mut fake = Fake::new();
+        // Plant slot 30005–30015: SOC at 30014, raw 850 -> 85.0%.
+        // Plant slot 30035–30051: ESS power at 30037 is I32, so raw
+        // 2500 is the LOW word (offset 3), high word 0 -> 2.5 kW.
+        // (Slot reads are by start address; answer the runs the plan
+        // actually built.)
+        fake.answer(
+            Bus::Inverter,
+            247,
+            30005,
+            &[0, 0, 0, 0, 0, 0, 0, 0, 0, 850, 0],
+        );
+        fake.answer(
+            Bus::Inverter,
+            247,
+            30035,
+            &[0, 0, 0, 2500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        );
+        let mut now = 1000u64;
+        let mut saw_soc = false;
+        let mut saw_power = false;
+        for _ in 0..8 {
+            now += 100;
+            let outcome = gw.step(&mut fake, now);
+            assert_ne!(outcome, StepOutcome::Idle);
+            if gw.view().inverter_soc == Some(85.0) {
+                saw_soc = true;
+            }
+            if gw.view().inverter_power_kw == Some(2.5) {
+                saw_power = true;
+            }
+        }
+        assert!(saw_soc, "SOC 85.0% was never decoded");
+        assert!(saw_power, "ESS power 2.5 kW was never decoded");
+    }
+
+    #[test]
+    fn step_round_robins_and_survives_dead_devices() {
+        let plan = PollPlan::for_system("ruixu", "ruixu", 1, 2);
+        let mut gw = Gateway::new(plan, "ruixu", "ruixu");
+        let mut fake = Fake::new();
+        // Only the inverter answers; the pack master stays silent.
+        fake.answer(Bus::Inverter, 1, 0, &[1]);
+        let o1 = gw.step(&mut fake, 1000);
+        assert_eq!(
+            o1,
+            StepOutcome::Polled {
+                bus: Bus::Inverter,
+                slave: 1,
+                ok: true
+            }
+        );
+        let o2 = gw.step(&mut fake, 1100);
+        assert_eq!(
+            o2,
+            StepOutcome::Polled {
+                bus: Bus::Packs,
+                slave: 2,
+                ok: false
+            }
+        );
+        // Cursor wrapped: the inverter is polled again.
+        let o3 = gw.step(&mut fake, 1200);
+        assert_eq!(
+            o3,
+            StepOutcome::Polled {
+                bus: Bus::Inverter,
+                slave: 1,
+                ok: true
+            }
+        );
+        assert_eq!(gw.view().inverter_ts_ms, Some(1200));
+        assert_eq!(gw.view().packs_ts_ms, None);
+    }
+
+    #[test]
+    fn pace_step_fills_one_pack() {
+        let plan = PollPlan::for_system("ruixu", "sok", 1, 2);
+        let mut gw = Gateway::new(plan, "ruixu", "sok");
+        let mut fake = Fake::new();
+        // Pack 0 head block 0..37: current raw 50 (0.50 A), voltage
+        // raw 5320 (53.20 V), SOC 80, cycles 42, temp1 raw 245 (24.5 C).
+        let mut regs = [0u16; 37];
+        regs[0] = 50;
+        regs[1] = 5320;
+        regs[2] = 80;
+        regs[7] = 42;
+        regs[31] = 245;
+        fake.answer(Bus::Packs, 0, 0, &regs);
+        // Step until the pack-0 slot runs (inverter probe first).
+        for i in 0..4 {
+            gw.step(&mut fake, 1000 + i * 100);
+        }
+        let pack = gw.view().packs[0].expect("pack 0 filled");
+        assert!((pack.soc - 80.0).abs() < 0.01);
+        assert!((pack.volts - 53.20).abs() < 0.01);
+        assert!((pack.temp_c - 24.5).abs() < 0.01);
+        assert_eq!(pack.cycles, 42);
+        // Power is computed from V x I: 53.20 * 0.50 / 1000 kW.
+        assert!((gw.view().battery_power_kw.unwrap() - 0.0266).abs() < 0.0001);
+    }
+
+    #[test]
+    fn apply_to_state_maps_view_and_keeps_gen_locked() {
+        let plan = PollPlan::for_system("sigenergy", "ruixu", 247, 2);
+        let mut gw = Gateway::new(plan, "sigenergy", "ruixu");
+        let mut fake = Fake::new();
+        fake.answer(
+            Bus::Inverter,
+            247,
+            30005,
+            &[0, 0, 0, 0, 0, 0, 0, 0, 0, 850, 0],
+        );
+        for i in 0..8 {
+            gw.step(&mut fake, 1000 + i * 100);
+        }
+        let mut state = m::SystemState::empty();
+        state.now_ms = 2000;
+        state.gen_locked = true;
+        gw.apply_to_state(&mut state);
+        assert_eq!(state.batt_soc, Some(85.0));
+        // 85% of the 51.2 kWh reference bank.
+        assert!((state.batt_kwh.unwrap() - 43.52).abs() < 0.01);
+        assert_eq!(state.inverter_ts_ms, Some(1700));
+        assert!(state.modbus_link_live);
+        // The gateway never touches the generator lock.
+        assert!(state.gen_locked);
+    }
+
+    #[test]
+    fn idle_plan_steps_idle() {
+        let plan = PollPlan::for_system("nope", "nope", 1, 2);
+        assert!(plan.slots.is_empty());
+        let mut gw = Gateway::new(plan, "nope", "nope");
+        let mut fake = Fake::new();
+        assert_eq!(gw.step(&mut fake, 1000), StepOutcome::Idle);
+    }
+}

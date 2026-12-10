@@ -3,6 +3,7 @@
 // inverter column (50% of the bar); status only, never a control.
 import { PillBtn, Palette } from "theme.slint";
 import { Model } from "model.slint";
+import { CrowShell } from "crow.slint";
 import { FlowScreen } from "flow.slint";
 import { BatteryScreen } from "battery.slint";
 import { SolarScreen } from "solar.slint";
@@ -23,7 +24,14 @@ export component MainWindow inherits Window {
     Rectangle {
         width: 100%; height: 100%;
         background: Palette.bg;
+        // Clean-room UI (the default). The classic screens below are kept
+        // and switchable from the drawer ("CLASSIC UI") and the menu.
+        CrowShell {
+            visible: Model.crow_mode;
+            width: 100%; height: 100%;
+        }
         VerticalLayout {
+            visible: !Model.crow_mode;
             width: 100%; height: 100%;
             Rectangle { // title bar
                 background: Palette.panel;
@@ -228,12 +236,12 @@ export component MainWindow inherits Window {
             }
         }
         Rectangle { // menu backdrop (closes on tap outside)
-            visible: Model.menu_open;
+            visible: Model.menu_open && !Model.crow_mode;
             x: 0; y: 0; width: 100%; height: 100%;
             TouchArea { clicked => { Model.toggle_menu(); } }
         }
         Rectangle { // menu panel
-            visible: Model.menu_open;
+            visible: Model.menu_open && !Model.crow_mode;
             x: Palette.pad_x;
             y: 80px;
             width: 260px;
@@ -262,6 +270,12 @@ export component MainWindow inherits Window {
                     bg: Model.screen == 5 ? Palette.inv : Palette.btnbg;
                     fg: Model.screen == 5 ? #0b0b18 : Palette.peach;
                     clicked => { Model.navigate(5); Model.toggle_menu(); }
+                }
+                PillBtn {
+                    text: "CLEAN-ROOM UI";
+                    bg: Palette.btnbg;
+                    fg: Palette.inv;
+                    clicked => { Model.crow_set_mode(true); Model.toggle_menu(); }
                 }
             }
         }

@@ -25,6 +25,50 @@ export struct PackData {
 export global Model {
     // --- navigation / chrome ---
     in-out property <int> screen: 0; // 0 flow, 1 battery, 2 solar, 3 gen, 4 load, 5 settings
+
+    // Clean-room UI (the default UI of this port). crow_screen: 0 flow,
+    // 1 charging, 2 battery, 3 history, 4 generator. crow_theme:
+    // 0 light, 1 dark, 2 e-ink. crow_mode true = Crow UI, false = the
+    // classic screens below (kept, switchable from the drawer/menu).
+    in-out property <bool> crow_mode: true;
+    in-out property <int> crow_screen: 0;
+    in-out property <bool> crow_drawer: false;
+    in-out property <int> crow_battery_page: 0;
+    in-out property <int> crow_theme: 0;
+    // Crow history chart (viewBox 100x30, 0..6 kW; battery SoC as soc/100*6).
+    in-out property <string> crow_hist_solar;
+    in-out property <string> crow_hist_solar_area;
+    in-out property <string> crow_hist_home;
+    in-out property <string> crow_hist_batt;
+    in-out property <string> crow_hist_solar_leg;
+    in-out property <string> crow_hist_home_leg;
+    in-out property <string> crow_hist_batt_leg;
+    // Crow flow / charging / generator strings (uppercase, 1 decimal,
+    // same wording as the AGC Crow port).
+    in-out property <string> crow_solar_kw;
+    in-out property <string> crow_solar_today;
+    in-out property <string> crow_mppt1;
+    in-out property <string> crow_mppt2;
+    in-out property <string> crow_flow_dir;
+    in-out property <string> crow_self_consumed;
+    in-out property <string> crow_load_kw;
+    in-out property <string> crow_load_today;
+    in-out property <string> crow_backup;
+    in-out property <string> crow_gen_state;
+    in-out property <bool> crow_gen_running: false;
+    in-out property <string> crow_gen_kw;
+    in-out property <string> crow_gen_runtime;
+    in-out property <string> crow_gen_state_line;
+    in-out property <string> crow_gen_state_line2;
+    in-out property <string> crow_gen_last_run;
+    in-out property <string> crow_gen_last_dur;
+    in-out property <string> crow_batt_dir;
+    in-out property <string> crow_batt_kwh_line;
+    in-out property <string> crow_batt_eta;
+    in-out property <string> crow_batt_kw;
+    in-out property <string> crow_charge_eta;
+    in-out property <string> crow_batt_kwh;
+    in-out property <[string]> crow_pack_health;
     in-out property <bool> demo: false; // sample data on screen ("SAMPLE DATA" badge)
     in-out property <bool> stale: false; // a reading domain is stale ("STALE DATA" badge)
     in-out property <string> clock: "--:--";
@@ -108,6 +152,11 @@ export global Model {
 
     // --- callbacks (answered by Rust) ---
     callback navigate(int);
+    callback crow_navigate(int);
+    callback crow_toggle_drawer();
+    callback crow_set_theme(int);
+    callback crow_set_battery_page(int);
+    callback crow_set_mode(bool);
     callback toggle_theme();
     callback toggle_sound();
     callback toggle_menu();

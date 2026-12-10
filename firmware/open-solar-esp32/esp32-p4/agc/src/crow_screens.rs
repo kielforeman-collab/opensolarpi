@@ -22,6 +22,15 @@
 //! ones before calling `hit_at`. The host renderer asserts no screen
 //! clips a draw at either size, in every theme.
 //!
+//! Text here is the pre-rasterized Inter atlas (`crate::font::AtlasFont`,
+//! baked per physical size by `build.rs`), NOT the 5x7 bitmap font the
+//! wireframe UI uses: the atlas is generated at each size's physical
+//! scales (2, 3, 4, 5, 8 at 800x480; 3, 5, 6, 8, 13 at 1280x800), so
+//! the 1280x800 glyphs are rasterized at that size, never the 800x480
+//! bitmaps scaled 1.6x. The shared framebuffer stays `Fb<BitmapFont>`
+//! (the wireframe UI needs it); the Crow text goes through the atlas
+//! via the `Font` trait's cross-framebuffer `draw_text`.
+//!
 //! Deliberate P4 differences from the S3 source:
 //! - E-ink is switchable in the GUI here: the P4 has no outside theme
 //!   switch, so the drawer theme buttons are enabled in every theme
@@ -35,9 +44,11 @@
 //!   aggregate only.
 
 use crate::crow_theme::{Palette, Theme};
+use crate::font::AtlasFont;
 use open_solar_esp32_common::demo;
 use open_solar_esp32_common::fb::Fb;
-use open_solar_esp32_common::font::{BitmapFont, Font};
+use open_solar_esp32_common::font::Font;
+use open_solar_esp32_common::inverters::ruixu;
 use open_solar_esp32_model as m;
 
 // ---------------------------------------------------------------------------
@@ -113,9 +124,11 @@ impl CrowScale {
 }
 
 /// Logical width of text at `scale`, in logical px (so layout math in
-/// the render code below stays in logical coordinates).
+/// the render code below stays in logical coordinates). Measured with
+/// the AtlasFont (pre-rasterized Inter), not the framebuffer's bitmap
+/// font — the Crow UI draws all of its text through the atlas.
 fn tw(s: &str, scale: u8, sc: CrowScale) -> i32 {
-    (BitmapFont.text_width(s, sc.font_scale(scale)) as f32 / sc.kx).round() as i32
+    (AtlasFont.text_width(s, sc.font_scale(scale)) as f32 / sc.kx).round() as i32
 }
 
 /// Framebuffer view in 800x480 logical coordinates. Every method takes
@@ -257,8 +270,13 @@ impl<'a> CrowFb<'a> {
             .diamond(self.sc.sx(cx), self.sc.sy(cy), self.sc.thick(r), c);
     }
 
+    /// Text through the pre-rasterized Inter atlas (`AtlasFont`), NOT
+    /// the framebuffer's bitmap font: the shared `Fb<BitmapFont>` serves
+    /// both the wireframe UI and this one, and the Crow text is drawn
+    /// with the atlas at the physical scale for this panel size.
     pub fn text(&mut self, x: i32, y: i32, s: &str, scale: u8, c: u16) {
-        self.fb.text(
+        AtlasFont.draw_text(
+            self.fb,
             self.sc.sx(x),
             self.sc.sy(y),
             s,
@@ -272,15 +290,13 @@ impl<'a> CrowFb<'a> {
         // place the physical text so its right edge lands on sx(x_right).
         let w = tw(s, scale, self.sc);
         let x = self.sc.sx(x_right - w);
-        self.fb
-            .text(x, self.sc.sy(y), s, self.sc.font_scale(scale), c);
+        AtlasFont.draw_text(self.fb, x, self.sc.sy(y), s, self.sc.font_scale(scale), c);
     }
 
     pub fn text_center(&mut self, cx: i32, y: i32, s: &str, scale: u8, c: u16) {
         let w = tw(s, scale, self.sc);
         let x = self.sc.sx(cx - w / 2);
-        self.fb
-            .text(x, self.sc.sy(y), s, self.sc.font_scale(scale), c);
+        AtlasFont.draw_text(self.fb, x, self.sc.sy(y), s, self.sc.font_scale(scale), c);
     }
 }
 
@@ -731,7 +747,7 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     let r = lay.flow_inv;
     fb.fill_rect(r.x, r.y, r.w, r.h, pal.inv_bg);
     fb.rect_thick(r.x, r.y, r.w, r.h, pal.line, pal.outline_w);
-    fb.text(r.x + 12, r.y + 16, "INVERTER - RX-12K", 2, pal.inv_label);
+    fb.text(r.x + 12, r.y + 16, ruixu::INVERTER_CARD_TITLE, 2, pal.inv_label);
     let dir = if demo::gen_running(s) {
         "GEN / BATTERY"
     } else if demo::batt_direction(s).0 == "DISCHARGING" {
@@ -1719,7 +1735,7 @@ mod tests {
         );
         for line in &lines {
             assert!(
-                BitmapFont.text_width(line, 2) as i32 <= 352,
+                AtlasFont.text_width(line, 2) as i32 <= 352,
                 "line too wide: {}",
                 line
             );
