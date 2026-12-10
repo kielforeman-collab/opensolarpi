@@ -34,7 +34,8 @@
 pub mod batteries;
 pub mod cpu;
 pub mod demo;
-#[cfg(target_os = "espidf")]
+// DSI exists only on the P4 (RISC-V); the S3 has no DSI peripheral and its IDF bindings omit every DSI symbol.
+#[cfg(all(target_os = "espidf", target_arch = "riscv32"))]
 pub mod dsi;
 pub mod fb;
 pub mod font;
