@@ -15,18 +15,32 @@
 //! - Inverters: one module per brand (`inverters::ruixu`,
 //!   `inverters::victron`, ...) — name, rating, register map, poll
 //!   identity. The Modbus transport stays in `modbus`.
+//! - Batteries: one module per brand (`batteries::ruixu`,
+//!   `batteries::sigenergy`, ...) — same style as the inverter
+//!   modules: pub const tables in flash, honest support levels, no
+//!   invented register addresses. Only open brands get a module.
+//! - Scanner (`scanner`): read-only probing of both buses — the
+//!   inverter bus and the pack bus via the Pack 1 BMS master.
+//! - Gateway (`gateway`): the layer between the two buses and the UI
+//!   — routes and schedules polls, one device at a time, and presents
+//!   a single read-only view. No write path anywhere.
 //!
 //! ESP-only modules (`dsi`, `touch`, the UART half of `modbus`) are
 //! `cfg(target_os = "espidf")`-gated so the host test builds — which
 //! render every screen and run the unit tests — never see ESP-IDF.
+//! The batteries, scanner and gateway modules are pure logic over the
+//! `ScanTransport` trait, so they are host-tested too.
 
+pub mod batteries;
 pub mod cpu;
 pub mod demo;
 #[cfg(target_os = "espidf")]
 pub mod dsi;
 pub mod fb;
 pub mod font;
+pub mod gateway;
 pub mod inverters;
 pub mod modbus;
+pub mod scanner;
 #[cfg(target_os = "espidf")]
 pub mod touch;
