@@ -337,8 +337,7 @@ component CrowFlow inherits Rectangle {
         Text { x: 12px * CrowScale.f; y: 16px * CrowScale.f; text: "GENERATOR"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
         Text { x: 12px * CrowScale.f; y: 48px * CrowScale.f; text: Model.crow_gen_state; font-size: CrowScale.fs5; font-weight: 800; color: CrowTheme.ink; }
         Text { x: 12px * CrowScale.f; y: 92px * CrowScale.f; text: Model.crow_gen_kw; font-size: CrowScale.fs3; font-weight: 800; color: CrowTheme.ink; }
-        Text { x: 12px * CrowScale.f; y: 124px * CrowScale.f; text: "IDLE IS A STATE,"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
-        Text { x: 12px * CrowScale.f; y: 142px * CrowScale.f; text: "NOT A BLANK"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
+        Text { x: 12px * CrowScale.f; y: 124px * CrowScale.f; text: Model.crow_gen_running ? "CHARGING BATTERY" : "STANDBY"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
         Text { x: 12px * CrowScale.f; y: 160px * CrowScale.f; text: Model.crow_gen_runtime; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
     }
     // Battery (bottom, spanning columns 2-3). Tap opens Charging.

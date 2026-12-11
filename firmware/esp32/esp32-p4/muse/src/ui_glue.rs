@@ -600,10 +600,7 @@ fn gen_state_lines(running: bool, gen_kw: Option<f32>) -> (String, String) {
             String::new(),
         )
     } else {
-        (
-            "0.0 KW - OUTPUT IDLE,".to_string(),
-            "SHOWN EXPLICITLY".to_string(),
-        )
+        (format!("{} - STANDBY", crow_kw(gen_kw)), String::new())
     }
 }
 
