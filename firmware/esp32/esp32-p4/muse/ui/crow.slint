@@ -494,7 +494,7 @@ component CrowBattery inherits Rectangle {
         x: 0px; y: 0px;
         title: "BATTERY - 10 PACKS";
         sub1: "51.2 V NOMINAL - 1,000 AH - 51.2 KWH TOTAL";
-        sub2: "TAP A PAGE ARROW TO FLIP PACKS";
+        sub2: "TAP PREV OR NEXT TO FLIP PACKS";
     }
     // Five pack cards in a row; index = page * 5 + i.
     for i in 5 : CrowCard {
@@ -518,27 +518,29 @@ component CrowBattery inherits Rectangle {
         Text { x: 8px * CrowScale.f; y: 134px * CrowScale.f; text: Model.packs[Model.crow_battery_page * 5 + i].volts + "V " + Model.packs[Model.crow_battery_page * 5 + i].temp + "C"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
         Text { x: 8px * CrowScale.f; y: 154px * CrowScale.f; text: Model.crow_pack_health[Model.crow_battery_page * 5 + i]; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
     }
-    // Pager: ‹ button, dark "PAGE n OF 2" pill, › button.
+    // Pager: large pill buttons (150x64 logical) flanking the dark
+    // "PAGE n OF 2" pill. Enabled = accent fill, disabled = muted
+    // outline; the whole rect is the touch target.
     TouchArea {
-        x: 274px * CrowScale.f; y: 304px * CrowScale.f;
-        width: 44px * CrowScale.f; height: 44px * CrowScale.f;
+        x: 170px * CrowScale.f; y: 292px * CrowScale.f;
+        width: 150px * CrowScale.f; height: 64px * CrowScale.f;
         clicked => { if (Model.crow_battery_page == 1) { Model.crow_set_battery_page(0); } }
         Rectangle {
             width: parent.width; height: parent.height;
-            border-width: 2px; border-radius: 22px * CrowScale.f;
+            border-width: 2px; border-radius: 32px * CrowScale.f;
             border-color: Model.crow_battery_page == 1 ? CrowTheme.accent : CrowTheme.muted;
-            background: CrowTheme.panel;
+            background: Model.crow_battery_page == 1 ? CrowTheme.accent : CrowTheme.panel;
             Text {
-                text: "<"; font-size: CrowScale.fs3; font-weight: 800;
-                color: Model.crow_battery_page == 1 ? CrowTheme.accent : CrowTheme.muted;
+                text: "< PREV"; font-size: CrowScale.fs3; font-weight: 800;
+                color: Model.crow_battery_page == 1 ? CrowTheme.bg : CrowTheme.muted;
                 horizontal-alignment: center; vertical-alignment: center;
                 width: parent.width; height: parent.height;
             }
         }
     }
     Rectangle {
-        x: 330px * CrowScale.f; y: 304px * CrowScale.f;
-        width: 140px * CrowScale.f; height: 44px * CrowScale.f;
+        x: 332px * CrowScale.f; y: 292px * CrowScale.f;
+        width: 136px * CrowScale.f; height: 64px * CrowScale.f;
         background: CrowTheme.ink; border-radius: 0px;
         Text {
             text: "PAGE " + (Model.crow_battery_page + 1) + " OF 2";
@@ -548,17 +550,17 @@ component CrowBattery inherits Rectangle {
         }
     }
     TouchArea {
-        x: 482px * CrowScale.f; y: 304px * CrowScale.f;
-        width: 44px * CrowScale.f; height: 44px * CrowScale.f;
+        x: 480px * CrowScale.f; y: 292px * CrowScale.f;
+        width: 150px * CrowScale.f; height: 64px * CrowScale.f;
         clicked => { if (Model.crow_battery_page == 0) { Model.crow_set_battery_page(1); } }
         Rectangle {
             width: parent.width; height: parent.height;
-            border-width: 2px; border-radius: 22px * CrowScale.f;
+            border-width: 2px; border-radius: 32px * CrowScale.f;
             border-color: Model.crow_battery_page == 0 ? CrowTheme.accent : CrowTheme.muted;
-            background: CrowTheme.panel;
+            background: Model.crow_battery_page == 0 ? CrowTheme.accent : CrowTheme.panel;
             Text {
-                text: ">"; font-size: CrowScale.fs3; font-weight: 800;
-                color: Model.crow_battery_page == 0 ? CrowTheme.accent : CrowTheme.muted;
+                text: "NEXT >"; font-size: CrowScale.fs3; font-weight: 800;
+                color: Model.crow_battery_page == 0 ? CrowTheme.bg : CrowTheme.muted;
                 horizontal-alignment: center; vertical-alignment: center;
                 width: parent.width; height: parent.height;
             }

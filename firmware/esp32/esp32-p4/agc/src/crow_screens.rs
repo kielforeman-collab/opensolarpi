@@ -15,21 +15,26 @@
 //! How the port works (the S3 layout is hardcoded 800x480):
 //! the render code below still draws in 800x480 *logical* coordinates,
 //! through `CrowFb`, which scales to the physical framebuffer — identity
-//! at 800x480, uniform 1.6x (vertically centred, 16 px slack top and
-//! bottom) at 1280x800. Font scales map the same way (2 -> 3, 3 -> 5,
-//! 4 -> 6, 5 -> 8, 8 -> 13 at 1.6x), so text stays proportional to the
-//! cards. Hit-testing maps physical tap coordinates back to logical
-//! ones before calling `hit_at`. The host renderer asserts no screen
-//! clips a draw at either size, in every theme.
+//! at 800x480. At 1280x800, `render` dispatches to the native hi-res
+//! layout in `crow_hires.rs` instead of scaling this one up: the
+//! backport below is the small-panel path only now. Font scales map
+//! the same way here (2 -> 3, 3 -> 5, 4 -> 6, 5 -> 8, 8 -> 13 at
+//! 1.6x) — kept for the record, since this path no longer renders at
+//! 1280x800. Hit-testing maps physical tap coordinates back to logical
+//! ones before calling `hit_at` (1280x800 hit-tests natively in
+//! `crow_hires`). The host renderer asserts no screen clips a draw at
+//! either size, in every theme.
 //!
 //! Text here is the pre-rasterized Inter atlas (`crate::font::AtlasFont`,
 //! baked per physical size by `build.rs`), NOT the 5x7 bitmap font the
 //! wireframe UI uses: the atlas is generated at each size's physical
-//! scales (2, 3, 4, 5, 8 at 800x480; 3, 5, 6, 8, 13 at 1280x800), so
-//! the 1280x800 glyphs are rasterized at that size, never the 800x480
-//! bitmaps scaled 1.6x. The shared framebuffer stays `Fb<BitmapFont>`
-//! (the wireframe UI needs it); the Crow text goes through the atlas
-//! via the `Font` trait's cross-framebuffer `draw_text`.
+//! scales (2, 3, 4, 5, 8 at 800x480; 2, 3, 4, 6, 8, 9, 14 for the
+//! native 1280x800 hi-res layout, plus 5 and 13 for the scaled
+//! backport the host tests still render), so the 1280x800 glyphs are
+//! rasterized at that size, never the 800x480 bitmaps scaled 1.6x.
+//! The shared framebuffer stays `Fb<BitmapFont>` (the wireframe UI
+//! needs it); the Crow text goes through the atlas via the `Font`
+//! trait's cross-framebuffer `draw_text`.
 //!
 //! Deliberate P4 differences from the S3 source:
 //! - E-ink is switchable in the GUI here: the P4 has no outside theme
@@ -426,8 +431,8 @@ pub struct Layout {
     pub flow_gen: Rect,
     pub flow_batt: Rect,
     pub gen_button: Rect,
-    pub pager_prev: (i32, i32),
-    pub pager_next: (i32, i32),
+    pub pager_prev: Rect,
+    pub pager_next: Rect,
     pub pager_pill: Rect,
     pub drawer_close: Rect,
     pub drawer_items: [Rect; 6],
@@ -454,9 +459,12 @@ impl Layout {
             flow_gen: Rect::new(12, 246, 216, 178),
             flow_batt: Rect::new(244, 246, 544, 178),
             gen_button: Rect::new(24, 310, 180, 48),
-            pager_prev: (296, 382),
-            pager_next: (504, 382),
-            pager_pill: Rect::new(330, 360, 140, 44),
+            // Large pill pager buttons (Kiel, Dec 11): 150x64 touch
+            // targets filling the row between the pack cards (end
+            // y=340) and the tabbar (y=424), PAGE pill same height.
+            pager_prev: Rect::new(170, 352, 150, 64),
+            pager_next: Rect::new(480, 352, 150, 64),
+            pager_pill: Rect::new(332, 352, 136, 64),
             drawer_close: Rect::new(240, 8, 44, 44),
             drawer_items: [
                 Rect::new(8, 60, 280, 36),
@@ -551,14 +559,33 @@ fn mppt_kw(s: &m::SystemState, mppt: u8) -> Option<f32> {
 // ---------------------------------------------------------------------------
 
 /// Render the clean-room UI into a physical framebuffer of any
-/// supported size (800x480 identity, 1280x800 scaled 1.6x).
+/// supported size. 1280x800 uses the native hi-res layout
+/// (`crow_hires`); 800x480 keeps the S3 backport.
 pub fn render(fb: &mut Fb, s: &m::SystemState, ui: &Ui) {
+    if fb.width() == 1280 && fb.height() == 800 {
+        // Same stale-reading gate as the backport path.
+        let gated = s.gated_for_display();
+        crate::crow_hires::render(fb, &gated, ui);
+        return;
+    }
     let sc = CrowScale::for_size(fb.width() as i32, fb.height() as i32);
     let mut cfb = CrowFb::new(fb, sc);
     render_inner(&mut cfb, s, ui);
 }
 
-/// Hit-test a physical tap: map to logical coordinates first.
+/// Test-only: render the 800x480 backport scaled 1.6x into a 1280x800
+/// framebuffer — the layout the hi-res module replaces. Lets the
+/// hi-res tests prove the new layout is genuinely different.
+#[cfg(test)]
+pub fn render_scaled_1280_for_test(fb: &mut Fb, s: &m::SystemState, ui: &Ui) {
+    let sc = CrowScale::for_size(1280, 800);
+    let mut cfb = CrowFb::new(fb, sc);
+    render_inner(&mut cfb, s, ui);
+}
+
+/// Hit-test a physical tap. 1280x800 uses the native hi-res layout
+/// (coordinates are already physical); 800x480 maps to logical
+/// coordinates first.
 pub fn hit_at_physical(
     x: i32,
     y: i32,
@@ -567,6 +594,9 @@ pub fn hit_at_physical(
     w: i32,
     h: i32,
 ) -> Option<Action> {
+    if w == 1280 && h == 800 {
+        return crate::crow_hires::hit_at(x, y, s, ui);
+    }
     let sc = CrowScale::for_size(w, h);
     let (lx, ly) = sc.to_logical(x, y);
     hit_at(lx, ly, s, ui, &Layout::for_800x480())
@@ -1095,6 +1125,29 @@ fn render_charging(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) 
     }
 }
 
+/// One large pill-shaped pager button: filled accent when enabled,
+/// muted outline when disabled, label centred. Drawn as a rect with
+/// semicircular ends (discs at both ends).
+fn pager_button(fb: &mut CrowFb, r: Rect, label: &str, enabled: bool, pal: &Palette) {
+    let rad = r.h / 2;
+    let cy = r.y + rad;
+    if enabled {
+        fb.fill_rect(r.x + rad, r.y, r.w - 2 * rad, r.h, pal.accent);
+        fb.disc(r.x + rad, cy, rad, pal.accent);
+        fb.disc(r.x + r.w - rad, cy, rad, pal.accent);
+        fb.text_center(r.cx(), r.y + 20, label, 3, pal.bg);
+    } else {
+        fb.disc_outline(r.x + rad, cy, rad, pal.muted);
+        fb.disc_outline(r.x + r.w - rad, cy, rad, pal.muted);
+        // Cover the inner halves of the two circles so only the
+        // pill outline remains, then redraw the straight edges.
+        fb.fill_rect(r.x + rad, r.y + 1, r.w - 2 * rad, r.h - 2, pal.bg);
+        fb.hline(r.x + rad, r.x + r.w - rad, r.y, pal.muted);
+        fb.hline(r.x + rad, r.x + r.w - rad, r.y + r.h - 1, pal.muted);
+        fb.text_center(r.cx(), r.y + 20, label, 3, pal.muted);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Battery detail (10 packs, 5 per page)
 // ---------------------------------------------------------------------------
@@ -1106,7 +1159,7 @@ fn render_battery(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         "BATTERY - 10 PACKS",
         &[
             "51.2 V NOMINAL - 1,000 AH - 51.2 KWH TOTAL",
-            "TAP A PAGE ARROW TO FLIP PACKS",
+            "TAP PREV OR NEXT TO FLIP PACKS",
         ],
         pal,
     );
@@ -1149,22 +1202,16 @@ fn render_battery(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         fb.text(r.x + 8, r.y + 154, health_word, 2, pal.muted);
     }
 
-    // Pager: ‹ button, dark "PAGE n OF 2" pill, › button.
-    let (pcx_prev, pcy) = lay.pager_prev;
-    let (pcx_next, _) = lay.pager_next;
-    let prev_on = page == 1;
-    let next_on = page == 0;
-    let prev_c = if prev_on { pal.accent } else { pal.muted };
-    let next_c = if next_on { pal.accent } else { pal.muted };
-    fb.disc_outline(pcx_prev, pcy, 22, prev_c);
-    fb.text_center(pcx_prev, pcy - 10, "<", 3, prev_c);
-    fb.disc_outline(pcx_next, pcy, 22, next_c);
-    fb.text_center(pcx_next, pcy - 10, ">", 3, next_c);
+    // Pager: large pill buttons flanking the dark "PAGE n OF 2"
+    // pill. Enabled = accent fill, disabled = muted outline; the
+    // whole 150x64 rect is the touch target.
+    pager_button(fb, lay.pager_prev, "< PREV", page == 1, pal);
+    pager_button(fb, lay.pager_next, "NEXT >", page == 0, pal);
     let pill = lay.pager_pill;
     fb.fill_rect(pill.x, pill.y, pill.w, pill.h, pal.ink);
     fb.text_center(
         pill.cx(),
-        pill.y + 12,
+        pill.y + 22,
         &format!("PAGE {} OF 2", page + 1),
         2,
         pal.bg,
@@ -1580,14 +1627,10 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Opti
             None
         }
         CrowScreen::Battery => {
-            let dx_prev = x - lay.pager_prev.0;
-            let dy_prev = y - lay.pager_prev.1;
-            if dx_prev * dx_prev + dy_prev * dy_prev <= 22 * 22 {
+            if lay.pager_prev.contains(x, y) {
                 return Some(Action::BatteryPagePrev);
             }
-            let dx_next = x - lay.pager_next.0;
-            let dy_next = y - lay.pager_next.1;
-            if dx_next * dx_next + dy_next * dy_next <= 22 * 22 {
+            if lay.pager_next.contains(x, y) {
                 return Some(Action::BatteryPageNext);
             }
             None
@@ -1774,12 +1817,13 @@ mod tests {
                 render(&mut fb, &s, &ui);
                 assert!(!fb.clipped);
                 // No non-background pixel in the strip just above the
-                // tabbar (logical y 404..424) except the tabbar's own
-                // top border at 424. Content must end by y 404.
-                let scale = CrowScale::for_size(w, h);
+                // tabbar. 800x480 backport: logical y 404..424, content
+                // ends by y 404. 1280x800 renders the native hi-res
+                // layout, which has NO bottom tabbar (hamburger-only
+                // navigation): content runs to the 16 px bottom
+                // margin, so the clear strip is physical y 786..800.
                 let bg = Theme::EInk.palette().bg;
-                let y0 = scale.sy(404);
-                let y1 = scale.sy(424);
+                let (y0, y1) = if w == 1280 { (786, 800) } else { (404, 424) };
                 for y in y0..y1 {
                     for x in 0..w as usize {
                         assert_eq!(
@@ -1841,6 +1885,20 @@ mod tests {
             hit_at(309, 382, &s, &ui_batt, &lay),
             Some(Action::BatteryPagePrev)
         );
+        // Whole pill rect is the target, corners included; the PAGE
+        // pill between them and the gaps hit nothing.
+        assert_eq!((lay.pager_prev.w, lay.pager_prev.h), (150, 64));
+        assert_eq!((lay.pager_next.w, lay.pager_next.h), (150, 64));
+        assert_eq!(
+            hit_at(175, 357, &s, &ui_batt, &lay),
+            Some(Action::BatteryPagePrev)
+        );
+        assert_eq!(
+            hit_at(625, 411, &s, &ui_batt, &lay),
+            Some(Action::BatteryPageNext)
+        );
+        assert_eq!(hit_at(400, 384, &s, &ui_batt, &lay), None);
+        assert_eq!(hit_at(326, 384, &s, &ui_batt, &lay), None);
         // Drawer: item -> Goto, outside tap -> CloseDrawer, sixth row
         // leaves the clean-room UI, theme buttons work in every theme
         // on P4 (no outside switch), E-ink included.
@@ -1890,11 +1948,17 @@ mod tests {
             hit_at(100, 383, &s, &ui_drawer, &lay),
             Some(Action::CycleBattery)
         );
-        // Physical hit-testing maps back to logical coordinates:
-        // physical (160, 461) is logical (100, 278), the AGC UI row.
+        // Physical hit-testing at 1280x800 uses the native hi-res
+        // layout: (200, 458) is the AGC UI drawer row there (drawer
+        // rows stretch to fill the height), and the brand rows cycle
+        // brands there too.
         assert_eq!(
-            hit_at_physical(160, 461, &s, &ui_drawer, 1280, 800),
+            hit_at_physical(200, 458, &s, &ui_drawer, 1280, 800),
             Some(Action::SwitchToAgc)
+        );
+        assert_eq!(
+            hit_at_physical(200, 577, &s, &ui_drawer, 1280, 800),
+            Some(Action::CycleInverter)
         );
     }
 

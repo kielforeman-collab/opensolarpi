@@ -22,18 +22,18 @@
 //! Per-size atlases: the P4 Crow UI runs at two physical sizes and the
 //! atlas is baked per size (build.rs) — the glyphs at 1280x800 are
 //! rasterized at their physical sizes, not the 800x480 bitmaps scaled
-//! 1.6x. The `CrowFb` scaler maps logical scales to physical ones
-//! (2 -> 3, 3 -> 5, 4 -> 6, 5 -> 8, 8 -> 13 at 1.6x), so the atlas
+//! 1.6x. At 1280x800 the native hi-res layout (`crow_hires.rs`) draws
+//! in physical coordinates, so its scales are baked as-is; the atlas
 //! covers the physical scales each size requests:
 //! - 800x480 (identity): 2, 3, 4, 5, 8 — same as the S3.
-//! - 1280x800 (1.6x): 3, 5, 6, 8, 13.
+//! - 1280x800 (hi-res native + scaled backport for host tests):
+//!   2, 3, 4, 5, 6, 8, 9, 13, 14.
 //! - Host builds (the renderer draws both sizes in one binary):
-//!   the union, 2, 3, 4, 5, 6, 8, 13.
-//! Scale 13 only ever renders a percentage (the battery SoC, logical
-//! scale 8 at 1.6x), so it alone only bakes digits + '%'. Scale 8
-//! bakes the FULL charset: at 1280x800 it is the 1.6x image of
-//! logical scale 5 (hero values like "6.53 KW"), which are full
-//! strings — the tests caught this (see build.rs).
+//!   the union, 2, 3, 4, 5, 6, 8, 9, 13, 14.
+//! Scales 13 and 14 only ever render a percentage (the battery SoC),
+//! so they alone only bake digits + '%'. Scales 8 and 9 bake the
+//! FULL charset: they render hero values like "6.53 KW", which are
+//! full strings — the tests caught this (see build.rs).
 //!
 //! The UI is all-caps by design: both `text_width` and `draw_text`
 //! uppercase their input, and the atlas only bakes A-Z (plus digits,
@@ -167,7 +167,7 @@ mod tests {
         // Host builds bake the union of both physical sizes' scales,
         // so the host renderer can draw 800x480 and 1280x800 from one
         // binary. ESP builds bake only their own size's scales.
-        for scale in [2u8, 3, 4, 5, 6, 8] {
+        for scale in [2u8, 3, 4, 5, 6, 8, 9] {
             for ch in CHARSET.chars() {
                 let m = glyph_meta(scale, ch);
                 assert!(m.is_some(), "missing {ch:?} at scale {scale}");
@@ -187,7 +187,7 @@ mod tests {
         // Scale 8 is the full charset too: at 1280x800 it renders
         // logical scale 5 (hero values), which are full strings.
         // Only scale 13 is percentage-only (plus "—" for the no-live-SoC hero).
-        for scale in [13u8] {
+        for scale in [13u8, 14] {
             for ch in "0123456789%—".chars() {
                 assert!(
                     glyph_meta(scale, ch).is_some(),
