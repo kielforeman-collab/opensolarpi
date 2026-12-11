@@ -116,10 +116,14 @@ display driver, font, and UI. The P4 variants talk to two RS485 buses
 | `pi-native/` | Slint native app: `src/` (main, api, settings, sound), `ui/appwindow.slint`. Excluded from the root workspace. |
 | `pi-native-egui/` | egui native app: `src/` (main, api, app_core, auth, chat, daemon, first_run, layout*, lcars, lcars_widgets, mockup, sample, settings, settings_view, sound, views, warp), `layouts/` — **20 LCARS JSONs**, `assets/` (fonts, Starfleet emblem). |
 
-⚠️ **Layout duplication (verified):** `web/src/lib/layouts/` and
-`pi-native-egui/layouts/` hold the same 20 filenames, but only 4 are
-byte-identical; the other 16 differ (mostly settings screens + devices), so
-the two copies have drifted. No single source of truth for layouts exists.
+⚠️ **Layout duplication:** `web/src/lib/layouts/` and
+`pi-native-egui/layouts/` hold the same 20 filenames as two copies of the
+same screens. All 20 are byte-identical (reconciled Dec 11, 2026 — 15
+settings files differed only by a formatting artifact in the web copy, and
+the web devices screen was missing the CPU USE row the egui copy had). A
+test in `pi-native-egui/src/layout.rs`
+(`web_layout_copies_match_embedded`) fails if they drift apart again. Edit
+both copies, or neither. No single source of truth for layouts exists yet.
 
 ## 4. How it maps together — data flow
 
@@ -183,9 +187,12 @@ Key boundaries:
    are `via_inverter` for the daemon but `documented` SunSpec on the
    panel. The `panel_*` firmware fields carry both statements — check
    them before assuming `support:` is what the panel compiles.
-2. **Layout drift.** `web/src/lib/layouts/` vs `pi-native-egui/layouts/`:
-   same 20 filenames, only 4 byte-identical, 16 differ. Two copies of the
-   same screens are being maintained separately.
+2. **Layout duplication.** `web/src/lib/layouts/` vs
+   `pi-native-egui/layouts/`: same 20 filenames, all 20 byte-identical
+   since the Dec 11, 2026 reconciliation, guarded by the
+   `web_layout_copies_match_embedded` test. Two copies of the same screens
+   are still being maintained separately — a single source of truth does
+   not exist yet.
 3. **Build-artifact directories live in the tree** (`target/` at root and
    inside `common/`, `common/model/`, `muse/`, `agc/`, `crowpanel/`,
    `pi-native/`, `pi-native-egui/`) — regenerable, but they bulk up the
