@@ -30,6 +30,9 @@ firmware:
           bulk_v: 58.0
           absorb_v: 58.4
           float_v: 54.8
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "HUBLiON HUB-51.2V-100-LFP-RMH"
+  panel_battery_order: 16
 
 description: >
   HUBLiON RMH rackmount (51.2 V) and enclosed models. RMH: CAN/RS485 fitted, closed-loop

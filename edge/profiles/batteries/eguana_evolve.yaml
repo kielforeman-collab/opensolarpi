@@ -9,6 +9,9 @@ firmware:
   brand_key: eguana
   poll_fc: input
   pack_access: not_on_pack_bus
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "Eguana Evolve LFP / Max"
+  panel_battery_order: 15
 
 description: >
   Eguana Evolve LFP / Max. Comms not publicly documented as Modbus (RS485 energy meter;

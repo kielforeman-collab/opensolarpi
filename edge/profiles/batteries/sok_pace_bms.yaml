@@ -15,6 +15,15 @@ firmware:
   nominal_v: 51.2
   capacity_kwh: 5.12
   capacity_ah: 100
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "SOK SK48V100"
+  panel_battery_order: 9
+  headline:
+    soc: 2
+    voltage: 1
+    current: 0
+    temp: 31
+    cycles: 7
 
 description: >
   SOK 48 V 100 Ah LFP pack (PACE BMS) over RS485 Modbus. Each pack is its own

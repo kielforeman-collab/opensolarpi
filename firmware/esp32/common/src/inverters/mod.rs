@@ -32,6 +32,13 @@
 //! whose inverter tables still live in the batteries registry
 //! (Sigenergy, SolarEdge — their battery modules hold the plant
 //! registers) resolve through the fallback there.
+//!
+//! The register tables and profiles are GENERATED from the canonical
+//! YAML in `edge/profiles/inverters/` by the
+//! `open-solar-esp32-profiles` crate's build.rs — edit the YAML
+//! (including its `panel_*` firmware fields), never a table here.
+//! The brand modules below carry only what the YAML does not: display
+//! strings, slave ids, transport quirks and provenance docs.
 
 pub mod deye;
 pub mod eg4;
@@ -39,83 +46,9 @@ pub mod ruixu;
 pub mod schneider;
 pub mod victron;
 
-/// Look an inverter brand up by registry key: the inverters registry
-/// first, then the batteries registry (Sigenergy/SolarEdge inverter
-/// tables still live there — legacy). `None` for an unknown brand.
-pub fn profile(brand: &str) -> Option<&'static crate::batteries::Profile> {
-    match brand {
-        "ruixu" => Some(&ruixu::PROFILE),
-        "deye" => Some(&deye::PROFILE),
-        _ => crate::batteries::profile(brand),
-    }
-}
-
-/// How far a brand's support has actually been verified. Every brand
-/// module carries one as `SUPPORT`, with a `SUPPORT_NOTE` saying what
-/// is still missing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Support {
-    /// The panel is built for this inverter (the designed-for brand),
-    /// but its register map is not yet transcribed and the UI runs on
-    /// demo data only. (No brand is at this level today: the RX-12K's
-    /// SAJ H2 proxy map landed 2026-12-10 and it is `Documented` now.)
-    DesignedFor,
-    /// Register map implemented from cited vendor documentation, but
-    /// no live scan has verified it against real hardware.
-    Documented,
-    /// A named placeholder only: no vendor register map could be
-    /// found, so there is nothing to implement yet. Needs a vendor
-    /// doc or a live scan before any register goes in.
-    Stub,
-    /// Register map confirmed by a live scan on real hardware.
-    Verified,
-}
-
-/// The shape of one Modbus value in a brand's register map.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RegKind {
-    /// Unsigned 16-bit, one register.
-    U16,
-    /// Signed 16-bit, one register.
-    I16,
-    /// Unsigned 32-bit, two registers (high word first).
-    U32,
-    /// Signed 32-bit, two registers (high word first).
-    I32,
-    /// Packed ASCII string, `count` registers, two chars each.
-    Str,
-}
-
-/// One read-only Modbus register (or register pair/string) a brand
-/// exposes, as printed in the vendor's own register map. `addr` is
-/// the wire address (0-based) exactly as the vendor doc numbers it.
-/// Decoded value = `raw * scale + offset`, where `raw` is the
-/// register value (for 32-bit kinds, the two registers combined high
-/// word first). For `Str` kinds `scale`/`offset` are meaningless.
-#[derive(Clone, Copy, Debug)]
-pub struct Register {
-    /// Wire address (0-based), as the vendor doc numbers it.
-    pub addr: u16,
-    /// Registers to read (1, 2 for 32-bit, 8/10 for strings).
-    pub count: u8,
-    /// Value shape.
-    pub kind: RegKind,
-    /// What it is, in the vendor doc's own words.
-    pub name: &'static str,
-    /// Unit ("V", "A", "W", "%", "°C", "" for unitless/strings).
-    pub unit: &'static str,
-    /// Multiply the raw value by this.
-    pub scale: f32,
-    /// Add this after scaling (Kelvin-to-Celsius is -273).
-    pub offset: f32,
-}
-
-impl Register {
-    /// Decode a raw (already combined for 32-bit kinds) value.
-    pub const fn decode(self, raw: i32) -> f32 {
-        raw as f32 * self.scale + self.offset
-    }
-}
+pub use open_solar_esp32_profiles::{
+    inverters::profile, InverterSupport as Support, RegKind, Register,
+};
 
 #[cfg(test)]
 mod tests {

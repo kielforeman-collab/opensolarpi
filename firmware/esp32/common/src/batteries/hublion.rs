@@ -38,14 +38,17 @@
 //! Register map: empty on purpose — nothing to implement until a
 //! vendor doc is found and cited or a live scan records the real map.
 
-use super::{ChargeSetpoint, ChargeTable, PackAccess, Profile, Register, Support};
+// NAME / SUPPORT / SUPPORT_NOTE / REGISTERS / PROFILE are generated from `edge/profiles/batteries/hublion.yaml`
+// by the profiles crate — edit the YAML, not a table here.
+pub use open_solar_esp32_profiles::batteries::hublion::ENCLOSED_TABLE as ENCLOSED_CHARGE_TABLE;
+pub use open_solar_esp32_profiles::batteries::hublion::{
+    NAME, PROFILE, REGISTERS, SUPPORT, SUPPORT_NOTE,
+};
 
 /// Brand name.
 pub const BRAND: &str = "HUBLiON (HubPower)";
 /// Rackmount model.
 pub const MODEL_RMH: &str = "HUB-51.2V-100-LFP-RMH";
-/// Full display name.
-pub const NAME: &str = "HUBLiON HUB-51.2V-100-LFP-RMH";
 /// Nominal voltage, V.
 pub const NOMINAL_V: f32 = 51.2;
 /// Capacity, kWh.
@@ -77,63 +80,3 @@ pub const ENCLOSED_MODELS: &[&str] = &[
     "HUB-12.8V-400-LFP-TUV",
     "HUB-12.8V-400-LFP-8D",
 ];
-
-/// Honest support level: RMH closed-loop, no published map.
-pub const SUPPORT: Support = Support::ViaInverter;
-/// What is still missing.
-pub const SUPPORT_NOTE: &str = "RMH: CAN/RS485 fitted, closed-loop available, no pinout/baud/map published — request the protocol document from HubPower; enclosed models are Bluetooth-app only";
-
-/// Enclosed HUBLiON charge table (Manual v2, Dec 2025). The manual
-/// gives bulk/abs as a range (14.5–14.6 V etc.); stored as bulk = low
-/// end, absorb = high end. Use the manual's values, not the FAQ Q13
-/// table (see module docs).
-pub const ENCLOSED_CHARGE_TABLE: ChargeTable = ChargeTable {
-    chemistry: "LiFePO4 (enclosed, Bluetooth app only)",
-    temp_comp_mv_per_c_per_cell: 0.0,
-    sets: &[
-        ChargeSetpoint {
-            bank_v: 12.8,
-            bulk_v: 14.5,
-            absorb_v: 14.6,
-            float_v: 13.7,
-            equalize_v: None,
-        },
-        ChargeSetpoint {
-            bank_v: 25.6,
-            bulk_v: 29.0,
-            absorb_v: 29.2,
-            float_v: 27.4,
-            equalize_v: None,
-        },
-        ChargeSetpoint {
-            bank_v: 51.2,
-            bulk_v: 58.0,
-            absorb_v: 58.4,
-            float_v: 54.8,
-            equalize_v: None,
-        },
-    ],
-};
-
-/// Register map: empty. No vendor Modbus register map found.
-pub const REGISTERS: &[Register] = &[];
-
-/// Uniform profile handle for the scanner/gateway.
-pub const PROFILE: Profile = Profile {
-    brand: "hublion",
-    name: NAME,
-    support: SUPPORT,
-    registers: REGISTERS,
-    poll_fc: crate::modbus::FC_READ_INPUT,
-    pack_access: PackAccess::ViaMaster,
-    rtu: None,
-    charge: Some(&ENCLOSED_CHARGE_TABLE),
-    soc_addr: None,
-    voltage_addr: None,
-    current_addr: None,
-    power_addr: None,
-    pack_count_addr: None,
-    temp_addr: None,
-    cycles_addr: None,
-    inverter: None,
-};

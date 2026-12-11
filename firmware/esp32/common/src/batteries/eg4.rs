@@ -19,7 +19,11 @@
 //! Register map: empty on purpose — nothing to implement until a
 //! vendor doc is found and cited or a live scan records the real map.
 
-use super::{BusConfig, PackAccess, Parity, Profile, Register, Support};
+// NAME / SUPPORT / SUPPORT_NOTE / REGISTERS / PROFILE are generated from `edge/profiles/batteries/eg4_lls.yaml`
+// by the profiles crate — edit the YAML, not a table here.
+pub use open_solar_esp32_profiles::batteries::eg4::{
+    NAME, PROFILE, REGISTERS, SUPPORT, SUPPORT_NOTE,
+};
 
 /// Brand name.
 pub const BRAND: &str = "EG4";
@@ -30,8 +34,6 @@ pub const MODELS: &[&str] = &[
     "PowerPro / WallMount 280Ah 14.3 kWh (Indoor and All-Weather)",
     "WallMount Indoor 100Ah 5.12 kWh",
 ];
-/// Full display name.
-pub const NAME: &str = "EG4 LifePower4 / LL-S / PowerPro";
 /// Nominal voltage, V.
 pub const NOMINAL_V: f32 = 51.2;
 /// Rack capacity, kWh.
@@ -50,35 +52,3 @@ pub const MASTER_ADDRESS: u8 = 1;
 pub const PROTOCOL_CHANGE_ADDRESS: u8 = 64;
 /// RS485 Modbus baud documented for battery/inverter comms.
 pub const RS485_BAUD: u32 = 9600;
-
-/// Honest support level: ports present, no battery map.
-pub const SUPPORT: Support = Support::ViaInverter;
-/// What is still missing.
-pub const SUPPORT_NOTE: &str = "CAN/RS485 closed-loop to a paired inverter; EG4 publishes no battery Modbus register map — read via the inverter";
-
-/// Register map: empty. EG4 publishes no battery Modbus register map.
-pub const REGISTERS: &[Register] = &[];
-
-/// Uniform profile handle for the scanner/gateway.
-pub const PROFILE: Profile = Profile {
-    brand: "eg4",
-    name: NAME,
-    support: SUPPORT,
-    registers: REGISTERS,
-    poll_fc: crate::modbus::FC_READ_INPUT,
-    pack_access: PackAccess::NotOnPackBus,
-    rtu: Some(BusConfig {
-        baud: RS485_BAUD,
-        parity: Parity::Unknown,
-        stop_bits: None,
-    }),
-    charge: None,
-    soc_addr: None,
-    voltage_addr: None,
-    current_addr: None,
-    power_addr: None,
-    pack_count_addr: None,
-    temp_addr: None,
-    cycles_addr: None,
-    inverter: None,
-};

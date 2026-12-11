@@ -71,6 +71,9 @@ firmware:
           bulk_v: 57.12
           absorb_v: 57.12
           float_v: 54.72
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "Rolls flooded / AGM / gel lead-acid"
+  panel_battery_order: 8
 
 description: >
   Rolls (Surrette) flooded, AGM and OPzV gel lines. No BMS, no CAN, no RS485, no Modbus

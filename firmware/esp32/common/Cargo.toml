@@ -9,6 +9,8 @@ license = "GPL-3.0-only"
 [dependencies]
 # Shared system model (state, sample data, Modbus CRC, touch transitions).
 open-solar-esp32-model = { path = "model" }
+# Generated register tables (from edge/profiles/*.yaml; see profiles crate).
+open-solar-esp32-profiles = { path = "../profiles" }
 
 [target.'cfg(target_os = "espidf")'.dependencies]
 # log is only used by the ESP-gated modules (touch, dsi); keeping it

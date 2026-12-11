@@ -37,46 +37,15 @@
 //! discharging. 32-bit variants of the power registers exist at
 //! 884-906 (the 16-bit ones saturate above 65 kW).
 
-use super::{RegKind, Register, Support};
+// NAME / SUPPORT / SUPPORT_NOTE / REGISTERS are generated from `edge/profiles/inverters/victron_venus_vebus.yaml`
+// by the profiles crate — edit the YAML, not a table here.
+pub use open_solar_esp32_profiles::inverters::victron::{NAME, REGISTERS, SUPPORT, SUPPORT_NOTE};
 
 /// Brand name.
 pub const BRAND: &str = "Victron Energy";
-/// What this module talks to: the GX device, not one inverter model.
-pub const NAME: &str = "Victron GX system (Cerbo GX / MultiPlus)";
 /// Modbus TCP port on the GX device.
 pub const MODBUS_TCP_PORT: u16 = 502;
 /// Unit-ID for the whole-system values (`com.victronenergy.system`).
 pub const UNIT_SYSTEM: u8 = 100;
 /// Unit-ID for the VE.Bus inverter/charger on a Cerbo GX.
 pub const UNIT_VEBUS_CERBO: u8 = 227;
-
-/// Honest support level: documented from Victron's docs, unverified.
-pub const SUPPORT: Support = Support::Documented;
-/// What is still missing.
-pub const SUPPORT_NOTE: &str =
-    "register map from Victron GX Modbus-TCP Manual, unverified by live scan";
-
-/// System registers (Unit-ID 100), from the Victron Modbus-TCP
-/// register list. Addresses are the wire addresses (0-based) as
-/// Victron numbers them; scale is "multiply the raw value by this".
-pub const REGISTERS: &[Register] = &[
-    Register { addr: 808, count: 1, kind: RegKind::U16, name: "PV AC-coupled on output L1", unit: "W", scale: 1.0, offset: 0.0 },
-    Register { addr: 809, count: 1, kind: RegKind::U16, name: "PV AC-coupled on output L2", unit: "W", scale: 1.0, offset: 0.0 },
-    Register { addr: 810, count: 1, kind: RegKind::U16, name: "PV AC-coupled on output L3", unit: "W", scale: 1.0, offset: 0.0 },
-    Register { addr: 817, count: 1, kind: RegKind::U16, name: "AC consumption L1", unit: "W", scale: 1.0, offset: 0.0 },
-    Register { addr: 818, count: 1, kind: RegKind::U16, name: "AC consumption L2", unit: "W", scale: 1.0, offset: 0.0 },
-    Register { addr: 819, count: 1, kind: RegKind::U16, name: "AC consumption L3", unit: "W", scale: 1.0, offset: 0.0 },
-    Register { addr: 820, count: 1, kind: RegKind::I16, name: "Grid L1 (+ import, - export)", unit: "W", scale: 1.0, offset: 0.0 },
-    Register { addr: 821, count: 1, kind: RegKind::I16, name: "Grid L2 (+ import, - export)", unit: "W", scale: 1.0, offset: 0.0 },
-    Register { addr: 822, count: 1, kind: RegKind::I16, name: "Grid L3 (+ import, - export)", unit: "W", scale: 1.0, offset: 0.0 },
-    Register { addr: 826, count: 1, kind: RegKind::U16, name: "Active input source (0 unknown, 1 grid, 2 generator, 3 shore, 240 none)", unit: "", scale: 1.0, offset: 0.0 },
-    Register { addr: 834, count: 1, kind: RegKind::U16, name: "GX firmware major version (hex, e.g. 0x0324 = v3.24)", unit: "", scale: 1.0, offset: 0.0 },
-    Register { addr: 840, count: 1, kind: RegKind::U16, name: "Battery voltage", unit: "V", scale: 0.1, offset: 0.0 },
-    Register { addr: 841, count: 1, kind: RegKind::I16, name: "Battery current (+ charging)", unit: "A", scale: 0.1, offset: 0.0 },
-    Register { addr: 842, count: 1, kind: RegKind::I16, name: "Battery power (+ charging)", unit: "W", scale: 1.0, offset: 0.0 },
-    Register { addr: 843, count: 1, kind: RegKind::U16, name: "Battery state of charge", unit: "%", scale: 1.0, offset: 0.0 },
-    Register { addr: 844, count: 1, kind: RegKind::U16, name: "Battery state (0 idle, 1 charging, 2 discharging)", unit: "", scale: 1.0, offset: 0.0 },
-    Register { addr: 850, count: 1, kind: RegKind::U16, name: "PV DC-coupled power", unit: "W", scale: 1.0, offset: 0.0 },
-    Register { addr: 851, count: 1, kind: RegKind::I16, name: "PV DC-coupled current", unit: "A", scale: 0.1, offset: 0.0 },
-    Register { addr: 860, count: 1, kind: RegKind::I16, name: "DC system power", unit: "W", scale: 1.0, offset: 0.0 },
-];

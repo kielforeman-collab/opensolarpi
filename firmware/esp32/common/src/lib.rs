@@ -13,12 +13,16 @@
 //!   pre-rasterized Inter atlas stays in crowpanel with its build.rs
 //!   and assets, implementing the same `font::Font` trait.
 //! - Inverters: one module per brand (`inverters::ruixu`,
-//!   `inverters::victron`, ...) — name, rating, register map, poll
-//!   identity. The Modbus transport stays in `modbus`.
+//!   `inverters::victron`, ...) — display strings, slave ids, quirks.
+//!   The Modbus transport stays in `modbus`.
 //! - Batteries: one module per brand (`batteries::ruixu`,
-//!   `batteries::sigenergy`, ...) — same style as the inverter
-//!   modules: pub const tables in flash, honest support levels, no
-//!   invented register addresses. Only open brands get a module.
+//!   `batteries::sigenergy`, ...) — models, capacities, quirks. Only
+//!   open brands get a module.
+//! - Register tables, profiles, support levels and charge tables are
+//!   GENERATED from `edge/profiles/*.yaml` by the
+//!   `open-solar-esp32-profiles` crate and re-exported through the
+//!   brand modules — pub const tables in flash, honest support
+//!   levels, no invented register addresses. Edit the YAML.
 //! - Scanner (`scanner`): read-only probing of both buses — the
 //!   inverter bus and the pack bus via the Pack 1 BMS master.
 //! - Gateway (`gateway`): the layer between the two buses and the UI

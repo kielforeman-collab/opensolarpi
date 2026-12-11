@@ -11,7 +11,11 @@
 //! Register map: empty on purpose — nothing to implement until a
 //! vendor doc is found and cited or a live scan records the real map.
 
-use super::{PackAccess, Profile, Register, Support};
+// NAME / SUPPORT / SUPPORT_NOTE / REGISTERS / PROFILE are generated from `edge/profiles/batteries/pytes.yaml`
+// by the profiles crate — edit the YAML, not a table here.
+pub use open_solar_esp32_profiles::batteries::pytes::{
+    NAME, PROFILE, REGISTERS, SUPPORT, SUPPORT_NOTE,
+};
 
 /// Brand name.
 pub const BRAND: &str = "Pytes";
@@ -22,8 +26,6 @@ pub const MODELS: &[&str] = &[
     "E-Box 48100R 5.12 kWh",
     "V16 / V12 / V10 and HV48100 high-voltage",
 ];
-/// Full display name.
-pub const NAME: &str = "Pytes V5° / V5+ / E-Box 48100R";
 /// Nominal voltage, V.
 pub const NOMINAL_V: f32 = 51.2;
 /// Capacity, kWh.
@@ -35,31 +37,3 @@ pub const CHEMISTRY: &str = "LiFePO4";
 
 /// Closed-loop CAN partners the datasheet/manual names.
 pub const CLOSED_LOOP: &[&str] = &["Victron", "Sol-Ark", "Solis", "Deye"];
-
-/// Honest support level: physically connectable, officially undocumented.
-pub const SUPPORT: Support = Support::ViaInverter;
-/// What is still missing.
-pub const SUPPORT_NOTE: &str = "CAN/RS485 closed-loop to a paired inverter; no vendor-published Modbus register map — read via the inverter";
-
-/// Register map: empty. No vendor Modbus register map found.
-pub const REGISTERS: &[Register] = &[];
-
-/// Uniform profile handle for the scanner/gateway.
-pub const PROFILE: Profile = Profile {
-    brand: "pytes",
-    name: NAME,
-    support: SUPPORT,
-    registers: REGISTERS,
-    poll_fc: crate::modbus::FC_READ_INPUT,
-    pack_access: PackAccess::NotOnPackBus,
-    rtu: None,
-    charge: None,
-    soc_addr: None,
-    voltage_addr: None,
-    current_addr: None,
-    power_addr: None,
-    pack_count_addr: None,
-    temp_addr: None,
-    cycles_addr: None,
-    inverter: None,
-};

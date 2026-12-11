@@ -50,6 +50,38 @@ firmware:
   support_note: "SAJ H2 proxy map transcribed from the stanus74 Home Assistant SAJ H2 integration (community, MIT; SAJ vendor protocol PDF not publicly retrievable), unverified by live scan — needs Phase 3 live scan"
   nominal_v: 48.0
   rating_kw: 12.0
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "RUiXU RX-12K"
+  brand_key: ruixu
+  panel_support: documented
+  panel_support_note: "SAJ H2 proxy map from the stanus74 Home Assistant integration (SAJ vendor protocol PDF not publicly retrievable), unverified by live scan — needs Phase 3 live scan"
+  panel_exclude_fields: [device_type, device_subtype, comm_protocol_version, product_code, display_sw_version, master_sw_version, slave_sw_version, display_hw_version, control_hw_version, power_hw_version]
+  panel_profile_lookup: true
+  poll_fc: holding
+  pack_access: not_on_pack_bus
+  rtu:
+    baud: 9600
+    parity: unknown
+  headline:
+    soc: 16495
+    voltage: 16489
+    current: 16490
+    power: 16493
+    pack_count: 40960
+    temp: 16494
+  inverter_addrs:
+    solar_power: 16549
+    solar_today: 16575
+    load_power: 16544
+    load_today: 16607
+    ac_voltage: 16469
+    ac_freq: 16471
+    inverter_temp: 16400
+    pv_strings:
+      - {volts: 16497, amps: 16498, power: 16499}
+      - {volts: 16500, amps: 16501, power: 16502}
+      - {volts: 16503, amps: 16504, power: 16505}
+      - {volts: 16506, amps: 16507, power: 16508}
 phase_config: split_phase120_240
 description: >
   RUiXU RX-12K 11.4kW US Split-Phase (120/240V, 60Hz) Hybrid Inverter with 4 MPPTs
@@ -145,6 +177,7 @@ metrics:
       7: Test
       8: Self-checking
       9: Reset
+    label: "Inverter working mode"
 
   # Fault message (3x 32-bit) — bit-decoded fault text lives in the integration's const.py
   - field: fault_message_1
@@ -152,22 +185,26 @@ metrics:
     address: 16389 # 0x4005
     data_type: u32_be
     unit: ""
+    label: "Fault message 1"
   - field: fault_message_2
     space: holding
     address: 16391 # 0x4007
     data_type: u32_be
     unit: ""
+    label: "Fault message 2"
   - field: fault_message_3
     space: holding
     address: 16393 # 0x4009
     data_type: u32_be
     unit: ""
+    label: "Fault message 3"
   - field: error_count
     space: holding
     address: 16399 # 0x400F (decode-map arithmetic: mode 0x4004, 3x 32-bit
     # fault words 0x4005-0x400A, skip 0x400B-0x400E, errorcount 0x400F)
     data_type: u16
     unit: ""
+    label: "Error count"
 
   # Inverter internal health
   - field: inverter_temp
@@ -176,37 +213,44 @@ metrics:
     data_type: i16
     scale: 0.1
     unit: "°C"
+    label: "Inverter temperature"
   - field: environment_temp
     space: holding
     address: 16401 # 0x4011
     data_type: i16
     scale: 0.1
     unit: "°C"
+    label: "Environment temperature"
   - field: gfci
     space: holding
     address: 16402 # 0x4012
     data_type: u16
     unit: ""
+    label: "GFCI"
   - field: pv_isolation_1
     space: holding
     address: 16403 # 0x4013
     data_type: u16
     unit: ""
+    label: "PV1 isolation resistance"
   - field: pv_isolation_2
     space: holding
     address: 16404 # 0x4014
     data_type: u16
     unit: ""
+    label: "PV2 isolation resistance"
   - field: pv_isolation_3
     space: holding
     address: 16405 # 0x4015
     data_type: u16
     unit: ""
+    label: "PV3 isolation resistance"
   - field: pv_isolation_4
     space: holding
     address: 16406 # 0x4016
     data_type: u16
     unit: ""
+    label: "PV4 isolation resistance"
 
   # Split-phase grid AC: SAJ R-phase -> L1, S-phase -> L2 (verify live;
   # T-phase should read 0xFFFF/absent on the split-phase RX-12K).
@@ -216,84 +260,98 @@ metrics:
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "Grid R voltage"
   - field: grid_current_r
     space: holding
     address: 16434 # 0x4032 grid R current
     data_type: i16
     scale: 0.01
     unit: "A"
+    label: "Grid R current"
   - field: grid_frequency
     space: holding
     address: 16435 # 0x4033 grid R frequency
     data_type: u16
     scale: 0.01
     unit: "Hz"
+    label: "Grid R frequency"
   - field: grid_dc_component_r
     space: holding
     address: 16436 # 0x4034 grid R DC component
     data_type: i16
     scale: 1.0
     unit: "A"
+    label: "Grid R DC component"
   - field: grid_power_l1
     space: holding
     address: 16437 # 0x4035 grid R power
     data_type: i16
     scale: 1.0
     unit: "W"
+    label: "Grid R power"
   - field: grid_apparent_power_r
     space: holding
     address: 16438 # 0x4036 grid R VA
     data_type: u16
     scale: 1.0
     unit: "VA"
+    label: "Grid R apparent power"
   - field: grid_power_factor_r
     space: holding
     address: 16439 # 0x4037 grid R power factor (raw scaling unverified)
     data_type: i16
     scale: 1.0
     unit: ""
+    label: "Grid R power factor"
   - field: grid_voltage_l2
     space: holding
     address: 16440 # 0x4038 grid S voltage
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "Grid S voltage"
   - field: grid_current_s
     space: holding
     address: 16441 # 0x4039 grid S current
     data_type: i16
     scale: 0.01
     unit: "A"
+    label: "Grid S current"
   - field: grid_frequency_s
     space: holding
     address: 16442 # 0x403A grid S frequency
     data_type: u16
     scale: 0.01
     unit: "Hz"
+    label: "Grid S frequency"
   - field: grid_dc_component_s
     space: holding
     address: 16443 # 0x403B grid S DC component
     data_type: i16
     scale: 1.0
     unit: "A"
+    label: "Grid S DC component"
   - field: grid_power_l2
     space: holding
     address: 16444 # 0x403C grid S power
     data_type: i16
     scale: 1.0
     unit: "W"
+    label: "Grid S power"
   - field: grid_apparent_power_s
     space: holding
     address: 16445 # 0x403D grid S VA
     data_type: u16
     scale: 1.0
     unit: "VA"
+    label: "Grid S apparent power"
   - field: grid_power_factor_s
     space: holding
     address: 16446 # 0x403E grid S power factor (raw scaling unverified)
     data_type: i16
     scale: 1.0
     unit: ""
+    label: "Grid S power factor"
   # T-phase registers: documented in the SAJ map, expected absent (0xFFFF) on split-phase.
   - field: grid_voltage_t
     space: holding
@@ -301,42 +359,49 @@ metrics:
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "Grid T voltage"
   - field: grid_current_t
     space: holding
     address: 16448 # 0x4040 grid T current
     data_type: i16
     scale: 0.01
     unit: "A"
+    label: "Grid T current"
   - field: grid_frequency_t
     space: holding
     address: 16449 # 0x4041 grid T frequency
     data_type: u16
     scale: 0.01
     unit: "Hz"
+    label: "Grid T frequency"
   - field: grid_dc_component_t
     space: holding
     address: 16450 # 0x4042 grid T DC component
     data_type: i16
     scale: 1.0
     unit: "A"
+    label: "Grid T DC component"
   - field: grid_power_t
     space: holding
     address: 16451 # 0x4043 grid T power
     data_type: i16
     scale: 1.0
     unit: "W"
+    label: "Grid T power"
   - field: grid_apparent_power_t
     space: holding
     address: 16452 # 0x4044 grid T VA
     data_type: u16
     scale: 1.0
     unit: "VA"
+    label: "Grid T apparent power"
   - field: grid_power_factor_t
     space: holding
     address: 16453 # 0x4045 grid T power factor (raw scaling unverified)
     data_type: i16
     scale: 1.0
     unit: ""
+    label: "Grid T power factor"
 
   # Inverter output phases (0x4046-0x4054)
   - field: inverter_output_voltage_r
@@ -345,90 +410,105 @@ metrics:
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "Inverter R voltage"
   - field: inverter_output_current_r
     space: holding
     address: 16455 # 0x4047
     data_type: i16
     scale: 0.01
     unit: "A"
+    label: "Inverter R current"
   - field: inverter_output_frequency_r
     space: holding
     address: 16456 # 0x4048
     data_type: u16
     scale: 0.01
     unit: "Hz"
+    label: "Inverter R frequency"
   - field: inverter_output_power_r
     space: holding
     address: 16457 # 0x4049
     data_type: i16
     scale: 1.0
     unit: "W"
+    label: "Inverter R power"
   - field: inverter_output_apparent_power_r
     space: holding
     address: 16458 # 0x404A
     data_type: u16
     scale: 1.0
     unit: "VA"
+    label: "Inverter R apparent power"
   - field: inverter_output_voltage_s
     space: holding
     address: 16459 # 0x404B
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "Inverter S voltage"
   - field: inverter_output_current_s
     space: holding
     address: 16460 # 0x404C
     data_type: i16
     scale: 0.01
     unit: "A"
+    label: "Inverter S current"
   - field: inverter_output_frequency_s
     space: holding
     address: 16461 # 0x404D
     data_type: u16
     scale: 0.01
     unit: "Hz"
+    label: "Inverter S frequency"
   - field: inverter_output_power_s
     space: holding
     address: 16462 # 0x404E
     data_type: i16
     scale: 1.0
     unit: "W"
+    label: "Inverter S power"
   - field: inverter_output_apparent_power_s
     space: holding
     address: 16463 # 0x404F
     data_type: u16
     scale: 1.0
     unit: "VA"
+    label: "Inverter S apparent power"
   - field: inverter_output_voltage_t
     space: holding
     address: 16464 # 0x4050
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "Inverter T voltage"
   - field: inverter_output_current_t
     space: holding
     address: 16465 # 0x4051
     data_type: i16
     scale: 0.01
     unit: "A"
+    label: "Inverter T current"
   - field: inverter_output_frequency_t
     space: holding
     address: 16466 # 0x4052
     data_type: u16
     scale: 0.01
     unit: "Hz"
+    label: "Inverter T frequency"
   - field: inverter_output_power_t
     space: holding
     address: 16467 # 0x4053
     data_type: i16
     scale: 1.0
     unit: "W"
+    label: "Inverter T power"
   - field: inverter_output_apparent_power_t
     space: holding
     address: 16468 # 0x4054
     data_type: u16
     scale: 1.0
     unit: "VA"
+    label: "Inverter T apparent power"
 
   # Off-grid (backup) output phases (0x4055-0x4066) — the load the house
   # sees off-grid. Mapped to the daemon's canonical load leg names.
@@ -438,108 +518,126 @@ metrics:
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "Off-grid R voltage"
   - field: offgrid_output_current_r
     space: holding
     address: 16470 # 0x4056 off-grid R current
     data_type: u16
     scale: 0.01
     unit: "A"
+    label: "Off-grid R current"
   - field: load_frequency
     space: holding
     address: 16471 # 0x4057 off-grid R frequency
     data_type: u16
     scale: 0.01
     unit: "Hz"
+    label: "Off-grid R frequency"
   - field: offgrid_output_dvi_r
     space: holding
     address: 16472 # 0x4058 off-grid R DVI
     data_type: i16
     scale: 1.0
     unit: ""
+    label: "Off-grid R DVI"
   - field: load_power_l1
     space: holding
     address: 16473 # 0x4059 off-grid R power
     data_type: u16
     scale: 1.0
     unit: "W"
+    label: "Off-grid R power"
   - field: offgrid_output_apparent_power_r
     space: holding
     address: 16474 # 0x405A off-grid R VA
     data_type: u16
     scale: 1.0
     unit: "VA"
+    label: "Off-grid R apparent power"
   - field: load_voltage_l2
     space: holding
     address: 16475 # 0x405B off-grid S voltage
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "Off-grid S voltage"
   - field: offgrid_output_current_s
     space: holding
     address: 16476 # 0x405C off-grid S current
     data_type: u16
     scale: 0.01
     unit: "A"
+    label: "Off-grid S current"
   - field: offgrid_output_frequency_s
     space: holding
     address: 16477 # 0x405D off-grid S frequency
     data_type: u16
     scale: 0.01
     unit: "Hz"
+    label: "Off-grid S frequency"
   - field: offgrid_output_dvi_s
     space: holding
     address: 16478 # 0x405E off-grid S DVI
     data_type: i16
     scale: 1.0
     unit: ""
+    label: "Off-grid S DVI"
   - field: load_power_l2
     space: holding
     address: 16479 # 0x405F off-grid S power
     data_type: u16
     scale: 1.0
     unit: "W"
+    label: "Off-grid S power"
   - field: offgrid_output_apparent_power_s
     space: holding
     address: 16480 # 0x4060 off-grid S VA
     data_type: u16
     scale: 1.0
     unit: "VA"
+    label: "Off-grid S apparent power"
   - field: offgrid_output_voltage_t
     space: holding
     address: 16481 # 0x4061
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "Off-grid T voltage"
   - field: offgrid_output_current_t
     space: holding
     address: 16482 # 0x4062
     data_type: u16
     scale: 0.01
     unit: "A"
+    label: "Off-grid T current"
   - field: offgrid_output_frequency_t
     space: holding
     address: 16483 # 0x4063
     data_type: u16
     scale: 0.01
     unit: "Hz"
+    label: "Off-grid T frequency"
   - field: offgrid_output_dvi_t
     space: holding
     address: 16484 # 0x4064
     data_type: i16
     scale: 1.0
     unit: ""
+    label: "Off-grid T DVI"
   - field: offgrid_output_power_t
     space: holding
     address: 16485 # 0x4065
     data_type: u16
     scale: 1.0
     unit: "W"
+    label: "Off-grid T power"
   - field: offgrid_output_apparent_power_t
     space: holding
     address: 16486 # 0x4066
     data_type: u16
     scale: 1.0
     unit: "VA"
+    label: "Off-grid T apparent power"
 
   # DC bus + inverter-side battery telemetry (0x4067-0x406F). These stay
   # available when the 0xA000 BMS block is silent.
@@ -549,54 +647,63 @@ metrics:
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "DC bus voltage (master)"
   - field: dc_bus_voltage_slave
     space: holding
     address: 16488 # 0x4068 DC bus voltage (slave)
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "DC bus voltage (slave)"
   - field: battery_voltage
     space: holding
     address: 16489 # 0x4069
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "Battery voltage"
   - field: battery_current
     space: holding
     address: 16490 # 0x406A — SIGN UNVERIFIED (positive = charging or discharging? live scan decides)
     data_type: i16
     scale: 0.01
     unit: "A"
+    label: "Battery current"
   - field: battery_current_1
     space: holding
     address: 16491 # 0x406B H2 only
     data_type: i16
     scale: 0.01
     unit: "A"
+    label: "Battery current 1"
   - field: battery_current_2
     space: holding
     address: 16492 # 0x406C H2 only
     data_type: i16
     scale: 0.01
     unit: "A"
+    label: "Battery current 2"
   - field: battery_power
     space: holding
     address: 16493 # 0x406D — SIGN UNVERIFIED (see battery_current; direction flag 0x4096 may disambiguate)
     data_type: i16
     scale: 1.0
     unit: "W"
+    label: "Battery power"
   - field: battery_temp
     space: holding
     address: 16494 # 0x406E
     data_type: i16
     scale: 0.1
     unit: "°C"
+    label: "Battery temperature"
   - field: battery_soc
     space: holding
     address: 16495 # 0x406F
     data_type: u16
     scale: 1.0
     unit: "%"
+    label: "Battery energy percent (SOC)"
 
   # 4 MPPT strings (0x4071-0x407C). Current decoded x1 as in the
   # integration — confirm against live data.
@@ -606,72 +713,84 @@ metrics:
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "PV1 voltage"
   - field: pv_current_1
     space: holding
     address: 16498 # 0x4072
     data_type: u16
     scale: 1.0
     unit: "A"
+    label: "PV1 total current"
   - field: pv_power_1
     space: holding
     address: 16499 # 0x4073
     data_type: u16
     scale: 1.0
     unit: "W"
+    label: "PV1 power"
   - field: pv_voltage_2
     space: holding
     address: 16500 # 0x4074
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "PV2 voltage"
   - field: pv_current_2
     space: holding
     address: 16501 # 0x4075
     data_type: u16
     scale: 1.0
     unit: "A"
+    label: "PV2 total current"
   - field: pv_power_2
     space: holding
     address: 16502 # 0x4076
     data_type: u16
     scale: 1.0
     unit: "W"
+    label: "PV2 power"
   - field: pv_voltage_3
     space: holding
     address: 16503 # 0x4077
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "PV3 voltage"
   - field: pv_current_3
     space: holding
     address: 16504 # 0x4078
     data_type: u16
     scale: 1.0
     unit: "A"
+    label: "PV3 total current"
   - field: pv_power_3
     space: holding
     address: 16505 # 0x4079
     data_type: u16
     scale: 1.0
     unit: "W"
+    label: "PV3 power"
   - field: pv_voltage_4
     space: holding
     address: 16506 # 0x407A
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "PV4 voltage"
   - field: pv_current_4
     space: holding
     address: 16507 # 0x407B
     data_type: u16
     scale: 1.0
     unit: "A"
+    label: "PV4 total current"
   - field: pv_power_4
     space: holding
     address: 16508 # 0x407C
     data_type: u16
     scale: 1.0
     unit: "W"
+    label: "PV4 power"
 
   # On-grid output (0x408D-0x4094). R has V/I/f/P; S and T have V/P only.
   - field: ongrid_output_voltage_r
@@ -680,48 +799,56 @@ metrics:
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "R-phase on-grid output voltage"
   - field: ongrid_output_current_r
     space: holding
     address: 16526 # 0x408E
     data_type: u16
     scale: 0.01
     unit: "A"
+    label: "R-phase on-grid output current"
   - field: ongrid_output_frequency_r
     space: holding
     address: 16527 # 0x408F
     data_type: u16
     scale: 0.01
     unit: "Hz"
+    label: "R-phase on-grid output frequency"
   - field: ongrid_output_power_r
     space: holding
     address: 16528 # 0x4090
     data_type: u16
     scale: 1.0
     unit: "W"
+    label: "R-phase on-grid output power"
   - field: ongrid_output_voltage_s
     space: holding
     address: 16529 # 0x4091
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "S-phase on-grid output voltage"
   - field: ongrid_output_power_s
     space: holding
     address: 16530 # 0x4092
     data_type: u16
     scale: 1.0
     unit: "W"
+    label: "S-phase on-grid output power"
   - field: ongrid_output_voltage_t
     space: holding
     address: 16531 # 0x4093
     data_type: u16
     scale: 0.1
     unit: "V"
+    label: "T-phase on-grid output voltage"
   - field: ongrid_output_power_t
     space: holding
     address: 16532 # 0x4094
     data_type: u16
     scale: 1.0
     unit: "W"
+    label: "T-phase on-grid output power"
 
   # Direction flags (0x4095-0x4098). Battery: -1 = discharging.
   - field: direction_pv
@@ -729,21 +856,25 @@ metrics:
     address: 16533 # 0x4095
     data_type: u16
     unit: ""
+    label: "Direction PV"
   - field: direction_battery
     space: holding
     address: 16534 # 0x4096
     data_type: i16
     unit: ""
+    label: "Direction battery"
   - field: direction_grid
     space: holding
     address: 16535 # 0x4097
     data_type: i16
     unit: ""
+    label: "Direction grid"
   - field: direction_output
     space: holding
     address: 16536 # 0x4098
     data_type: u16
     unit: ""
+    label: "Direction output"
 
   # Totals (0x40A0-0x40AD)
   - field: load_power
@@ -752,84 +883,98 @@ metrics:
     data_type: i16
     scale: 1.0
     unit: "W"
+    label: "Total load power"
   - field: ct_grid_power_w
     space: holding
     address: 16545 # 0x40A1
     data_type: i16
     scale: 1.0
     unit: "W"
+    label: "CT grid power"
   - field: ct_grid_power_va
     space: holding
     address: 16546 # 0x40A2
     data_type: i16
     scale: 1.0
     unit: "VA"
+    label: "CT grid power VA"
   - field: ct_pv_power_w
     space: holding
     address: 16547 # 0x40A3
     data_type: i16
     scale: 1.0
     unit: "W"
+    label: "CT PV power"
   - field: ct_pv_power_va
     space: holding
     address: 16548 # 0x40A4
     data_type: i16
     scale: 1.0
     unit: "VA"
+    label: "CT PV power VA"
   - field: pv_power_total
     space: holding
     address: 16549 # 0x40A5 PV power (total)
     data_type: i16
     scale: 1.0
     unit: "W"
+    label: "PV power (total)"
   - field: battery_power_total
     space: holding
     address: 16550 # 0x40A6 battery power (total) — SIGN UNVERIFIED, see battery_power
     data_type: i16
     scale: 1.0
     unit: "W"
+    label: "Battery power (total)"
   - field: grid_power
     space: holding
     address: 16551 # 0x40A7 total grid power
     data_type: i16
     scale: 1.0
     unit: "W"
+    label: "Total grid power"
   - field: grid_power_va_total
     space: holding
     address: 16552 # 0x40A8
     data_type: i16
     scale: 1.0
     unit: "VA"
+    label: "Total grid power VA"
   - field: inverter_power_total
     space: holding
     address: 16553 # 0x40A9 inverter power
     data_type: i16
     scale: 1.0
     unit: "W"
+    label: "Inverter power"
   - field: inverter_power_va_total
     space: holding
     address: 16554 # 0x40AA
     data_type: i16
     scale: 1.0
     unit: "VA"
+    label: "Total inverter power VA"
   - field: backup_load_power
     space: holding
     address: 16555 # 0x40AB backup total load power
     data_type: u16
     scale: 1.0
     unit: "W"
+    label: "Backup total load power"
   - field: backup_load_power_va
     space: holding
     address: 16556 # 0x40AC
     data_type: u16
     scale: 1.0
     unit: "VA"
+    label: "Backup total load power VA"
   - field: grid_load_power
     space: holding
     address: 16557 # 0x40AD grid load power
     data_type: i16
     scale: 1.0
     unit: "W"
+    label: "Grid load power"
 
   # Energy counters (0x40BF-0x40FD), 32-bit, x0.01 kWh
   - field: pv_today_kwh
@@ -838,192 +983,224 @@ metrics:
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "PV energy today"
   - field: pv_month_kwh
     space: holding
     address: 16577 # 0x40C1
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "PV energy month"
   - field: pv_year_kwh
     space: holding
     address: 16579 # 0x40C3
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "PV energy year"
   - field: pv_total_kwh
     space: holding
     address: 16581 # 0x40C5
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "PV energy total"
   - field: battery_charge_today_kwh
     space: holding
     address: 16583 # 0x40C7
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Battery charge today"
   - field: battery_charge_month_kwh
     space: holding
     address: 16585 # 0x40C9
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Battery charge month"
   - field: battery_charge_year_kwh
     space: holding
     address: 16587 # 0x40CB
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Battery charge year"
   - field: battery_charge_total_kwh
     space: holding
     address: 16589 # 0x40CD
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Battery charge total"
   - field: battery_discharge_today_kwh
     space: holding
     address: 16591 # 0x40CF
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Battery discharge today"
   - field: battery_discharge_month_kwh
     space: holding
     address: 16593 # 0x40D1
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Battery discharge month"
   - field: battery_discharge_year_kwh
     space: holding
     address: 16595 # 0x40D3
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Battery discharge year"
   - field: battery_discharge_total_kwh
     space: holding
     address: 16597 # 0x40D5
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Battery discharge total"
   - field: inverter_generation_today_kwh
     space: holding
     address: 16599 # 0x40D7
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Inverter generation today"
   - field: inverter_generation_month_kwh
     space: holding
     address: 16601 # 0x40D9
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Inverter generation month"
   - field: inverter_generation_year_kwh
     space: holding
     address: 16603 # 0x40DB
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Inverter generation year"
   - field: inverter_generation_total_kwh
     space: holding
     address: 16605 # 0x40DD
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Inverter generation total"
   - field: load_today_kwh
     space: holding
     address: 16607 # 0x40DF
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Load energy today"
   - field: load_month_kwh
     space: holding
     address: 16609 # 0x40E1
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Load energy month"
   - field: load_year_kwh
     space: holding
     address: 16611 # 0x40E3
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Load energy year"
   - field: load_total_kwh
     space: holding
     address: 16613 # 0x40E5
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Load energy total"
   - field: backup_load_today_kwh
     space: holding
     address: 16615 # 0x40E7
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Backup load today"
   - field: backup_load_month_kwh
     space: holding
     address: 16617 # 0x40E9
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Backup load month"
   - field: backup_load_year_kwh
     space: holding
     address: 16619 # 0x40EB
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Backup load year"
   - field: backup_load_total_kwh
     space: holding
     address: 16621 # 0x40ED
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Backup load total"
   - field: sell_today_kwh
     space: holding
     address: 16623 # 0x40EF
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Sell today"
   - field: sell_month_kwh
     space: holding
     address: 16625 # 0x40F1
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Sell month"
   - field: sell_year_kwh
     space: holding
     address: 16627 # 0x40F3
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Sell year"
   - field: sell_total_kwh
     space: holding
     address: 16629 # 0x40F5
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Sell total"
   - field: feedin_today_kwh
     space: holding
     address: 16631 # 0x40F7
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Feed-in today"
   - field: feedin_month_kwh
     space: holding
     address: 16633 # 0x40F9
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Feed-in month"
   - field: feedin_year_kwh
     space: holding
     address: 16635 # 0x40FB
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Feed-in year"
   - field: feedin_total_kwh
     space: holding
     address: 16637 # 0x40FD
     data_type: u32_be
     scale: 0.01
     unit: "kWh"
+    label: "Feed-in total"
 
   # Inverter's own view of the packs (0xA000 block, batteries 1-4 only;
   # Kiel has 10 packs — per-pack detail comes from the BMS bus, not here).
@@ -1032,16 +1209,19 @@ metrics:
     address: 40960 # 0xA000 number of batteries
     data_type: u16
     unit: ""
+    label: "Number of batteries"
   - field: battery_pack_capacity
     space: holding
     address: 40961 # 0xA001 battery capacity
     data_type: u16
     unit: ""
+    label: "Battery capacity"
   - field: battery_packs_online
     space: holding
     address: 40971 # 0xA00B battery online
     data_type: u16
     unit: ""
+    label: "Battery online"
 
   # Device info (0x8F00 block). Serial number is a packed string and is
   # not decoded as a metric; the numeric identity registers are.

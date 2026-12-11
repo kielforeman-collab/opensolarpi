@@ -46,6 +46,15 @@ firmware:
   nominal_v: 51.2
   capacity_kwh: 5.12
   capacity_ah: 100
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "RUiXU RX-LFP48100"
+  panel_battery_order: 0
+  headline:
+    soc: 2
+    voltage: 1
+    current: 0
+    temp: 31
+    cycles: 7
 phase_config: single_phase230
 description: >
   Direct RS485 Modbus BMS profile for the RUiXU RX-LFP48100 rack-mount pack
@@ -85,6 +94,7 @@ metrics:
     scale: 0.01
     unit: "A"
     label: "Current (positive = charging, per PACE V1.3)"
+    panel_label: "Current"
   - field: voltage
     space: holding
     address: 1

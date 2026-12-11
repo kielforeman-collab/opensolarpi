@@ -21,14 +21,16 @@
 //! device). The battery values themselves are read through the SunSpec
 //! chain walk, not a fixed table.
 
-use super::{sunspec, PackAccess, Profile, Register, Support};
+// NAME / SUPPORT / SUPPORT_NOTE / REGISTERS / PROFILE are generated from `edge/profiles/batteries/enphase_iq_battery_5p.yaml`
+// by the profiles crate — edit the YAML, not a table here.
+pub use open_solar_esp32_profiles::batteries::enphase::{
+    NAME, PROFILE, REGISTERS, SUPPORT, SUPPORT_NOTE,
+};
 
 /// Brand name.
 pub const BRAND: &str = "Enphase";
 /// Model.
 pub const MODEL: &str = "IQ Battery 5P";
-/// Full display name.
-pub const NAME: &str = "Enphase IQ Battery 5P";
 /// Capacity per module, kWh.
 pub const CAPACITY_KWH: f32 = 5.0;
 /// Continuous power per module, kW.
@@ -44,31 +46,3 @@ pub const MODBUS_TCP_PORT: u16 = 502;
 pub const MODBUS_TCP_UNIT: u8 = 1;
 /// Gateway hardware the Modbus path needs.
 pub const GATEWAY_REQUIRED: &str = "Envoy-S Metered / IQ Gateway Metered";
-
-/// Honest support level: documented SunSpec-via-gateway, unverified.
-pub const SUPPORT: Support = Support::Documented;
-/// What is still missing.
-pub const SUPPORT_NOTE: &str = "SunSpec via IQ Gateway (port 502, unit 1); gateway Modbus must be enabled remotely by Enphase Support; battery model 802 at chain-discovered offset; unverified by live scan";
-
-/// Register table: the SunSpec Common Model block (see `sunspec`).
-pub const REGISTERS: &[Register] = sunspec::COMMON_REGISTERS;
-
-/// Uniform profile handle for the scanner/gateway.
-pub const PROFILE: Profile = Profile {
-    brand: "enphase",
-    name: NAME,
-    support: SUPPORT,
-    registers: REGISTERS,
-    poll_fc: crate::modbus::FC_READ_HOLDING,
-    pack_access: PackAccess::NotOnPackBus,
-    rtu: None,
-    charge: None,
-    soc_addr: None,
-    voltage_addr: None,
-    current_addr: None,
-    power_addr: None,
-    pack_count_addr: None,
-    temp_addr: None,
-    cycles_addr: None,
-    inverter: None,
-};

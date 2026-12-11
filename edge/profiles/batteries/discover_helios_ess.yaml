@@ -11,6 +11,9 @@ firmware:
   pack_access: not_on_pack_bus
   nominal_v: 51.2
   capacity_kwh: 16.08
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "Discover Helios ESS"
+  panel_battery_order: 12
 
 description: >
   Discover Helios ESS. CAN/RS485 closed-loop via LYNK gateway; no public Modbus

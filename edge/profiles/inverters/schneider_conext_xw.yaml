@@ -9,6 +9,9 @@ firmware:
   no_rtu: true
   nominal_v: 48.0
   rating_kw: 6.0
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "Schneider Conext XW 6048"
+  brand_key: schneider
 
 description: >
   Schneider Electric Conext XW series — XW 6048 as the named reference model.

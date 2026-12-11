@@ -10,6 +10,9 @@ firmware:
   poll_fc: holding
   pack_access: not_on_pack_bus
   no_rtu: true
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "Victron lithium via GX (SuperPack / LFP-Smart)"
+  panel_battery_order: 18
 
 description: >
   Victron lithium via GX (SuperPack / LFP-Smart). GX Modbus-TCP path documented

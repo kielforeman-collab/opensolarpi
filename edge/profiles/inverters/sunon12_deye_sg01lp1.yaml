@@ -53,6 +53,27 @@ firmware:
   support_note: "Deye SG01LP1 proxy map from community sources (Valtoris, Svitgrid, sunsynk-modbus); no vendor-published SUNON Modbus document; Deye lineage inferred from manual structure, unverified by live scan"
   nominal_v: 48.0
   rating_kw: 12.0
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "Deye SUN-12K-SG01LP1 (RUiXU SUNON 12 proxy)"
+  brand_key: deye
+  panel_support: documented
+  panel_support_note: "Deye SG01LP1 proxy map from community sources (Valtoris, Svitgrid, sunsynk-modbus); Deye lineage inferred, unverified by live scan"
+  panel_profile_lookup: true
+  poll_fc: holding
+  pack_access: not_on_pack_bus
+  rtu:
+    baud: 9600
+    parity: none
+    stop_bits: 1
+  headline:
+    soc: 184
+    voltage: 183
+    current: 191
+    power: 190
+  inverter_addrs:
+    solar_power: 186
+    solar_today: 108
+    load_today: 84
 phase_config: split_phase120_240
 description: >
   RUiXU SUNON 12 12kW all-in-one off-grid inverter (120/240V split-phase,
@@ -97,18 +118,21 @@ metrics:
     data_type: u16
     scale: 0.1
     unit: "kWh"
+    label: "Daily grid import"
   - field: daily_load_kwh
     space: holding
     address: 84
     data_type: u16
     scale: 0.1
     unit: "kWh"
+    label: "Daily load"
   - field: daily_pv_kwh
     space: holding
     address: 108
     data_type: u16
     scale: 0.1
     unit: "kWh"
+    label: "Daily PV generation"
   - field: grid_power
     space: holding
     address: 169
@@ -116,18 +140,21 @@ metrics:
     scale: 1.0
     unit: "W"
     label: "Total active grid power (negative = export, positive = import)"
+    panel_label: "Total active grid power"
   - field: battery_voltage
     space: holding
     address: 183
     data_type: u16
     scale: 0.01
     unit: "V"
+    label: "Battery voltage"
   - field: battery_soc
     space: holding
     address: 184
     data_type: u16
     scale: 1.0
     unit: "%"
+    label: "Battery SOC"
   - field: pv_power_1
     space: holding
     address: 186
@@ -135,6 +162,7 @@ metrics:
     scale: 1.0
     unit: "W"
     label: "PV1 power (PV2 / PV total not established from the sources checked)"
+    panel_label: "PV1 power"
   - field: battery_power
     space: holding
     address: 190
@@ -143,6 +171,7 @@ metrics:
     unit: "W"
     invert_sign: true
     label: "Battery output power (Deye: positive = discharging; inverted to the daemon convention positive = charging)"
+    panel_label: "Battery output power"
   - field: battery_current
     space: holding
     address: 191
@@ -151,3 +180,4 @@ metrics:
     unit: "A"
     invert_sign: true
     label: "Battery output current (same sign as battery power)"
+    panel_label: "Battery output current"

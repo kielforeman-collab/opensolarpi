@@ -13,6 +13,11 @@ firmware:
     baud: 115200
     parity: unknown
   capacity_kwh: 9.7
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "SolarEdge Energy Bank"
+  panel_battery_order: 2
+  panel_support: documented
+  panel_registers: sunspec_common
 
 description: >
   SolarEdge Energy Bank — DC-coupled to SolarEdge Home Hub inverters.

@@ -9,6 +9,9 @@ firmware:
   brand_key: byd
   poll_fc: input
   pack_access: not_on_pack_bus
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "BYD Battery-Box HVL / APX"
+  panel_battery_order: 14
 
 description: >
   BYD Battery-Box HVL / APX. CAN/RS485 via a compatible inverter; no vendor-published

@@ -36,12 +36,20 @@
 //! 487 Ah @20h — verify against the current Rolls datasheet before
 //! quoting either figure.
 
-use super::{ChargeSetpoint, ChargeTable, PackAccess, Profile, Register, Support};
+// NAME / SUPPORT / SUPPORT_NOTE / REGISTERS / PROFILE are generated from `edge/profiles/batteries/rolls.yaml`
+// by the profiles crate — edit the YAML, not a table here.
+pub use open_solar_esp32_profiles::batteries::rolls::PROFILE_AGM as AGM;
+pub use open_solar_esp32_profiles::batteries::rolls::PROFILE_FLOODED as FLOODED;
+pub use open_solar_esp32_profiles::batteries::rolls::PROFILE_GEL as GEL;
+pub use open_solar_esp32_profiles::batteries::rolls::{
+    AGM_TABLE, FLOODED_BACKUP_TABLE, FLOODED_TABLE, GEL_TABLE,
+};
+pub use open_solar_esp32_profiles::batteries::rolls::{
+    NAME, PROFILE, REGISTERS, SUPPORT, SUPPORT_NOTE,
+};
 
 /// Brand name.
 pub const BRAND: &str = "Rolls Battery Engineering";
-/// Full display name.
-pub const NAME: &str = "Rolls flooded / AGM / gel lead-acid";
 /// Maker.
 pub const MAKER: &str = "Surrette Battery Co., Springhill, Nova Scotia (since 1935)";
 
@@ -71,115 +79,6 @@ pub const S6_L16_HC_CHARGE_A: (u16, u16) = (50, 85);
 /// S6-460AGM-RE datasheet: recommended charge 85 A, max 125 A.
 pub const S6_460AGM_CHARGE_A: (u16, u16) = (85, 125);
 
-/// Honest support level: nothing to poll — charge tables only.
-pub const SUPPORT: Support = Support::ChargeTable;
-/// What is still missing.
-pub const SUPPORT_NOTE: &str = "no BMS, no CAN, no RS485, no Modbus — support is the published charge-voltage tables + system-level voltage/current/temperature sensing";
-
-/// Flooded charge table (Rolls Flooded Battery Maintenance Log Book).
-/// Regular cycling / PSOC recovery AND infrequent cycling / backup
-/// sets, at 25 °C, 5 mV/°C/cell compensation.
-pub const FLOODED_TABLE: ChargeTable = ChargeTable {
-    chemistry: "flooded lead-acid",
-    temp_comp_mv_per_c_per_cell: 5.0,
-    sets: &[
-        ChargeSetpoint {
-            bank_v: 12.0,
-            bulk_v: 15.00,
-            absorb_v: 15.00,
-            float_v: 13.50,
-            equalize_v: Some((15.6, 15.9)),
-        },
-        ChargeSetpoint {
-            bank_v: 48.0,
-            bulk_v: 60.00,
-            absorb_v: 60.00,
-            float_v: 54.00,
-            equalize_v: Some((62.4, 63.6)),
-        },
-    ],
-};
-/// Flooded infrequent-cycling / backup set (bulk & absorb 2.45 V/cell).
-pub const FLOODED_BACKUP_TABLE: ChargeTable = ChargeTable {
-    chemistry: "flooded lead-acid (infrequent cycling / backup)",
-    temp_comp_mv_per_c_per_cell: 5.0,
-    sets: &[
-        ChargeSetpoint {
-            bank_v: 12.0,
-            bulk_v: 14.70,
-            absorb_v: 14.70,
-            float_v: 13.50,
-            equalize_v: Some((15.6, 15.9)),
-        },
-        ChargeSetpoint {
-            bank_v: 48.0,
-            bulk_v: 58.80,
-            absorb_v: 58.80,
-            float_v: 54.00,
-            equalize_v: Some((62.4, 63.6)),
-        },
-    ],
-};
-/// AGM charge table (Rolls AGM Charging Parameters). No equalization
-/// voltage is given in the Rolls AGM document.
-pub const AGM_TABLE: ChargeTable = ChargeTable {
-    chemistry: "AGM lead-acid (sealed)",
-    temp_comp_mv_per_c_per_cell: 5.0,
-    sets: &[
-        ChargeSetpoint {
-            bank_v: 12.0,
-            bulk_v: 14.70,
-            absorb_v: 14.70,
-            float_v: 13.80,
-            equalize_v: None,
-        },
-        ChargeSetpoint {
-            bank_v: 24.0,
-            bulk_v: 29.40,
-            absorb_v: 29.40,
-            float_v: 27.60,
-            equalize_v: None,
-        },
-        ChargeSetpoint {
-            bank_v: 48.0,
-            bulk_v: 58.80,
-            absorb_v: 58.80,
-            float_v: 55.20,
-            equalize_v: None,
-        },
-    ],
-};
-/// Gel charge table (OPzV VRLA, Surrette datasheets + Rolls manual).
-/// Gel charge (57.12 V @48 V) sits below AGM charge (58.80 V) — the
-/// profiles are not interchangeable.
-pub const GEL_TABLE: ChargeTable = ChargeTable {
-    chemistry: "OPzV gel lead-acid (sealed)",
-    temp_comp_mv_per_c_per_cell: 5.0,
-    sets: &[
-        ChargeSetpoint {
-            bank_v: 12.0,
-            bulk_v: 14.28,
-            absorb_v: 14.28,
-            float_v: 13.68,
-            equalize_v: None,
-        },
-        ChargeSetpoint {
-            bank_v: 24.0,
-            bulk_v: 28.56,
-            absorb_v: 28.56,
-            float_v: 27.36,
-            equalize_v: None,
-        },
-        ChargeSetpoint {
-            bank_v: 48.0,
-            bulk_v: 57.12,
-            absorb_v: 57.12,
-            float_v: 54.72,
-            equalize_v: None,
-        },
-    ],
-};
-
 /// The Rolls S48-100LFP STACK-LV is a separate lithium line: CAN +
 /// RS485 closed-loop, protocol set via Rolls LFP Desktop V2 (PC,
 /// RS-485-to-USB) or the LFP Connect App — configured for Victron via
@@ -199,72 +98,3 @@ pub mod stack_lv {
     /// Max stack energy, kWh.
     pub const MAX_STACK_KWH: f32 = 40.96;
 }
-
-/// Register map: empty. Lead-acid has no bus; the STACK-LV has no
-/// published map.
-pub const REGISTERS: &[Register] = &[];
-
-/// The profile's charge table is the flooded regular-cycling table
-/// (the primary Rolls table); AGM and gel tables are the sibling
-/// consts above.
-pub const FLOODED: Profile = Profile {
-    brand: "rolls",
-    name: NAME,
-    support: SUPPORT,
-    registers: REGISTERS,
-    poll_fc: crate::modbus::FC_READ_INPUT,
-    pack_access: PackAccess::NotOnPackBus,
-    rtu: None,
-    charge: Some(&FLOODED_TABLE),
-    soc_addr: None,
-    voltage_addr: None,
-    current_addr: None,
-    power_addr: None,
-    pack_count_addr: None,
-    temp_addr: None,
-    cycles_addr: None,
-    inverter: None,
-};
-
-/// AGM profile (same brand key, sibling handle for the AGM table).
-pub const AGM: Profile = Profile {
-    brand: "rolls",
-    name: NAME,
-    support: SUPPORT,
-    registers: REGISTERS,
-    poll_fc: crate::modbus::FC_READ_INPUT,
-    pack_access: PackAccess::NotOnPackBus,
-    rtu: None,
-    charge: Some(&AGM_TABLE),
-    soc_addr: None,
-    voltage_addr: None,
-    current_addr: None,
-    power_addr: None,
-    pack_count_addr: None,
-    temp_addr: None,
-    cycles_addr: None,
-    inverter: None,
-};
-
-/// Gel profile (same brand key, sibling handle for the gel table).
-pub const GEL: Profile = Profile {
-    brand: "rolls",
-    name: NAME,
-    support: SUPPORT,
-    registers: REGISTERS,
-    poll_fc: crate::modbus::FC_READ_INPUT,
-    pack_access: PackAccess::NotOnPackBus,
-    rtu: None,
-    charge: Some(&GEL_TABLE),
-    soc_addr: None,
-    voltage_addr: None,
-    current_addr: None,
-    power_addr: None,
-    pack_count_addr: None,
-    temp_addr: None,
-    cycles_addr: None,
-    inverter: None,
-};
-
-/// Uniform profile handle for the scanner/gateway (flooded table).
-pub const PROFILE: Profile = FLOODED;
