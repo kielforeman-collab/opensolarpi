@@ -21,7 +21,7 @@
 | **Web & Mobile App** | **SvelteKit + Tailwind + uPlot** PWA (Phase 1–3) + **Capacitor** iOS/Android app (Phase 4) | Single UI codebase; instant PWA install + native push, mDNS discovery & BLE provisioning later |
 | **Control Rollout** | **Phase 1 Read-Only** (+ register scanner/dumper) → **Phase 2 Verified Writes & Automations** | Safely validate community-mapped registers before enabling EEPROM writes |
 | **Priority Integrations** | Embedded MQTT + HA Auto-Discovery, US TOU/Net-Metering + PV Forecast, Self-hosted Alerts (`ntfy`/Gotify/Telegram/Discord/SMTP/Webhook) | Immediately useful for US split-phase homes; EU/AU spot tariffs & EV chargers modularized for Phase 4 |
-| **Pi Deployment** | **Docker Compose + `.deb`** in Phase 1 → **64-bit `pi-gen` SD Image** in Phase 4 | Fast developer iteration first; plug-and-play appliance image (SoftAP/BLE, HDMI kiosk, OTA rollback) once core stabilizes |
+| **Pi Deployment** | **Docker Compose + Fedora 45 `RPM`** in Phase 1 → **64-bit `pi-gen` SD Image** in Phase 4 | Fast developer iteration first; plug-and-play appliance image (SoftAP/BLE, HDMI kiosk, OTA rollback) once core stabilizes |
 | **Open-Source License** | **Apache-2.0** (Edge, Drivers, YAML Profiles, CLI) | Frictionless hardware contributions |
 
 ---
@@ -344,7 +344,8 @@ and no relay to self-host. Users pick one of two modes in the Pi UI:
 ### 10.1 Phased Packaging Strategy
 - **Phase 1 (Fast Iteration):**
   - Official multi-arch `docker-compose.yml` (`linux/arm64` & `linux/amd64`) with USB/serial device passthrough and persistent `/data` volume.
-  - Native `.deb` APT package with `systemd` unit files and automated `udev` serial permission rules for standard 64-bit Raspberry Pi OS Lite.
+  - Native Fedora 45 **RPM** package — built by `rpmbuild` inside a Fedora 45 container (`deploy/build-rpm-ci.sh`, spec `deploy/opensolarpi.spec`, CI `linux-rpm` job) — with `systemd` unit files and automated `udev` serial permission rules (Fedora layout: `/usr/lib/systemd/system`, `/usr/lib/udev/rules.d`).
+  - (Legacy: `deploy/build-deb.sh` still builds a manual-install `.deb` for Raspberry Pi OS, but CI no longer produces `.deb` packages.)
 - **Phase 4 (Plug-and-Play Appliance Image):**
   - Automated CI-built **64-bit Raspberry Pi SD card `.img.xz`** via `pi-gen` (Debian Trixie/Bookworm Lite), flashable with Raspberry Pi Imager.
   - **Headless Onboarding:** Ethernet mDNS (`http://opensolar.local`) or automatic fallback after 30s to **Wi-Fi SoftAP** (`OpenSolarPi-XXXX`) + **BLE GATT Provisioning** via the mobile app.
@@ -375,7 +376,7 @@ opensolarpi/
 ├── mobile/                        # Capacitor iOS & Android wrapper + native plugins (Phase 4)
 ├── cli/                           # `oscli` CLI tool + Modbus register scanner/dumper (Apache-2.0)
 ├── simulators/                    # Virtual RUiXU RX-12K, EG4 12000XP & 16S BMS simulators
-├── deploy/                        # Docker Compose (Pi + x86), .deb packaging & systemd units
+├── deploy/                        # Docker Compose (Pi + x86), RPM packaging & systemd units
 ├── os-image/                      # `pi-gen` 64-bit Raspberry Pi SD card image builder (Phase 4)
 └── docs/                          # Wiring pinouts (RX-12K, 12000XP), Modbus maps, API OpenAPI
 ```
@@ -396,7 +397,7 @@ opensolarpi/
 - [x] Implement RAM ring buffer, 60s batched SQLite WAL + Gorilla TSDB, trapezoidal energy integrator, and SD wear counter.
 - [x] Implement embedded Mosquitto **MQTT + Home Assistant Auto-Discovery** (+ bridge config generator) and self-hosted alert channels (`ntfy`, Gotify, Telegram, Discord, SMTP, Webhook).
 - [x] Build MVP SvelteKit PWA: Live Split-Phase Power Flow Dashboard, uPlot interactive charts (drag-to-inspect min/avg/max + kWh), Battery Cell Inspector, and Hardware Configuration UI.
-- [x] Ship **Docker Compose** and **`.deb` package** verified on a Raspberry Pi Zero 2 W (512 MB RAM) and Pi 4/5.
+- [x] Ship **Docker Compose** and **Fedora 45 RPM package** (CI `linux-rpm` job, published to GitHub Releases).
 
 ### Phase 2: Verified Bidirectional Control, Automations, US TOU & Forecasting (Weeks 7–10)
 - [x] Implement Verified Settings Write Pipeline (opt-in safety lock, EEPROM wear guard, quiet-line bus arbitration, write-then-read verification, audit log).

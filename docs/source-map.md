@@ -10,6 +10,17 @@
 > `2d5f4b8`). All paths below use the new name. Crate/package names
 > (`open-solar-esp32-*`) were not renamed and still carry the old prefix.
 
+> **Refreshed 2026-12-10** to main head `d957109` (merge of PR #80):
+> Phase 2 shared profiles landed (PR #77, main `a4a56b4`); the profiles
+> crate is now tracked; crate counts re-checked; the stale `.deb` packaging
+> notes and the firmware `PLAN.md` header are fixed in the same pass.
+> Layout drift re-verified: still 4 of 20 identical.
+>
+> **Refreshed again 2026-12-11** for PR #81 (documented register maps,
+> main `1c23ab8`): Sunon 12 profile + Deye firmware table added, gateway
+> decoding landed, generator question closed on paper (dry-contact relay,
+> no Modbus register). Counts below re-checked against that tree.
+
 ## 0. Top level
 
 | Path | What it is |
@@ -31,21 +42,22 @@
 | `docs/` | `WIRING.md` (hardware wiring), `backend-setup-ease-plan.md`, `voice-ai-plan.md`. |
 | `tools/` | Screenshot helpers (`egui-*.sh`, `web-shots`), `fake-metrics.py`. |
 | `.github/workflows/` | Single workflow: `ci-and-release.yml`. |
-| `dist/` | Build output — see "Surprises" (stale 0.1.0 .deb tree). |
+| `dist/` | Build output (**gitignored**, regenerable) — Fedora RPMs, Pi image tarballs, `.deb` trees. |
 | `target/` (+ per-crate `target/` dirs) | Cargo build artifacts, regenerable. |
 
 ## 1. `edge/` — the Pi daemon
 
 ### 1.1 `edge/profiles/` — ⭐ SOURCE OF TRUTH for device profiles
 
-Canonical YAML register maps. **37 YAML files total, counted:**
-`batteries/` 22, `inverters/` 14, `meters/` 1 (`shelly_pro_3em_modbus.yaml`).
+Canonical YAML register maps. **38 YAML files total, counted:**
+`batteries/` 22, `inverters/` 15, `meters/` 1 (`shelly_pro_3em_modbus.yaml`).
 
 - `inverters/` — RX-12K (SAJ H2), EG4 12000XP / 18KPV, Deye/SunSynk/Sol-Ark,
   Growatt, GoodWe, Solis, Victron Venus, Voltronic, epever, Midnite Classic,
-  SRNE, + SunSpec common. Schneider Conext XW is **uncommitted** (see §5).
+  SRNE, + SunSpec common. Schneider Conext XW landed in PR #77; RUiXU
+  Sunon 12 (Deye SG01LP1 proxy, flagged inferred) landed in PR #81.
 - `batteries/` — RUiXU RX-LFP48100 / Lithi2-16, EG4 LL-S, Pylontech, JK/JBD,
-  Seplos, + 15 new brands **uncommitted** (see §5): BYD, Canadian Solar EP
+  Seplos, + 15 brands landed in PR #77: BYD, Canadian Solar EP
   Cube, Canbat, Discover, Eguana, Enphase, Fortress, HubPower/HUBLiON,
   Midnite, Rolls, Sigenergy, SOK, SolarEdge, Victron.
 - `meters/` — Shelly Pro 3EM only.
@@ -62,7 +74,7 @@ never invent a register — unverified maps are honest stubs marked as such.
 | `opensolar-drivers` | Declarative YAML Modbus engine + native protocol drivers (`yaml_driver.rs`, `registry.rs`, `write_pipeline.rs`) | 5 |
 | `opensolar-storage` | SQLite WAL + Gorilla TSDB, SD-safe | 1 |
 | `opensolar-mqtt` | Embedded Mosquitto broker config + Home Assistant discovery | 1 |
-| `opensolar-api` | HTTP/WebSocket API (axum) the web UI and GUIs talk to | 11 |
+| `opensolar-api` | HTTP/WebSocket API (axum) the web UI and GUIs talk to | 19 |
 | `opensolar-alerts` | Alert rules and event history | 1 |
 | `opensolar-automation` | Automation / load-shedding rules | 3 |
 | `opensolar-offgrid` | Off-grid logic (generator AGS, homestead, spot tariff) | 10 |
@@ -77,15 +89,14 @@ and `opensolar-voice` carry a doc comment stating their role in-tree.)
 ## 2. `firmware/` — ESP32 touchscreen monitor
 
 `firmware/esp32/`.
-`PLAN.md` is the implementation plan (review draft, Dec 8, 2026) — note it
-still says "no firmware exists yet" in its header; that is stale, the
-firmware below is built and running.
+`PLAN.md` is the implementation plan (review draft, Dec 8, 2026; header
+updated Dec 10, 2026) — the firmware below is built and running.
 
 | Path | What it is |
 |---|---|
-| `common/` | Shared library crate used by all three variants: `gateway.rs` (1,022 lines — Modbus gateway + `GatewayView`), `scanner.rs` (622 — read-only Modbus scanner), `modbus.rs` (frame helpers + `UartIo` trait), `fb.rs` (framebuffer), `font.rs`, `dsi.rs` (DSI driver), `touch.rs` (GT911), `cpu.rs`, `demo.rs`, `batteries/` (19 brand `.rs` tables), `inverters/` (4 brand tables: eg4, ruixu, schneider, victron). |
+| `common/` | Shared library crate used by all three variants: `gateway.rs` (1,252 lines — Modbus gateway + `GatewayView`, decodes solar / per-string PV / load / AC / inverter temp since PR #81), `scanner.rs` (627 — read-only Modbus scanner), `modbus.rs` (frame helpers + `UartIo` trait), `fb.rs` (framebuffer), `font.rs`, `dsi.rs` (DSI driver), `touch.rs` (GT911), `cpu.rs`, `demo.rs`, `batteries/` (20 brand `.rs` tables), `inverters/` (5 brand tables: deye, eg4, ruixu, schneider, victron). |
 | `common/model/` | Standalone `open-solar-esp32-model` crate — the shared telemetry model (`SystemState`, staleness gating). |
-| `profiles/` | ⚠️ **Untracked skeleton, not landed** — see §5. Intended home of the generated profile crate. |
+| `profiles/` | ⚠️ **Tracked skeleton, not landed** — see §5. Only `Cargo.toml` exists; no `build.rs`/`src/` yet. Intended home of the generated profile crate. |
 | `esp32-p4/muse/` | Main Slint GUI (ESP32-P4, 10.1" DSI 1280×800). `src/` (main, lib, modbus, network, platform, ui_glue, chirp), `simulator/` (host simulator subcrate, `--live` flag), `ui/`, `assets/`, `build.sh`, `flash.sh`, `sdkconfig.defaults`. |
 | `esp32-p4/agc/` | Green wireframe / AGC variant (no Slint, direct-draw). `src/` (main, screens, crow_screens, crow_theme, font, modbus). |
 | `esp32-s3/crowpanel/` | Elecrow CrowPanel ESP32-S3 clean-room UI (800×480 RGB). `src/` (main, display, fb, font, screens, theme, modbus), `partitions.csv`. |
@@ -102,7 +113,7 @@ display driver, font, and UI. The P4 variants talk to two RS485 buses
 | `web/src/` | Svelte 5 PWA. `App.svelte`, `lib/` — `api.ts`, `connection.ts`, `detection.ts`, `onboarding.ts`, `voice.ts`, `themes/`, 26 components, **20 LCARS layout JSONs** in `lib/layouts/`. Served by the daemon on :8080. |
 | `mobile/` | Capacitor app: `src/native-bridge.ts`, `src/onboarding/`, `widgets/` (android/ios). |
 | `pi-native/` | Slint native app: `src/` (main, api, settings, sound), `ui/appwindow.slint`. Excluded from the root workspace. |
-| `pi-native-egui/` | egui native app: `src/` (main, api, auth, chat, daemon, first_run, layout*, lcars, mockup, settings, sound, warp), `layouts/` — **20 LCARS JSONs**, `assets/` (fonts, Starfleet emblem). |
+| `pi-native-egui/` | egui native app: `src/` (main, api, app_core, auth, chat, daemon, first_run, layout*, lcars, lcars_widgets, mockup, sample, settings, settings_view, sound, views, warp), `layouts/` — **20 LCARS JSONs**, `assets/` (fonts, Starfleet emblem). |
 
 ⚠️ **Layout duplication (verified):** `web/src/lib/layouts/` and
 `pi-native-egui/layouts/` hold the same 20 filenames, but only 4 are
@@ -145,8 +156,10 @@ Key boundaries:
   (PR #72 + PR #73); it does not depend on the Pi being up. It shows `—`
   for unreadable/stale data (>5 s) instead of demo data.
 - **Generator Start/Stop is LOCKED** in firmware (`GEN_CONTROL_VERIFIED`
-  false) until a live Modbus scan verifies the register link. No write path
-  exists in the gateway.
+  false). Closed on paper in PR #81: no generator register exists over
+  Modbus on the RX-12K or Sunon 12 — start/stop is a physical GEN
+  dry-contact relay driven by the inverter's own settings menu. No write
+  path exists in the gateway.
 - **Voice is read-only and fully offline** (Needle + Whisper + Piper,
   "hey jarvis"); the old cloud brain was deleted in PR #60.
 
@@ -155,8 +168,8 @@ Key boundaries:
 | Claim | Status |
 |---|---|
 | `edge/profiles/*.yaml` is canonical for the **daemon** | ✅ Landed, in use by `opensolar-drivers`. |
-| Firmware `.rs` tables generated from YAML | 🟡 **In progress, NOT landed.** `firmware/esp32/profiles/` exists only as an **untracked** skeleton: a single `Cargo.toml` whose description says `build.rs` generates the Rust tables from `edge/profiles/` — but no `build.rs` and no `src/` files exist yet. The hand-maintained tables in `common/src/batteries/` (19 brands) and `common/src/inverters/` (4 brands) are still what the firmware compiles. |
-| Phase 2 shared-profiles work | 🟡 **Uncommitted working tree** on branch `firmware/shared-profiles` (byte-identical to `firmware/connect-gateway-ui` at `bd079c5` — zero commits of its own). Uncommitted changes in this clone: 20 modified YAML files + 17 new untracked YAML files (15 batteries, 2 inverters incl. Schneider + SunSpec common) + 4 modified edge crate files (`profile.rs`, `registry.rs`, `write_pipeline.rs`, `yaml_driver.rs`). Do not treat any of this as landed. |
+| Firmware `.rs` tables generated from YAML | 🟡 **In progress, NOT landed.** `firmware/esp32/profiles/` exists only as a **tracked** skeleton: a single `Cargo.toml` whose description says `build.rs` generates the Rust tables from `edge/profiles/` — but no `build.rs` and no `src/` files exist yet. The hand-maintained tables in `common/src/batteries/` (20 brands) and `common/src/inverters/` (5 brands) are still what the firmware compiles. |
+| Phase 2 shared-profiles work | ✅ **Landed (PR #77, main `a4a56b4`).** YAML is now canonical for the daemon: 38 files (22 batteries, 15 inverters, 1 meter), all tracked. The remaining step is the firmware `build.rs` generation (see row above). |
 | Folder rename `open-solar-esp32` → `esp32` | ✅ Landed (PR #75, main `2d5f4b8`). |
 | Gateway wiring (PR #73, main `cfb9451`) | ✅ Landed. |
 | Battery profiles / scanner / gateway (PR #72) | ✅ Landed. |
@@ -164,25 +177,18 @@ Key boundaries:
 ## 6. Surprises found while surveying
 
 1. **`firmware/esp32/profiles/` is a one-file skeleton.**
-   Only `Cargo.toml` exists; the `build.rs` its own description promises is
-   absent, as is any generated output. Phase 2's generated-tables crate has
-   not been written yet, only named.
+   Only `Cargo.toml` exists (tracked since the rename); the `build.rs` its
+   own description promises is absent, as is any generated output. Phase 2's
+   generated-tables crate has not been written yet, only named.
 2. **Layout drift.** `web/src/lib/layouts/` vs `pi-native-egui/layouts/`:
    same 20 filenames, only 4 byte-identical, 16 differ. Two copies of the
    same screens are being maintained separately.
-3. **Stale `dist/` output.** `dist/opensolarpi_0.1.0_amd64/` is a built
-   `.deb` tree (DEBIAN/etc) for version 0.1.0 while the workspace is at
-   0.1.2 — old build output left in the tree.
-4. **`plan.md` §10.1 still describes the old .deb packaging** although RPM
-   ships now (known stale note, also flagged in earlier audits).
-5. **Firmware `PLAN.md` header is stale** — it says "no firmware exists
-   yet", but all three variants are built and running.
-6. **Build-artifact directories live in the tree** (`target/` at root and
+3. **Build-artifact directories live in the tree** (`target/` at root and
    inside `common/`, `common/model/`, `muse/`, `agc/`, `crowpanel/`,
    `pi-native/`, `pi-native-egui/`) — regenerable, but they bulk up the
    checkout.
-7. **`firmware/reference/` holds a single file** (`gui-preview.html`) —
+4. **`firmware/reference/` holds a single file** (`gui-preview.html`) —
    thin for a "reference" folder; *unverified* whether more was expected.
-8. **License split is easy to miss:** edge/daemon code is Apache-2.0, but
+5. **License split is easy to miss:** edge/daemon code is Apache-2.0, but
    the firmware crates (`common/model`, `profiles`, and the variant crates)
    are GPL-3.0-only.

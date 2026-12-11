@@ -1,9 +1,11 @@
 # OpenSolarPi ESP32 — Implementation Plan (REVIEW DRAFT)
 
-**Status:** Draft for review, Dec 8, 2026. Written at Kiel's request **before any
-firmware code is written**, so Kiel — and Gemini, if Kiel asks it to double-check
-this — can look it over first. No firmware exists yet. No hardware is in hand
-yet, so nothing in this plan has been tested on the real board or display.
+**Status:** Draft for review, Dec 8, 2026 — **updated Dec 10, 2026:** the
+firmware this plan describes now exists and runs. Three variants build, pass
+host tests, and boot in the emulator: `muse` (P4 Slint), `agc` (P4 wireframe),
+and `crowpanel` (S3). No hardware is in hand yet, so nothing in this plan has
+been tested on the real board or display, and the live Modbus scan / register
+verification is still open.
 
 **What this is:** a single-purpose touchscreen monitor for the OpenSolarPi solar
 setup. It reads the RUiXU RX-12K inverter and the 10-pack battery bus over two
