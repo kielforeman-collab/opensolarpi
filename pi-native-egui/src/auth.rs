@@ -215,7 +215,7 @@ pub fn qr_image_with_logo(payload: &str, logo: &LogoImage) -> Option<ColorImage>
 mod tests {
     use super::*;
 
-    const ONBOARD_PAYLOAD: &str = "osp://onboard?v=1&host=opensolar.local&ip=192.168.1.42&site=osp-home&pub=ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=&claim=OSP-AB12-CD34&exp=1790000000";
+    const ONBOARD_PAYLOAD: &str = "http://192.168.1.42:8080/setup?v=1&host=opensolar.local&site=osp-home&pub=ed25519%3AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D&claim=OSP-AB12-CD34&exp=1790000000&ip=192.168.1.42";
 
     #[test]
     fn ec_level_h_qr_renders_for_onboarding_payload() {

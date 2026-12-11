@@ -16,6 +16,8 @@ import {
 } from './.compiled/onboarding.js';
 
 const SAMPLE =
+  'http://192.168.1.42:8080/setup?v=1&host=opensolar.local&ip=192.168.1.42&site=site-1&pub=ABCDEF&claim=OSP-7K2Q-9X4M&exp=1893456000';
+const LEGACY_SAMPLE =
   'osp://onboard?v=1&host=opensolar.local&ip=192.168.1.42&site=site-1&pub=ABCDEF&claim=OSP-7K2Q-9X4M&exp=1893456000';
 
 test('parseOnboardingPayload: parses the canonical payload', () => {
@@ -28,6 +30,17 @@ test('parseOnboardingPayload: parses the canonical payload', () => {
   assert.equal(p.pub, 'ABCDEF');
   assert.equal(p.claim, 'OSP-7K2Q-9X4M');
   assert.equal(p.exp, 1893456000);
+});
+
+test('parseOnboardingPayload: still accepts the legacy osp:// form', () => {
+  const p = parseOnboardingPayload(LEGACY_SAMPLE);
+  assert.ok(p);
+  assert.equal(p.claim, 'OSP-7K2Q-9X4M');
+});
+
+test('buildOnboardingPayload: plain web link, LAN IP authority', () => {
+  const built = buildOnboardingPayload(parseOnboardingPayload(SAMPLE));
+  assert.ok(built.startsWith('http://192.168.1.42:8080/setup?v=1&'), built);
 });
 
 test('parseOnboardingPayload: rejects non-onboarding text', () => {

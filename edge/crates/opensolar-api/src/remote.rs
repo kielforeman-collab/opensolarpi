@@ -12,7 +12,8 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 /// The re-pair QR shown in Remote settings is the same versioned onboarding
-/// QR the first-run screen shows (`osp://onboard?...`): scanning it (or
+/// QR the first-run screen shows (`http://<lan-ip>:8080/setup?...`):
+/// scanning it opens the setup page in the phone browser (or
 /// typing the claim code under it) re-pairs another phone through the same
 /// `POST /api/v1/setup/claim` handshake. There is no relay anymore, so
 /// there is no relay-flavoured pairing payload.

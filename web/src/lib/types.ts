@@ -432,7 +432,7 @@ export interface SetupStateResponse {
   host: string | null;
   lan_ip: string | null;
   softap_active: boolean;
-  /** Canonical osp://onboard payload, when the daemon supplies it. */
+  /** Canonical plain setup-link payload, when the daemon supplies it. */
   onboarding_payload?: string | null;
 }
 

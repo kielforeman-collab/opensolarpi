@@ -153,7 +153,7 @@ pub fn render_qr_svg(payload: &str) -> Result<String> {
     Ok(svg_str)
 }
 
-/// Render the versioned onboarding payload URI (`osp://onboard?...`) as an
+/// Render the versioned onboarding payload link (`http://<ip>:8080/setup?...`) as an
 /// SVG QR code at error correction level H.
 pub fn render_onboarding_qr_svg(payload: &OnboardingPayload) -> Result<String> {
     render_qr_svg(&payload.to_uri())

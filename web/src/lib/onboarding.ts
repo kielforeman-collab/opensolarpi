@@ -2,8 +2,12 @@
  * Phase 1 first-boot QR pairing + Phase 1b Tailscale — pure helpers.
  *
  * Single source of truth for the onboarding payload shape (plan §Phase 1 #3):
- *   osp://onboard?v=1&host=opensolar.local&ip=<lan-ip>&site=<site-id>
- *     &pub=<ed25519 device key>&claim=OSP-XXXX-XXXX&exp=<unix-expiry>
+ *   http://<lan-ip>:8080/setup?v=1&host=opensolar.local&ip=<lan-ip>
+ *     &site=<site-id>&pub=<ed25519 device key>&claim=OSP-XXXX-XXXX
+ *     &exp=<unix-expiry>
+ * A plain web link any phone camera can open (the legacy osp://onboard
+ * custom scheme scanned as "app not found" with no app installed);
+ * the parser still accepts the legacy form.
  *
  * This module is deliberately dependency-free and DOM-free so it can be
  * unit-tested with plain node (see web/tests/). It never touches the
@@ -11,7 +15,7 @@
  */
 
 // ---------------------------------------------------------------------------
-// Onboarding payload (osp://onboard)
+// Onboarding payload (plain setup link; legacy osp://onboard accepted)
 // ---------------------------------------------------------------------------
 
 export interface OnboardingPayload {
@@ -24,12 +28,17 @@ export interface OnboardingPayload {
   exp: number | null;
 }
 
-/** Parse an `osp://onboard?...` payload. Returns null when the text is not
- *  an onboarding payload at all (so callers can fall back to treating the
- *  scan as a bare claim code or a Tailscale login URL). */
+/** Parse an onboarding payload: the canonical plain link
+ *  `http://<ip-or-host>:8080/setup?...` or the legacy
+ *  `osp://onboard?...`. Returns null when the text is not an onboarding
+ *  payload at all (so callers can fall back to treating the scan as a
+ *  bare claim code or a Tailscale login URL). */
 export function parseOnboardingPayload(text: string): OnboardingPayload | null {
   const trimmed = text.trim();
-  if (!trimmed.toLowerCase().startsWith('osp://onboard')) return null;
+  const lower = trimmed.toLowerCase();
+  const isLegacy = lower.startsWith('osp://onboard');
+  const isSetupLink = /^http:\/\/[^/?#]+:8080\/setup(?:[?#]|$)/.test(lower);
+  if (!isLegacy && !isSetupLink) return null;
   let url: URL;
   try {
     url = new URL(trimmed);
@@ -50,8 +59,10 @@ export function parseOnboardingPayload(text: string): OnboardingPayload | null {
   };
 }
 
-/** Build an `osp://onboard?...` URL from its fields (used by tests and by
- *  the demo/preview path; the Pi itself renders the real QR server-side). */
+/** Build the plain setup link from its fields (used by tests and by
+ *  the demo/preview path; the Pi itself renders the real QR server-side).
+ *  Authority is the LAN IP when known, else the mDNS host — same rule
+ *  as the daemon's OnboardingPayload::to_uri. */
 export function buildOnboardingPayload(p: OnboardingPayload): string {
   const q = new URLSearchParams();
   q.set('v', p.version || '1');
@@ -61,7 +72,8 @@ export function buildOnboardingPayload(p: OnboardingPayload): string {
   if (p.pub) q.set('pub', p.pub);
   if (p.claim) q.set('claim', p.claim);
   if (p.exp !== null) q.set('exp', String(p.exp));
-  return `osp://onboard?${q.toString()}`;
+  const authority = p.ip || p.host || 'opensolar.local';
+  return `http://${authority}:8080/setup?${q.toString()}`;
 }
 
 /** True when the payload's expiry (unix seconds) has passed. Null expiry

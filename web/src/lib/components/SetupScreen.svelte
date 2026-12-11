@@ -26,8 +26,10 @@
   } from '../api';
   import { saveEdgeToken } from '../connection';
   import {
+    isPayloadExpired,
     isValidClaimCode,
     normaliseClaimCode,
+    parseOnboardingPayload,
     tailnetDashboardUrl,
     type TailnetInfo
   } from '../onboarding';
@@ -49,7 +51,7 @@
     lan_ip: '192.168.1.42',
     softap_active: false,
     onboarding_payload:
-      'osp://onboard?v=1&host=opensolar.local&ip=192.168.1.42&site=demo-site&pub=DEMOKEY&claim=OSP-7K2Q-9X4M&exp=1893456000'
+      'http://192.168.1.42:8080/setup?v=1&host=opensolar.local&ip=192.168.1.42&site=demo-site&pub=DEMOKEY&claim=OSP-7K2Q-9X4M&exp=1893456000'
   };
 
   type Phase = 'waiting' | 'connected' | 'done';
@@ -184,8 +186,8 @@
 
   function handleScan(text: string) {
     showScanner = false;
-    // A scan of our own QR carries the claim in the osp:// payload; a bare
-    // code scan works too.
+    // A scan of our own QR carries the claim in the setup-link payload;
+    // a bare code scan works too.
     const m = text.match(/claim=([A-Za-z0-9-]+)/i);
     void doClaim(m ? decodeURIComponent(m[1]) : text);
   }
@@ -266,8 +268,32 @@
     window.location.href = '/?tailnet=1';
   }
 
+  /**
+   * The QR is a plain web link to this page carrying the pairing
+   * parameters (`/setup?v=1&…&claim=OSP-XXXX-XXXX&exp=…`). When the
+   * phone camera opens it, claim straight away — that scan was the
+   * user's intent, and no code should need typing. The claim is
+   * stripped from the URL first so it does not linger in history.
+   * Runs once, only while the daemon still reports unclaimed.
+   */
+  async function claimFromScannedLink() {
+    if (demoMode || typeof window === 'undefined') return;
+    const parsed = parseOnboardingPayload(window.location.href);
+    if (!parsed?.claim) return;
+    window.history.replaceState(null, '', window.location.pathname);
+    if (isPayloadExpired(parsed)) {
+      claimError = 'That setup link has expired — scan the fresh QR on the Pi screen.';
+      return;
+    }
+    await refresh();
+    if (state?.claimed) return;
+    typedCode = parsed.claim;
+    await doClaim(parsed.claim);
+  }
+
   onMount(() => {
     void refresh();
+    void claimFromScannedLink();
     void refreshAuthStatus();
     pollTimer = setInterval(() => {
       if (phase === 'waiting') void refresh();

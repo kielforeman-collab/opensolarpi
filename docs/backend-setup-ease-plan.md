@@ -103,8 +103,9 @@ and invent a password."
    screen) is part of verifying this screen.
    *Why: this is the screen the whole vision hangs on.*
 3. **S — Onboarding QR payload spec (versioned, one source of truth).**
-   Something like `osp://onboard?v=1&host=opensolar.local&ip=…&site=<id>
-   &pub=<ed25519 device key>&claim=OSP-XXXX-XXXX&exp=…`, shared by egui /
+   A plain web link — `http://<lan-ip>:8080/setup?v=1&host=opensolar.local
+   &ip=…&site=<id>&pub=<ed25519 device key>&claim=OSP-XXXX-XXXX&exp=…` —
+   shared by egui /
    Slint / web. The current pairing QR is relay-claim oriented; the
    onboarding payload is LAN-first and carries everything the phone needs
    with zero typing.
