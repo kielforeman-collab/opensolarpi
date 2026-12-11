@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use open_solar_esp32_common::demo;
+use open_solar_esp32_common::selection::BrandSelection;
 use open_solar_esp32_model as m;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -24,6 +25,9 @@ pub trait UiActions: Send + Sync {
     fn toggle_sound(&self);
     fn toggle_menu(&self);
     fn toggle_dhcp(&self);
+    /// Settings/drawer brand rows: cycle the installed brand.
+    fn cycle_inverter_brand(&self);
+    fn cycle_battery_brand(&self);
     fn keypad_press(&self, key: SharedString);
     fn next_field(&self);
     fn select_field(&self, field: i32);
@@ -54,6 +58,10 @@ pub fn wire_callbacks(ui: &crate::MainWindow, actions: Arc<dyn UiActions>) {
     model.on_toggle_menu(move || a.toggle_menu());
     let a = actions.clone();
     model.on_toggle_dhcp(move || a.toggle_dhcp());
+    let a = actions.clone();
+    model.on_cycle_inverter_brand(move || a.cycle_inverter_brand());
+    let a = actions.clone();
+    model.on_cycle_battery_brand(move || a.cycle_battery_brand());
     let a = actions.clone();
     model.on_keypad_press(move |k| a.keypad_press(k));
     let a = actions.clone();
@@ -120,6 +128,13 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     model.set_cpu(s.cpu_pct as i32);
     model.set_grid_on(s.grid_on && !inv_stale);
     model.set_sound(s.sound_on);
+
+    // --- brand picker rows (settings + Crow drawer) ---
+    let sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
+    model.set_inverter_brand(SharedString::from(
+        sel.inverter_label_fit(28).to_uppercase(),
+    ));
+    model.set_battery_brand(SharedString::from(sel.battery_label_fit(28).to_uppercase()));
 
     // --- power flow ---
     let solar_kw = live(s.solar_kw, inv_stale);

@@ -56,6 +56,7 @@ firmware:
   # Panel view (ESP32 codegen; see firmware/esp32/profiles).
   panel_name: "Deye SUN-12K-SG01LP1 (RUiXU SUNON 12 proxy)"
   brand_key: deye
+  panel_inverter_order: 1
   panel_support: documented
   panel_support_note: "Deye SG01LP1 proxy map from community sources (Valtoris, Svitgrid, sunsynk-modbus); Deye lineage inferred, unverified by live scan"
   panel_profile_lookup: true

@@ -47,7 +47,8 @@ pub mod schneider;
 pub mod victron;
 
 pub use open_solar_esp32_profiles::{
-    inverters::profile, InverterSupport as Support, RegKind, Register,
+    inverters::{profile, BRANDS, PROFILES},
+    InverterSupport as Support, RegKind, Register,
 };
 
 #[cfg(test)]

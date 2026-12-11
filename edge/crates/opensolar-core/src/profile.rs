@@ -277,6 +277,11 @@ pub struct FirmwareMeta {
     /// registry fallback or not at all.
     #[serde(default)]
     pub panel_profile_lookup: bool,
+    /// Position in the panel's inverter registry (the brand-picker
+    /// order). Presence puts the brand in the registry; orders must
+    /// be unique. Mirrors `panel_battery_order`.
+    #[serde(default)]
+    pub panel_inverter_order: Option<u16>,
     /// No RTU bus on the panel (Modbus TCP gateway brands, charge
     /// tables): the generated profile carries `rtu: None` even
     /// though `transport_defaults` names a baud rate.

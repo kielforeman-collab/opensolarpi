@@ -46,6 +46,9 @@ use open_solar_esp32_common::gateway::{Gateway, PollPlan, StepOutcome};
 use open_solar_esp32_common::inverters::ruixu;
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::scanner::{self, ScanConfig, ScanTarget};
+// Host render main doesn't drive selection; the ESP main does.
+#[cfg_attr(not(target_os = "espidf"), allow(unused_imports))]
+use open_solar_esp32_common::selection::{self, BrandSelection};
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::touch::{Gt911Config, Touch, TOUCH_ADDR, TOUCH_ADDR_ALT};
 use open_solar_esp32_model as m;
@@ -117,6 +120,57 @@ fn apply_action(action: Action, state: &mut m::SystemState, ui: &mut Ui) -> bool
             false
         }
         Action::GenLocked => false,
+        Action::CycleInverter => {
+            let mut sel =
+                BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
+            sel.cycle_inverter(1);
+            state.inverter_brand = sel.inverter.to_string();
+            true
+        }
+        Action::CycleBattery => {
+            let mut sel =
+                BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
+            sel.cycle_battery(1);
+            state.battery_brand = sel.battery.to_string();
+            true
+        }
+    }
+}
+
+/// Load the persisted brand selection (NVS namespace "osp32", the
+/// same one muse uses; default ruixu/ruixu). Returns the selection
+/// and the open NVS handle for saving changes, if NVS came up.
+#[cfg(target_os = "espidf")]
+fn load_selection() -> (BrandSelection, Option<esp_idf_svc::nvs::EspDefaultNvs>) {
+    use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs};
+    let nvs = EspDefaultNvsPartition::take()
+        .and_then(|part| EspNvs::new(part, "osp32", true))
+        .ok();
+    let mut buf = [0u8; 32];
+    let (inv, batt) = match &nvs {
+        Some(n) => (
+            n.get_str(selection::NVS_KEY_INVERTER, &mut buf)
+                .ok()
+                .flatten()
+                .map(|v| v.to_string()),
+            n.get_str(selection::NVS_KEY_BATTERY, &mut buf)
+                .ok()
+                .flatten()
+                .map(|v| v.to_string()),
+        ),
+        None => (None, None),
+    };
+    (
+        BrandSelection::from_keys(inv.as_deref(), batt.as_deref()),
+        nvs,
+    )
+}
+
+#[cfg(target_os = "espidf")]
+fn save_selection(nvs: &Option<esp_idf_svc::nvs::EspDefaultNvs>, sel: &BrandSelection) {
+    if let Some(n) = nvs {
+        let _ = n.set_str(selection::NVS_KEY_INVERTER, sel.inverter);
+        let _ = n.set_str(selection::NVS_KEY_BATTERY, sel.battery);
     }
 }
 
@@ -204,13 +258,20 @@ fn main() -> anyhow::Result<()> {
     // --- Gateway poll plan (Phase 4, live mode). The inverter and the
     // --- BMS master share one bus, so their RTU settings must agree —
     // --- a conflict means they cannot share these wires at all.
-    // --- Brands are hardcoded to the reference install ("ruixu" /
-    // --- "ruixu"); brand selection from settings is future work.
-    let plan = PollPlan::for_system("ruixu", "ruixu", ruixu::SLAVE_ID, modbus::SLAVE_BMS);
+    // --- Installed brands from settings (NVS, default ruixu/ruixu).
+    let (sel, nvs) = load_selection();
+    state.inverter_brand = sel.inverter.to_string();
+    state.battery_brand = sel.battery.to_string();
+    log::info!(
+        "modbus: brands inverter={} battery={}",
+        sel.inverter,
+        sel.battery
+    );
+    let plan = PollPlan::for_selection(&sel, ruixu::SLAVE_ID, modbus::SLAVE_BMS);
     if plan.shared_bus_conflict {
         log::warn!("modbus: inverter/pack RTU settings conflict — the two devices cannot share one bus; use the second bus (UART2) fallback");
     }
-    let mut gateway = Gateway::new(plan, "ruixu", "ruixu");
+    let mut gateway = Gateway::new(plan, sel.inverter, sel.battery);
 
     let mut ui = Ui::default();
     let mut touch_pressed = false;
@@ -234,6 +295,31 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
             }
+        }
+
+        // Brand picker changed the selection: persist, rebuild the
+        // plan, clear readings (old-brand values must not show as
+        // live), and re-probe. The shared bus baud is fixed at
+        // channel creation (BUS_BAUD), so a different-baud brand
+        // applies fully on reboot; a shared-bus RTU conflict is
+        // logged, as at boot.
+        let want =
+            BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
+        if want.inverter != gateway.brands().0 || want.battery != gateway.brands().1 {
+            log::info!(
+                "modbus: brands changed to inverter={} battery={} — re-probing",
+                want.inverter,
+                want.battery
+            );
+            save_selection(&nvs, &want);
+            let plan = PollPlan::for_selection(&want, ruixu::SLAVE_ID, modbus::SLAVE_BMS);
+            if plan.shared_bus_conflict {
+                log::warn!("modbus: inverter/pack RTU settings conflict — the two devices cannot share one bus; use the second bus (UART2) fallback");
+            }
+            gateway.reselect(plan, &want);
+            gateway.apply_to_state(&mut state);
+            probed = false;
+            dirty = true;
         }
 
         // Gateway poll, at most once per 100 ms: one slot per step,
@@ -297,9 +383,10 @@ fn main() -> anyhow::Result<()> {
             if !probed {
                 probed = true;
                 if let Some(b) = &mut bus {
+                    let (inv, batt) = gateway.brands();
                     let target = ScanTarget {
-                        inverter_brand: "ruixu",
-                        battery_brand: "ruixu",
+                        inverter_brand: inv,
+                        battery_brand: batt,
                         inverter_slave: ruixu::SLAVE_ID,
                         pack_master_slave: modbus::SLAVE_BMS,
                     };

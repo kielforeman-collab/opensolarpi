@@ -121,6 +121,7 @@ firmware:
   # Panel view (ESP32 codegen; see firmware/esp32/profiles).
   panel_name: "EG4 12000XP"
   brand_key: eg4
+  panel_inverter_order: 2
   panel_support: stub
   panel_support_note: "register map unknown — needs vendor doc or live scan; no addresses implemented"
   panel_registers: none

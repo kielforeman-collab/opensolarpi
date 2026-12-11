@@ -28,6 +28,9 @@
 //! - Gateway (`gateway`): the layer between the two buses and the UI
 //!   — routes and schedules polls, one device at a time, and presents
 //!   a single read-only view. No write path anywhere.
+//! - Brand selection (`selection`): the installed inverter/battery
+//!   registry keys the settings picker cycles through, persisted by
+//!   the variants in NVS; default ruixu/ruixu (the reference install).
 //!
 //! ESP-only modules (`dsi`, `touch`, the UART half of `modbus`) are
 //! `cfg(target_os = "espidf")`-gated so the host test builds — which
@@ -47,5 +50,6 @@ pub mod gateway;
 pub mod inverters;
 pub mod modbus;
 pub mod scanner;
+pub mod selection;
 #[cfg(target_os = "espidf")]
 pub mod touch;

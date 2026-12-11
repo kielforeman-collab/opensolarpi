@@ -28,6 +28,7 @@
 use open_solar_esp32_common::fb::Fb;
 use open_solar_esp32_common::font::{BitmapFont, Font};
 use open_solar_esp32_common::inverters::ruixu;
+use open_solar_esp32_common::selection::BrandSelection;
 use open_solar_esp32_model as m;
 
 /// Phosphor green #33FF66 as RGB565.
@@ -151,6 +152,10 @@ pub enum Action {
     Goto(AgcScreen),
     Back,
     ToggleSound,
+    /// Settings INVERTER row: cycle the installed inverter brand.
+    CycleInverter,
+    /// Settings BATTERY row: cycle the installed battery brand.
+    CycleBattery,
     /// Ninth menu row: switch to the clean-room CrowPanel UI.
     SwitchToCrow,
 }
@@ -1184,36 +1189,57 @@ fn render_network(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     fb.text(16, 664, "ON-SCREEN KEYPAD EDITS THE STATIC FIELDS", b, DIM);
 }
 
-fn render_settings(fb: &mut Fb, _s: &m::SystemState, lay: &Layout) {
+fn render_settings(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     let b = lay.body;
-    if lay.small {
-        render_sub_header(fb, lay, "SETTINGS");
-        let rows: Vec<(String, String)> = settings_rows();
-        for (i, (k, v)) in rows.iter().enumerate() {
-            let y = 128 + i as i32 * 34;
-            fb.rect(12, y, 776, 30, GREEN);
-            fb.text(24, y + 5, k, b, GREEN);
-            fb.text_right(776, y + 5, v, b, GREEN);
-        }
-        return;
-    }
     render_sub_header(fb, lay, "SETTINGS");
-    let rows: Vec<(String, String)> = settings_rows();
+    let rows = settings_rows(s, lay);
     for (i, (k, v)) in rows.iter().enumerate() {
-        let y = 168 + i as i32 * 60;
-        fb.rect(16, y, 1248, 52, GREEN);
-        fb.text(32, y + 16, k, b, GREEN);
-        fb.text_right(1248, y + 16, v, b, GREEN);
+        let r = settings_row_rect(i, lay);
+        fb.rect(r.x, r.y, r.w, r.h, GREEN);
+        fb.text(r.x + 12, r.y + (r.h - 21) / 2, k, b, GREEN);
+        fb.text_right(r.x + r.w - 12, r.y + (r.h - 21) / 2, v, b, GREEN);
+    }
+    let hint_y = if lay.small { 440 } else { 716 };
+    fb.text(
+        lay.margin,
+        hint_y,
+        "TAP INVERTER / BATTERY TO CHANGE BRAND",
+        b,
+        DIM,
+    );
+}
+
+/// Settings row geometry, shared by render and hit-testing.
+fn settings_row_rect(i: usize, lay: &Layout) -> Rect {
+    if lay.small {
+        Rect {
+            x: 12,
+            y: 124 + i as i32 * 38,
+            w: 776,
+            h: 34,
+        }
+    } else {
+        Rect {
+            x: 16,
+            y: 160 + i as i32 * 66,
+            w: 1248,
+            h: 58,
+        }
     }
 }
 
-fn settings_rows() -> Vec<(String, String)> {
+fn settings_rows(s: &m::SystemState, lay: &Layout) -> Vec<(String, String)> {
+    let sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
+    // Value column width in scale-3 chars (18 px each), clear of the
+    // row label on the left.
+    let max = if lay.small { 30 } else { 52 };
     vec![
         (
             "SYSTEM".to_string(),
             "OPENSOLARPI ESP32 · AGC VARIANT".into(),
         ),
-        ("DEVICES".to_string(), "RX-12K · 10 X RX-LFP48100".into()),
+        ("INVERTER >".to_string(), sel.inverter_label_fit(max)),
+        ("BATTERY >".to_string(), sel.battery_label_fit(max)),
         ("POWER".to_string(), "OFF-GRID · 12 KW · 51.2 KWH".into()),
         ("ALERTS".to_string(), "STALE DATA 5 S · WATCHDOG ON".into()),
         ("CONNECTIONS".to_string(), "ETHERNET · MODBUS RS485".into()),
@@ -1376,6 +1402,26 @@ pub fn hit_at(
         return Some(Action::ToggleSound);
     }
     match screen {
+        AgcScreen::Settings => {
+            // BACK box (same geometry as render_sub_header).
+            let bw = BitmapFont.text_width("< BACK", lay.body) as i32 + 32;
+            let back = Rect {
+                x: lay.margin,
+                y: lay.content_top + 8,
+                w: bw,
+                h: if lay.small { 40 } else { 48 },
+            };
+            if back.contains(x, y) {
+                return Some(Action::Back);
+            }
+            if settings_row_rect(1, lay).contains(x, y) {
+                return Some(Action::CycleInverter);
+            }
+            if settings_row_rect(2, lay).contains(x, y) {
+                return Some(Action::CycleBattery);
+            }
+            None
+        }
         AgcScreen::Flow => {
             let cards: [(Rect, AgcScreen); 5] = if lay.small {
                 [
@@ -1580,6 +1626,45 @@ mod tests {
                 render(&mut fb, &stale, sc, false);
                 assert!(!fb.clipped, "stale {:?} clipped at {}x{}", sc, w, h);
             }
+        }
+    }
+
+    #[test]
+    fn settings_brand_rows_are_tappable() {
+        let s = state();
+        for (w, h) in [(1280, 800), (800, 480)] {
+            let lay = Layout::for_size(w, h);
+            for (row, want) in [(1, Action::CycleInverter), (2, Action::CycleBattery)] {
+                let r = settings_row_rect(row, &lay);
+                assert_eq!(
+                    hit_at(
+                        r.x + r.w / 2,
+                        r.y + r.h / 2,
+                        &s,
+                        AgcScreen::Settings,
+                        false,
+                        &lay
+                    ),
+                    Some(want),
+                    "row {row} at {w}x{h}"
+                );
+            }
+            // BACK still works from Settings.
+            assert_eq!(
+                hit_at(
+                    lay.margin + 10,
+                    lay.content_top + 20,
+                    &s,
+                    AgcScreen::Settings,
+                    false,
+                    &lay
+                ),
+                Some(Action::Back)
+            );
+            // Rows show the selected brands with support tags.
+            let rows = settings_rows(&s, &lay);
+            assert!(rows[1].1.contains("DOCUMENTED"), "{}", rows[1].1);
+            assert!(rows[2].1.contains("DOCUMENTED"), "{}", rows[2].1);
         }
     }
 

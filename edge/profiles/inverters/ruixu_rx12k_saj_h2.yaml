@@ -53,6 +53,7 @@ firmware:
   # Panel view (ESP32 codegen; see firmware/esp32/profiles).
   panel_name: "RUiXU RX-12K"
   brand_key: ruixu
+  panel_inverter_order: 0
   panel_support: documented
   panel_support_note: "SAJ H2 proxy map from the stanus74 Home Assistant integration (SAJ vendor protocol PDF not publicly retrievable), unverified by live scan — needs Phase 3 live scan"
   panel_exclude_fields: [device_type, device_subtype, comm_protocol_version, product_code, display_sw_version, master_sw_version, slave_sw_version, display_hw_version, control_hw_version, power_hw_version]

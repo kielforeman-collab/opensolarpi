@@ -12,6 +12,7 @@ firmware:
   # Panel view (ESP32 codegen; see firmware/esp32/profiles).
   panel_name: "Schneider Conext XW 6048"
   brand_key: schneider
+  panel_inverter_order: 4
 
 description: >
   Schneider Electric Conext XW series — XW 6048 as the named reference model.

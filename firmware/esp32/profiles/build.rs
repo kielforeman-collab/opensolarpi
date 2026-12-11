@@ -52,6 +52,8 @@ struct Firmware {
     #[serde(default)]
     panel_battery_order: Option<u16>,
     #[serde(default)]
+    panel_inverter_order: Option<u16>,
+    #[serde(default)]
     panel_profile_lookup: bool,
     #[serde(default)]
     poll_fc: Option<String>,
@@ -797,29 +799,68 @@ fn main() {
     );
     out.push_str("}\n\n");
 
-    // Inverters + lookup (panel_profile_lookup brands, then battery fallback).
+    // Inverters + registry (panel_inverter_order) + lookup. The
+    // registry is the brand picker's list: every brand_key inverter
+    // that declares an order, designed-for first. Lookup resolves
+    // the registry first, then falls back to the battery registry
+    // (Sigenergy/SolarEdge plant registers live there). A stub or
+    // no-RTU inverter resolves to its own honest profile — never to
+    // a same-keyed battery table.
     out.push_str("pub mod inverters {\n");
     for l in &inverters {
         generate_module(l, &mut out);
     }
-    out.push_str(
-        "    /// Look an inverter brand up by registry key: the designed-for\n    /// inverters first (`panel_profile_lookup` in their YAML), then the\n    /// battery registry (Sigenergy/SolarEdge plant registers live there).\n    pub fn profile(brand: &str) -> Option<&'static super::Profile> {\n        match brand {\n",
-    );
-    for l in &inverters {
-        let fw = l.profile.firmware.as_ref().unwrap();
-        if fw.panel_profile_lookup {
-            let brand = fw
-                .brand_key
+    let mut inv_registry: Vec<(u16, &Loaded)> = inverters
+        .iter()
+        .filter_map(|l| {
+            l.profile
+                .firmware
                 .as_ref()
-                .unwrap_or_else(|| fail(&l.file, "panel_profile_lookup needs a brand_key".into()));
-            let _ = writeln!(
-                out,
-                "            {} => Some(&{brand}::PROFILE),",
-                rust_str(brand)
+                .unwrap()
+                .panel_inverter_order
+                .map(|o| (o, *l))
+        })
+        .collect();
+    inv_registry.sort_by_key(|(o, _)| *o);
+    for w in inv_registry.windows(2) {
+        if w[0].0 == w[1].0 {
+            fail(
+                &w[1].1.file,
+                format!("duplicate panel_inverter_order {}", w[0].0),
             );
         }
     }
-    out.push_str("            _ => super::batteries::profile(brand),\n        }\n    }\n");
+    out.push_str("    /// Registry keys, one per panel inverter brand, in registry order.\n");
+    out.push_str("    pub const BRANDS: &[&str] = &[\n");
+    for (_, l) in &inv_registry {
+        let brand = l
+            .profile
+            .firmware
+            .as_ref()
+            .unwrap()
+            .brand_key
+            .as_ref()
+            .unwrap_or_else(|| fail(&l.file, "panel_inverter_order needs a brand_key".into()));
+        let _ = writeln!(out, "        {},", rust_str(brand));
+    }
+    out.push_str("    ];\n");
+    out.push_str("    /// Every panel inverter profile, in registry order.\n");
+    out.push_str("    pub const PROFILES: &[&super::Profile] = &[\n");
+    for (_, l) in &inv_registry {
+        let brand = l
+            .profile
+            .firmware
+            .as_ref()
+            .unwrap()
+            .brand_key
+            .as_ref()
+            .unwrap();
+        let _ = writeln!(out, "        &{brand}::PROFILE,");
+    }
+    out.push_str("    ];\n");
+    out.push_str(
+        "    /// Look an inverter brand up by registry key: the inverter\n    /// registry first, then the battery registry (Sigenergy/SolarEdge\n    /// plant registers live there).\n    pub fn profile(brand: &str) -> Option<&'static super::Profile> {\n        PROFILES\n            .iter()\n            .find(|p| p.brand == brand)\n            .copied()\n            .or_else(|| super::batteries::profile(brand))\n    }\n",
+    );
     out.push_str("}\n");
 
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());

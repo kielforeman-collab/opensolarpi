@@ -47,6 +47,9 @@ use open_solar_esp32_common::gateway::{Gateway, PollPlan, StepOutcome};
 use open_solar_esp32_common::inverters::ruixu;
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::scanner::{self, ScanConfig, ScanTarget};
+// Host render main doesn't drive selection; the ESP main does.
+#[cfg_attr(not(target_os = "espidf"), allow(unused_imports))]
+use open_solar_esp32_common::selection::{self, BrandSelection};
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::touch::{Gt911Config, Touch, TOUCH_ADDR, TOUCH_ADDR_ALT};
 use open_solar_esp32_model as m;
@@ -86,6 +89,20 @@ fn apply_action(
             state.sound_on = !state.sound_on;
             true
         }
+        Action::CycleInverter => {
+            let mut sel =
+                BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
+            sel.cycle_inverter(1);
+            state.inverter_brand = sel.inverter.to_string();
+            true
+        }
+        Action::CycleBattery => {
+            let mut sel =
+                BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
+            sel.cycle_battery(1);
+            state.battery_brand = sel.battery.to_string();
+            true
+        }
         // Handled by the caller (needs the UiMode): switch UIs.
         Action::SwitchToCrow => false,
     }
@@ -102,6 +119,7 @@ enum UiMode {
 #[cfg(target_os = "espidf")]
 fn apply_crow_action(
     action: crow_screens::Action,
+    state: &mut m::SystemState,
     ui: &mut crow_screens::Ui,
     mode: &mut UiMode,
 ) -> bool {
@@ -140,12 +158,63 @@ fn apply_crow_action(
             ui.theme = crow_theme::Theme::EInk;
             true
         }
+        CA::CycleInverter => {
+            let mut sel =
+                BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
+            sel.cycle_inverter(1);
+            state.inverter_brand = sel.inverter.to_string();
+            true
+        }
+        CA::CycleBattery => {
+            let mut sel =
+                BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
+            sel.cycle_battery(1);
+            state.battery_brand = sel.battery.to_string();
+            true
+        }
         CA::GenLocked | CA::GenStart | CA::GenStop => false,
         CA::SwitchToAgc => {
             *mode = UiMode::Agc;
             ui.drawer_open = false;
             true
         }
+    }
+}
+
+/// Load the persisted brand selection (NVS namespace "osp32", the
+/// same one muse uses; default ruixu/ruixu). Returns the selection
+/// and the open NVS handle for saving changes, if NVS came up.
+#[cfg(target_os = "espidf")]
+fn load_selection() -> (BrandSelection, Option<esp_idf_svc::nvs::EspDefaultNvs>) {
+    use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs};
+    let nvs = EspDefaultNvsPartition::take()
+        .and_then(|part| EspNvs::new(part, "osp32", true))
+        .ok();
+    let mut buf = [0u8; 32];
+    let (inv, batt) = match &nvs {
+        Some(n) => (
+            n.get_str(selection::NVS_KEY_INVERTER, &mut buf)
+                .ok()
+                .flatten()
+                .map(|v| v.to_string()),
+            n.get_str(selection::NVS_KEY_BATTERY, &mut buf)
+                .ok()
+                .flatten()
+                .map(|v| v.to_string()),
+        ),
+        None => (None, None),
+    };
+    (
+        BrandSelection::from_keys(inv.as_deref(), batt.as_deref()),
+        nvs,
+    )
+}
+
+#[cfg(target_os = "espidf")]
+fn save_selection(nvs: &Option<esp_idf_svc::nvs::EspDefaultNvs>, sel: &BrandSelection) {
+    if let Some(n) = nvs {
+        let _ = n.set_str(selection::NVS_KEY_INVERTER, sel.inverter);
+        let _ = n.set_str(selection::NVS_KEY_BATTERY, sel.battery);
     }
 }
 
@@ -222,11 +291,19 @@ fn main() -> anyhow::Result<()> {
     // --- Modbus channels + gateway (Phase 4, live mode). UART1 =
     // --- inverter bus, UART2 = pack bus (PLAN.md §5). Pins are the Q1
     // --- placeholders in `modbus` — set them from the schematic; a
-    // --- wrong pin fails safe (no link, stale readings). Brands are
-    // --- hardcoded to the reference install ("ruixu" / "ruixu");
-    // --- brand selection from settings is future work. Same UARTs as
-    // --- the muse variant — the two binaries never run at once.
-    let plan = PollPlan::for_system("ruixu", "ruixu", ruixu::SLAVE_ID, modbus::SLAVE_PACK_MASTER);
+    // --- wrong pin fails safe (no link, stale readings).
+    // --- Installed brands from settings (NVS, default ruixu/ruixu).
+    // --- Same UARTs as the muse variant — the two binaries never
+    // --- run at once.
+    let (sel, nvs) = load_selection();
+    state.inverter_brand = sel.inverter.to_string();
+    state.battery_brand = sel.battery.to_string();
+    log::info!(
+        "modbus: brands inverter={} battery={}",
+        sel.inverter,
+        sel.battery
+    );
+    let plan = PollPlan::for_selection(&sel, ruixu::SLAVE_ID, modbus::SLAVE_PACK_MASTER);
     if plan.shared_bus_conflict {
         log::warn!("modbus: inverter/pack RTU settings conflict — separate UARTs in use");
     }
@@ -264,7 +341,7 @@ fn main() -> anyhow::Result<()> {
         Ok(ch) => modbus.packs = Some(ch),
         Err(e) => log::error!("modbus: UART2 init failed ({:?}) — pack bus dead", e),
     }
-    let mut gateway = Gateway::new(plan, "ruixu", "ruixu");
+    let mut gateway = Gateway::new(plan, sel.inverter, sel.battery);
     let mut scanned = false;
     let mut last_poll = Instant::now();
     let mut touch_pressed = false;
@@ -306,13 +383,40 @@ fn main() -> anyhow::Result<()> {
                             fb.width() as i32,
                             fb.height() as i32,
                         ) {
-                            if apply_crow_action(a, &mut crow_ui, &mut mode) {
+                            if apply_crow_action(a, &mut state, &mut crow_ui, &mut mode) {
                                 dirty = true;
                             }
                         }
                     }
                 }
             }
+        }
+
+        // Brand picker changed the selection: persist, rebuild the
+        // plan, clear readings (old-brand values must not show as
+        // live), and re-probe. UART baud is set at channel creation,
+        // so a different-baud brand applies fully on reboot.
+        let want =
+            BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
+        if want.inverter != gateway.brands().0 || want.battery != gateway.brands().1 {
+            log::info!(
+                "modbus: brands changed to inverter={} battery={} — re-probing",
+                want.inverter,
+                want.battery
+            );
+            save_selection(&nvs, &want);
+            let plan = PollPlan::for_selection(&want, ruixu::SLAVE_ID, modbus::SLAVE_PACK_MASTER);
+            if plan.inverter_rtu.map(|c| c.baud).unwrap_or(9600) != baud_inv
+                || plan.packs_rtu.map(|c| c.baud).unwrap_or(9600) != baud_packs
+            {
+                log::warn!(
+                    "modbus: selected brands need a different UART baud — applies on reboot"
+                );
+            }
+            gateway.reselect(plan, &want);
+            gateway.apply_to_state(&mut state);
+            scanned = false;
+            dirty = true;
         }
 
         // Gateway poll, at most once per 100 ms: one slot per step,
@@ -360,11 +464,13 @@ fn main() -> anyhow::Result<()> {
             }
             // One scan at boot, after the first frame is up (targeted
             // probes, no sweep): logs what is actually wired up.
+            // Re-run after a brand change (scanned reset below).
             if !scanned {
                 scanned = true;
+                let (inv, batt) = gateway.brands();
                 let target = ScanTarget {
-                    inverter_brand: "ruixu",
-                    battery_brand: "ruixu",
+                    inverter_brand: inv,
+                    battery_brand: batt,
                     inverter_slave: ruixu::SLAVE_ID,
                     pack_master_slave: modbus::SLAVE_PACK_MASTER,
                 };
