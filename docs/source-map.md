@@ -101,7 +101,7 @@ updated Dec 10, 2026) — the firmware below is built and running.
 | `profiles/` | ✅ **Generated profile crate.** `build.rs` generates the panel register tables, profiles, support levels, charge tables and the battery + inverter picker registries (`panel_battery_order` / `panel_inverter_order`) from `edge/profiles/*.yaml` (the `panel_*` firmware fields declare where the panel view differs from the daemon's). `common` re-exports them; no hand-maintained tables remain. |
 | `esp32-p4/muse/` | Main Slint GUI (ESP32-P4, 10.1" DSI 1280×800). `src/` (main, lib, modbus, network, platform, ui_glue, chirp), `simulator/` (host simulator subcrate, `--live` flag), `ui/`, `assets/`, `build.sh`, `flash.sh`, `sdkconfig.defaults`. |
 | `esp32-p4/agc/` | Green wireframe / AGC variant (no Slint, direct-draw). `src/` (main, screens, crow_screens, crow_theme, font, modbus). |
-| `esp32-s3/crowpanel/` | Elecrow CrowPanel ESP32-S3 clean-room UI (800×480 RGB). `src/` (main, display, fb, font, screens, theme, modbus), `partitions.csv`. |
+| `esp32-s3/crowpanel/` | Elecrow CrowPanel ESP32-S3 clean-room UI (800×480 RGB). `src/` (main, display, fb, font, screens, theme, modbus), `partitions.csv`. Also the 480×320 small-panel target (`--features panel-480x320`): `screens_small.rs` essentials layout + `display_small.rs` SPI ILI9488-class driver, board SKU/pinout UNVERIFIED; `build.sh` builds both S3 images. |
 | `reference/` | `gui-preview.html` only. |
 
 The three variants share `common/` + `common/model/`; each keeps its own

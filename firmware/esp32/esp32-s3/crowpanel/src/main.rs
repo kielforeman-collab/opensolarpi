@@ -26,12 +26,15 @@
 //! renders disabled with a "LOCKED - NO LIVE LINK" note, and taps on it
 //! do nothing. There is no write path in this crate at all.
 
-#[cfg(target_os = "espidf")]
+#[cfg(all(target_os = "espidf", not(feature = "panel-480x320")))]
 mod display;
+#[cfg(all(target_os = "espidf", feature = "panel-480x320"))]
+mod display_small;
 mod fb;
 mod font;
 mod modbus;
 mod screens;
+mod screens_small;
 mod theme;
 
 #[cfg(target_os = "espidf")]
@@ -53,12 +56,22 @@ use open_solar_esp32_common::selection::{self, BrandSelection};
 use open_solar_esp32_common::touch::{Gt911Config, Touch, TOUCH_ADDR, TOUCH_ADDR_ALT};
 use open_solar_esp32_model as m;
 
-#[cfg(target_os = "espidf")]
+#[cfg(all(target_os = "espidf", not(feature = "panel-480x320")))]
 use crate::display::Display;
+#[cfg(all(target_os = "espidf", feature = "panel-480x320"))]
+use crate::display_small::Display;
 use crate::fb::Fb;
+#[cfg(not(feature = "panel-480x320"))]
+use crate::screens::render;
 #[cfg(target_os = "espidf")]
-use crate::screens::{hit_at, Action, Layout};
-use crate::screens::{render, CrowScreen, Ui};
+use crate::screens::Action;
+#[cfg(all(target_os = "espidf", not(feature = "panel-480x320")))]
+use crate::screens::{hit_at, Layout};
+use crate::screens::{CrowScreen, Ui};
+#[cfg(feature = "panel-480x320")]
+use crate::screens_small::render;
+#[cfg(all(target_os = "espidf", feature = "panel-480x320"))]
+use crate::screens_small::{hit_at, LayoutSmall as Layout};
 use crate::theme::Theme;
 
 /// Apply one tap action. Returns true if the visible screen changed.
@@ -184,6 +197,7 @@ fn main() -> anyhow::Result<()> {
     log::info!("crowpanel: OpenSolarPi ESP32 CrowPanel variant starting");
 
     let peripherals = esp_idf_svc::hal::peripherals::Peripherals::take()?;
+    #[cfg(not(feature = "panel-480x320"))]
     let display = match Display::new(peripherals.pins.gpio2.into()) {
         Ok(d) => Some(d),
         Err(e) => {
@@ -197,9 +211,39 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
-    // One full RGB565 frame in PSRAM (800x480 = 768 KB).
+    // 480x320 small panel: SPI ILI9488-class driver, UNVERIFIED
+    // pinout (SCLK 12 / MOSI 11 / CS 10 / DC 9 / RST 8 / BL 2) —
+    // no board SKU named yet, see display_small.rs + PLAN.md.
+    #[cfg(feature = "panel-480x320")]
+    let display = match Display::new(
+        peripherals.spi2,
+        peripherals.pins.gpio12.into(),
+        peripherals.pins.gpio11.into(),
+        peripherals.pins.gpio10.into(),
+        peripherals.pins.gpio9.into(),
+        peripherals.pins.gpio8.into(),
+        peripherals.pins.gpio2.into(),
+    ) {
+        Ok(d) => Some(d),
+        Err(e) => {
+            log::error!(
+                "smallpanel: display init failed ({:?}) — running headless",
+                e
+            );
+            None
+        }
+    };
+
+    // One full RGB565 frame in PSRAM (800x480 = 768 KB; 480x320 =
+    // 300 KB on the small panel).
+    #[cfg(not(feature = "panel-480x320"))]
     let mut fb = Fb::new_sized(crate::display::PANEL_W, crate::display::PANEL_H);
+    #[cfg(feature = "panel-480x320")]
+    let mut fb = Fb::new_sized(crate::display_small::PANEL_W, crate::display_small::PANEL_H);
+    #[cfg(not(feature = "panel-480x320"))]
     let lay = Layout::for_800x480();
+    #[cfg(feature = "panel-480x320")]
+    let lay = Layout::for_480x320();
     log::info!(
         "crowpanel: framebuffer {} KB in {}",
         fb.buf.len() * 2 / 1024,
@@ -225,10 +269,24 @@ fn main() -> anyhow::Result<()> {
         Gt911Config {
             addr: TOUCH_ADDR,
             addr_alt: TOUCH_ADDR_ALT,
+            // GT911 assumed on the small panel too (FT6236-class is
+            // the other common option) — UNVERIFIED, see PLAN.md.
+            #[cfg(not(feature = "panel-480x320"))]
             touch_w: 800.0,
+            #[cfg(feature = "panel-480x320")]
+            touch_w: 480.0,
+            #[cfg(not(feature = "panel-480x320"))]
             touch_h: 480.0,
+            #[cfg(feature = "panel-480x320")]
+            touch_h: 320.0,
+            #[cfg(not(feature = "panel-480x320"))]
             display_w: 800.0,
+            #[cfg(feature = "panel-480x320")]
+            display_w: 480.0,
+            #[cfg(not(feature = "panel-480x320"))]
             display_h: 480.0,
+            #[cfg(feature = "panel-480x320")]
+            display_h: 320.0,
         },
     ) {
         Ok(t) => t,
@@ -537,14 +595,18 @@ fn main() {
     if failed {
         std::process::exit(1);
     }
+    #[cfg(not(feature = "panel-480x320"))]
     println!("ok: {} renders at 800x480 with no clipped draws", n);
+    #[cfg(feature = "panel-480x320")]
+    println!("ok: {} renders at 480x320 with no clipped draws", n);
 }
 
 #[cfg(not(target_os = "espidf"))]
 fn render_one(path: &std::path::Path, s: &m::SystemState, ui: &Ui, failed: &mut bool) {
-    // The common framebuffer defaults to the 1280x800 P4 panel; this
-    // panel is 800x480.
+    #[cfg(not(feature = "panel-480x320"))]
     let mut fb = Fb::new_sized(800, 480);
+    #[cfg(feature = "panel-480x320")]
+    let mut fb = Fb::new_sized(480, 320);
     render(&mut fb, s, ui);
     write_ppm(path, &fb);
     if fb.clipped {

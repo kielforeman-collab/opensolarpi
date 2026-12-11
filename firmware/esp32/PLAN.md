@@ -140,6 +140,33 @@ code it will describe.
       If no speaker, the chirp is dropped or needs an added part (decision,
       §11).
 
+### Small panel target: 480×320 ESP32-S3 (Dec 11, 2026)
+
+Kiel directed making the cheap ~4-inch ESP32-S3 capacitive-touch
+480×320 IPS class (~$29 Alibaba class) a real firmware target. The
+purpose-built renders were approved the same day; the layout is now
+native code, not a render:
+
+- **Where:** the CrowPanel crate, `--features panel-480x320`.
+  `src/screens_small.rs` is the essentials layout (battery SoC hero +
+  solar/home/generator rows, detail behind the hamburger drawer, no
+  bottom tab bar, five pack rows/page with 150×56 PREV/NEXT pills,
+  DEVICES brand rows with honesty tags, generator locked). Same
+  model/gateway/atlas/themes as the 800×480 build — no data-path
+  change. `build.sh` builds both S3 images
+  (`open-solar-esp32-crowpanel.bin`,
+  `open-solar-esp32-smallpanel-480x320.bin`), so
+  `./build.sh --firmware` covers it.
+- **Driver UNVERIFIED:** no exact board SKU named yet.
+  `src/display_small.rs` is the only board-specific piece: SPI
+  ILI9488-class (the most common documented option for this panel
+  class; ST7796/RGB boards would swap this one module), placeholder
+  pinout SCLK 12 / MOSI 11 / CS 10 / DC 9 / RST 8 / BL 2, MADCTL
+  landscape 0x28, 20 MHz SPI. Touch assumes GT911 on GPIO19/20
+  (FT6236-class is the other common option). **Confirm SKU,
+  controller, pinout, orientation/BGR, and touch before flashing.**
+  Nothing has run on hardware.
+
 ## 3. Toolchain decision
 
 ### Decided: ESP-IDF v5.5.x + std Rust + Slint
