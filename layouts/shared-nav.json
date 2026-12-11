@@ -1,0 +1,66 @@
+{
+  "comment": "Single source of truth for the LCARS navigation button-group stamped into every layout screen. Edit this file, then run: node layouts/generate-nav.mjs (regenerates all 20 screens in pi-native-egui/layouts/ and web/src/lib/layouts/). Do not hand-edit the nav widget in a layout file — the web and egui test suites fail if a stamped copy drifts from this definition. Per-screen widget/item ids are preserved by the generator; only the fields below are owned here. Nav labels are also routing keys: web LayoutRenderer.svelte and egui layout_render.rs map label -> view, so renaming a label means updating those maps too.",
+  "widget": {
+    "col": 1,
+    "colSpan": 2,
+    "color": "primary",
+    "label": "NAVIGATION",
+    "row": 3,
+    "rowSpan": 6,
+    "type": "button-group"
+  },
+  "items": [
+    {
+      "code": "01-11",
+      "color": "primary",
+      "label": "POWER FLOW"
+    },
+    {
+      "code": "02-47",
+      "color": "secondary",
+      "label": "ENERGY"
+    },
+    {
+      "code": "03-84",
+      "color": "info",
+      "label": "DEVICES"
+    },
+    {
+      "code": "04-19",
+      "color": "accent",
+      "label": "CONTROLS"
+    },
+    {
+      "code": "05-32",
+      "color": "highlight",
+      "label": "ALERTS"
+    },
+    {
+      "code": "06-09",
+      "color": "muted",
+      "label": "SETTINGS"
+    }
+  ],
+  "activeByScreen": {
+    "opensolarpi-power-flow": "POWER FLOW",
+    "opensolarpi-energy": "ENERGY",
+    "opensolarpi-devices": "DEVICES",
+    "opensolarpi-controls": "CONTROLS",
+    "opensolarpi-alerts": "ALERTS",
+    "opensolarpi-settings": "SETTINGS",
+    "opensolarpi-settings-alerts": "SETTINGS",
+    "opensolarpi-settings-appearance": "SETTINGS",
+    "opensolarpi-settings-battery-and-can-bms": "SETTINGS",
+    "opensolarpi-settings-devices": "SETTINGS",
+    "opensolarpi-settings-generator-ags": "SETTINGS",
+    "opensolarpi-settings-homestead-and-hardware": "SETTINGS",
+    "opensolarpi-settings-load-shedding": "SETTINGS",
+    "opensolarpi-settings-mqtt": "SETTINGS",
+    "opensolarpi-settings-ota-and-appliance": "SETTINGS",
+    "opensolarpi-settings-plugins": "SETTINGS",
+    "opensolarpi-settings-profiles": "SETTINGS",
+    "opensolarpi-settings-security-and-2fa": "SETTINGS",
+    "opensolarpi-settings-site-and-polling": "SETTINGS",
+    "opensolarpi-settings-write-safety": "SETTINGS"
+  }
+}

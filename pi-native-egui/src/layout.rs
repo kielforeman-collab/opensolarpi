@@ -1849,6 +1849,51 @@ mod tests {
         }
     }
 
+    /// The nav button-group in every screen is stamped from the single
+    /// shared definition `layouts/shared-nav.json` by
+    /// `layouts/generate-nav.mjs`. Hand-editing a stamped copy (or
+    /// editing the definition without regenerating) fails here and in
+    /// the web suite; regenerate instead of editing layout files.
+    #[test]
+    fn nav_matches_shared_definition() {
+        let def_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../layouts/shared-nav.json");
+        let def: Value = serde_json::from_str(
+            &std::fs::read_to_string(&def_path)
+                .unwrap_or_else(|e| panic!("{}: {e}", def_path.display())),
+        )
+        .unwrap();
+        for (stem, json) in SCREENS.iter().chain(SETTING_SUBPAGES.iter()) {
+            let doc: Value = serde_json::from_str(json).unwrap();
+            let navs: Vec<&Value> = doc["widgets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|w| w["type"] == "button-group" && w["label"] == def["widget"]["label"])
+                .collect();
+            assert_eq!(navs.len(), 1, "{stem}: expected one nav button-group");
+            let nav = navs[0];
+            for (key, want) in def["widget"].as_object().unwrap() {
+                assert_eq!(&nav[key], want, "{stem}: nav {key} differs from shared-nav.json — run node layouts/generate-nav.mjs");
+            }
+            let items = nav["items"].as_array().unwrap();
+            let want_items = def["items"].as_array().unwrap();
+            assert_eq!(items.len(), want_items.len(), "{stem}: nav item count");
+            for (item, want) in items.iter().zip(want_items) {
+                for key in ["label", "code", "color"] {
+                    assert_eq!(&item[key], &want[key], "{stem}: nav item {key} differs from shared-nav.json — run node layouts/generate-nav.mjs");
+                }
+                let active = item["label"] == def["activeByScreen"][stem];
+                assert_eq!(
+                    item.get("active").and_then(Value::as_bool).unwrap_or(false),
+                    active,
+                    "{stem}: nav active flag for {}",
+                    item["label"]
+                );
+            }
+        }
+    }
+
     #[test]
     fn version_rejected() {
         let bad = power_flow_json().replacen("\"version\": 2", "\"version\": 3", 1);

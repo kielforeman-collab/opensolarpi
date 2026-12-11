@@ -41,6 +41,7 @@
 | `os-image/` | pi-gen image stages (`01-install-appliance`). |
 | `docs/` | `WIRING.md` (hardware wiring), `auth.md` (passwordless owner auth, CNSA 2.0), `backend-setup-ease-plan.md`, `voice-ai-plan.md`, `source-map.md` (this file). |
 | `tools/` | Screenshot helpers (`egui-*.sh`, `web-shots`), `fake-metrics.py`. |
+| `layouts/` | `shared-nav.json` — single source of truth for the LCARS nav button-group in all 20 layout screens; `generate-nav.mjs` stamps it into both layout homes (`--check` fails on stale copies). |
 | `.github/workflows/` | Single workflow: `ci-and-release.yml`. |
 | `dist/` | Build output (**gitignored**, regenerable) — Fedora RPMs, Pi image tarballs, `.deb` trees. |
 | `target/` (+ per-crate `target/` dirs) | Cargo build artifacts, regenerable. |
@@ -123,7 +124,17 @@ settings files differed only by a formatting artifact in the web copy, and
 the web devices screen was missing the CPU USE row the egui copy had). A
 test in `pi-native-egui/src/layout.rs`
 (`web_layout_copies_match_embedded`) fails if they drift apart again. Edit
-both copies, or neither. No single source of truth for layouts exists yet.
+both copies, or neither. No single source of truth for whole layouts
+exists yet — but the nav button-group inside every screen does have one:
+`layouts/shared-nav.json`, stamped into all 40 files by
+`layouts/generate-nav.mjs` (Dec 11, 2026). To change nav: edit
+`layouts/shared-nav.json`, run `node layouts/generate-nav.mjs`, commit
+the result. Never hand-edit a stamped nav copy — the egui
+(`nav_matches_shared_definition`) and web (`layout-nav.test.mjs`) suites
+fail on stale copies. Nav labels are routing keys (web
+`LayoutRenderer.svelte`, egui `layout_render.rs` map label → view), so a
+rename updates those maps too. ESP firmware does not consume these
+layouts; its drawer/nav is independent direct-draw Rust.
 
 ## 4. How it maps together — data flow
 
@@ -191,8 +202,11 @@ Key boundaries:
    `pi-native-egui/layouts/`: same 20 filenames, all 20 byte-identical
    since the Dec 11, 2026 reconciliation, guarded by the
    `web_layout_copies_match_embedded` test. Two copies of the same screens
-   are still being maintained separately — a single source of truth does
-   not exist yet.
+   are still being maintained separately — a single source of truth for
+   whole layouts does not exist yet. The nav button-group inside each
+   screen is the exception: generated from `layouts/shared-nav.json` by
+   `layouts/generate-nav.mjs`, with stale-copy checks in both test
+   suites.
 3. **Build-artifact directories live in the tree** (`target/` at root and
    inside `common/`, `common/model/`, `muse/`, `agc/`, `crowpanel/`,
    `pi-native/`, `pi-native-egui/`) — regenerable, but they bulk up the
