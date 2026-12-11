@@ -46,9 +46,10 @@ use serde_json::Value;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How far ahead the client-side fallback payload expiry is set
-/// (15 minutes — the daemon rotates the claim code periodically while
-/// unclaimed, and the poll refreshes the payload each cycle).
-pub const FALLBACK_PAYLOAD_TTL_SECS: u64 = 900;
+/// (10 minutes — the daemon rotates the claim code every 10 minutes
+/// while unclaimed, Dec 11 2026 decision, and the poll refreshes
+/// the payload each cycle).
+pub const FALLBACK_PAYLOAD_TTL_SECS: u64 = 600;
 
 /// One poll cycle's view of the setup state.
 #[derive(Clone, Debug, Default)]
@@ -63,6 +64,9 @@ pub struct SetupPoll {
     pub payload: Option<String>,
     /// 8-char claim code (`OSP-XXXX-XXXX`), if known.
     pub claim_code: Option<String>,
+    /// Unix expiry of the current claim code (10-minute rotation),
+    /// shown honestly under the code.
+    pub claim_expires_at_unix: Option<u64>,
     /// Last poll error, for the waiting-state note.
     pub error: Option<String>,
 }
@@ -227,6 +231,7 @@ pub fn poll_setup(api: &Api) -> SetupPoll {
                     .get("claim_code")
                     .and_then(|s| s.as_str())
                     .map(|s| s.to_string()),
+                claim_expires_at_unix: v.get("claim_expires_at_unix").and_then(|n| n.as_u64()),
                 error: None,
             };
         }
@@ -303,6 +308,7 @@ pub fn poll_setup(api: &Api) -> SetupPoll {
         phone_connected: false,
         payload,
         claim_code,
+        claim_expires_at_unix: Some(now_unix() + FALLBACK_PAYLOAD_TTL_SECS),
         error: None,
     }
 }
@@ -439,6 +445,7 @@ impl FirstRun {
                     now_unix() + FALLBACK_PAYLOAD_TTL_SECS,
                 )),
                 claim_code: Some("OSP-AB12-CD34".to_string()),
+                claim_expires_at_unix: Some(now_unix() + FALLBACK_PAYLOAD_TTL_SECS),
                 error: None,
             };
             fr.ts = TsState::Waiting;
@@ -684,6 +691,17 @@ impl crate::App {
                     "No camera? Type this code in the app instead.",
                     s,
                 );
+                if let Some(exp) = self.first_run.setup.claim_expires_at_unix {
+                    let secs = exp.saturating_sub(now_unix());
+                    body(
+                        &mut left,
+                        &format!(
+                            "Code refreshes in {}m (rotates every 10 minutes).",
+                            secs.div_ceil(60)
+                        ),
+                        s,
+                    );
+                }
             }
             None => {
                 body(&mut left, "Waiting for the Pi to issue a claim code…", s);
@@ -745,7 +763,7 @@ impl crate::App {
                 right.add_space(8.0 * s);
                 body(
                     &mut right,
-                    "One Google tap creates your free private network.",
+                    "One Google tap creates a free Tailscale account in your name. Optional — setup works locally without it.",
                     s,
                 );
             }

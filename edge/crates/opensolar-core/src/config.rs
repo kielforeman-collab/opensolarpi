@@ -180,6 +180,7 @@ impl AppConfig {
         );
         if self.remote.claim_code == REDACTED_SECRET {
             self.remote.claim_code = existing.remote.claim_code.clone();
+            self.remote.claim_expires_at_unix = existing.remote.claim_expires_at_unix;
         }
         for ch in &mut self.alert_channels {
             if ch.token_or_secret.as_deref() == Some(REDACTED_SECRET) {
@@ -366,6 +367,12 @@ pub struct RemoteConfig {
     /// rotate endpoint instead.
     #[serde(default)]
     pub claimed: bool,
+    /// Unix expiry of the current claim code / onboarding QR. While
+    /// unclaimed the daemon rotates the code every 10 minutes
+    /// (Dec 11 2026 first-boot decision); 0 = no expiry recorded yet
+    /// (older configs — the next setup-state read rotates).
+    #[serde(default)]
+    pub claim_expires_at_unix: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,6 +392,7 @@ impl Default for RemoteConfig {
             tailscale_enabled: false,
             tailscale_login_server: None,
             claimed: false,
+            claim_expires_at_unix: 0,
         }
     }
 }

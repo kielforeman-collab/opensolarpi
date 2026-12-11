@@ -1,5 +1,5 @@
 use crate::poller::SharedState;
-use crate::setup::build_onboarding_payload;
+use crate::setup::{build_onboarding_payload, CLAIM_ROTATION_SECS};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -40,6 +40,11 @@ pub async fn post_rotate_claim_code(State(state): State<Arc<SharedState>>) -> Re
     let new_code = generate_claim_code();
     let mut cfg = state.config.write().await;
     cfg.remote.claim_code = new_code.clone();
+    cfg.remote.claim_expires_at_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+        + CLAIM_ROTATION_SECS;
     if let Err(e) = state.storage.save_config(&cfg) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,

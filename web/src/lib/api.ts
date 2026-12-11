@@ -640,13 +640,16 @@ export async function provisionWifi(params: {
 /**
  * Phase 2 #15 — change the well-known default passwords from the UI.
  * Both endpoints re-authenticate with the current Edge admin password
- * (+ TOTP code when 2FA is on), like OTA key rotation. The OS password
+ * (+ TOTP code when 2FA is on), like OTA key rotation — or with the
+ * paired phone's device token (the passwordless owner credential),
+ * which is how the first-boot Secure step works with no admin
+ * password ever set. `currentPassword` may be omitted then. The OS password
  * change answers 503 with `unavailable: true` on installs without the
  * image's root helper — the UI must say so plainly, never pretend it
  * worked.
  */
 export async function changeOsPassword(params: {
-  currentPassword: string;
+  currentPassword?: string;
   newPassword: string;
   totpCode?: string;
 }): Promise<{ ok: boolean; message: string }> {
@@ -654,7 +657,7 @@ export async function changeOsPassword(params: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      current_password: params.currentPassword,
+      current_password: params.currentPassword ?? '',
       new_password: params.newPassword,
       totp_code: params.totpCode?.trim() || null
     })
@@ -671,7 +674,7 @@ export async function changeOsPassword(params: {
 }
 
 export async function changeHotspotPassword(params: {
-  currentPassword: string;
+  currentPassword?: string;
   newPassword: string;
   totpCode?: string;
 }): Promise<{ ok: boolean; applied_live: boolean; message: string }> {
@@ -679,7 +682,7 @@ export async function changeHotspotPassword(params: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      current_password: params.currentPassword,
+      current_password: params.currentPassword ?? '',
       new_password: params.newPassword,
       totp_code: params.totpCode?.trim() || null
     })

@@ -95,8 +95,12 @@ pub async fn post_sys_wifi_provision(
 
 /// Shared gate for sensitive Settings actions (same pattern as OTA signing-key
 /// rotation): per-IP rate limiting + current admin password + TOTP code when
-/// 2FA is on. Returns `Some(error_response)` when the caller fails the gate,
-/// `None` when the action may proceed.
+/// 2FA is on. A paired phone's device token (the passwordless owner
+/// credential from the QR claim, PR #88) also satisfies the gate — the
+/// first-boot Secure step must work for an owner who never set an admin
+/// password. A plain session token does not. Returns
+/// `Some(error_response)` when the caller fails the gate, `None` when
+/// the action may proceed.
 async fn reauth_gate(
     state: &Arc<SharedState>,
     peer: SocketAddr,
@@ -120,6 +124,26 @@ async fn reauth_gate(
             )
                 .into_response(),
         );
+    }
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
+        .map(|v| v.trim().to_string())
+        .or_else(|| {
+            headers
+                .get("x-opensolar-token")
+                .and_then(|v| v.to_str().ok())
+                .map(|v| v.trim().to_string())
+        });
+    if let Some(token) = bearer.as_deref() {
+        if state.auth.verify_device_token(token) {
+            state.auth.rate_limiter.record_success(&keys);
+            return None;
+        }
     }
     if !state.auth.verify_admin_password(password).await {
         state.auth.rate_limiter.record_failure(&keys);
@@ -168,7 +192,9 @@ async fn reauth_gate(
 #[serde(deny_unknown_fields)]
 pub struct ChangeOsPasswordBody {
     /// Current Edge admin password (re-authentication — an authenticated
-    /// session alone is not enough to change the OS login).
+    /// session alone is not enough to change the OS login). Empty when
+    /// the caller presents a paired device token instead.
+    #[serde(default)]
     pub current_password: String,
     pub new_password: String,
     /// Required when TOTP 2FA is enabled for the Edge admin account.
@@ -237,7 +263,8 @@ pub async fn post_sys_os_password(
 #[serde(deny_unknown_fields)]
 pub struct ChangeHotspotPasswordBody {
     /// Current Edge admin password (re-authentication, same as the OS
-    /// password change above).
+    /// password change above). Empty with a paired device token.
+    #[serde(default)]
     pub current_password: String,
     pub new_password: String,
     /// Required when TOTP 2FA is enabled for the Edge admin account.

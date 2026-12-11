@@ -53,6 +53,42 @@ L = a multi-part job. Ordered smallest → largest inside each phase.
    *Why setup-easier: a signed, verified OTA is what makes future updates
    one-click instead of re-flashing.*
 
+## First-boot redesign — shipped Dec 11 2026
+
+Kiel delegated the leftover decisions ("do what you think's best").
+Calls made and implemented (preview artifact
+`opensolarpi-first-boot-redesign-preview` is the design source):
+
+1. OS/hotspot Secure step **stays in first boot**, right after
+   claiming, short — a Pi with a well-known default password on
+   someone's LAN is the one thing setup must not skip. The paired
+   phone's device token authorises it; no admin-password gate
+   (optional admin password remains a Settings fallback, PR #88).
+2. Tailscale copy is honest — "creates a free Tailscale account in
+   your name", one Google tap — with a prominent skip; local setup
+   works without it.
+3. Wi-Fi/SoftAP step **only when the Pi has no network** (daemon
+   reports `softap_active` in setup state); on the LAN there is no
+   Wi-Fi step.
+4. Order: **PWA install before Tailscale**.
+5. Generator: **yes/no only** during setup; AGS/dry-contact detail
+   in Settings → Power → Generator. Control stays locked/read-only.
+6. LCARS variant: **Picard**, toggleable skin over the clean-room
+   light base (slim app bar, hamburger drawer on every screen,
+   square corners, pill chips, 48px buttons). Claim code/QR
+   **rotate every 10 minutes** while unclaimed, expiry shown.
+
+Flow: panel QR (Starfleet-delta centre, EcLevel H) + claim-code
+fallback, waiting → phone connected → claimed; phone claim
+auto-reads the scanned link; Secure → Wi-Fi (SoftAP only) →
+install → Tailscale/skip → detection confirm cards (only what
+answered; nothing invented) → generator yes/no → done → dashboard.
+The old setup screens' admin-password panel, Tailscale panel, and
+generator detection/AGS apply are gone from first boot. egui
+first-run keeps its two-QR LCARS screen (no password ask) with the
+same 10-minute expiry shown and honest Tailscale copy. Not yet
+verified on a real Pi/phone — that remains Phase 5.
+
 ## Phase 1 — CENTREPIECE: first-boot QR pairing (passwordless onboarding)
 
 The good news: most of the substrate already exists and just isn't wired

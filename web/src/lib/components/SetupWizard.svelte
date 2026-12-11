@@ -1,9 +1,13 @@
 <script lang="ts">
   /**
-   * Phase 1 #7 — guided setup wizard shell on the phone (wizard UI only).
+   * Guided setup wizard on the phone (Dec 11 2026 first-boot redesign).
    *
-   * Steps: home Wi-Fi if the Pi is on SoftAP → detect inverter → detect
-   * battery packs → generator? → confirm → live data.
+   * Steps (see firstBoot.ts): Pair → Secure (OS/hotspot defaults,
+   * right after claiming, no admin-password gate) → Wi-Fi only when
+   * the Pi has no network (SoftAP) → Install app (PWA) → Tailscale
+   * (skippable; honest copy) → detect inverter → detect battery
+   * packs → generator yes/no only (AGS detail lives in Settings;
+   * control stays locked) → confirm → live data.
    *
    * Detection is Phase 2: each detection step starts a real engine scan
    * (POST /api/v1/detection/scan, polled via GET
@@ -27,56 +31,54 @@
     confirmDetectionCandidate,
     DetectionNotAvailableError,
     fetchConfig,
-    fetchEdgeAuthStatus,
-    fetchOffGridStatus,
     fetchProfiles,
     fetchSerialPorts,
     fetchSetupState,
+    fetchTailscaleLoginStatus,
     pollDetectionScan,
     provisionWifi,
     saveConfig,
-    saveOffGridConfig,
-    setupEdgeAdmin,
-    startDetectionScan
+    startDetectionScan,
+    startTailscaleLogin
   } from '../api';
   import { saveEdgeToken } from '../connection';
   import { confidenceBand, confidencePct, profilesForKind, sortCandidatesByConfidence } from '../detection';
   import {
+    entryFirstBootStep,
+    firstBootSteps,
+    nextFirstBootStep,
+    prevFirstBootStep,
+    type FirstBootStepId
+  } from '../firstBoot';
+  import {
     isValidClaimCode,
     normaliseClaimCode,
-    parseOnboardingPayload
+    parseOnboardingPayload,
+    tailnetDashboardUrl
   } from '../onboarding';
+  import FirstBootShell from './FirstBootShell.svelte';
   import QrScanner from './QrScanner.svelte';
   import type {
-    AgsPrefill,
     DetectionCandidate,
     DetectionKind,
     DeviceConfig,
     DeviceProfileSummary,
-    ProfileVerificationRecord
+    ProfileVerificationRecord,
+    TailscaleLoginStatus
   } from '../types';
 
   const demoMode =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('demo') === '1';
 
-  type StepId = 'pair' | 'secure' | 'wifi' | 'inverter' | 'battery' | 'generator' | 'confirm' | 'live';
-  const STEPS: Array<{ id: StepId; label: string }> = [
-    { id: 'pair', label: 'Pair' },
-    { id: 'secure', label: 'Secure' },
-    { id: 'wifi', label: 'Wi-Fi' },
-    { id: 'inverter', label: 'Inverter' },
-    { id: 'battery', label: 'Batteries' },
-    { id: 'generator', label: 'Generator' },
-    { id: 'confirm', label: 'Confirm' },
-    { id: 'live', label: 'Live data' }
-  ];
-
+  type StepId = FirstBootStepId;
   let step = $state<StepId>('pair');
-  let stepIndex = $derived(STEPS.findIndex((s) => s.id === step));
   let claimed = $state(false);
   let softapActive = $state(false);
   let claimedSite = $state<string | null>(null);
+  // Wi-Fi step exists only when the Pi has no network (SoftAP).
+  const steps = $derived(firstBootSteps({ softapActive }));
+  const stepIndex = $derived(steps.findIndex((x) => x.id === step));
 
   // Pair step
   let scannedPayload = $state<string | null>(null);
@@ -117,10 +119,9 @@
     selected: number | null;
     error: string | null;
     confirmed: DeviceConfig | null;
-    // Phase 3 #19/#18: the confirm response's verification row + AGS
-    // pre-fill, shown next to the confirmed device.
+    // The confirm response's verification row, shown next to the
+    // confirmed device.
     confirmedVerification: ProfileVerificationRecord | null;
-    confirmedAgsPrefill: AgsPrefill | null;
     confirmBusy: boolean;
     confirmError: string | null;
     showManual: boolean;
@@ -134,7 +135,6 @@
       error: null,
       confirmed: null,
       confirmedVerification: null,
-      confirmedAgsPrefill: null,
       confirmBusy: false,
       confirmError: null,
       showManual: false
@@ -142,16 +142,11 @@
   }
   let inverterDetect = $state<DetectState>(freshDetectState());
   let batteryDetect = $state<DetectState>(freshDetectState());
-  let generatorDetect = $state<DetectState>(freshDetectState());
 
-  // Secure step (Phase 2 #15) — change the well-known default passwords
-  // instead of telling the user to open a terminal: Edge admin (if none
-  // exists yet), OS user `opensolar`, and the setup-hotspot PSK. All three
-  // are optional; blank means keep the current value.
-  let secureLoaded = $state(false);
-  let secureSetupRequired = $state<boolean | null>(null);
-  let secureAdminPw = $state('');
-  let secureAdminPw2 = $state('');
+  // Secure step — change the well-known OS / hotspot default
+  // passwords right after claiming. No admin-password gate: the
+  // paired phone's device token authorises the change (an existing
+  // admin password can be typed instead). Blank = keep current.
   let secureCurrentPw = $state('');
   let secureOsPw = $state('');
   let secureOsPw2 = $state('');
@@ -160,44 +155,21 @@
   let secureBusy = $state(false);
   let secureMsg = $state<string | null>(null);
   let secureError = $state<string | null>(null);
-  let adminPwDone = $state(false);
   let osPwDone = $state(false);
   let hotspotPwDone = $state(false);
-
-  async function loadSecureState() {
-    if (secureLoaded) return;
-    secureLoaded = true;
-    if (demoMode) {
-      secureSetupRequired = true;
-      return;
-    }
-    try {
-      const st = await fetchEdgeAuthStatus();
-      secureSetupRequired = st.setup_required;
-    } catch {
-      secureSetupRequired = null;
-    }
-  }
 
   async function submitSecure() {
     secureMsg = null;
     secureError = null;
-    const wantAdmin = secureSetupRequired === true && secureAdminPw.length > 0;
     const wantOs = secureOsPw.length > 0;
     const wantHotspot = secureHotspotPw.length > 0;
-    if (!wantAdmin && !wantOs && !wantHotspot) {
+    if (!wantOs && !wantHotspot) {
       secureMsg = 'Nothing to change — keeping the current passwords.';
       return;
     }
-    if (wantAdmin) {
-      if (secureAdminPw.length < 8) {
-        secureError = 'Admin password must be at least 8 characters long.';
-        return;
-      }
-      if (secureAdminPw !== secureAdminPw2) {
-        secureError = 'Admin passwords do not match.';
-        return;
-      }
+    if (wantOs && secureOsPw.length < 8) {
+      secureError = 'OS password must be at least 8 characters long.';
+      return;
     }
     if (wantOs && secureOsPw !== secureOsPw2) {
       secureError = 'OS passwords do not match.';
@@ -207,36 +179,21 @@
       secureError = 'Hotspot passwords do not match.';
       return;
     }
-    // OS / hotspot changes re-authenticate with the current admin
-    // password — the one just set above, or the existing one typed here.
-    const currentPw = wantAdmin ? secureAdminPw : secureCurrentPw;
-    if ((wantOs || wantHotspot) && !currentPw) {
-      secureError =
-        secureSetupRequired === true
-          ? 'Set the admin password above first — it authorises the OS / hotspot change.'
-          : 'Enter the current admin password to change the OS or hotspot password.';
-      return;
-    }
     secureBusy = true;
     try {
       if (demoMode) {
-        if (wantAdmin) adminPwDone = true;
         if (wantOs) osPwDone = true;
         if (wantHotspot) hotspotPwDone = true;
         secureMsg = 'Demo: passwords not changed. The Pi would apply the filled-in ones.';
         return;
       }
       const done: string[] = [];
-      if (wantAdmin) {
-        const res = await setupEdgeAdmin(secureAdminPw);
-        if (res.token) saveEdgeToken(res.token);
-        adminPwDone = true;
-        secureSetupRequired = false;
-        done.push('admin password set');
-      }
       if (wantOs) {
         try {
-          await changeOsPassword({ currentPassword: currentPw, newPassword: secureOsPw });
+          await changeOsPassword({
+            currentPassword: secureCurrentPw || undefined,
+            newPassword: secureOsPw
+          });
           osPwDone = true;
           done.push('OS password changed');
         } catch (e: any) {
@@ -250,7 +207,7 @@
       }
       if (wantHotspot) {
         const res = await changeHotspotPassword({
-          currentPassword: currentPw,
+          currentPassword: secureCurrentPw || undefined,
           newPassword: secureHotspotPw
         });
         hotspotPwDone = true;
@@ -269,15 +226,6 @@
   }
   let hasGenerator = $state<boolean | null>(null);
 
-  // Phase 3 #18: the inverter confirm's AGS pre-fill (present only
-  // when its profile declares a generator dry-contact register) and
-  // whether the user applied it to the AGS settings.
-  let inverterAgsPrefill = $state<AgsPrefill | null>(null);
-  let agsPrefillApplied = $state(false);
-  let agsApplyBusy = $state(false);
-  let agsApplyMsg = $state<string | null>(null);
-  let agsApplyError = $state<string | null>(null);
-
   // Manual add fallback (same profile picker + config save as
   // Settings → Devices): pick a profile, a port, baud + unit id.
   let profiles = $state<DeviceProfileSummary[]>([]);
@@ -291,10 +239,11 @@
   let manualBusy = $state(false);
   let manualError = $state<string | null>(null);
 
-  function detectFor(kind: DetectionKind): DetectState {
-    return kind === 'inverter' ? inverterDetect : kind === 'battery' ? batteryDetect : generatorDetect;
+  type DetectKind = Exclude<DetectionKind, 'generator'>;
+  function detectFor(kind: DetectKind): DetectState {
+    return kind === 'inverter' ? inverterDetect : batteryDetect;
   }
-  function confirmedLabel(kind: DetectionKind): string | null {
+  function confirmedLabel(kind: DetectKind): string | null {
     const c = detectFor(kind).confirmed;
     if (!c) return null;
     return c.name ?? c.id ?? (c.profile_id ? `Device (${c.profile_id})` : 'Device added');
@@ -305,20 +254,20 @@
     window.scrollTo({ top: 0 });
   }
   function next() {
-    const i = stepIndex;
-    if (i < STEPS.length - 1) go(STEPS[i + 1].id);
+    const n = nextFirstBootStep(steps, step);
+    if (n) go(n);
   }
   function back() {
-    const i = stepIndex;
-    if (i > 0) go(STEPS[i - 1].id);
+    const b = prevFirstBootStep(steps, step);
+    if (b) go(b);
   }
 
   async function checkClaimed() {
+    const want = new URLSearchParams(window.location.search).get('step');
     if (demoMode) {
       softapActive = true;
-      const want = new URLSearchParams(window.location.search).get('step');
-      const valid: StepId[] = ['pair', 'secure', 'wifi', 'inverter', 'battery', 'generator', 'confirm', 'live'];
-      if (want && (valid as string[]).includes(want)) step = want as StepId;
+      claimed = true;
+      step = entryFirstBootStep({ claimed: true, softapActive: true, requested: want });
       return;
     }
     try {
@@ -326,14 +275,10 @@
       claimed = s.claimed;
       softapActive = s.softap_active;
       claimedSite = s.site_name || null;
-      if (claimed) {
-        // Deep link from Devices → + Add device (?wizard=1&step=inverter):
-        // jump straight to that detection step once paired; otherwise
-        // land on the Secure step (Phase 2 #15).
-        const want = new URLSearchParams(window.location.search).get('step');
-        const valid: StepId[] = ['pair', 'secure', 'wifi', 'inverter', 'battery', 'generator', 'confirm', 'live'];
-        step = want && (valid as string[]).includes(want) ? (want as StepId) : 'secure';
-      }
+      // Deep link from Devices → + Add device (?wizard=1&step=inverter)
+      // jumps to that step once paired; otherwise Secure, right after
+      // claiming. A wifi deep link on a LAN Pi falls back (no such step).
+      step = entryFirstBootStep({ claimed, softapActive, requested: want });
     } catch {
       // Daemon unreachable — the wizard still lets the user walk through
       // and pair by code; the claim call will surface the real error.
@@ -412,7 +357,7 @@
     }
   }
 
-  async function runDetection(kind: DetectionKind) {
+  async function runDetection(kind: DetectKind) {
     const st = detectFor(kind);
     st.phase = 'scanning';
     st.error = null;
@@ -437,8 +382,7 @@
                   evidence: 'Demo — not a real scan'
                 }
               ]
-            : kind === 'battery'
-              ? [
+            : [
                   {
                     port: '/dev/ttyUSB1',
                     profile_id: 'ruixu_rx_lfp48100_bms',
@@ -448,8 +392,7 @@
                     confidence: 0.93,
                     evidence: 'Demo — not a real scan'
                   }
-                ]
-              : [];
+                ];
         st.scanId = 'demo-scan';
         st.phase = 'done';
         st.selected = st.candidates.length ? 0 : null;
@@ -459,7 +402,7 @@
       st.scanId = scan_id;
       const final = await pollDetectionScan(scan_id, {
         onUpdate: (s) => {
-          st.candidates = sortCandidatesByConfidence(s.candidates);
+          st.candidates = sortCandidatesByConfidence(s.candidates.filter((c) => c.kind === kind));
         }
       });
       if (final.status === 'failed') {
@@ -467,7 +410,7 @@
         st.error = final.error ?? final.message ?? 'The detection scan failed on the daemon.';
         return;
       }
-      st.candidates = sortCandidatesByConfidence(final.candidates);
+      st.candidates = sortCandidatesByConfidence(final.candidates.filter((c) => c.kind === kind));
       st.phase = 'done';
       st.selected = st.candidates.length ? 0 : null;
     } catch (e: any) {
@@ -481,7 +424,7 @@
     }
   }
 
-  async function confirmCandidate(kind: DetectionKind) {
+  async function confirmCandidate(kind: DetectKind) {
     const st = detectFor(kind);
     if (st.selected === null || !st.scanId) return;
     st.confirmBusy = true;
@@ -498,59 +441,17 @@
           transport: { type: 'modbus_rtu', port: '/dev/ttyUSB0', baud_rate: 9600, unit_id: 1 }
         };
         st.confirmedVerification = null;
-        st.confirmedAgsPrefill = null;
         return;
       }
       const res = await confirmDetectionCandidate(st.scanId, st.selected);
       st.confirmed = res.device;
       st.confirmedVerification = res.map_verified;
-      st.confirmedAgsPrefill = res.ags_prefill;
-      if (kind === 'inverter' && res.ags_prefill) {
-        // Phase 3 #18: this inverter's profile declares a generator
-        // dry-contact register, so the generator question on the next
-        // step is pre-answered "yes" with the relay pre-filled.
-        inverterAgsPrefill = res.ags_prefill;
-        if (hasGenerator === null) hasGenerator = true;
-      }
+      // AGS/dry-contact detail is deferred to Settings → Power →
+      // Generator (Dec 11 decision); setup asks generator yes/no only.
     } catch (e: any) {
       st.confirmError = e?.message ?? 'Could not confirm that device.';
     } finally {
       st.confirmBusy = false;
-    }
-  }
-
-  // Phase 3 #18: apply the inverter's AGS dry-contact pre-fill — relay
-  // mode + target only. AGS itself is NOT enabled here; the user turns
-  // it on in Settings → Generator when ready. The daemon validates the
-  // pre-fill against the profile, so a stale pre-fill is refused.
-  async function applyAgsPrefill() {
-    const prefill = inverterAgsPrefill;
-    if (!prefill) return;
-    agsApplyBusy = true;
-    agsApplyMsg = null;
-    agsApplyError = null;
-    try {
-      if (demoMode) {
-        agsPrefillApplied = true;
-        agsApplyMsg = 'Demo: AGS relay would be set to inverter dry contact.';
-        return;
-      }
-      const og = await fetchOffGridStatus();
-      await saveOffGridConfig({
-        ...og.config,
-        ags: {
-          ...og.config.ags,
-          relay_mode: 'inverter_dry_contact',
-          relay_target: prefill.relay_target
-        }
-      });
-      agsPrefillApplied = true;
-      hasGenerator = true;
-      agsApplyMsg = `AGS generator start set to inverter dry contact (${prefill.relay_target}). AGS itself stays as configured — enable it in Settings → Generator when ready.`;
-    } catch (e: any) {
-      agsApplyError = e?.message ?? 'Could not apply the AGS pre-fill.';
-    } finally {
-      agsApplyBusy = false;
     }
   }
 
@@ -570,22 +471,21 @@
     }
   }
 
-  async function openManual(kind: DetectionKind) {
+  async function openManual(kind: DetectKind) {
     const st = detectFor(kind);
     st.showManual = true;
     await loadManualLists();
     const list = profilesForKind(profiles, kind);
     if (!manualProfileId && list.length) manualProfileId = list[0].id;
     if (!manualName) {
-      manualName =
-        kind === 'inverter' ? 'Inverter' : kind === 'battery' ? 'Battery bank' : 'Generator';
+      manualName = kind === 'inverter' ? 'Inverter' : 'Battery bank';
     }
   }
 
   /** Manual add: same shape Settings → Devices saves (append a
    *  DeviceConfig, PUT /api/v1/config). No guessing — the user picks the
    *  profile and the transport. */
-  async function saveManualDevice(kind: DetectionKind) {
+  async function saveManualDevice(kind: DetectKind) {
     const st = detectFor(kind);
     manualError = null;
     if (!manualProfileId) {
@@ -631,6 +531,90 @@
     }
   }
 
+  // Tailscale step — after PWA install, skippable. Honest copy: one
+  // Google tap creates a free Tailscale account in the user's name.
+  let tsLogin = $state<TailscaleLoginStatus | null>(null);
+  let tsLoginQr = $state<string | null>(null);
+  let tsBusy = $state(false);
+  let tsError = $state<string | null>(null);
+  let tsSkipped = $state(false);
+  const tsDashboardUrl = $derived(
+    tsLogin?.state === 'connected'
+      ? tailnetDashboardUrl({ dnsName: tsLogin.dns_name, ipAddresses: tsLogin.ip_addresses })
+      : null
+  );
+
+  async function startTailscale() {
+    tsBusy = true;
+    tsError = null;
+    tsSkipped = false;
+    try {
+      if (demoMode) {
+        tsLogin = {
+          state: 'waiting',
+          login_url: 'https://login.tailscale.com/a/demo-code',
+          expires_at_unix: Math.floor(Date.now() / 1000) + 600,
+          tailnet: null,
+          dns_name: null,
+          ip_addresses: [],
+          key_expires_at_unix: null,
+          detail: 'Demo login URL — no real tailnet.'
+        };
+      } else {
+        const started = await startTailscaleLogin();
+        if (!started.ok) {
+          tsError = started.error ?? 'Could not start Tailscale login.';
+          return;
+        }
+        tsLogin = {
+          state: 'waiting',
+          login_url: started.login_url,
+          expires_at_unix: started.expires_at_unix,
+          tailnet: null,
+          dns_name: null,
+          ip_addresses: [],
+          key_expires_at_unix: null,
+          detail: null
+        };
+      }
+      if (tsLogin?.login_url) {
+        const QRCode = (await import('qrcode')).default;
+        tsLoginQr = await QRCode.toDataURL(tsLogin.login_url, {
+          errorCorrectionLevel: 'H',
+          margin: 2,
+          width: 220
+        });
+      }
+    } catch (e: any) {
+      tsError = e?.message ?? 'Could not start Tailscale login.';
+    } finally {
+      tsBusy = false;
+    }
+  }
+
+  async function pollTailscale() {
+    if (demoMode || !tsLogin || tsLogin.state === 'connected' || tsLogin.state === 'expired') return;
+    try {
+      tsLogin = await fetchTailscaleLoginStatus();
+      if (tsLogin.state === 'connected' && tsLogin.dns_name) {
+        try {
+          localStorage.setItem(
+            'opensolarpi_tailnet_v1',
+            JSON.stringify({
+              dnsName: tsLogin.dns_name,
+              ipAddresses: tsLogin.ip_addresses,
+              tailnet: tsLogin.tailnet
+            })
+          );
+        } catch {
+          // ignore storage errors
+        }
+      }
+    } catch {
+      // transient failure is not a login failure; keep polling
+    }
+  }
+
   onMount(() => {
     const onBeforeInstall = (e: Event) => {
       e.preventDefault();
@@ -638,22 +622,21 @@
     };
     window.addEventListener('beforeinstallprompt', onBeforeInstall);
     void checkClaimed();
-    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+    const tsTimer = setInterval(() => void pollTailscale(), 3000);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      clearInterval(tsTimer);
+    };
   });
 
-  // Load the Secure step's auth state lazily, the first time it opens.
-  $effect(() => {
-    if (step === 'secure') void loadSecureState();
-  });
 </script>
 
+<FirstBootShell title="Guided setup">
 <div class="wizard">
   <header>
-    <div class="brand">OpenSolarPi</div>
-    <h1>Guided setup</h1>
     {#if demoMode}<div class="notice">Demo preview — sample data, no daemon or hardware.</div>{/if}
     <ol class="stepper" aria-label="Setup progress">
-      {#each STEPS as s, i}
+      {#each steps as s, i}
         <li class:done={i < stepIndex} class:current={s.id === step}>
           <button onclick={() => go(s.id)} disabled={s.id === 'live' && !claimed}>
             <span class="n">{i < stepIndex ? '✓' : i + 1}</span>
@@ -666,7 +649,7 @@
 
   {#if step === 'pair'}
     <section class="panel">
-      <h2>1 · Pair your phone</h2>
+      <h2>Pair your phone</h2>
       {#if claimed}
         <p>✓ This phone is already paired{claimedSite ? ` with ${claimedSite}` : ''}.</p>
       {:else}
@@ -710,28 +693,6 @@
         </form>
       {/if}
 
-      {#if claimed || installPromptEvent || isIos}
-        <div class="install-box">
-          <h3>Add OpenSolarPi to your home screen</h3>
-          {#if isStandalone || installDone}
-            <p>✓ Installed — you are running the app.</p>
-          {:else if installPromptEvent}
-            <p>Install the app so setup (and live data) is one tap away.</p>
-            <button class="btn primary" onclick={promptInstall}>Install app</button>
-          {:else if isIos}
-            <p>
-              On iPhone: tap <strong>Share</strong> in Safari, then
-              <strong> Add to Home Screen</strong>.
-            </p>
-          {:else}
-            <p>
-              Use your browser’s menu → <strong>Install app</strong> /
-              <strong>Add to Home screen</strong> to install.
-            </p>
-          {/if}
-        </div>
-      {/if}
-
       <div class="actions">
         <span></span>
         <button class="btn primary" onclick={next} disabled={!claimed}>Continue →</button>
@@ -739,52 +700,14 @@
     </section>
   {:else if step === 'secure'}
     <section class="panel">
-      <h2>2 · Secure your Pi</h2>
+      <h2>Secure your Pi</h2>
       <p>
-        The image ships with well-known passwords. Change them here — no
-        terminal, no SSH. Everything on this step is optional; leave a
-        field blank to keep its current value.
+        The image ships with well-known OS and hotspot passwords — a Pi
+        with a default password on your network is the one thing setup
+        must not skip. Change them here; your paired phone authorises
+        it, no admin password needed. Leave a field blank to keep its
+        current value.
       </p>
-      {#if secureSetupRequired === true}
-        <div class="field">
-          <label for="wiz-admin-pw">Admin password (the Pi has none yet — set one now)</label>
-          <input
-            id="wiz-admin-pw"
-            class="input"
-            type="password"
-            placeholder="New admin password (min 8 chars)"
-            bind:value={secureAdminPw}
-            autocomplete="new-password"
-          />
-        </div>
-        <div class="field">
-          <label for="wiz-admin-pw2">Confirm admin password</label>
-          <input
-            id="wiz-admin-pw2"
-            class="input"
-            type="password"
-            placeholder="••••••••••••"
-            bind:value={secureAdminPw2}
-            autocomplete="new-password"
-          />
-        </div>
-        {#if adminPwDone}<p class="msg" role="status">✓ Admin password set.</p>{/if}
-      {:else}
-        {#if secureSetupRequired === false}
-          <p class="msg" role="status">✓ An admin password is already set.</p>
-        {/if}
-        <div class="field">
-          <label for="wiz-current-pw">Current admin password (needed to change the passwords below)</label>
-          <input
-            id="wiz-current-pw"
-            class="input"
-            type="password"
-            placeholder="••••••••••••"
-            bind:value={secureCurrentPw}
-            autocomplete="current-password"
-          />
-        </div>
-      {/if}
       <div class="field">
         <label for="wiz-os-pw">OS user password (currently the well-known <span class="mono">opensolar</span>)</label>
         <input
@@ -840,6 +763,20 @@
         </button>
         <button class="btn primary" onclick={next}>Continue →</button>
       </div>
+      <details class="fine">
+        <summary>Already set an admin password on this Pi?</summary>
+        <div class="field" style="margin-top:8px;">
+          <label for="wiz-current-pw">Current admin password (only needed if this phone is not the paired owner)</label>
+          <input
+            id="wiz-current-pw"
+            class="input"
+            type="password"
+            placeholder="••••••••••••"
+            bind:value={secureCurrentPw}
+            autocomplete="current-password"
+          />
+        </div>
+      </details>
       <p class="fine">
         The OS password change runs through a root-owned helper that can
         only change the <span class="mono">opensolar</span> account. On
@@ -849,19 +786,13 @@
     </section>
   {:else if step === 'wifi'}
     <section class="panel">
-      <h2>3 · Home Wi-Fi</h2>
-      {#if softapActive}
-        <p>
-          The Pi is broadcasting its setup hotspot. Give it your home Wi-Fi
-          credentials and it will join your network (the phone passes them
-          over the hotspot — no BLE app needed).
-        </p>
-      {:else}
-        <p>
-          If the Pi is already on your home Wi-Fi, skip this step. If it is
-          on its setup hotspot, enter your home network below.
-        </p>
-      {/if}
+      <h2>Home Wi-Fi</h2>
+      <p>
+        The Pi has no network yet — it is broadcasting its setup hotspot.
+        Give it your home Wi-Fi credentials and it will join your network
+        (the phone passes them over the hotspot — no BLE app needed).
+        This step only appears when the Pi has no network.
+      </p>
       <form
         onsubmit={(e) => {
           e.preventDefault();
@@ -878,32 +809,136 @@
         </div>
         {#if wifiMsg}<p class="msg" role="status">{wifiMsg}</p>{/if}
         <div class="actions">
-          <button class="btn" type="button" onclick={() => { wifiSkipped = true; next(); }}>Skip — already on Wi-Fi</button>
+          <button class="btn" type="button" onclick={() => { wifiSkipped = true; next(); }}>Skip for now</button>
           <button class="btn primary" type="submit" disabled={wifiBusy}>{wifiBusy ? 'Saving…' : 'Connect Pi to Wi-Fi'}</button>
         </div>
       </form>
       <p class="fine">BLE provisioning (same GATT service the app uses) is an alternative path — the SoftAP form above is the PWA path.</p>
       <div class="actions"><button class="btn" onclick={back}>← Back</button></div>
     </section>
-  {:else if step === 'inverter' || step === 'battery' || step === 'generator'}
+  {:else if step === 'install'}
+    <section class="panel">
+      <h2>Install the app</h2>
+      {#if isStandalone || installDone}
+        <p>✓ Installed — you are running the app.</p>
+      {:else if installPromptEvent}
+        <p>
+          Install OpenSolarPi on this phone so setup (and live data) is
+          one tap away. This comes before remote access — the phone gets
+          the app first.
+        </p>
+        <div class="actions">
+          <button class="btn primary" onclick={promptInstall}>Install app</button>
+        </div>
+      {:else if isIos}
+        <p>
+          On iPhone: tap <strong>Share</strong> in Safari, then
+          <strong>Add to Home Screen</strong>. That installs the app —
+          no App Store, no account.
+        </p>
+      {:else}
+        <p>
+          Use your browser’s menu → <strong>Install app</strong> /
+          <strong>Add to Home screen</strong>. That installs the app —
+          no app store, no account.
+        </p>
+      {/if}
+      <div class="actions">
+        <button class="btn" onclick={back}>← Back</button>
+        <button class="btn primary" onclick={next}>Continue →</button>
+      </div>
+    </section>
+  {:else if step === 'tailscale'}
+    <section class="panel">
+      <h2>Remote access (optional)</h2>
+      <p>
+        Reach this Pi away from home over Tailscale. Sign in with Google
+        once — that <strong>creates a free Tailscale account in your
+        name</strong> (one tap, no registration form, no Tailscale
+        password), and this Pi joins your private network.
+      </p>
+      <p>
+        Remote access is optional. Skip it and everything still works on
+        your home network; you can set it up later in Settings →
+        Connections.
+      </p>
+      {#if !tsLogin}
+        <div class="actions">
+          <button class="btn primary" onclick={startTailscale} disabled={tsBusy}>
+            {tsBusy ? 'Starting…' : 'Sign in with Google'}
+          </button>
+          <button class="btn" onclick={() => { tsSkipped = true; next(); }}>
+            Skip — local only for now
+          </button>
+        </div>
+        {#if tsError}<p class="error" role="alert">{tsError}</p>{/if}
+      {:else if tsLogin.state === 'waiting' || tsLogin.state === 'waiting_for_approval'}
+        <div class="ts-wait">
+          {#if tsLoginQr}
+            <img class="ts-qr" src={tsLoginQr} alt="Tailscale login QR code" />
+          {/if}
+          <div>
+            <p>
+              <strong>
+                {tsLogin.state === 'waiting_for_approval'
+                  ? 'Waiting for approval in your tailnet…'
+                  : 'Waiting for you to sign in…'}
+              </strong>
+            </p>
+            {#if tsLogin.login_url}
+              <p>
+                <a href={tsLogin.login_url} target="_blank" rel="noreferrer">Open the Tailscale sign-in link</a>
+                on this phone, or scan the QR from another device. The link
+                expires shortly — refresh if it lapses.
+              </p>
+            {/if}
+            <button class="btn" onclick={startTailscale}>Refresh login link</button>
+          </div>
+        </div>
+      {:else if tsLogin.state === 'connected'}
+        <p>
+          ✓ This Pi joined <strong>{tsLogin.tailnet ?? 'your tailnet'}</strong>
+          {#if tsDashboardUrl}
+            — reach it at <a href={tsDashboardUrl}>{tsDashboardUrl}</a>
+          {/if}
+        </p>
+        <p class="fine">
+          Install Tailscale on this phone and sign in with the same
+          Google account to reach the Pi away from home.
+        </p>
+      {:else if tsLogin.state === 'expired'}
+        <p class="error">That sign-in link expired.</p>
+        <button class="btn primary" onclick={startTailscale}>Generate a fresh link</button>
+      {:else}
+        <p class="error">{tsLogin.detail ?? 'Tailscale login failed.'}</p>
+        <button class="btn" onclick={startTailscale}>Try again</button>
+      {/if}
+      <div class="actions">
+        <button class="btn" onclick={back}>← Back</button>
+        {#if tsLogin}
+          <button class="btn" onclick={() => { tsSkipped = tsLogin?.state !== 'connected'; next(); }}>
+            {tsLogin.state === 'connected' ? 'Continue →' : 'Skip — local only for now'}
+          </button>
+        {/if}
+      </div>
+    </section>
+  {:else if step === 'inverter' || step === 'battery'}
     {@const kind = step}
     {@const st = detectFor(kind)}
     <section class="panel">
       <h2>
-        {kind === 'inverter' ? '4 · Detect inverter' : kind === 'battery' ? '5 · Detect battery packs' : '6 · Generator?'}
+        {kind === 'inverter' ? 'Detect inverter' : 'Detect battery packs'}
       </h2>
       <p>
         {#if kind === 'inverter'}
           The Pi probes its serial / network ports and proposes the matching
           inverter (e.g. RUiXU RX-12K). Confirm it — nothing is configured
           until you do.
-        {:else if kind === 'battery'}
-          Battery packs are found over the BMS (CAN / RS485). The wizard
-          lists what it found so you can confirm the bank.
         {:else}
-          If a generator is wired to the inverter’s dry-contact start, the
-          wizard finds it here. No generator? Just say so — this step is
-          optional.
+          Battery packs are found over the BMS (CAN / RS485). The wizard
+          lists only what actually answered, so you can confirm the bank.
+          Nothing found means nothing is invented — add it by hand or
+          finish and add it later.
         {/if}
       </p>
       <div class="actions">
@@ -931,7 +966,7 @@
       {:else if st.phase === 'done'}
         {#if st.candidates.length === 0}
           <p class="notice" role="status">
-            No {kind === 'generator' ? 'generator' : kind} found on this scan. Check the wiring and try again, or add it by hand below.
+            No {kind} found on this scan — nothing answered. Check the wiring and try again, or add it by hand below.
           </p>
         {:else}
           <p class="fine">Found {st.candidates.length} candidate{st.candidates.length === 1 ? '' : 's'} — best match first. Pick the right one:</p>
@@ -1033,42 +1068,33 @@
           </div>
         </div>
       {/if}
-      {#if kind === 'generator'}
-        {#if inverterAgsPrefill}
-          <div class="notice" role="status">
-            <p style="margin:0 0 8px;">
-              Your {confirmedLabel('inverter') ?? 'inverter'} supports generator start through its
-              dry contact — the AGS relay is pre-filled (inverter dry contact →
-              <span class="mono">{inverterAgsPrefill.relay_target}</span>). No register address to
-              type, no manual AGS config.
-            </p>
-            {#if agsPrefillApplied}
-              <p class="msg" role="status" style="margin:0;">✓ Applied to the AGS settings.</p>
-            {:else}
-              <button class="btn primary" onclick={() => void applyAgsPrefill()} disabled={agsApplyBusy}>
-                {agsApplyBusy ? 'Applying…' : 'Use inverter dry contact for AGS'}
-              </button>
-            {/if}
-            {#if agsApplyMsg}<p class="msg" role="status">{agsApplyMsg}</p>{/if}
-            {#if agsApplyError}<p class="error" role="alert">{agsApplyError}</p>{/if}
-          </div>
-        {/if}
-        <div class="field">
-          <label>Do you have a generator connected?</label>
-          <div class="actions">
-            <button class="btn" class:primary={hasGenerator === true} onclick={() => (hasGenerator = true)}>Yes</button>
-            <button class="btn" class:primary={hasGenerator === false} onclick={() => (hasGenerator = false)}>No generator</button>
-          </div>
-        </div>
-      {/if}
       <div class="actions">
         <button class="btn" onclick={back}>← Back</button>
         <button class="btn primary" onclick={next}>Continue →</button>
       </div>
     </section>
+  {:else if step === 'generator'}
+    <section class="panel">
+      <h2>Generator?</h2>
+      <p>Do you have a generator connected to this system?</p>
+      <div class="actions gen-actions">
+        <button class="btn" class:primary={hasGenerator === true} onclick={() => (hasGenerator = true)}>Yes</button>
+        <button class="btn" class:primary={hasGenerator === false} onclick={() => (hasGenerator = false)}>No generator</button>
+      </div>
+      <p class="fine">
+        That is all setup asks. Auto-start (AGS) and dry-contact detail
+        live in Settings → Power → Generator, and generator control
+        stays locked/read-only until the wiring is verified on real
+        hardware.
+      </p>
+      <div class="actions">
+        <button class="btn" onclick={back}>← Back</button>
+        <button class="btn primary" onclick={next} disabled={hasGenerator === null}>Continue →</button>
+      </div>
+    </section>
   {:else if step === 'confirm'}
     <section class="panel">
-      <h2>7 · Confirm</h2>
+      <h2>Confirm</h2>
       <p>Check what setup found before it goes live:</p>
       <ul class="summary">
         <li>Phone paired: <strong>{claimed ? 'Yes' : 'Not yet'}</strong></li>
@@ -1076,7 +1102,6 @@
           Passwords:
           <strong>
             {[
-              adminPwDone ? 'admin set' : null,
               osPwDone ? 'OS changed' : null,
               hotspotPwDone ? 'hotspot changed' : null
             ]
@@ -1084,7 +1109,20 @@
               .join(', ') || 'Kept as shipped'}
           </strong>
         </li>
-        <li>Home Wi-Fi: <strong>{wifiSkipped ? 'Skipped (already connected)' : wifiSsid ? wifiSsid : 'Not entered'}</strong></li>
+        {#if softapActive || wifiSsid}
+          <li>Home Wi-Fi: <strong>{wifiSkipped ? 'Skipped for now' : wifiSsid ? wifiSsid : 'Not entered'}</strong></li>
+        {/if}
+        <li>App installed: <strong>{isStandalone || installDone ? 'Yes' : 'Not yet — browser menu → Install app'}</strong></li>
+        <li>
+          Remote access:
+          <strong>
+            {tsLogin?.state === 'connected'
+              ? `Tailscale (${tsLogin.tailnet ?? 'joined'})`
+              : tsSkipped
+                ? 'Skipped — local only, set up later in Settings'
+                : 'Not set up'}
+          </strong>
+        </li>
         <li>
           Inverter:
           <strong>{confirmedLabel('inverter') ?? 'Not added yet'}</strong>
@@ -1096,14 +1134,11 @@
         <li>
           Generator:
           <strong>
-            {confirmedLabel('generator') ??
-              (agsPrefillApplied
-                ? 'Yes — inverter dry contact (AGS pre-fill applied)'
-                : hasGenerator === true
-                  ? 'Yes — not added yet'
-                  : hasGenerator === false
-                    ? 'No'
-                    : 'Not answered')}
+            {hasGenerator === true
+              ? 'Yes — AGS detail in Settings → Power'
+              : hasGenerator === false
+                ? 'No'
+                : 'Not answered'}
           </strong>
         </li>
       </ul>
@@ -1119,7 +1154,7 @@
     </section>
   {:else if step === 'live'}
     <section class="panel">
-      <h2>8 · Live data</h2>
+      <h2>Live data</h2>
       <p>
         Setup is done{claimedSite ? ` for ${claimedSite}` : ''}. Your dashboard
         now shows live solar, battery and load data — updated every 2 seconds
@@ -1127,7 +1162,9 @@
       </p>
       <div class="actions">
         <a class="btn primary" href="/">Open the live dashboard →</a>
-        <a class="btn" href="/?tailnet=1">Set up remote access</a>
+        {#if tsLogin?.state !== 'connected'}
+          <a class="btn" href="/?tailnet=1">Set up remote access</a>
+        {/if}
       </div>
       <p class="fine">
         If the dashboard shows “Connecting…”, the Pi may still be joining
@@ -1136,6 +1173,7 @@
     </section>
   {/if}
 </div>
+</FirstBootShell>
 
 <style>
   .wizard {
@@ -1144,15 +1182,6 @@
     padding: 24px 16px 48px;
     display: grid;
     gap: 16px;
-  }
-  .brand {
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    color: var(--solar, #ffb000);
-  }
-  h1 {
-    font-size: 30px;
-    margin: 6px 0 4px;
   }
   .stepper {
     list-style: none;
@@ -1194,7 +1223,7 @@
   }
   .notice {
     border: 1px solid var(--border, #333);
-    border-radius: 10px;
+    border-radius: 0;
     padding: 10px 12px;
     font-size: 13px;
   }
@@ -1231,15 +1260,23 @@
     color: var(--text-muted, #888);
     font-size: 12.5px;
   }
-  .install-box {
-    border: 1px dashed var(--border, #333);
-    border-radius: 10px;
-    padding: 12px;
-    margin-top: 16px;
+  .ts-wait {
+    display: flex;
+    gap: 16px;
+    align-items: flex-start;
+    flex-wrap: wrap;
   }
-  .install-box h3 {
-    margin: 0 0 6px;
-    font-size: 15px;
+  .ts-qr {
+    width: 180px;
+    height: 180px;
+    background: #fff;
+    padding: 8px;
+  }
+  .gen-actions {
+    justify-content: flex-start;
+  }
+  .gen-actions .btn {
+    min-width: 140px;
   }
   .field {
     display: grid;
@@ -1256,7 +1293,7 @@
     gap: 10px;
     align-items: flex-start;
     border: 1px solid var(--border, #333);
-    border-radius: 10px;
+    border-radius: 0;
     padding: 10px 12px;
     cursor: pointer;
   }
@@ -1310,7 +1347,7 @@
   }
   .manual-box {
     border: 1px dashed var(--border, #333);
-    border-radius: 10px;
+    border-radius: 0;
     padding: 12px;
     margin-top: 16px;
     display: grid;
