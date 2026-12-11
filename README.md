@@ -126,3 +126,21 @@ the `opensolar` service user. Manual install: `./deploy/build-deb.sh` then
 ## Licensing
 
 - **Edge Daemon, HAL, Drivers, YAML Profiles, Simulators & `oscli`:** Apache-2.0
+
+## Credits
+
+OpenSolarPi's LCARS themes and layouts stand on the work of the LCARS
+community:
+
+- **[TheLCARS.com](https://www.thelcars.com/)** by Jim Robertus — the
+  Version 26 theme specifications. The LCARS theme palettes in
+  `web/src/lib/themes/` (Classic, Picard, Voyager, Lower Decks, Lower
+  Decks PADD, Nemesis Blue) use the colour values from the v26 themes,
+  and the LCARS layout geometry follows the v26 specs.
+- **[LCARdS Studio](https://github.com/kielforeman-collab/lcars-gui-designer)**
+  — the layout designer the bundled LCARS layouts were built with; its
+  own credits cover the LCARdS and lcarsde geometry references behind it.
+
+LCARS and Star Trek are trademarks of CBS Studios Inc. OpenSolarPi is an
+unofficial fan-made project, not affiliated with or endorsed by CBS or
+Paramount.
