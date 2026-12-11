@@ -18,6 +18,8 @@ execFileSync(
     'src/lib/homestead.ts',
     'src/lib/layoutConfig.ts',
     'src/lib/voice.ts',
+    'src/lib/settingsGroups.ts',
+    'src/lib/themes/index.ts',
     '--outDir',
     'tests/.compiled',
     '--module',
@@ -31,17 +33,29 @@ execFileSync(
   { cwd: webDir, stdio: 'inherit' }
 );
 
-// tsc preserves voice.ts's extensionless './connection' import, which
-// Node ESM cannot resolve — point the compiled output at the compiled
-// file. (connection.ts has only `import type` imports, so its own
-// compiled output needs no fix.)
-const voiceJsPath = path.join(testsDir, '.compiled', 'voice.js');
-fs.writeFileSync(
-  voiceJsPath,
-  fs.readFileSync(voiceJsPath, 'utf8').replace("from './connection'", "from './connection.js'")
-);
+// tsc preserves extensionless relative imports, which Node ESM cannot
+// resolve — point the compiled output at the compiled files.
+// Same extensionless-import fix for every compiled file (themes/index.js
+// imports './lcars' etc.): append .js to relative specifiers that lack it.
+function fixExtensionlessImports(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) fixExtensionlessImports(full);
+    else if (entry.name.endsWith('.js')) {
+      fs.writeFileSync(
+        full,
+        fs
+          .readFileSync(full, 'utf8')
+          .replace(/from '(\.[^']*?)'/g, (m, spec) =>
+            spec.endsWith('.js') ? m : `from '${spec}.js'`
+          )
+      );
+    }
+  }
+}
+fixExtensionlessImports(path.join(testsDir, '.compiled'));
 
-const res = spawnSync('node', ['--test', 'tests/onboarding.test.mjs', 'tests/detection.test.mjs', 'tests/homestead.test.mjs', 'tests/layout-config.test.mjs', 'tests/voice.test.mjs', 'tests/connection.test.mjs', 'tests/layout-sections.test.mjs'], {
+const res = spawnSync('node', ['--test', 'tests/onboarding.test.mjs', 'tests/detection.test.mjs', 'tests/homestead.test.mjs', 'tests/layout-config.test.mjs', 'tests/voice.test.mjs', 'tests/connection.test.mjs', 'tests/layout-sections.test.mjs', 'tests/settings-groups.test.mjs'], {
   cwd: webDir,
   stdio: 'inherit'
 });

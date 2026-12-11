@@ -1,20 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { downloadAuthenticatedFile } from '../connection';
-  import {
-    fetchForecast,
-    fetchTariffPresets,
-    refreshForecast,
-    resampleTotals,
-    saveConfig,
-    saveTariff
-  } from '../api';
-  import type {
-    AppConfig,
-    ForecastReport,
-    TariffConfig,
-    TotalsResponse
-  } from '../types';
+  import { fetchForecast, refreshForecast, resampleTotals, saveConfig } from '../api';
+  import type { AppConfig, ForecastReport, TotalsResponse } from '../types';
 
   interface Props {
     totals: TotalsResponse | null;
@@ -26,21 +14,13 @@
   let { totals, config, onTotalsRefresh, onConfigUpdated }: Props = $props();
 
   let forecast = $state<ForecastReport | null>(null);
-  let presets = $state<TariffConfig[]>([]);
   let viewGranularity = $state<'daily' | 'weekly' | 'monthly'>('daily');
   let forecastLoading = $state(false);
   let resampleMsg = $state<string | null>(null);
-  let tariffMsg = $state<string | null>(null);
-  let showTariffEditor = $state(false);
   let showForecastEditor = $state(false);
 
   async function loadPhase2Analytics() {
-    const [fc, pr] = await Promise.all([
-      fetchForecast().catch(() => null),
-      fetchTariffPresets().catch(() => [])
-    ]);
-    if (fc) forecast = fc;
-    presets = pr;
+    forecast = await fetchForecast().catch(() => null);
   }
 
   async function handleRefreshForecast() {
@@ -65,47 +45,15 @@
     try {
       const res = await resampleTotals();
       await onTotalsRefresh();
-      resampleMsg = `Resampled ${res.samples_processed} telemetry samples across ${res.days_updated} day(s) using active US TOU tariff.`;
+      resampleMsg = `Resampled ${res.samples_processed} telemetry samples across ${res.days_updated} day(s) using the active grid-tied tariff.`;
       setTimeout(() => (resampleMsg = null), 5000);
     } catch (e: any) {
       resampleMsg = `Resample failed: ${e?.message}`;
     }
   }
 
-  function applyPreset(p: TariffConfig) {
-    if (!config) return;
-    config.tariff = JSON.parse(JSON.stringify(p));
-  }
 
-  async function handleSaveTariff() {
-    if (!config) return;
-    try {
-      const savedTariff = await saveTariff(config.tariff);
-      config.tariff = savedTariff;
-      onConfigUpdated(config);
-      await onTotalsRefresh();
-      tariffMsg = `Saved "${savedTariff.plan_name}". Use Resample Totals to recalculate historical cost rows.`;
-      setTimeout(() => (tariffMsg = null), 4500);
-    } catch (e: any) {
-      tariffMsg = `Save failed: ${e?.message}`;
-    }
-  }
 
-  function addTouPeriod() {
-    if (!config) return;
-    config.tariff.periods = [
-      ...config.tariff.periods,
-      {
-        name: 'Mid-Peak',
-        start_hour: 14,
-        end_hour: 16,
-        weekdays_only: true,
-        months: [],
-        import_rate_usd: 0.32,
-        export_rate_usd: 0.08
-      }
-    ];
-  }
 
   const maxDailyKwh = $derived(
     totals ? Math.max(10, ...totals.days.map((d) => Math.max(d.pv_kwh, d.load_kwh))) : 60
@@ -276,7 +224,7 @@
     <div class="panel-header">
       <div>
         <h2 class="panel-title">Energy Totals & Utility Comparison</h2>
-        <div class="panel-sub">{config?.tariff.plan_name ?? 'US Utility TOU Schedule'}</div>
+        <div class="panel-sub">{config?.tariff.plan_name ?? 'Grid-Tied Tariff'}</div>
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
         <div class="btn-group">
@@ -284,9 +232,7 @@
           <button class="btn sm" class:primary={viewGranularity === 'weekly'} onclick={() => (viewGranularity = 'weekly')}>Weekly</button>
           <button class="btn sm" class:primary={viewGranularity === 'monthly'} onclick={() => (viewGranularity = 'monthly')}>Monthly</button>
         </div>
-        <button class="btn sm" onclick={() => (showTariffEditor = !showTariffEditor)}>
-          {showTariffEditor ? 'Hide US TOU Editor' : 'Edit US TOU Tariff'}
-        </button>
+        <span class="kpi-meta">Tariff editing: Settings → Power → Grid-Tied</span>
         <button class="btn sm" onclick={handleResample}>Resample Totals</button>
         <button class="btn sm" onclick={() => downloadAuthenticatedFile('/api/v1/totals/export.csv', 'opensolarpi-totals.csv')}>Export CSV</button>
       </div>
@@ -294,88 +240,6 @@
 
     {#if resampleMsg}
       <div class="kpi-meta mono" style="margin-bottom:10px; color:var(--battery);">{resampleMsg}</div>
-    {/if}
-
-    {#if showTariffEditor && config}
-      <div class="editor-box" style="margin-bottom:16px;">
-        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px; align-items:center;">
-          <span class="panel-sub">US Presets:</span>
-          {#each presets as p}
-            <button class="btn sm" onclick={() => applyPreset(p)}>{p.plan_name.split('(')[0].trim()}</button>
-          {/each}
-        </div>
-        <div class="field-grid" style="margin-bottom:12px;">
-          <div class="field">
-            <label for="t-name">Utility Plan Name</label>
-            <input id="t-name" class="input" bind:value={config.tariff.plan_name} />
-          </div>
-          <div class="field">
-            <label for="t-nem">Net Metering Mode</label>
-            <select id="t-nem" class="select" bind:value={config.tariff.nem_mode}>
-              <option value="net_billing">Net Billing / NEM 3.0 (Separate Export Rate)</option>
-              <option value="net_metering1_to1">1:1 Net Metering (NEM 2.0)</option>
-              <option value="zero_export">Zero Export ($0.00 Credit)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="t-imp">Base Off-Peak Import ($/kWh)</label>
-            <input id="t-imp" class="input mono" type="number" step="0.01" bind:value={config.tariff.default_import_rate_usd} />
-          </div>
-          <div class="field">
-            <label for="t-exp">Base Export Credit ($/kWh)</label>
-            <input id="t-exp" class="input mono" type="number" step="0.01" bind:value={config.tariff.default_export_rate_usd} />
-          </div>
-          <div class="field">
-            <label for="t-fix">Fixed Daily Meter Charge ($/day)</label>
-            <input id="t-fix" class="input mono" type="number" step="0.05" bind:value={config.tariff.fixed_daily_charge_usd} />
-          </div>
-        </div>
-
-        <div class="table-wrap" style="margin-bottom:10px;">
-          <table>
-            <thead>
-              <tr>
-                <th>Tier Name</th>
-                <th>Start Hr</th>
-                <th>End Hr</th>
-                <th>Weekdays Only</th>
-                <th>Import $/kWh</th>
-                <th>Export $/kWh</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each config.tariff.periods as p, idx}
-                <tr>
-                  <td><input class="input" style="width:130px;" bind:value={p.name} /></td>
-                  <td><input class="input mono" style="width:65px;" type="number" min="0" max="23" bind:value={p.start_hour} /></td>
-                  <td><input class="input mono" style="width:65px;" type="number" min="0" max="23" bind:value={p.end_hour} /></td>
-                  <td><input type="checkbox" bind:checked={p.weekdays_only} /></td>
-                  <td><input class="input mono" style="width:80px;" type="number" step="0.01" bind:value={p.import_rate_usd} /></td>
-                  <td><input class="input mono" style="width:80px;" type="number" step="0.01" bind:value={p.export_rate_usd} /></td>
-                  <td>
-                    <button
-                      class="btn sm"
-                      style="color:var(--danger);"
-                      onclick={() => (config.tariff.periods = config.tariff.periods.filter((_, i) => i !== idx))}
-                    >
-                      ×
-                    </button>
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-
-        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-          <button class="btn sm" onclick={addTouPeriod}>+ Add TOU Window</button>
-          <button class="btn sm primary" onclick={handleSaveTariff}>Save US TOU Tariff</button>
-          {#if tariffMsg}
-            <span class="kpi-meta mono" style="color:var(--battery);">{tariffMsg}</span>
-          {/if}
-        </div>
-      </div>
     {/if}
 
     {#if viewGranularity === 'daily'}
@@ -404,7 +268,7 @@
   <!-- Ledger Table (Daily / Weekly / Monthly) -->
   <section class="panel">
     <h3 class="panel-title" style="margin-bottom:12px;">
-      {viewGranularity === 'daily' ? 'Daily Energy & US TOU Cost Ledger' : viewGranularity === 'weekly' ? 'Weekly Rollup Summary' : 'Monthly Rollup Summary'}
+      {viewGranularity === 'daily' ? 'Daily Energy & Grid Cost Ledger' : viewGranularity === 'weekly' ? 'Weekly Rollup Summary' : 'Monthly Rollup Summary'}
     </h3>
     <div class="table-wrap">
       {#if viewGranularity === 'daily'}

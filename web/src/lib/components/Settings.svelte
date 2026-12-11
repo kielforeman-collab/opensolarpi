@@ -1,6 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import ThemePicker from './ThemePicker.svelte';
+  import TariffEditor from './TariffEditor.svelte';
+  import {
+    SETTINGS_GROUPS,
+    resolveSettingsGroup,
+    type SettingsGroupId
+  } from '../settingsGroups';
   import TotpSetup from './TotpSetup.svelte';
   import { saveEdgeToken } from '../connection';
   import type { ThemePlugin } from '../themes';
@@ -58,42 +64,22 @@
     onConfigUpdated: () => void;
   } = $props();
 
-  type Section =
-    | 'site'
-    | 'devices'
-    | 'safety'
-    | 'generator'
-    | 'battery'
-    | 'loads'
-    | 'alerts'
-    | 'voice'
-    | 'homestead'
-    | 'mqtt'
-    | 'plugins'
-    | 'ota'
-    | 'profiles'
-    | 'appearance'
-    | 'security';
+  // 8 groups in setup order, off-grid first (see settingsGroups.ts).
+  // Legacy section deep links (#settings/battery) resolve to their group.
+  let group = $state<SettingsGroupId>(
+    resolveSettingsGroup(typeof location !== 'undefined' ? location.hash : null)
+  );
+  let showGridTied = $state(false);
 
-  const SECTIONS: Array<{ id: Section; label: string }> = [
-    { id: 'site', label: 'Site & Polling' },
-    { id: 'devices', label: 'Devices' },
-    { id: 'safety', label: 'Write Safety' },
-    { id: 'generator', label: 'Generator (AGS)' },
-    { id: 'battery', label: 'Battery & CAN-BMS' },
-    { id: 'loads', label: 'Load Shedding' },
-    { id: 'alerts', label: 'Alerts' },
-    { id: 'voice', label: 'Voice' },
-    { id: 'homestead', label: 'Homestead & Hardware' },
-    { id: 'mqtt', label: 'MQTT' },
-    { id: 'plugins', label: 'Plugins' },
-    { id: 'ota', label: 'OTA & Appliance' },
-    { id: 'profiles', label: 'Profiles' },
-    { id: 'appearance', label: 'Appearance' },
-    { id: 'security', label: 'Security & 2FA' }
-  ];
+  function selectGroup(id: SettingsGroupId) {
+    group = id;
+    try {
+      history.replaceState(null, '', `#settings/${id}`);
+    } catch {
+      // Hash is a nicety, never a blocker.
+    }
+  }
 
-  let section = $state<Section>('site');
   let banner = $state<string | null>(null);
   let bannerError = $state(false);
   let busy = $state(false);
@@ -807,16 +793,17 @@
 {#if !draft}
   <section class="panel"><p class="kpi-meta">Loading settings… sign in as Edge Admin to unlock configuration.</p></section>
 {:else}
-  <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;" role="tablist" aria-label="Settings sections">
-    {#each SECTIONS as s}
+  <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;" role="tablist" aria-label="Settings groups">
+    {#each SETTINGS_GROUPS as g}
       <button
         class="btn sm"
-        class:primary={section === s.id}
-        onclick={() => (section = s.id)}
+        class:primary={group === g.id}
+        onclick={() => selectGroup(g.id)}
         role="tab"
-        aria-selected={section === s.id}
+        aria-selected={group === g.id}
+        title={g.contents}
       >
-        {s.label}
+        {g.label}
       </button>
     {/each}
     {#if dirty}
@@ -825,8 +812,11 @@
       </button>
     {/if}
   </div>
+  <p class="kpi-meta" style="margin:-6px 0 14px;">
+    {SETTINGS_GROUPS.find((g) => g.id === group)?.contents}
+  </p>
 
-  {#if section === 'site'}
+  {#if group === 'system'}
     <section class="panel">
       <div class="panel-header">
         <div>
@@ -875,11 +865,14 @@
         </div>
       {/if}
       <p class="kpi-meta" style="margin-top:12px;">
-        Tariffs and solar forecast live in <strong>Totals &amp; Forecast</strong>; remote access and site
+        Grid-tied tariffs live in <strong>Power → Grid-Tied</strong>; solar forecast in
+        <strong>Totals &amp; Forecast</strong>; remote access and site
         members live in <strong>Remote &amp; Sites</strong>.
       </p>
     </section>
-  {:else if section === 'devices'}
+  {/if}
+
+  {#if group === 'devices'}
     <section class="panel">
       <div class="panel-header">
         <div>
@@ -969,7 +962,7 @@
                 {/each}
               </select>
               <div class="kpi-meta">
-                All shipped maps are unverified until bench-tested — see the Profiles section.
+                All shipped maps are unverified until bench-tested — see Hardware Profiles below.
               </div>
             </div>
             <div class="field">
@@ -1020,7 +1013,7 @@
             <label><input type="checkbox" bind:checked={editingDevice.allow_writes} onchange={markDirty} /> Allow writes to this device</label>
           </div>
           <p class="kpi-meta" style="margin-bottom:12px;">
-            Writes stay blocked globally while Read-Only mode is on (Write Safety section), and
+            Writes stay blocked globally while Read-Only mode is on (Safety group), and
             unverified-map writes stay blocked unless explicitly allowed there.
           </p>
           <div style="display:flex; gap:8px;">
@@ -1032,11 +1025,77 @@
     </section>
   {/if}
 
-  {#if section === 'safety'}
+  {#if group === 'devices'}
     <section class="panel">
       <div class="panel-header">
         <div>
-          <h2 class="panel-title">Write Safety</h2>
+          <h2 class="panel-title">Homestead Sensors</h2>
+          <div class="panel-sub">Cistern, fuel tank, and battery-room sensors. Sensors are devices too — they live here now.</div>
+        </div>
+        <button class="btn sm primary" onclick={() => saveOffGridSection('Homestead sensor settings')} disabled={busy}>
+          Save
+        </button>
+      </div>
+      <div class="field-grid" style="margin-bottom:12px;">
+        <div class="field">
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+            <input type="checkbox" bind:checked={draft.offgrid.homestead.enabled} onchange={markDirty} /> Homestead sensors enabled
+          </label>
+        </div>
+        <div class="field">
+          <label for="hs-cistern-ep">Cistern Level Endpoint (optional)</label>
+          <input id="hs-cistern-ep" class="input mono" placeholder="http://esphome.local/sensor/cistern_pct" bind:value={draft.offgrid.homestead.cistern_endpoint} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="hs-cistern-cap">Cistern Capacity (gal)</label>
+          <input id="hs-cistern-cap" type="number" step="100" class="input mono" bind:value={draft.offgrid.homestead.cistern_capacity_gallons} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="hs-cistern-stop">Stop Well Pump Above (%)</label>
+          <input id="hs-cistern-stop" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.homestead.cistern_stop_pump_pct} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="hs-cistern-low">Cistern Low Alert Below (%)</label>
+          <input id="hs-cistern-low" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.homestead.cistern_low_alert_pct} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="hs-fuel-ep">Fuel Tank Endpoint (optional)</label>
+          <input id="hs-fuel-ep" class="input mono" bind:value={draft.offgrid.homestead.fuel_tank_endpoint} oninput={markDirty} />
+          <div class="kpi-meta">Without a real fuel reading, AGS fuel interlocks stay open — see Generator.</div>
+        </div>
+        <div class="field">
+          <label for="hs-fuel-type">Fuel Tank Type</label>
+          <select id="hs-fuel-type" class="select" bind:value={draft.offgrid.homestead.fuel_tank_type} onchange={markDirty}>
+            <option value="propane">Propane</option>
+            <option value="diesel">Diesel</option>
+            <option value="gasoline">Gasoline</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="hs-fuel-cap">Fuel Tank Capacity (units)</label>
+          <input id="hs-fuel-cap" type="number" step="10" class="input mono" bind:value={draft.offgrid.homestead.fuel_tank_capacity_units} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="hs-fuel-low">Fuel Low Alert Below (%)</label>
+          <input id="hs-fuel-low" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.homestead.fuel_tank_low_alert_pct} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="hs-w1">Battery Room 1-Wire Path (optional)</label>
+          <input id="hs-w1" class="input mono" placeholder="/sys/bus/w1/devices/28-…/w1_slave" bind:value={draft.offgrid.homestead.battery_room_w1_path} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="hs-baro">Barometer Endpoint (optional)</label>
+          <input id="hs-baro" class="input mono" bind:value={draft.offgrid.homestead.barometer_endpoint} oninput={markDirty} />
+        </div>
+      </div>
+    </section>
+  {/if}
+
+  {#if group === 'safety'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Safety &amp; Writes</h2>
           <div class="panel-sub">
             The master gates for anything that touches hardware. Read-only is the default and the
             safe state — the daemon ships with it on.
@@ -1110,7 +1169,7 @@
           <div class="kpi-meta" style="margin:6px 0 10px;">
             With read-only off (or unverified-map writes allowed), the app can change inverter
             settings and start the generator. Make sure the register maps have been verified
-            against your RX-12K first, and that the battery bank settings in the Battery section
+            against your RX-12K first, and that the battery bank settings in the Power group
             match your real bank.
           </div>
           <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
@@ -1120,11 +1179,177 @@
         </div>
       {/if}
     </section>
-  {:else if section === 'generator'}
+  {/if}
+
+  {#if group === 'safety'}
     <section class="panel">
       <div class="panel-header">
         <div>
-          <h2 class="panel-title">Generator Auto-Start (AGS)</h2>
+          <h2 class="panel-title">Hardware Guard</h2>
+          <div class="panel-sub">Watchdog and low-voltage safe shutdown — safety gates, grouped with write safety.</div>
+        </div>
+        <button class="btn sm primary" onclick={() => saveOffGridSection('Hardware guard settings')} disabled={busy}>
+          Save
+        </button>
+      </div>
+      <div style="border-top:1px solid var(--border); padding-top:14px; margin-bottom:14px;">
+        <div class="field-grid">
+          <div class="field">
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+              <input type="checkbox" bind:checked={draft.offgrid.hardware_guard.socketcan_tx_enabled} onchange={markDirty} /> SocketCAN TX enabled
+            </label>
+          </div>
+          <div class="field">
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+              <input type="checkbox" bind:checked={draft.offgrid.hardware_guard.watchdog_enabled} onchange={markDirty} /> Hardware watchdog enabled
+            </label>
+          </div>
+          <div class="field">
+            <label for="hg-wd">Watchdog Timeout (s)</label>
+            <input id="hg-wd" type="number" min="5" class="input mono" bind:value={draft.offgrid.hardware_guard.watchdog_timeout_seconds} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+              <input type="checkbox" bind:checked={draft.offgrid.hardware_guard.low_voltage_shutdown_enabled} onchange={markDirty} /> Low-voltage safe shutdown enabled
+            </label>
+            <div class="kpi-meta" style="margin-top:4px;">
+              Off by default on purpose — when on, the Pi checkpoints SQLite and powers itself off
+              below the critical voltage.
+            </div>
+          </div>
+          <div class="field">
+            <label for="hg-lvd">Critical Shutdown Voltage (V)</label>
+            <input id="hg-lvd" type="number" step="0.1" class="input mono" bind:value={draft.offgrid.hardware_guard.critical_shutdown_voltage_v} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label for="hg-dwell">Shutdown Dwell (s)</label>
+            <input id="hg-dwell" type="number" class="input mono" bind:value={draft.offgrid.hardware_guard.shutdown_dwell_seconds} oninput={markDirty} />
+            <div class="kpi-meta">Voltage must stay below the threshold this long before shutdown.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  {/if}
+
+  {#if group === 'power'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Battery</h2>
+          <div class="panel-sub">
+            Bank size, reserve, and the closed-loop CAN-BMS guard — previously only the cell taper,
+            cold cutoff, and heater-off were editable.
+          </div>
+        </div>
+        <button class="btn sm primary" onclick={() => saveOffGridSection('Battery & CAN-BMS settings')} disabled={busy}>
+          Save Battery Settings
+        </button>
+      </div>
+      <div class="field-grid" style="margin-bottom:12px;">
+        <div class="field">
+          <label for="bat-kwh">Bank Capacity (kWh)</label>
+          <input id="bat-kwh" type="number" step="0.1" min="0" class="input mono" bind:value={draft.offgrid.battery_bank_capacity_kwh} oninput={markDirty} />
+          <div class="kpi-meta">Runtime estimates and autonomy math use this number.</div>
+        </div>
+        <div class="field" style="display:flex; align-items:flex-end;">
+          <button
+            class="btn sm"
+            onclick={() => {
+              draft.offgrid.battery_bank_capacity_kwh = 51.2;
+              markDirty();
+            }}
+          >
+            Use My Bank: 10× RX-LFP48100 = 51.2 kWh (1000 Ah @ 51.2 V)
+          </button>
+        </div>
+        <div class="field">
+          <label for="bat-reserve">Autonomy Reserve SOC (%)</label>
+          <input id="bat-reserve" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.autonomy_reserve_soc_pct} oninput={markDirty} />
+          <div class="kpi-meta">Below this SOC the system treats the bank as "reserve only".</div>
+        </div>
+        <div class="field">
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+            <input type="checkbox" bind:checked={draft.offgrid.can_bms.enabled} onchange={markDirty} /> CAN-BMS enabled
+          </label>
+        </div>
+        <div class="field">
+          <label for="can-iface">CAN Interface</label>
+          <input id="can-iface" class="input mono" bind:value={draft.offgrid.can_bms.interface} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-proto">CAN Protocol</label>
+          <select id="can-proto" class="select" bind:value={draft.offgrid.can_bms.protocol} onchange={markDirty}>
+            <option value="pylontech_can">Pylontech CAN</option>
+            <option value="luxpower_can">Luxpower CAN</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="can-cv">Target Charge Voltage (V)</label>
+          <input id="can-cv" type="number" step="0.1" class="input mono" bind:value={draft.offgrid.can_bms.target_charge_voltage_v} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-ccl">Max Charge Current (A)</label>
+          <input id="can-ccl" type="number" step="1" class="input mono" bind:value={draft.offgrid.can_bms.max_charge_current_a} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-dcl">Max Discharge Current (A)</label>
+          <input id="can-dcl" type="number" step="1" class="input mono" bind:value={draft.offgrid.can_bms.max_discharge_current_a} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-taper2">Cell Taper Start (mV)</label>
+          <input id="can-taper2" type="number" class="input mono" bind:value={draft.offgrid.can_bms.cell_taper_start_mv} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-cutoff">Cell Hard Cutoff (mV) — CCL drops to 0 A</label>
+          <input id="can-cutoff" type="number" class="input mono" bind:value={draft.offgrid.can_bms.cell_hard_cutoff_mv} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-cold2">Cold Charge Cutoff (°C)</label>
+          <input id="can-cold2" type="number" step="0.5" class="input mono" bind:value={draft.offgrid.can_bms.cold_charge_cutoff_c} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-heaton">Heater Pad On Below (°C)</label>
+          <input id="can-heaton" type="number" step="0.5" class="input mono" bind:value={draft.offgrid.can_bms.heater_on_c} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-heatoff">Heater Pad Off Above (°C)</label>
+          <input id="can-heatoff" type="number" step="0.5" class="input mono" bind:value={draft.offgrid.can_bms.heater_off_c} oninput={markDirty} />
+        </div>
+        <div class="field">
+          <label for="can-heater-ep">Heater Relay Endpoint (optional)</label>
+          <input id="can-heater-ep" class="input mono" placeholder="http://192.168.1.x/relay/0" bind:value={draft.offgrid.can_bms.heater_relay_endpoint} oninput={markDirty} />
+        </div>
+      </div>
+      <div style="border-top:1px solid var(--border); padding-top:12px;">
+        <h3 class="panel-title" style="margin-bottom:10px;">DC Shunt (Victron VE.Direct)</h3>
+        <div class="field-grid">
+          <div class="field">
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+              <input type="checkbox" bind:checked={draft.offgrid.shunt.enabled} onchange={markDirty} /> Shunt enabled
+            </label>
+          </div>
+          <div class="field">
+            <label for="shunt-port">VE.Direct Port</label>
+            <input id="shunt-port" class="input mono" bind:value={draft.offgrid.shunt.vedirect_port} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label for="shunt-mppt">External MPPT VE.Direct Port (optional)</label>
+            <input id="shunt-mppt" class="input mono" bind:value={draft.offgrid.shunt.external_mppt_vedirect_port} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label for="shunt-div">Parallel Divergence Alert (%)</label>
+            <input id="shunt-div" type="number" step="1" class="input mono" bind:value={draft.offgrid.shunt.parallel_divergence_alert_pct} oninput={markDirty} />
+          </div>
+        </div>
+      </div>
+    </section>
+  {/if}
+
+  {#if group === 'power'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Generator</h2>
           <div class="panel-sub">
             Every AGS field — previously only start/stop/emergency SOC, quiet hours, and relay mode
             were editable. Manual start/stop stays in the Off-Grid tab.
@@ -1241,7 +1466,7 @@
         <div class="field">
           <label for="ags-minfuel">Min Fuel Cutoff (%) — blocks start below this</label>
           <input id="ags-minfuel" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.ags.min_fuel_cutoff_pct} oninput={markDirty} />
-          <div class="kpi-meta">Needs a real fuel-tank reading (Homestead section) — a simulated level never blocks a start.</div>
+          <div class="kpi-meta">Needs a real fuel-tank reading (Devices → Homestead Sensors) — a simulated level never blocks a start.</div>
         </div>
         <div class="field">
           <label for="ags-maxtemp">Max Temp Cutoff (°C) — forces cooldown above this</label>
@@ -1251,119 +1476,7 @@
     </section>
   {/if}
 
-  {#if section === 'battery'}
-    <section class="panel">
-      <div class="panel-header">
-        <div>
-          <h2 class="panel-title">Battery Bank &amp; CAN-BMS</h2>
-          <div class="panel-sub">
-            Bank size, reserve, and the closed-loop CAN-BMS guard — previously only the cell taper,
-            cold cutoff, and heater-off were editable.
-          </div>
-        </div>
-        <button class="btn sm primary" onclick={() => saveOffGridSection('Battery & CAN-BMS settings')} disabled={busy}>
-          Save Battery Settings
-        </button>
-      </div>
-      <div class="field-grid" style="margin-bottom:12px;">
-        <div class="field">
-          <label for="bat-kwh">Bank Capacity (kWh)</label>
-          <input id="bat-kwh" type="number" step="0.1" min="0" class="input mono" bind:value={draft.offgrid.battery_bank_capacity_kwh} oninput={markDirty} />
-          <div class="kpi-meta">Runtime estimates and autonomy math use this number.</div>
-        </div>
-        <div class="field" style="display:flex; align-items:flex-end;">
-          <button
-            class="btn sm"
-            onclick={() => {
-              draft.offgrid.battery_bank_capacity_kwh = 51.2;
-              markDirty();
-            }}
-          >
-            Use My Bank: 10× RX-LFP48100 = 51.2 kWh (1000 Ah @ 51.2 V)
-          </button>
-        </div>
-        <div class="field">
-          <label for="bat-reserve">Autonomy Reserve SOC (%)</label>
-          <input id="bat-reserve" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.autonomy_reserve_soc_pct} oninput={markDirty} />
-          <div class="kpi-meta">Below this SOC the system treats the bank as "reserve only".</div>
-        </div>
-        <div class="field">
-          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
-            <input type="checkbox" bind:checked={draft.offgrid.can_bms.enabled} onchange={markDirty} /> CAN-BMS enabled
-          </label>
-        </div>
-        <div class="field">
-          <label for="can-iface">CAN Interface</label>
-          <input id="can-iface" class="input mono" bind:value={draft.offgrid.can_bms.interface} oninput={markDirty} />
-        </div>
-        <div class="field">
-          <label for="can-proto">CAN Protocol</label>
-          <select id="can-proto" class="select" bind:value={draft.offgrid.can_bms.protocol} onchange={markDirty}>
-            <option value="pylontech_can">Pylontech CAN</option>
-            <option value="luxpower_can">Luxpower CAN</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="can-cv">Target Charge Voltage (V)</label>
-          <input id="can-cv" type="number" step="0.1" class="input mono" bind:value={draft.offgrid.can_bms.target_charge_voltage_v} oninput={markDirty} />
-        </div>
-        <div class="field">
-          <label for="can-ccl">Max Charge Current (A)</label>
-          <input id="can-ccl" type="number" step="1" class="input mono" bind:value={draft.offgrid.can_bms.max_charge_current_a} oninput={markDirty} />
-        </div>
-        <div class="field">
-          <label for="can-dcl">Max Discharge Current (A)</label>
-          <input id="can-dcl" type="number" step="1" class="input mono" bind:value={draft.offgrid.can_bms.max_discharge_current_a} oninput={markDirty} />
-        </div>
-        <div class="field">
-          <label for="can-taper2">Cell Taper Start (mV)</label>
-          <input id="can-taper2" type="number" class="input mono" bind:value={draft.offgrid.can_bms.cell_taper_start_mv} oninput={markDirty} />
-        </div>
-        <div class="field">
-          <label for="can-cutoff">Cell Hard Cutoff (mV) — CCL drops to 0 A</label>
-          <input id="can-cutoff" type="number" class="input mono" bind:value={draft.offgrid.can_bms.cell_hard_cutoff_mv} oninput={markDirty} />
-        </div>
-        <div class="field">
-          <label for="can-cold2">Cold Charge Cutoff (°C)</label>
-          <input id="can-cold2" type="number" step="0.5" class="input mono" bind:value={draft.offgrid.can_bms.cold_charge_cutoff_c} oninput={markDirty} />
-        </div>
-        <div class="field">
-          <label for="can-heaton">Heater Pad On Below (°C)</label>
-          <input id="can-heaton" type="number" step="0.5" class="input mono" bind:value={draft.offgrid.can_bms.heater_on_c} oninput={markDirty} />
-        </div>
-        <div class="field">
-          <label for="can-heatoff">Heater Pad Off Above (°C)</label>
-          <input id="can-heatoff" type="number" step="0.5" class="input mono" bind:value={draft.offgrid.can_bms.heater_off_c} oninput={markDirty} />
-        </div>
-        <div class="field">
-          <label for="can-heater-ep">Heater Relay Endpoint (optional)</label>
-          <input id="can-heater-ep" class="input mono" placeholder="http://192.168.1.x/relay/0" bind:value={draft.offgrid.can_bms.heater_relay_endpoint} oninput={markDirty} />
-        </div>
-      </div>
-      <div style="border-top:1px solid var(--border); padding-top:12px;">
-        <h3 class="panel-title" style="margin-bottom:10px;">DC Shunt (Victron VE.Direct)</h3>
-        <div class="field-grid">
-          <div class="field">
-            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
-              <input type="checkbox" bind:checked={draft.offgrid.shunt.enabled} onchange={markDirty} /> Shunt enabled
-            </label>
-          </div>
-          <div class="field">
-            <label for="shunt-port">VE.Direct Port</label>
-            <input id="shunt-port" class="input mono" bind:value={draft.offgrid.shunt.vedirect_port} oninput={markDirty} />
-          </div>
-          <div class="field">
-            <label for="shunt-mppt">External MPPT VE.Direct Port (optional)</label>
-            <input id="shunt-mppt" class="input mono" bind:value={draft.offgrid.shunt.external_mppt_vedirect_port} oninput={markDirty} />
-          </div>
-          <div class="field">
-            <label for="shunt-div">Parallel Divergence Alert (%)</label>
-            <input id="shunt-div" type="number" step="1" class="input mono" bind:value={draft.offgrid.shunt.parallel_divergence_alert_pct} oninput={markDirty} />
-          </div>
-        </div>
-      </div>
-    </section>
-  {:else if section === 'loads'}
+  {#if group === 'power'}
     <section class="panel">
       <div class="panel-header">
         <div>
@@ -1536,7 +1649,27 @@
     </section>
   {/if}
 
-  {#if section === 'alerts'}
+  {#if group === 'power'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Grid-Tied</h2>
+          <div class="panel-sub">
+            Utility time-of-use rates (e.g. BC Hydro) live here, out of the off-grid flow —
+            an off-grid site never needs this submenu.
+          </div>
+        </div>
+        <button class="btn sm" onclick={() => (showGridTied = !showGridTied)}>
+          {showGridTied ? 'Hide Grid-Tied Settings' : 'Grid-Tied Settings'}
+        </button>
+      </div>
+      {#if showGridTied && config}
+        <TariffEditor {config} {onConfigUpdated} />
+      {/if}
+    </section>
+  {/if}
+
+  {#if group === 'alerts'}
     <section class="panel">
       <div class="panel-header">
         <div>
@@ -1715,158 +1848,10 @@
         </button>
       </div>
     </section>
-  {:else if section === 'voice'}
-    <div class="pagehead" style="margin-bottom:14px;">
-      <div>
-        <h1 style="font-size:18px; margin:0;">Voice</h1>
-        <p style="margin:3px 0 0;">
-          Offline only — no cloud provider, no API key. Voice lives in the
-          title bar on every page: the mic button talks to the Pi
-          (push-to-talk), and the bar shows whether the Pi's always-on
-          "hey Jarvis" listener is running. The browser itself never
-          wake-word listens; that is the Pi-side
-          <span class="mono">opensolarpi-voice listen</span> process.
-        </p>
-      </div>
-    </div>
-    <p class="kpi-meta" style="margin-bottom:12px;">
-      Voice itself (wake word, microphone, speaker, Piper voice) is
-      configured on the Pi in <span class="mono">voice.toml</span>.
-      Typed questions in the title bar need a daemon text route — the
-      turn endpoint only accepts audio today.
-    </p>
-  {:else if section === 'homestead'}
-    <section class="panel">
-      <div class="panel-header">
-        <div>
-          <h2 class="panel-title">Homestead Sensors &amp; Hardware Guard</h2>
-          <div class="panel-sub">
-            Cistern, fuel tank, battery-room sensors, the watchdog, and low-voltage shutdown — plus
-            the offline backup schedule. Previously display-only.
-          </div>
-        </div>
-        <button class="btn sm primary" onclick={() => saveOffGridSection('Homestead & hardware settings')} disabled={busy}>
-          Save Homestead Settings
-        </button>
-      </div>
-      <div class="field-grid" style="margin-bottom:12px;">
-        <div class="field">
-          <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
-            <input type="checkbox" bind:checked={draft.offgrid.homestead.enabled} onchange={markDirty} /> Homestead sensors enabled
-          </label>
-        </div>
-        <div class="field">
-          <label for="hs-cistern-ep">Cistern Level Endpoint (optional)</label>
-          <input id="hs-cistern-ep" class="input mono" placeholder="http://esphome.local/sensor/cistern_pct" bind:value={draft.offgrid.homestead.cistern_endpoint} oninput={markDirty} />
-        </div>
-        <div class="field">
-          <label for="hs-cistern-cap">Cistern Capacity (gal)</label>
-          <input id="hs-cistern-cap" type="number" step="100" class="input mono" bind:value={draft.offgrid.homestead.cistern_capacity_gallons} oninput={markDirty} />
-        </div>
-        <div class="field">
-          <label for="hs-cistern-stop">Stop Well Pump Above (%)</label>
-          <input id="hs-cistern-stop" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.homestead.cistern_stop_pump_pct} oninput={markDirty} />
-        </div>
-        <div class="field">
-          <label for="hs-cistern-low">Cistern Low Alert Below (%)</label>
-          <input id="hs-cistern-low" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.homestead.cistern_low_alert_pct} oninput={markDirty} />
-        </div>
-        <div class="field">
-          <label for="hs-fuel-ep">Fuel Tank Endpoint (optional)</label>
-          <input id="hs-fuel-ep" class="input mono" bind:value={draft.offgrid.homestead.fuel_tank_endpoint} oninput={markDirty} />
-          <div class="kpi-meta">Without a real fuel reading, AGS fuel interlocks stay open — see Generator.</div>
-        </div>
-        <div class="field">
-          <label for="hs-fuel-type">Fuel Tank Type</label>
-          <select id="hs-fuel-type" class="select" bind:value={draft.offgrid.homestead.fuel_tank_type} onchange={markDirty}>
-            <option value="propane">Propane</option>
-            <option value="diesel">Diesel</option>
-            <option value="gasoline">Gasoline</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="hs-fuel-cap">Fuel Tank Capacity (units)</label>
-          <input id="hs-fuel-cap" type="number" step="10" class="input mono" bind:value={draft.offgrid.homestead.fuel_tank_capacity_units} oninput={markDirty} />
-        </div>
-        <div class="field">
-          <label for="hs-fuel-low">Fuel Low Alert Below (%)</label>
-          <input id="hs-fuel-low" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.homestead.fuel_tank_low_alert_pct} oninput={markDirty} />
-        </div>
-        <div class="field">
-          <label for="hs-w1">Battery Room 1-Wire Path (optional)</label>
-          <input id="hs-w1" class="input mono" placeholder="/sys/bus/w1/devices/28-…/w1_slave" bind:value={draft.offgrid.homestead.battery_room_w1_path} oninput={markDirty} />
-        </div>
-        <div class="field">
-          <label for="hs-baro">Barometer Endpoint (optional)</label>
-          <input id="hs-baro" class="input mono" bind:value={draft.offgrid.homestead.barometer_endpoint} oninput={markDirty} />
-        </div>
-      </div>
-
-      <div style="border-top:1px solid var(--border); padding-top:14px; margin-bottom:14px;">
-        <h3 class="panel-title" style="margin-bottom:10px;">Hardware Guard</h3>
-        <div class="field-grid">
-          <div class="field">
-            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
-              <input type="checkbox" bind:checked={draft.offgrid.hardware_guard.socketcan_tx_enabled} onchange={markDirty} /> SocketCAN TX enabled
-            </label>
-          </div>
-          <div class="field">
-            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
-              <input type="checkbox" bind:checked={draft.offgrid.hardware_guard.watchdog_enabled} onchange={markDirty} /> Hardware watchdog enabled
-            </label>
-          </div>
-          <div class="field">
-            <label for="hg-wd">Watchdog Timeout (s)</label>
-            <input id="hg-wd" type="number" min="5" class="input mono" bind:value={draft.offgrid.hardware_guard.watchdog_timeout_seconds} oninput={markDirty} />
-          </div>
-          <div class="field">
-            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
-              <input type="checkbox" bind:checked={draft.offgrid.hardware_guard.low_voltage_shutdown_enabled} onchange={markDirty} /> Low-voltage safe shutdown enabled
-            </label>
-            <div class="kpi-meta" style="margin-top:4px;">
-              Off by default on purpose — when on, the Pi checkpoints SQLite and powers itself off
-              below the critical voltage.
-            </div>
-          </div>
-          <div class="field">
-            <label for="hg-lvd">Critical Shutdown Voltage (V)</label>
-            <input id="hg-lvd" type="number" step="0.1" class="input mono" bind:value={draft.offgrid.hardware_guard.critical_shutdown_voltage_v} oninput={markDirty} />
-          </div>
-          <div class="field">
-            <label for="hg-dwell">Shutdown Dwell (s)</label>
-            <input id="hg-dwell" type="number" class="input mono" bind:value={draft.offgrid.hardware_guard.shutdown_dwell_seconds} oninput={markDirty} />
-            <div class="kpi-meta">Voltage must stay below the threshold this long before shutdown.</div>
-          </div>
-        </div>
-      </div>
-
-      <div style="border-top:1px solid var(--border); padding-top:14px;">
-        <h3 class="panel-title" style="margin-bottom:10px;">Offline Backup Schedule</h3>
-        <div class="field-grid">
-          <div class="field">
-            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
-              <input type="checkbox" bind:checked={draft.offgrid.backup.enabled} onchange={markDirty} /> Scheduled backups enabled
-            </label>
-          </div>
-          <div class="field">
-            <label for="bk-dir">Backup Target Dir (blank = data dir)</label>
-            <input id="bk-dir" class="input mono" placeholder="/mnt/usb-backup" bind:value={draft.offgrid.backup.target_dir} oninput={markDirty} />
-          </div>
-          <div class="field">
-            <label for="bk-keep">Keep Last (backups)</label>
-            <input id="bk-keep" type="number" min="1" class="input mono" bind:value={draft.offgrid.backup.keep_last} oninput={markDirty} />
-          </div>
-          <div class="field">
-            <label for="bk-int">Interval (hours)</label>
-            <input id="bk-int" type="number" min="1" class="input mono" bind:value={draft.offgrid.backup.interval_hours} oninput={markDirty} />
-          </div>
-        </div>
-        <p class="kpi-meta">Run / verify / restore a backup now from the Off-Grid tab.</p>
-      </div>
-    </section>
   {/if}
 
-  {#if section === 'mqtt'}
+
+  {#if group === 'connections'}
     <section class="panel">
       <div class="panel-header">
         <div>
@@ -1953,7 +1938,9 @@
         </div>
       {/if}
     </section>
-  {:else if section === 'plugins'}
+  {/if}
+
+  {#if group === 'connections'}
     <section class="panel">
       <div class="panel-header">
         <div>
@@ -2007,11 +1994,27 @@
         <p class="kpi-meta">No plugin configuration on this daemon yet.</p>
       {/if}
     </section>
-  {:else if section === 'ota'}
+  {/if}
+
+  {#if group === 'connections'}
     <section class="panel">
       <div class="panel-header">
         <div>
-          <h2 class="panel-title">OTA Updates &amp; Appliance</h2>
+          <h2 class="panel-title">Remote Access</h2>
+          <div class="panel-sub">
+            Tailscale remote access and site members live in the Remote &amp; Sites tab above —
+            paired-device credentials are under Security.
+          </div>
+        </div>
+      </div>
+    </section>
+  {/if}
+
+  {#if group === 'system'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Updates &amp; Backup</h2>
           <div class="panel-sub">
             Signed OTA channel, watchdog, SoftAP/BLE onboarding, and the signing-key rotation that
             used to have no GUI path at all.
@@ -2177,7 +2180,45 @@
         <p class="kpi-meta">No appliance configuration on this daemon yet.</p>
       {/if}
     </section>
-  {:else if section === 'profiles'}
+  {/if}
+
+  {#if group === 'system'}
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Offline Backup Schedule</h2>
+          <div class="panel-sub">Scheduled offline backups — with updates, under System.</div>
+        </div>
+        <button class="btn sm primary" onclick={() => saveOffGridSection('Backup schedule settings')} disabled={busy}>
+          Save
+        </button>
+      </div>
+      <div style="border-top:1px solid var(--border); padding-top:14px;">
+        <div class="field-grid">
+          <div class="field">
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
+              <input type="checkbox" bind:checked={draft.offgrid.backup.enabled} onchange={markDirty} /> Scheduled backups enabled
+            </label>
+          </div>
+          <div class="field">
+            <label for="bk-dir">Backup Target Dir (blank = data dir)</label>
+            <input id="bk-dir" class="input mono" placeholder="/mnt/usb-backup" bind:value={draft.offgrid.backup.target_dir} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label for="bk-keep">Keep Last (backups)</label>
+            <input id="bk-keep" type="number" min="1" class="input mono" bind:value={draft.offgrid.backup.keep_last} oninput={markDirty} />
+          </div>
+          <div class="field">
+            <label for="bk-int">Interval (hours)</label>
+            <input id="bk-int" type="number" min="1" class="input mono" bind:value={draft.offgrid.backup.interval_hours} oninput={markDirty} />
+          </div>
+        </div>
+        <p class="kpi-meta">Run / verify / restore a backup now from the Off-Grid tab.</p>
+      </div>
+    </section>
+  {/if}
+
+  {#if group === 'devices'}
     <section class="panel">
       <div class="panel-header">
         <div>
@@ -2264,7 +2305,9 @@
         </p>
       {/if}
     </section>
-  {:else if section === 'appearance'}
+  {/if}
+
+  {#if group === 'display'}
     <section class="panel">
       <div class="panel-header">
         <div>
@@ -2284,7 +2327,31 @@
         every control works with a fingertip.
       </p>
     </section>
-  {:else if section === 'security'}
+  {/if}
+
+  {#if group === 'display'}
+    <div class="pagehead" style="margin-bottom:14px;">
+      <div>
+        <h1 style="font-size:18px; margin:0;">Voice</h1>
+        <p style="margin:3px 0 0;">
+          Offline only — no cloud provider, no API key. Voice lives in the
+          title bar on every page: the mic button talks to the Pi
+          (push-to-talk), and the bar shows whether the Pi's always-on
+          "hey Jarvis" listener is running. The browser itself never
+          wake-word listens; that is the Pi-side
+          <span class="mono">opensolarpi-voice listen</span> process.
+        </p>
+      </div>
+    </div>
+    <p class="kpi-meta" style="margin-bottom:12px;">
+      Voice itself (wake word, microphone, speaker, Piper voice) is
+      configured on the Pi in <span class="mono">voice.toml</span>.
+      Typed questions in the title bar need a daemon text route — the
+      turn endpoint only accepts audio today.
+    </p>
+  {/if}
+
+  {#if group === 'security'}
     <section class="panel">
       <div class="panel-header">
         <div>
