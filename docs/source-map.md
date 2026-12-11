@@ -39,7 +39,7 @@
 | `deploy/` | systemd unit, Caddyfile, Mosquitto config, Docker, RPM/DEB build scripts, OTA ML-DSA-87 public key. |
 | `install/` | `install-pi.sh` — Pi install script. |
 | `os-image/` | pi-gen image stages (`01-install-appliance`). |
-| `docs/` | `WIRING.md` (hardware wiring), `backend-setup-ease-plan.md`, `voice-ai-plan.md`. |
+| `docs/` | `WIRING.md` (hardware wiring), `auth.md` (passwordless owner auth, CNSA 2.0), `backend-setup-ease-plan.md`, `voice-ai-plan.md`, `source-map.md` (this file). |
 | `tools/` | Screenshot helpers (`egui-*.sh`, `web-shots`), `fake-metrics.py`. |
 | `.github/workflows/` | Single workflow: `ci-and-release.yml`. |
 | `dist/` | Build output (**gitignored**, regenerable) — Fedora RPMs, Pi image tarballs, `.deb` trees. |

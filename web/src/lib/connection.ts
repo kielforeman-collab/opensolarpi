@@ -85,10 +85,19 @@ export function loadEdgeToken(): string | null {
   }
 }
 
+export function isDeviceToken(token: string | null | undefined): boolean {
+  return !!token && token.startsWith('osp_dev_');
+}
+
 export function saveEdgeToken(token: string | null) {
   try {
     if (!token) {
       localStorage.removeItem(EDGE_TOKEN_KEY);
+    } else if (isDeviceToken(loadEdgeToken()) && !isDeviceToken(token)) {
+      // A paired-device token is the durable owner credential; never let
+      // a 1h session token (login/refresh/TOTP rotation) overwrite it.
+      // Explicit sign-out (null) and a fresh claim still replace it.
+      return;
     } else {
       localStorage.setItem(EDGE_TOKEN_KEY, token);
     }

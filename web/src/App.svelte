@@ -196,9 +196,6 @@
   // Local Edge API auth state
   let edgeAuth = $state<EdgeAuthStatus | null>(null);
   let showAuthPanel = $state(false);
-  // First-boot setup opens itself once (below) so a fresh Pi greets the
-  // user with "set a password" instead of a collapsed chip.
-  let authPanelAutoOpened = $state(false);
   let authPassword = $state('');
   let authPasswordConfirm = $state('');
   let authError = $state<string | null>(null);
@@ -224,6 +221,9 @@
 
   function scheduleEdgeTokenRefresh() {
     stopEdgeTokenRefresh();
+    // A paired-device token is durable — nothing to refresh, and the
+    // refresh endpoint would trade it for a 1h session.
+    if (loadEdgeToken()?.startsWith('osp_dev_')) return;
     if (activeConn.transport !== 'lan' || !loadEdgeToken()) return;
     // Edge session TTL is 60 min; refresh via Bearer token every 45 min (works over plain HTTP & HTTPS)
     edgeRefreshTimer = setInterval(async () => {
@@ -330,13 +330,9 @@
       ]);
       if (authRes.status === 'fulfilled') {
         edgeAuth = authRes.value;
-        // First boot: open the setup panel on its own the first time we
-        // learn a password is needed. Never force it open again after the
-        // user closes it.
-        if (!authPanelAutoOpened && edgeAuth.setup_required && !edgeAuth.authenticated) {
-          authPanelAutoOpened = true;
-          showAuthPanel = true;
-        }
+        // Passwordless first boot: the QR claim screen is the setup path,
+        // so the password panel never auto-opens. It stays available from
+        // the lock chip as the optional password fallback.
       }
       if (tRes.status === 'fulfilled') totals = tRes.value;
       if (pRes.status === 'fulfilled') profiles = pRes.value;
@@ -847,7 +843,7 @@
           <button
             class="icon-btn"
             onclick={() => (edgeAuth.authenticated ? handleEdgeLogout() : (showAuthPanel = !showAuthPanel))}
-            title={edgeAuth.authenticated ? 'Signed in as Edge Admin — click to lock session' : edgeAuth.setup_required ? 'Set up the Edge Admin password' : 'Sign in as Edge Admin'}
+            title={edgeAuth.authenticated ? 'Signed in as Edge Admin — click to lock session' : edgeAuth.setup_required ? 'Optional admin password (or scan the QR to pair)' : 'Sign in as Edge Admin'}
             aria-label="Edge Admin session"
           >
             {#if edgeAuth.authenticated}
@@ -926,7 +922,7 @@
                 onclick={() => (showAuthPanel = !showAuthPanel)}
                 title="Edge API controls require Admin authentication"
               >
-                {edgeAuth.setup_required ? 'Setup Admin' : 'Admin Sign In'}
+                {edgeAuth.setup_required ? 'Pair / Admin' : 'Admin Sign In'}
               </button>
             {/if}
           {/if}
@@ -945,16 +941,16 @@
           <div class="panel-header">
             <div>
               <h2 class="panel-title">
-                {edgeAuth.setup_required ? 'First-Boot Edge Admin Setup' : 'Edge Admin Sign In'}
+                {edgeAuth.setup_required ? 'Pair Your Phone — or Set an Optional Password' : 'Edge Admin Sign In'}
               </h2>
               <div class="panel-sub">
                 {#if edgeAuth.setup_required}
-                  Welcome — this Pi has no admin password yet. Create one below and you're signed in. No terminal, no token, no copying keys.
+                  No password needed: scan the QR on the Pi's first-run screen with your phone and it pairs automatically — the phone becomes the owner credential. Setting a password below is only an optional fallback.
                   {#if !edgeAuth.local_setup_available}
                     <span style="color:var(--danger);">Setup from this device isn't available right now — open this page from a device on your home network within 24 hours of first boot.</span>
                   {/if}
                 {:else}
-                  Sign in with your Edge Admin password to unlock settings, configuration, OTA updates, and hardware control.
+                  This browser isn't paired. Scan the re-pair QR in Settings → Remote on a paired device, or sign in with the optional admin password if one was set.
                 {/if}
               </div>
             </div>
@@ -980,7 +976,7 @@
             {:else}
               <div class="field" style="flex:1; min-width:220px;">
                 <label for="edge-admin-pw">
-                  {edgeAuth.setup_required ? 'New Admin Password (min 8 chars)' : 'Admin Password'}
+                  {edgeAuth.setup_required ? 'Optional Admin Password (min 8 chars)' : 'Admin Password'}
                 </label>
                 <input
                   id="edge-admin-pw"
@@ -1019,7 +1015,7 @@
                 </div>
               {/if}
               <button class="btn primary" onclick={handleEdgeAuthSubmit} disabled={authBusy}>
-                {authBusy ? 'Verifying...' : edgeAuth.setup_required ? 'Create Admin Password & Sign In' : 'Sign In'}
+                {authBusy ? 'Verifying...' : edgeAuth.setup_required ? 'Set Optional Password & Sign In' : 'Sign In'}
               </button>
             {/if}
           </div>
@@ -1105,7 +1101,7 @@
             {#if edgeAuth && !edgeAuth.authenticated}
               Live 2-second telemetry needs an admin session.
               {#if edgeAuth.setup_required}
-                First boot: create your admin password — no terminal or token needed.
+                First boot: scan the QR to pair your phone — no password needed.
               {:else}
                 Sign in to unlock the live stream.
               {/if}
@@ -1116,7 +1112,7 @@
           </p>
           {#if edgeAuth && !edgeAuth.authenticated}
             <button class="btn primary" onclick={() => (showAuthPanel = true)}>
-              {edgeAuth.setup_required ? 'Set Up Admin Password' : 'Sign In'}
+              {edgeAuth.setup_required ? 'Pair / Optional Password' : 'Sign In'}
             </button>
           {/if}
         </section>
@@ -1657,7 +1653,7 @@
             </p>
             {#if edgeAuth && !edgeAuth.authenticated}
               <button class="btn primary" onclick={() => (showAuthPanel = true)}>
-                {edgeAuth.setup_required ? 'Set Up Admin Password' : 'Sign In'}
+                {edgeAuth.setup_required ? 'Pair / Optional Password' : 'Sign In'}
               </button>
             {/if}
           </section>

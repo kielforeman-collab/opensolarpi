@@ -27,6 +27,8 @@ license = "Apache-2.0"
 [workspace.dependencies]
 anyhow = "1.0"
 argon2 = "0.5"
+# AES-256-GCM (CNSA 2.0 highest category) for secrets at rest.
+aes-gcm = "0.10"
 async-trait = "0.1"
 axum = { version = "0.7", features = ["ws"] }
 base64 = "0.22"

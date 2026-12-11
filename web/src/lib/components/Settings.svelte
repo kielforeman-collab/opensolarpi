@@ -15,14 +15,17 @@
     fetchCustomProfiles,
     fetchEdgeAuthStatus,
     fetchMqttBridge,
+    fetchPairedDevices,
     fetchSysStatus,
     fetchTotpRecoveryCodes,
     regenerateTotpRecoveryCodes,
+    revokePairedDevice,
     revokeTotpRecoveryCodes,
     rollbackOtaVersion,
     rotateOtaKey,
     saveConfig,
     saveOffGridConfig,
+    setupEdgeAdmin,
     setupEdgeTotp,
     testAlertChannel,
     type OtaCheckResult
@@ -34,6 +37,7 @@
     CustomProfileEntry,
     DeviceConfig,
     DeviceProfileSummary,
+    PairedDeviceInfo,
     SiteSnapshot,
     TotpRecoveryCodeInfo
   } from '../types';
@@ -93,6 +97,13 @@
   let banner = $state<string | null>(null);
   let bannerError = $state(false);
   let busy = $state(false);
+
+  // Paired devices (passwordless owner credentials) + optional password.
+  let pairedDevices = $state<PairedDeviceInfo[] | null>(null);
+  let passwordConfigured = $state<boolean | null>(null);
+  let fallbackPassword = $state('');
+  let fallbackPasswordConfirm = $state('');
+  let securityMsg = $state<string | null>(null);
 
   // Security & 2FA (Edge admin): loaded from the auth status endpoint.
   let totpEnabled = $state<boolean | null>(null);
@@ -187,10 +198,60 @@
     try {
       const st = await fetchEdgeAuthStatus();
       totpEnabled = st.totp_enabled ?? false;
+      passwordConfigured = st.password_configured ?? null;
       if (totpEnabled) await refreshRecoveryCodes();
     } catch {
       totpEnabled = null;
     }
+    try {
+      pairedDevices = await fetchPairedDevices();
+    } catch {
+      pairedDevices = null;
+    }
+  }
+
+  async function handleRevokePairedDevice(id: string, name: string) {
+    if (busy) return;
+    busy = true;
+    securityMsg = null;
+    try {
+      await revokePairedDevice(id);
+      pairedDevices = await fetchPairedDevices();
+      securityMsg = `Revoked ${name}. That device can no longer administer this Pi; re-pair it from the Remote settings QR if needed.`;
+    } catch (e: any) {
+      securityMsg = e?.message ?? 'Could not revoke that device.';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleSetFallbackPassword() {
+    if (busy) return;
+    if (fallbackPassword.length < 8) {
+      securityMsg = 'Password must be at least 8 characters long.';
+      return;
+    }
+    if (fallbackPassword !== fallbackPasswordConfirm) {
+      securityMsg = 'Passwords do not match.';
+      return;
+    }
+    busy = true;
+    securityMsg = null;
+    try {
+      await setupEdgeAdmin(fallbackPassword);
+      fallbackPassword = '';
+      fallbackPasswordConfirm = '';
+      passwordConfigured = true;
+      securityMsg = 'Optional admin password saved. Paired devices keep working as before.';
+    } catch (e: any) {
+      securityMsg = e?.message ?? 'Could not save the password.';
+    } finally {
+      busy = false;
+    }
+  }
+
+  function fmtTs(ts: number | null | undefined): string {
+    return ts ? new Date(ts * 1000).toLocaleString() : 'never';
   }
 
   async function refreshRecoveryCodes() {
@@ -2227,9 +2288,67 @@
     <section class="panel">
       <div class="panel-header">
         <div>
+          <h2 class="panel-title">Paired Devices — Owner Credentials</h2>
+          <div class="panel-sub">
+            No password is needed day to day: each paired phone holds a
+            device token that <em>is</em> the owner credential (stored on
+            the Pi only as a SHA-512 hash). Revoke a lost phone here;
+            re-pair from the QR in Remote settings — physical access to
+            the Pi is the recovery path.
+          </div>
+        </div>
+      </div>
+      {#if pairedDevices === null}
+        <p class="kpi-meta">Loading paired devices…</p>
+      {:else if pairedDevices.length === 0}
+        <p class="kpi-meta">No paired devices yet — scan the first-run QR to pair your phone.</p>
+      {:else}
+        <div style="display:grid; gap:8px; margin-bottom:14px;">
+          {#each pairedDevices as d}
+            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+              <strong>{d.name}</strong>
+              <span class="kpi-meta mono">credential v{d.credential_version} · {d.hash_alg}</span>
+              <span class="kpi-meta">paired {fmtTs(d.created_at)} · last used {fmtTs(d.last_used_at)}</span>
+              <button class="btn sm" onclick={() => handleRevokePairedDevice(d.id, d.name)} disabled={busy}>
+                Revoke
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+      <h3 style="margin:0 0 8px; font-size:14px;">Optional Admin Password (fallback)</h3>
+      <p class="kpi-meta" style="margin-bottom:10px;">
+        {#if passwordConfigured}
+          A fallback password is set. Replace it below; paired devices are unaffected.
+        {:else}
+          No fallback password is set — paired devices are the only credential.
+          Setting one is optional and never required at first boot.
+        {/if}
+      </p>
+      <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
+        <div class="field" style="flex:1; min-width:200px;">
+          <label for="fallback-pw">Admin password (min 8 chars)</label>
+          <input id="fallback-pw" class="input" type="password" placeholder="••••••••••••" bind:value={fallbackPassword} />
+        </div>
+        <div class="field" style="flex:1; min-width:200px;">
+          <label for="fallback-pw2">Confirm password</label>
+          <input id="fallback-pw2" class="input" type="password" placeholder="••••••••••••" bind:value={fallbackPasswordConfirm} />
+        </div>
+        <button class="btn" onclick={handleSetFallbackPassword} disabled={busy || !fallbackPassword}>
+          {passwordConfigured ? 'Replace Password' : 'Set Optional Password'}
+        </button>
+      </div>
+      {#if securityMsg}
+        <p class="kpi-meta" style="margin-top:10px; margin-bottom:0;">{securityMsg}</p>
+      {/if}
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div>
           <h2 class="panel-title">Security &amp; Two-Factor Sign-In</h2>
           <div class="panel-sub">
-            The Edge admin password is the first factor. Add an authenticator app
+            Two-factor applies to the optional admin password. Add an authenticator app
             (Google Authenticator or any TOTP app) as a second factor: sign-in then
             needs the password plus a 6-digit code. Read-only data stays public —
             only writes and settings need a sign-in.

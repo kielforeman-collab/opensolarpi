@@ -354,7 +354,8 @@
         claimError = res.error ?? 'Claim failed — check the code and try again.';
         return;
       }
-      if (res.owner_token) saveEdgeToken(res.owner_token);
+      const deviceToken = res.device_token ?? res.owner_token;
+      if (deviceToken) saveEdgeToken(deviceToken);
       claimed = true;
       claimedSite = res.site_name ?? null;
       next();

@@ -23,6 +23,7 @@ import type {
   SiteSnapshot,
   TailscaleLoginStatus,
   TariffConfig,
+  PairedDeviceInfo,
   TotpRecoveryCodeInfo,
   TotalsResponse,
   WriteResult
@@ -351,6 +352,23 @@ export async function fetchSetupState(): Promise<SetupStateResponse> {
     softap_active: false,
     onboarding_payload: null
   };
+}
+
+/** Paired devices for Settings → Security (authenticated). */
+export async function fetchPairedDevices(): Promise<PairedDeviceInfo[]> {
+  const res = await apiFetch('/api/v1/setup/devices');
+  if (!res.ok) throw new Error(`Paired devices HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function revokePairedDevice(id: string): Promise<void> {
+  const res = await apiFetch(`/api/v1/setup/devices/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `Revoke device HTTP ${res.status}`);
+  }
 }
 
 export async function claimOnboard(req: ClaimRequest): Promise<ClaimResponse> {
