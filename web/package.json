@@ -7,7 +7,9 @@
     "dev": "vite --port 5173",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node tests/run-tests.mjs"
+    "test": "node tests/run-tests.mjs",
+    "layouts:nav": "node ../layouts/generate-nav.mjs",
+    "layouts:nav:check": "node ../layouts/generate-nav.mjs --check"
   },
   "dependencies": {
     "html5-qrcode": "^2.3.8",

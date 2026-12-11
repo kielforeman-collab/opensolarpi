@@ -57,7 +57,7 @@ function fixExtensionlessImports(dir) {
 }
 fixExtensionlessImports(path.join(testsDir, '.compiled'));
 
-const res = spawnSync('node', ['--test', 'tests/onboarding.test.mjs', 'tests/detection.test.mjs', 'tests/homestead.test.mjs', 'tests/layout-config.test.mjs', 'tests/voice.test.mjs', 'tests/connection.test.mjs', 'tests/layout-sections.test.mjs', 'tests/settings-groups.test.mjs', 'tests/mobile-nav.test.mjs', 'tests/first-boot.test.mjs'], {
+const res = spawnSync('node', ['--test', 'tests/onboarding.test.mjs', 'tests/detection.test.mjs', 'tests/homestead.test.mjs', 'tests/layout-config.test.mjs', 'tests/voice.test.mjs', 'tests/connection.test.mjs', 'tests/layout-sections.test.mjs', 'tests/settings-groups.test.mjs', 'tests/mobile-nav.test.mjs', 'tests/first-boot.test.mjs', 'tests/layout-nav.test.mjs'], {
   cwd: webDir,
   stdio: 'inherit'
 });
