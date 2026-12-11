@@ -49,6 +49,7 @@ use open_solar_esp32_common::demo;
 use open_solar_esp32_common::fb::Fb;
 use open_solar_esp32_common::font::Font;
 use open_solar_esp32_common::inverters::ruixu;
+use open_solar_esp32_common::selection::BrandSelection;
 use open_solar_esp32_model as m;
 
 // ---------------------------------------------------------------------------
@@ -383,6 +384,10 @@ pub enum Action {
     GenLocked,
     /// Drawer row "AGC UI": leave the clean-room UI for the wireframe UI.
     SwitchToAgc,
+    /// Drawer INVERTER row: cycle the installed inverter brand.
+    CycleInverter,
+    /// Drawer BATTERY row: cycle the installed battery brand.
+    CycleBattery,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -426,6 +431,8 @@ pub struct Layout {
     pub pager_pill: Rect,
     pub drawer_close: Rect,
     pub drawer_items: [Rect; 6],
+    pub brand_inv_row: Rect,
+    pub brand_batt_row: Rect,
     pub theme_light_btn: Rect,
     pub theme_dark_btn: Rect,
     pub theme_eink_btn: Rect,
@@ -452,16 +459,18 @@ impl Layout {
             pager_pill: Rect::new(330, 360, 140, 44),
             drawer_close: Rect::new(240, 8, 44, 44),
             drawer_items: [
-                Rect::new(8, 72, 280, 44),
-                Rect::new(8, 120, 280, 44),
-                Rect::new(8, 168, 280, 44),
-                Rect::new(8, 216, 280, 44),
-                Rect::new(8, 264, 280, 44),
-                Rect::new(8, 312, 280, 44),
+                Rect::new(8, 60, 280, 36),
+                Rect::new(8, 100, 280, 36),
+                Rect::new(8, 140, 280, 36),
+                Rect::new(8, 180, 280, 36),
+                Rect::new(8, 220, 280, 36),
+                Rect::new(8, 260, 280, 36),
             ],
-            theme_light_btn: Rect::new(16, 404, 88, 44),
-            theme_dark_btn: Rect::new(112, 404, 88, 44),
-            theme_eink_btn: Rect::new(208, 404, 88, 44),
+            brand_inv_row: Rect::new(8, 328, 280, 34),
+            brand_batt_row: Rect::new(8, 366, 280, 34),
+            theme_light_btn: Rect::new(16, 424, 88, 36),
+            theme_dark_btn: Rect::new(112, 424, 88, 36),
+            theme_eink_btn: Rect::new(208, 424, 88, 36),
         }
     }
 }
@@ -581,7 +590,7 @@ fn render_inner(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui) {
     render_strip(fb, &s, ui, &pal);
     render_tabbar(fb, ui, &pal);
     if ui.drawer_open {
-        render_drawer(fb, ui, &pal);
+        render_drawer(fb, &s, ui, &pal);
     }
 }
 
@@ -1412,7 +1421,7 @@ fn render_generator(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette)
 // Hamburger drawer
 // ---------------------------------------------------------------------------
 
-fn render_drawer(fb: &mut CrowFb, ui: &Ui, pal: &Palette) {
+fn render_drawer(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     let lay = Layout::for_800x480();
     fb.fill_rect(0, 0, 296, H, pal.panel);
     fb.vline(295, 0, H - 1, pal.line);
@@ -1444,12 +1453,31 @@ fn render_drawer(fb: &mut CrowFb, ui: &Ui, pal: &Palette) {
         };
         // Scale 2: "BATTERY HISTORY" at scale 3 (270 px) would run into
         // the ">" arrow in a 296 px drawer; scale 2 (180 px) clears it.
-        fb.text(r.x + 12, r.y + 15, label, 2, c);
-        fb.text(r.x + r.w - 30, r.y + 15, ">", 2, pal.muted);
+        fb.text(r.x + 12, r.y + 11, label, 2, c);
+        fb.text(r.x + r.w - 30, r.y + 11, ">", 2, pal.muted);
     }
 
-    fb.hline(16, 280, 372, pal.line);
-    fb.text(16, 384, "SETTINGS - DISPLAY THEME", 2, pal.muted);
+    fb.hline(16, 280, 304, pal.line);
+    fb.text(16, 310, "DEVICES (TAP TO CHANGE)", 2, pal.muted);
+    let sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
+    for (r, kind, value) in [
+        (
+            lay.brand_inv_row,
+            format!("INVERTER - {}", sel.inverter_support_tag()),
+            sel.inverter_name_fit(26),
+        ),
+        (
+            lay.brand_batt_row,
+            format!("BATTERY - {}", sel.battery_support_tag()),
+            sel.battery_name_fit(26),
+        ),
+    ] {
+        fb.fill_rect(r.x, r.y, r.w, r.h, pal.soft);
+        fb.text(r.x + 12, r.y + 2, &kind, 2, pal.muted);
+        fb.text(r.x + 12, r.y + 18, &value.to_uppercase(), 2, pal.ink);
+        fb.text(r.x + r.w - 30, r.y + 11, ">", 2, pal.muted);
+    }
+    fb.text(16, 406, "SETTINGS - DISPLAY THEME", 2, pal.muted);
 
     // Light / Dark / E-ink buttons. P4 difference from S3: there is no
     // outside theme switch on this panel, so all three buttons stay
@@ -1460,17 +1488,17 @@ fn render_drawer(fb: &mut CrowFb, ui: &Ui, pal: &Palette) {
     let draw_theme_btn = |fb: &mut CrowFb, r: Rect, label: &str, pressed: bool| {
         if pressed {
             fb.fill_rect(r.x, r.y, r.w, r.h, pal.ink);
-            fb.text_center(r.cx(), r.y + 12, label, 2, pal.bg);
+            fb.text_center(r.cx(), r.y + 11, label, 2, pal.bg);
         } else {
             fb.rect_thick(r.x, r.y, r.w, r.h, pal.line, 1);
-            fb.text_center(r.cx(), r.y + 12, label, 2, pal.ink);
+            fb.text_center(r.cx(), r.y + 11, label, 2, pal.ink);
         }
     };
     draw_theme_btn(fb, light_btn, "LIGHT", ui.theme == Theme::Light);
     draw_theme_btn(fb, dark_btn, "DARK", ui.theme == Theme::Dark);
     draw_theme_btn(fb, eink_btn, "E-INK", ui.theme == Theme::EInk);
 
-    fb.text(16, 460, "THEME SWITCHES HERE.", 2, pal.muted);
+    fb.text(16, 464, "THEME SWITCHES HERE.", 2, pal.muted);
 }
 
 // ---------------------------------------------------------------------------
@@ -1499,6 +1527,12 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Opti
                     Action::SwitchToAgc
                 });
             }
+        }
+        if lay.brand_inv_row.contains(x, y) {
+            return Some(Action::CycleInverter);
+        }
+        if lay.brand_batt_row.contains(x, y) {
+            return Some(Action::CycleBattery);
         }
         // P4: theme buttons work in every theme (no outside switch).
         if lay.theme_light_btn.contains(x, y) {
@@ -1815,15 +1849,15 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            hit_at(100, 94, &s, &ui_drawer, &lay),
+            hit_at(100, 78, &s, &ui_drawer, &lay),
             Some(Action::Goto(CrowScreen::Flow))
         );
         assert_eq!(
-            hit_at(100, 142, &s, &ui_drawer, &lay),
+            hit_at(100, 118, &s, &ui_drawer, &lay),
             Some(Action::Goto(CrowScreen::Charging))
         );
         assert_eq!(
-            hit_at(100, 334, &s, &ui_drawer, &lay),
+            hit_at(100, 278, &s, &ui_drawer, &lay),
             Some(Action::SwitchToAgc)
         );
         assert_eq!(
@@ -1831,11 +1865,11 @@ mod tests {
             Some(Action::CloseDrawer)
         );
         assert_eq!(
-            hit_at(80, 426, &s, &ui_drawer, &lay),
+            hit_at(80, 442, &s, &ui_drawer, &lay),
             Some(Action::ThemeLight)
         );
         assert_eq!(
-            hit_at(252, 426, &s, &ui_drawer, &lay),
+            hit_at(252, 442, &s, &ui_drawer, &lay),
             Some(Action::ThemeEink)
         );
         let ui_eink = Ui {
@@ -1844,13 +1878,22 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            hit_at(80, 426, &s, &ui_eink, &lay),
+            hit_at(80, 442, &s, &ui_eink, &lay),
             Some(Action::ThemeLight)
         );
-        // Physical hit-testing maps back to logical coordinates:
-        // physical (160, 550) is logical (100, 334), the AGC UI row.
+        // Brand rows cycle the installed brands.
         assert_eq!(
-            hit_at_physical(160, 550, &s, &ui_drawer, 1280, 800),
+            hit_at(100, 345, &s, &ui_drawer, &lay),
+            Some(Action::CycleInverter)
+        );
+        assert_eq!(
+            hit_at(100, 383, &s, &ui_drawer, &lay),
+            Some(Action::CycleBattery)
+        );
+        // Physical hit-testing maps back to logical coordinates:
+        // physical (160, 461) is logical (100, 278), the AGC UI row.
+        assert_eq!(
+            hit_at_physical(160, 461, &s, &ui_drawer, 1280, 800),
             Some(Action::SwitchToAgc)
         );
     }

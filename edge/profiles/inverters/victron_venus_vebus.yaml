@@ -10,6 +10,7 @@ firmware:
   # Panel view (ESP32 codegen; see firmware/esp32/profiles).
   panel_name: "Victron GX system (Cerbo GX / MultiPlus)"
   brand_key: victron
+  panel_inverter_order: 3
   panel_support_note: "register map from Victron GX Modbus-TCP Manual, unverified by live scan"
   panel_exclude_fields: [gen_power]
 phase_config: split_phase120_240

@@ -15,7 +15,9 @@
 //! `REGISTERS`, `PROFILE`, charge tables, and `INVERTER_ADDRS` where
 //! the YAML declares them. Profiles without a brand key are
 //! daemon-only until the panel adopts them (add a brand key, and a
-//! `panel_battery_order` to join the battery registry).
+//! `panel_battery_order` to join the battery registry, a
+//! `panel_inverter_order` to join the inverter registry — the two
+//! registries are the settings brand picker's lists).
 //!
 //! The panel's view can honestly differ from the daemon's, and the
 //! difference is declared in the YAML `firmware:` block, not in Rust:
@@ -397,5 +399,30 @@ mod tests {
         // Battery-registry fallback for SunSpec plant brands.
         assert_eq!(inverters::profile("sigenergy").unwrap().brand, "sigenergy");
         assert!(inverters::profile("nope").is_none());
+    }
+
+    #[test]
+    fn inverter_registry_is_the_picker_list() {
+        // Designed-for brands first, then the honest stubs / no-RTU
+        // brands — each resolving to its OWN profile, never to a
+        // same-keyed battery table.
+        assert_eq!(
+            inverters::BRANDS,
+            &["ruixu", "deye", "eg4", "victron", "schneider"]
+        );
+        assert_eq!(inverters::BRANDS.len(), inverters::PROFILES.len());
+        for key in inverters::BRANDS {
+            assert!(inverters::profile(key).is_some(), "brand {key}");
+        }
+        let eg4 = inverters::profile("eg4").unwrap();
+        assert_eq!(eg4.support, Support::Stub);
+        assert!(eg4.registers.is_empty());
+        // Victron/Schneider are Modbus-TCP brands: documented tables,
+        // no RTU settings the panel could poll with.
+        for key in ["victron", "schneider"] {
+            let p = inverters::profile(key).unwrap();
+            assert!(!p.registers.is_empty(), "{key}");
+            assert!(p.rtu.is_none(), "{key}");
+        }
     }
 }

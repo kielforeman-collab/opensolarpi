@@ -38,6 +38,7 @@
 use open_solar_esp32_common::demo;
 use open_solar_esp32_common::font::Font;
 use open_solar_esp32_common::inverters::ruixu;
+use open_solar_esp32_common::selection::BrandSelection;
 
 use crate::fb::Fb;
 use crate::font::AtlasFont;
@@ -122,6 +123,10 @@ pub enum Action {
     GenStop,
     /// Tap on the locked generator button: no-op (rendered as locked).
     GenLocked,
+    /// Drawer INVERTER row: cycle the installed inverter brand.
+    CycleInverter,
+    /// Drawer BATTERY row: cycle the installed battery brand.
+    CycleBattery,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +170,8 @@ pub struct Layout {
     pub pager_pill: Rect,
     pub drawer_close: Rect,
     pub drawer_items: [Rect; 5],
+    pub brand_inv_row: Rect,
+    pub brand_batt_row: Rect,
     pub theme_light_btn: Rect,
     pub theme_dark_btn: Rect,
 }
@@ -190,14 +197,16 @@ impl Layout {
             pager_pill: Rect::new(330, 360, 140, 44),
             drawer_close: Rect::new(240, 8, 44, 44),
             drawer_items: [
-                Rect::new(8, 72, 280, 44),
-                Rect::new(8, 120, 280, 44),
-                Rect::new(8, 168, 280, 44),
-                Rect::new(8, 216, 280, 44),
-                Rect::new(8, 264, 280, 44),
+                Rect::new(8, 60, 280, 36),
+                Rect::new(8, 100, 280, 36),
+                Rect::new(8, 140, 280, 36),
+                Rect::new(8, 180, 280, 36),
+                Rect::new(8, 220, 280, 36),
             ],
-            theme_light_btn: Rect::new(16, 356, 128, 44),
-            theme_dark_btn: Rect::new(152, 356, 128, 44),
+            brand_inv_row: Rect::new(8, 288, 280, 34),
+            brand_batt_row: Rect::new(8, 326, 280, 34),
+            theme_light_btn: Rect::new(16, 384, 128, 36),
+            theme_dark_btn: Rect::new(152, 384, 128, 36),
         }
     }
 }
@@ -296,7 +305,7 @@ pub fn render(fb: &mut Fb, s: &m::SystemState, ui: &Ui) {
     render_strip(fb, &s, ui, &pal);
     render_tabbar(fb, ui, &pal);
     if ui.drawer_open {
-        render_drawer(fb, ui, &pal);
+        render_drawer(fb, &s, ui, &pal);
     }
 }
 
@@ -1118,7 +1127,7 @@ fn render_generator(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
 // Hamburger drawer
 // ---------------------------------------------------------------------------
 
-fn render_drawer(fb: &mut Fb, ui: &Ui, pal: &Palette) {
+fn render_drawer(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     let lay = Layout::for_800x480();
     fb.fill_rect(0, 0, 296, H, pal.panel);
     fb.vline(295, 0, H - 1, pal.line);
@@ -1148,12 +1157,31 @@ fn render_drawer(fb: &mut Fb, ui: &Ui, pal: &Palette) {
         };
         // Scale 2: "BATTERY HISTORY" at scale 3 (270 px) would run into
         // the ">" arrow in a 296 px drawer; scale 2 (180 px) clears it.
-        fb.text(r.x + 12, r.y + 15, label, 2, c);
-        fb.text(r.x + r.w - 30, r.y + 15, ">", 2, pal.muted);
+        fb.text(r.x + 12, r.y + 11, label, 2, c);
+        fb.text(r.x + r.w - 30, r.y + 11, ">", 2, pal.muted);
     }
 
-    fb.hline(16, 280, 324, pal.line);
-    fb.text(16, 336, "SETTINGS - DISPLAY THEME", 2, pal.muted);
+    fb.hline(16, 280, 264, pal.line);
+    fb.text(16, 270, "DEVICES (TAP TO CHANGE)", 2, pal.muted);
+    let sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
+    for (r, kind, value) in [
+        (
+            lay.brand_inv_row,
+            format!("INVERTER - {}", sel.inverter_support_tag()),
+            sel.inverter_name_fit(26),
+        ),
+        (
+            lay.brand_batt_row,
+            format!("BATTERY - {}", sel.battery_support_tag()),
+            sel.battery_name_fit(26),
+        ),
+    ] {
+        fb.fill_rect(r.x, r.y, r.w, r.h, pal.soft);
+        fb.text(r.x + 12, r.y + 2, &kind, 2, pal.muted);
+        fb.text(r.x + 12, r.y + 18, &value.to_uppercase(), 2, pal.ink);
+        fb.text(r.x + r.w - 30, r.y + 11, ">", 2, pal.muted);
+    }
+    fb.text(16, 366, "SETTINGS - DISPLAY THEME", 2, pal.muted);
 
     // Light / Dark buttons. In E-ink both are disabled: the theme is
     // fixed by the outside switch.
@@ -1163,25 +1191,25 @@ fn render_drawer(fb: &mut Fb, ui: &Ui, pal: &Palette) {
     let draw_theme_btn = |fb: &mut Fb, r: Rect, label: &str, pressed: bool| {
         if eink {
             fb.rect_thick(r.x, r.y, r.w, r.h, pal.muted, 1);
-            fb.text_center(r.cx(), r.y + 12, label, 2, pal.muted);
+            fb.text_center(r.cx(), r.y + 11, label, 2, pal.muted);
         } else if pressed {
             fb.fill_rect(r.x, r.y, r.w, r.h, pal.ink);
-            fb.text_center(r.cx(), r.y + 12, label, 2, pal.bg);
+            fb.text_center(r.cx(), r.y + 11, label, 2, pal.bg);
         } else {
             fb.rect_thick(r.x, r.y, r.w, r.h, pal.line, 1);
-            fb.text_center(r.cx(), r.y + 12, label, 2, pal.ink);
+            fb.text_center(r.cx(), r.y + 11, label, 2, pal.ink);
         }
     };
     draw_theme_btn(fb, light_btn, "LIGHT", ui.theme == Theme::Light);
     draw_theme_btn(fb, dark_btn, "DARK", ui.theme == Theme::Dark);
 
     let note = if eink {
-        "E-INK DISPLAY - THEME IS FIXED AND CAN ONLY BE SET BY THE SWITCH OUTSIDE THE DISPLAY."
+        "E-INK - THEME FIXED BY OUTSIDE SWITCH."
     } else {
-        "COLOUR DISPLAY - THEME CAN BE SWITCHED HERE, IN THE MENU."
+        "THEME SWITCHES HERE, IN THE MENU."
     };
     for (i, line) in wrap(note, 264, 2).iter().enumerate() {
-        fb.text(16, 412 + i as i32 * 18, line, 2, pal.muted);
+        fb.text(16, 428 + i as i32 * 18, line, 2, pal.muted);
     }
 }
 
@@ -1206,6 +1234,12 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Opti
             if r.contains(x, y) {
                 return Some(Action::Goto(screens[i]));
             }
+        }
+        if lay.brand_inv_row.contains(x, y) {
+            return Some(Action::CycleInverter);
+        }
+        if lay.brand_batt_row.contains(x, y) {
+            return Some(Action::CycleBattery);
         }
         // Theme buttons do nothing in E-ink (fixed by the outside switch).
         if ui.theme != Theme::EInk {
@@ -1449,11 +1483,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            hit_at(100, 94, &s, &ui_drawer, &lay),
+            hit_at(100, 78, &s, &ui_drawer, &lay),
             Some(Action::Goto(CrowScreen::Flow))
         );
         assert_eq!(
-            hit_at(100, 142, &s, &ui_drawer, &lay),
+            hit_at(100, 118, &s, &ui_drawer, &lay),
             Some(Action::Goto(CrowScreen::Charging))
         );
         assert_eq!(
@@ -1461,7 +1495,7 @@ mod tests {
             Some(Action::CloseDrawer)
         );
         assert_eq!(
-            hit_at(80, 378, &s, &ui_drawer, &lay),
+            hit_at(80, 402, &s, &ui_drawer, &lay),
             Some(Action::ThemeLight)
         );
         let ui_eink = Ui {
@@ -1469,7 +1503,16 @@ mod tests {
             theme: Theme::EInk,
             ..Default::default()
         };
-        assert_eq!(hit_at(80, 378, &s, &ui_eink, &lay), None);
+        assert_eq!(hit_at(80, 402, &s, &ui_eink, &lay), None);
+        // Brand rows cycle the installed brands.
+        assert_eq!(
+            hit_at(100, 305, &s, &ui_drawer, &lay),
+            Some(Action::CycleInverter)
+        );
+        assert_eq!(
+            hit_at(100, 343, &s, &ui_drawer, &lay),
+            Some(Action::CycleBattery)
+        );
     }
 
     #[test]

@@ -34,6 +34,7 @@ use open_solar_esp32_common::dsi::{Display, DsiConfig};
 use open_solar_esp32_common::gateway::{Gateway, PollPlan};
 use open_solar_esp32_common::inverters::ruixu;
 use open_solar_esp32_common::scanner::{self, ScanConfig, ScanTarget};
+use open_solar_esp32_common::selection::{self, BrandSelection};
 use open_solar_esp32_common::touch::Touch;
 
 use crate::chirp::Chirp;
@@ -120,6 +121,24 @@ impl UiActions for Actions {
                     m::fmt_ip(s.net.dns),
                 ];
             }
+        });
+    }
+    fn cycle_inverter_brand(&self) {
+        self.tap();
+        self.with_state(|s| {
+            let mut sel =
+                BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
+            sel.cycle_inverter(1);
+            s.inverter_brand = sel.inverter.to_string();
+        });
+    }
+    fn cycle_battery_brand(&self) {
+        self.tap();
+        self.with_state(|s| {
+            let mut sel =
+                BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
+            sel.cycle_battery(1);
+            s.battery_brand = sel.battery.to_string();
         });
     }
     fn keypad_press(&self, key: slint::SharedString) {
@@ -281,6 +300,20 @@ fn load_settings(nvs: &EspDefaultNvs, state: &mut m::SystemState) {
         state.gen.min_run_h = v;
     }
     state.gen.clamp();
+    let mut brand_buf = [0u8; 32];
+    let inv = nvs
+        .get_str(selection::NVS_KEY_INVERTER, &mut brand_buf)
+        .ok()
+        .flatten()
+        .map(|v| v.to_string());
+    let batt = nvs
+        .get_str(selection::NVS_KEY_BATTERY, &mut brand_buf)
+        .ok()
+        .flatten()
+        .map(|v| v.to_string());
+    let sel = BrandSelection::from_keys(inv.as_deref(), batt.as_deref());
+    state.inverter_brand = sel.inverter.to_string();
+    state.battery_brand = sel.battery.to_string();
     let mut buf = [0u8; 32];
     for (key, slot) in [
         ("ip", &mut state.net.ip),
@@ -315,6 +348,8 @@ fn save_settings(nvs: &EspDefaultNvs, s: &m::SystemState) {
     let _ = nvs.set_str("mask", &m::fmt_ip(s.net.mask));
     let _ = nvs.set_str("gw", &m::fmt_ip(s.net.gateway));
     let _ = nvs.set_str("dns", &m::fmt_ip(s.net.dns));
+    let _ = nvs.set_str(selection::NVS_KEY_INVERTER, &s.inverter_brand);
+    let _ = nvs.set_str(selection::NVS_KEY_BATTERY, &s.battery_brand);
 }
 
 fn main() -> anyhow::Result<()> {
@@ -399,9 +434,19 @@ fn main() -> anyhow::Result<()> {
     // --- schematic; a wrong pin fails safe (no link, stale readings).
     // --- Shared with housekeeping so it can evaluate the fail-safe
     // --- generator re-lock from live link state (PLAN.md §7).
-    // --- Brands are hardcoded to the reference install ("ruixu" /
-    // --- "ruixu"); brand selection from settings is future work.
-    let plan = PollPlan::for_system("ruixu", "ruixu", ruixu::SLAVE_ID, modbus::SLAVE_PACK_MASTER);
+    // --- Installed brands from settings (NVS, default ruixu/ruixu —
+    // --- the reference install). The poll thread watches the state
+    // --- keys and reselects live when the picker changes them.
+    let sel = {
+        let g = shared.lock().unwrap();
+        BrandSelection::from_keys(Some(&g.state.inverter_brand), Some(&g.state.battery_brand))
+    };
+    log::info!(
+        "modbus: brands inverter={} battery={}",
+        sel.inverter,
+        sel.battery
+    );
+    let plan = PollPlan::for_selection(&sel, ruixu::SLAVE_ID, modbus::SLAVE_PACK_MASTER);
     if plan.shared_bus_conflict {
         log::warn!("modbus: inverter/pack RTU settings conflict — separate UARTs in use");
     }
@@ -455,25 +500,65 @@ fn main() -> anyhow::Result<()> {
         .name("modbus-poll".into())
         .stack_size(8192)
         .spawn(move || {
-            let mut gateway = Gateway::new(plan, "ruixu", "ruixu");
+            let mut gateway = Gateway::new(plan, sel.inverter, sel.battery);
             // One scan at boot (targeted probes, no sweep): logs what
-            // is actually wired up, then polling starts.
-            {
-                let mut mb = modbus_poll.lock().unwrap();
+            // is actually wired up, then polling starts. Re-run on
+            // every brand change (re-probe the new selection).
+            let scan = |mb: &mut modbus::Modbus, gateway: &mut Gateway| {
+                let (inv, batt) = gateway.brands();
                 let target = ScanTarget {
-                    inverter_brand: "ruixu",
-                    battery_brand: "ruixu",
+                    inverter_brand: inv,
+                    battery_brand: batt,
                     inverter_slave: ruixu::SLAVE_ID,
                     pack_master_slave: modbus::SLAVE_PACK_MASTER,
                 };
-                let report = scanner::run(&mut *mb, &target, &ScanConfig::default());
+                let report = scanner::run(mb, &target, &ScanConfig::default());
                 log::info!("modbus scan: {:?}", report);
                 if let Some(base) = report.sunspec_802_base {
                     gateway.set_sunspec_802_base(base);
                 }
+            };
+            {
+                let mut mb = modbus_poll.lock().unwrap();
+                scan(&mut mb, &mut gateway);
             }
             let mut link_was_live = false;
             loop {
+                // Brand picker changed the selection: rebuild the
+                // plan, clear the view (old-brand readings must not
+                // show as live), drop the UI to "—", and re-probe.
+                // UART baud is set at channel creation, so a brand
+                // needing a different baud applies fully on reboot.
+                let want = {
+                    let g = shared_poll.lock().unwrap();
+                    BrandSelection::from_keys(
+                        Some(&g.state.inverter_brand),
+                        Some(&g.state.battery_brand),
+                    )
+                };
+                if want.inverter != gateway.brands().0 || want.battery != gateway.brands().1 {
+                    log::info!(
+                        "modbus: brands changed to inverter={} battery={} — re-probing",
+                        want.inverter,
+                        want.battery
+                    );
+                    let plan =
+                        PollPlan::for_selection(&want, ruixu::SLAVE_ID, modbus::SLAVE_PACK_MASTER);
+                    if plan.inverter_rtu.map(|c| c.baud).unwrap_or(9600) != baud_inv
+                        || plan.packs_rtu.map(|c| c.baud).unwrap_or(9600) != baud_packs
+                    {
+                        log::warn!(
+                            "modbus: selected brands need a different UART baud — applies on reboot"
+                        );
+                    }
+                    gateway.reselect(plan, &want);
+                    {
+                        let mut g = shared_poll.lock().unwrap();
+                        gateway.apply_to_state(&mut g.state);
+                    }
+                    let mut mb = modbus_poll.lock().unwrap();
+                    scan(&mut mb, &mut gateway);
+                }
                 let now_ms = boot_poll.elapsed().as_millis() as u64;
                 {
                     let mut mb = modbus_poll.lock().unwrap();

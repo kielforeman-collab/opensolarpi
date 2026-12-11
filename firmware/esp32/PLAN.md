@@ -288,6 +288,18 @@ RX-LFP48100 bus ──RS485 #2──┘          ↓
   light/dark theme. Defaults are the preview defaults (§6/§7). No first-boot
   wizard in scope for v1 — "flash and go" apart from these settings, per
   Kiel's direction.
+- Brand selection (landed): the installed inverter/battery brands are
+  picked in Settings (tap the INVERTER / BATTERY row to cycle the
+  generated registry — designed-for brands first, honest stubs after,
+  each row showing its support tag) and persist in NVS
+  (`inv_brand` / `batt_brand`, namespace `osp32`, all three variants).
+  Default ruixu/ruixu, the reference install. Changing a brand rebuilds
+  the poll plan, clears readings, and re-probes; slave IDs stay 1/2.
+  A stub brand polls one probe slot and decodes nothing; a
+  via-inverter battery polls no pack slots; a no-RTU (Modbus TCP)
+  inverter shows "—" until a TCP transport exists. UART baud is set
+  at channel creation, so a different-baud brand applies fully on
+  reboot. Generator stays locked regardless of brand.
 
 ## 5. Memory budget (targets — estimates, not measurements)
 

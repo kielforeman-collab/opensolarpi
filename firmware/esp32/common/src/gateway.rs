@@ -48,6 +48,7 @@
 
 use crate::batteries::{self, BusConfig};
 use crate::scanner::{Bus, ScanTransport};
+use crate::selection::BrandSelection;
 use open_solar_esp32_model as m;
 
 /// One scheduled poll: a single read of one device.
@@ -93,6 +94,16 @@ impl PollPlan {
     /// installed battery brand on the pack bus (master at
     /// `pack_master_slave`, or per-pack slaves for PACE-style brands).
     /// Unknown brands contribute no slots.
+    /// Build the schedule for a brand selection (the settings
+    /// picker's installed brands).
+    pub fn for_selection(
+        sel: &BrandSelection,
+        inverter_slave: u8,
+        pack_master_slave: u8,
+    ) -> PollPlan {
+        Self::for_system(sel.inverter, sel.battery, inverter_slave, pack_master_slave)
+    }
+
     pub fn for_system(
         inverter_brand: &'static str,
         battery_brand: &'static str,
@@ -362,6 +373,20 @@ impl Gateway {
     /// found, so the UI can show the battery block is located.
     pub fn set_sunspec_802_base(&mut self, base: u16) {
         self.view.sunspec_802_base = Some(base);
+    }
+
+    /// Switch the installed brands (settings picker): new plan, new
+    /// brands, cursor back to the first slot, and the view cleared —
+    /// readings decoded under the previous brand are never presented
+    /// as live under the new one. The caller re-runs the scanner
+    /// probe and `apply_to_state` so the UI drops to "—" until the
+    /// new brand actually answers.
+    pub fn reselect(&mut self, plan: PollPlan, sel: &BrandSelection) {
+        self.plan = plan;
+        self.inverter_brand = sel.inverter;
+        self.battery_brand = sel.battery;
+        self.cursor = 0;
+        self.view = GatewayView::default();
     }
 
     /// Perform exactly ONE poll — the next slot in round-robin order —
@@ -948,6 +973,60 @@ mod tests {
         assert_eq!(packs.len(), 1);
         assert_eq!((packs[0].addr, packs[0].count), (0, 37));
         assert!(!plan.shared_bus_conflict);
+    }
+
+    #[test]
+    fn reselect_clears_view_and_replans() {
+        // Poll the reference install until the view has readings,
+        // then switch brands: nothing decoded under ruixu may be
+        // presented as live under the new selection.
+        let sel = BrandSelection::default();
+        let plan = PollPlan::for_selection(&sel, 1, 2);
+        let mut gw = Gateway::new(plan, sel.inverter, sel.battery);
+        let mut fake = Fake::new();
+        fake.answer(Bus::Packs, 2, 0, &[0u16; 37]);
+        for _ in 0..gw.plan().slots.len() {
+            gw.step(&mut fake, 1_000);
+        }
+        assert!(gw.view().packs_ts_ms.is_some());
+
+        let sel = BrandSelection::from_keys(Some("deye"), Some("sok"));
+        let plan = PollPlan::for_selection(&sel, 1, 2);
+        gw.reselect(plan, &sel);
+        assert_eq!(gw.brands(), ("deye", "sok"));
+        assert!(gw.view().packs_ts_ms.is_none());
+        assert!(gw.view().inverter_ts_ms.is_none());
+        assert!(gw.view().battery_soc.is_none());
+        assert!(gw
+            .plan()
+            .slots
+            .iter()
+            .all(|s| s.brand == "deye" || s.brand == "sok"));
+        // Applied to state, the UI drops to stale ("—") everywhere.
+        let mut state = m::SystemState::empty();
+        state.now_ms = 1_000;
+        gw.apply_to_state(&mut state);
+        assert!(state.batt_soc.is_none() && state.solar_kw.is_none());
+        assert!(!state.modbus_link_live);
+    }
+
+    #[test]
+    fn stub_and_via_inverter_selections_poll_honestly() {
+        // EG4 inverter is a stub (empty table): one probe slot, and
+        // decoding its answer produces no readings. EG4 battery is
+        // via-inverter: no pack slots at all.
+        let sel = BrandSelection::from_keys(Some("eg4"), Some("eg4"));
+        let plan = PollPlan::for_selection(&sel, 1, 2);
+        assert_eq!(plan.slots.len(), 1);
+        assert_eq!(plan.slots[0].bus, Bus::Inverter);
+        assert_eq!((plan.slots[0].addr, plan.slots[0].count), (0, 1));
+        let mut gw = Gateway::new(plan, sel.inverter, sel.battery);
+        let mut fake = Fake::new();
+        fake.answer(Bus::Inverter, 1, 0, &[42]);
+        let out = gw.step(&mut fake, 1_000);
+        assert!(matches!(out, StepOutcome::Polled { ok: true, .. }));
+        assert!(gw.view().solar_kw.is_none());
+        assert!(gw.view().battery_soc.is_none());
     }
 
     #[test]

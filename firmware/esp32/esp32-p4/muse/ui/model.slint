@@ -140,6 +140,12 @@ export global Model {
     in-out property <string> load_peak_unit: " kW · 19:40";
     in-out property <string> load_avg: "—";
 
+    // --- settings / devices ---
+    // Brand picker rows: display name + honest support tag, pushed
+    // by Rust from the generated registries. Tap cycles the brand.
+    in-out property <string> inverter_brand: "—";
+    in-out property <string> battery_brand: "—";
+
     // --- settings / network ---
     in-out property <bool> dhcp: true;
     in-out property <string> current_ip: "—";
@@ -161,6 +167,8 @@ export global Model {
     callback toggle_sound();
     callback toggle_menu();
     callback toggle_dhcp();
+    callback cycle_inverter_brand();
+    callback cycle_battery_brand();
     callback keypad_press(string);
     callback next_field();
     callback select_field(int);

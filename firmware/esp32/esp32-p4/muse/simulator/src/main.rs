@@ -94,6 +94,26 @@ impl UiActions for Sim {
             ];
         });
     }
+    fn cycle_inverter_brand(&self) {
+        self.with_state(|s| {
+            let mut sel = open_solar_esp32_common::selection::BrandSelection::from_keys(
+                Some(&s.inverter_brand),
+                Some(&s.battery_brand),
+            );
+            sel.cycle_inverter(1);
+            s.inverter_brand = sel.inverter.to_string();
+        });
+    }
+    fn cycle_battery_brand(&self) {
+        self.with_state(|s| {
+            let mut sel = open_solar_esp32_common::selection::BrandSelection::from_keys(
+                Some(&s.inverter_brand),
+                Some(&s.battery_brand),
+            );
+            sel.cycle_battery(1);
+            s.battery_brand = sel.battery.to_string();
+        });
+    }
     fn keypad_press(&self, key: slint::SharedString) {
         self.with_state(|s| {
             let field = s.keypad_field as usize;
@@ -638,6 +658,12 @@ mod tests {
         }
         fn toggle_dhcp(&self) {
             self.inner.toggle_dhcp();
+        }
+        fn cycle_inverter_brand(&self) {
+            self.inner.cycle_inverter_brand();
+        }
+        fn cycle_battery_brand(&self) {
+            self.inner.cycle_battery_brand();
         }
         fn keypad_press(&self, key: slint::SharedString) {
             self.inner.keypad_press(key);

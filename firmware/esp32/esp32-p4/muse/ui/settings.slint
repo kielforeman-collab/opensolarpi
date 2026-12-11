@@ -88,6 +88,30 @@ export component SettingsScreen inherits Rectangle {
                     padding-top: 18px;
                     padding-bottom: 18px;
                     spacing: 8px;
+                    // Devices: brand picker rows (tap cycles the
+                    // installed brand; hidden while the keypad is
+                    // open, like the intro text below).
+                    Text {
+                        visible: Model.dhcp;
+                        text: "Devices — tap to change brand";
+                        font-size: Palette.small ? 22px : 32px;
+                        font-weight: 800;
+                        color: Palette.ink;
+                    }
+                    Rectangle {
+                        visible: Model.dhcp;
+                        height: Palette.small ? 30px : 40px;
+                        Text { text: "INVERTER"; font-size: Palette.small ? 18px : 25px; font-weight: 700; color: Palette.ink; vertical-alignment: center; height: 100%; }
+                        Text { text: Model.inverter_brand + "  ›"; font-size: Palette.small ? 18px : 25px; font-weight: 600; color: Palette.dim; horizontal-alignment: right; vertical-alignment: center; width: 100%; height: 100%; }
+                        TouchArea { clicked => { Model.cycle_inverter_brand(); } }
+                    }
+                    Rectangle {
+                        visible: Model.dhcp;
+                        height: Palette.small ? 30px : 40px;
+                        Text { text: "BATTERY"; font-size: Palette.small ? 18px : 25px; font-weight: 700; color: Palette.ink; vertical-alignment: center; height: 100%; }
+                        Text { text: Model.battery_brand + "  ›"; font-size: Palette.small ? 18px : 25px; font-weight: 600; color: Palette.dim; horizontal-alignment: right; vertical-alignment: center; width: 100%; height: 100%; }
+                        TouchArea { clicked => { Model.cycle_battery_brand(); } }
+                    }
                     Text {
                         text: "Network — Ethernet";
                         font-size: Palette.small ? 22px : 32px;

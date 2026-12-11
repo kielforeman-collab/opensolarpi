@@ -302,6 +302,15 @@ pub struct SystemState {
     /// errors. Drives the fail-safe generator re-lock (PLAN.md §7).
     pub modbus_link_live: bool,
 
+    // --- brand selection (settings picker) ---
+    /// Selected inverter brand registry key (e.g. "ruixu"). The
+    /// common crate's `selection` module owns validation/cycling;
+    /// the model just carries the keys so every renderer can show
+    /// the pick. Persisted to NVS by the firmware.
+    pub inverter_brand: String,
+    /// Selected battery brand registry key (e.g. "ruixu").
+    pub battery_brand: String,
+
     // --- network ---
     pub net: NetworkSettings,
     /// On-screen keypad edit buffers for the static fields (display only).
@@ -449,6 +458,8 @@ impl SystemState {
             inv_temp_c: None,
             gen_locked: true,
             gen: GeneratorSettings::default(),
+            inverter_brand: "ruixu".to_string(),
+            battery_brand: "ruixu".to_string(),
             now_ms: 0,
             inverter_ts_ms: None,
             packs_ts_ms: None,
