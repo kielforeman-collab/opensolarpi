@@ -71,8 +71,8 @@ pub struct Layout {
     pub flow_gen: Rect,
     pub flow_batt: Rect,
     pub gen_button: Rect,
-    pub pager_prev: (i32, i32),
-    pub pager_next: (i32, i32),
+    pub pager_prev: Rect,
+    pub pager_next: Rect,
     pub pager_pill: Rect,
     pub drawer_close: Rect,
     pub drawer_items: [Rect; 6],
@@ -95,9 +95,12 @@ impl Layout {
             flow_gen: Rect::new(16, 440, 384, 344),
             flow_batt: Rect::new(416, 440, 848, 344),
             gen_button: Rect::new(40, 585, 260, 72),
-            pager_prev: (500, 736),
-            pager_next: (780, 736),
-            pager_pill: Rect::new(540, 704, 200, 64),
+            // Large pill pager buttons (Kiel, Dec 11): 200x72 touch
+            // targets filling the row below the pack cards (end
+            // y=680), PAGE pill the same height.
+            pager_prev: Rect::new(320, 700, 200, 72),
+            pager_next: Rect::new(760, 700, 200, 72),
+            pager_pill: Rect::new(536, 700, 208, 72),
             drawer_close: Rect::new(348, 10, 56, 56),
             // Drawer rows stretch to fill the full drawer height:
             // six 60 px nav rows, two 62 px brand rows, 60 px theme
@@ -670,6 +673,29 @@ fn render_charging(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) 
     }
 }
 
+/// One large pill-shaped pager button: filled accent when enabled,
+/// muted outline when disabled, label centred. Drawn as a rect with
+/// semicircular ends (discs at both ends).
+fn pager_button(fb: &mut CrowFb, r: Rect, label: &str, enabled: bool, pal: &Palette) {
+    let rad = r.h / 2;
+    let cy = r.y + rad;
+    if enabled {
+        fb.fill_rect(r.x + rad, r.y, r.w - 2 * rad, r.h, pal.accent);
+        fb.disc(r.x + rad, cy, rad, pal.accent);
+        fb.disc(r.x + r.w - rad, cy, rad, pal.accent);
+        fb.text_center(r.cx(), r.y + 16, label, 6, pal.bg);
+    } else {
+        fb.disc_outline(r.x + rad, cy, rad, pal.muted);
+        fb.disc_outline(r.x + r.w - rad, cy, rad, pal.muted);
+        // Cover the inner halves of the two circles so only the
+        // pill outline remains, then redraw the straight edges.
+        fb.fill_rect(r.x + rad, r.y + 1, r.w - 2 * rad, r.h - 2, pal.bg);
+        fb.hline(r.x + rad, r.x + r.w - rad, r.y, pal.muted);
+        fb.hline(r.x + rad, r.x + r.w - rad, r.y + r.h - 1, pal.muted);
+        fb.text_center(r.cx(), r.y + 16, label, 6, pal.muted);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Battery detail (10 packs, 5 per page)
 // ---------------------------------------------------------------------------
@@ -681,7 +707,7 @@ fn render_battery(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         "BATTERY - 10 PACKS",
         &[
             "51.2 V NOMINAL - 1,000 AH - 51.2 KWH TOTAL",
-            "TAP A PAGE ARROW TO FLIP PACKS",
+            "TAP PREV OR NEXT TO FLIP PACKS",
         ],
         pal,
     );
@@ -751,22 +777,16 @@ fn render_battery(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         fb.text_right(r.x + r.w - 12, r.y + 440, "+0.5V", 3, pal.muted);
     }
 
-    // Pager: ‹ button, dark "PAGE n OF 2" pill, › button.
-    let (pcx_prev, pcy) = lay.pager_prev;
-    let (pcx_next, _) = lay.pager_next;
-    let prev_on = page == 1;
-    let next_on = page == 0;
-    let prev_c = if prev_on { pal.accent } else { pal.muted };
-    let next_c = if next_on { pal.accent } else { pal.muted };
-    fb.disc_outline(pcx_prev, pcy, 28, prev_c);
-    fb.text_center(pcx_prev, pcy - 20, "<", 6, prev_c);
-    fb.disc_outline(pcx_next, pcy, 28, next_c);
-    fb.text_center(pcx_next, pcy - 20, ">", 6, next_c);
+    // Pager: large pill buttons flanking the dark "PAGE n OF 2"
+    // pill. Enabled = accent fill, disabled = muted outline; the
+    // whole 200x72 rect is the touch target.
+    pager_button(fb, lay.pager_prev, "< PREV", page == 1, pal);
+    pager_button(fb, lay.pager_next, "NEXT >", page == 0, pal);
     let pill = lay.pager_pill;
     fb.fill_rect(pill.x, pill.y, pill.w, pill.h, pal.ink);
     fb.text_center(
         pill.cx(),
-        pill.y + 20,
+        pill.y + 22,
         &format!("PAGE {} OF 2", page + 1),
         4,
         pal.bg,
@@ -1151,14 +1171,10 @@ fn hit_at_lay(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Opti
             None
         }
         CrowScreen::Battery => {
-            let dx_prev = x - lay.pager_prev.0;
-            let dy_prev = y - lay.pager_prev.1;
-            if dx_prev * dx_prev + dy_prev * dy_prev <= 28 * 28 {
+            if lay.pager_prev.contains(x, y) {
                 return Some(Action::BatteryPagePrev);
             }
-            let dx_next = x - lay.pager_next.0;
-            let dy_next = y - lay.pager_next.1;
-            if dx_next * dx_next + dy_next * dy_next <= 28 * 28 {
+            if lay.pager_next.contains(x, y) {
                 return Some(Action::BatteryPageNext);
             }
             None
@@ -1353,6 +1369,21 @@ mod tests {
             hit_at(500, 736, &s, &ui_batt),
             Some(Action::BatteryPagePrev)
         );
+        // Whole pill rect is the target, corners included; the PAGE
+        // pill between them and the gaps hit nothing.
+        let lay = Layout::for_1280x800();
+        assert_eq!((lay.pager_prev.w, lay.pager_prev.h), (200, 72));
+        assert_eq!((lay.pager_next.w, lay.pager_next.h), (200, 72));
+        assert_eq!(
+            hit_at(345, 705, &s, &ui_batt),
+            Some(Action::BatteryPagePrev)
+        );
+        assert_eq!(
+            hit_at(935, 767, &s, &ui_batt),
+            Some(Action::BatteryPageNext)
+        );
+        assert_eq!(hit_at(640, 736, &s, &ui_batt), None);
+        assert_eq!(hit_at(528, 736, &s, &ui_batt), None);
         // Drawer: item -> Goto, outside tap -> CloseDrawer, sixth row
         // leaves the clean-room UI, theme buttons work in every theme.
         let ui_drawer = Ui {
