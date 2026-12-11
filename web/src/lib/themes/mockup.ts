@@ -22,8 +22,8 @@ import type { ThemePlugin } from './types';
  */
 export const mockupTheme: ThemePlugin = {
   id: 'mockup',
-  name: 'Mockup',
-  description: 'The GUI mockup, layout and all — warm sage and amber, light.',
+  name: 'Default',
+  description: 'Light theme — warm sage and amber.',
   isDark: false,
   vars: {
     '--bg': '#eef0ea',

@@ -111,7 +111,7 @@ display driver, font, and UI. The P4 variants talk to two RS485 buses
 
 | Path | What it is |
 |---|---|
-| `web/src/` | Svelte 5 PWA. `App.svelte`, `lib/` — `api.ts`, `connection.ts`, `detection.ts`, `onboarding.ts`, `voice.ts`, `themes/`, 26 components, **20 LCARS layout JSONs** in `lib/layouts/` — dev-only preview behind `?layout=1` (no sidebar toggle; renderer + JSONs dynamically imported, out of the initial bundle). Served by the daemon on :8080. |
+| `web/src/` | Svelte 5 PWA. `App.svelte`, `lib/` — `api.ts`, `connection.ts`, `detection.ts`, `onboarding.ts`, `voice.ts`, `themes/` (Default light / Dark + LCARS family; switcher in Settings only), 27 components, **20 LCARS layout JSONs** in `lib/layouts/` — dev-only preview behind `?layout=1` (no sidebar toggle; renderer + JSONs dynamically imported, out of the initial bundle). Served by the daemon on :8080. Settings is 8 groups in setup order (System, Devices, Power, Safety, Alerts, Connections, Display & Voice, Security — `lib/settingsGroups.ts`); grid-tied time-of-use editing is `TariffEditor.svelte` under Power → Grid-Tied, US 1:1 net metering dropped (backend field retained). |
 | `mobile/` | Capacitor app: `src/native-bridge.ts`, `src/onboarding/`, `widgets/` (android/ios). |
 | `pi-native/` | Slint native app: `src/` (main, api, settings, sound), `ui/appwindow.slint`. Excluded from the root workspace. |
 | `pi-native-egui/` | egui native app: `src/` (main, api, app_core, auth, chat, daemon, first_run, layout*, lcars, lcars_widgets, mockup, sample, settings, settings_view, sound, views, warp), `layouts/` — **20 LCARS JSONs**, `assets/` (fonts, Starfleet emblem). |

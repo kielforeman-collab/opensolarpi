@@ -1,7 +1,4 @@
 import type { ThemePlugin } from './types';
-import { darkTheme } from './dark';
-import { lightTheme } from './light';
-import { daylightTheme } from './daylight';
 import { lcarsTheme } from './lcars';
 import { classicTheme } from './classic';
 import { nemesisBlueTheme } from './nemesis-blue';
@@ -19,10 +16,11 @@ import { mockupDarkTheme } from './mockup-dark';
  * `ThemePlugin` (see `types.ts` for the shape and the worked example),
  * import it here, and add it to `THEMES`. Nothing else changes.
  *
- * The Mockup (light) theme is the default for fresh installs: it is the
- * reworked GUI mockup's light theme, and the mockup layout is the
- * default GUI. A saved theme choice is never overridden — this only
- * decides what a fresh install sees. LCARS stays selectable.
+ * The Default (light) theme is the default for fresh installs; Dark
+ * is its pair — those are the Light/Dark themes. A saved theme choice
+ * is never overridden — this only decides what a fresh install sees.
+ * LCARS stays selectable. Theme ids keep their historical values
+ * (`mockup` / `mockup-dark`) so saved preferences migrate in place.
  */
 export const THEMES: ThemePlugin[] = [
   mockupTheme,
@@ -33,25 +31,38 @@ export const THEMES: ThemePlugin[] = [
   lowerDecksTheme,
   lowerDecksPaddTheme,
   voyagerTheme,
-  picardTheme,
-  darkTheme,
-  lightTheme,
-  daylightTheme
+  picardTheme
 ];
 
 export const DEFAULT_THEME_ID = 'mockup';
 
 const STORAGE_KEY = 'opensolarpi_theme_v1';
 
+/**
+ * Retired theme ids from before the Light/Dark consolidation. A saved
+ * preference for one of these migrates to its Light/Dark successor
+ * instead of resetting to the default.
+ */
+export const LEGACY_THEME_ALIASES: Record<string, string> = {
+  light: 'mockup',
+  daylight: 'mockup',
+  dark: 'mockup-dark'
+};
+
+export function migrateThemeId(id: string): string {
+  return LEGACY_THEME_ALIASES[id] ?? id;
+}
+
 export function getTheme(id: string): ThemePlugin {
-  return THEMES.find((t) => t.id === id) ?? THEMES.find((t) => t.id === DEFAULT_THEME_ID)!;
+  const migrated = migrateThemeId(id);
+  return THEMES.find((t) => t.id === migrated) ?? THEMES.find((t) => t.id === DEFAULT_THEME_ID)!;
 }
 
 /** The persisted theme id, or null when the user has never picked one. */
 export function loadSavedThemeId(): string | null {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-    return saved && THEMES.some((t) => t.id === saved) ? saved : null;
+    return saved && THEMES.some((t) => t.id === migrateThemeId(saved)) ? migrateThemeId(saved) : null;
   } catch {
     return null;
   }

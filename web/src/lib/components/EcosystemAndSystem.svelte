@@ -350,7 +350,7 @@
           <span class="kpi-label">Setup Hotspot Password</span>
           <div class="mono" style="font-size:13px;">
             {sysStatus.wifi.hotspot_password_is_default
-              ? 'Default (opensolarpi) — change in Settings → Security & 2FA'
+              ? 'Default (opensolarpi) — change in Settings → Security'
               : 'Changed ✓'}
           </div>
         </div>

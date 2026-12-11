@@ -7,7 +7,6 @@
   import EnergyView from './lib/components/EnergyView.svelte';
   import DevicesView from './lib/components/DevicesView.svelte';
   import ControlsView from './lib/components/ControlsView.svelte';
-  import ThemePicker from './lib/components/ThemePicker.svelte';
   import SoundToggle from './lib/components/SoundToggle.svelte';
   import { playUiSound, playAlertSound, setLcarsActive } from './lib/sounds';
   import { applyTheme, getTheme, resolveInitialTheme } from './lib/themes';
@@ -393,7 +392,7 @@
       ) {
         // A single-use recovery code was just spent — say so plainly, with
         // the count, so the admin regenerates a set before running out.
-        recoveryNotice = `Signed in with a recovery code — ${res.recovery_codes_remaining ?? 0} unused left. Generate a fresh set in Settings → Security & 2FA.`;
+        recoveryNotice = `Signed in with a recovery code — ${res.recovery_codes_remaining ?? 0} unused left. Generate a fresh set in Settings → Security.`;
       }
       if (edgeAuth?.setup_required) {
         // First boot done — offer the optional authenticator step in the
@@ -800,7 +799,7 @@
         </div>
       </div>
       <div class="version mono">
-        OpenSolarPi v{snap?.system.version ?? '0.1.0'}{isMockupLayout ? ' · mockup layout' : ''}
+        OpenSolarPi v{snap?.system.version ?? '0.1.0'}
       </div>
     </div>
   </aside>
@@ -855,7 +854,6 @@
             {/if}
           </button>
         {/if}
-        <ThemePicker {theme} onSelect={selectTheme} />
         {#if theme.id === 'lcars'}
           <SoundToggle />
         {/if}
@@ -928,7 +926,6 @@
               </button>
             {/if}
           {/if}
-          <ThemePicker {theme} onSelect={selectTheme} />
           {#if theme.id === 'lcars'}
             <!-- LCARS only: synthesized sounds, off by default -->
             <SoundToggle />
@@ -964,7 +961,7 @@
                 <p class="kpi-meta" style="margin-bottom:10px;">
                   Admin password created and you're signed in. Want a second factor?
                   This is optional — you can skip it and turn it on later in
-                  Settings → Security &amp; 2FA.
+                  Settings → Security.
                 </p>
                 <TotpSetup
                   setup={setupEdgeTotp}
@@ -1602,7 +1599,7 @@
         <div class="pagehead">
           <div>
             <h1>Settings</h1>
-            <p>Site, devices, safety, generator, battery, alerts, and the system pages — Remote &amp; Sites, Ecosystem &amp; Pi, and Kiosk live here too</p>
+            <p>Eight groups in setup order — System, Devices, Power, Safety, Alerts, Connections, Display &amp; Voice, Security. Remote &amp; Sites, Ecosystem &amp; Pi, and Kiosk live here too</p>
           </div>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;" role="tablist" aria-label="Settings sections">
