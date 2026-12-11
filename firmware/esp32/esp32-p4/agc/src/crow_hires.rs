@@ -112,9 +112,9 @@ impl Layout {
             ],
             brand_inv_row: Rect::new(16, 546, 388, 62),
             brand_batt_row: Rect::new(16, 616, 388, 62),
-            theme_light_btn: Rect::new(24, 712, 120, 60),
-            theme_dark_btn: Rect::new(152, 712, 120, 60),
-            theme_eink_btn: Rect::new(280, 712, 120, 60),
+            theme_light_btn: Rect::new(24, 716, 120, 56),
+            theme_dark_btn: Rect::new(152, 716, 120, 56),
+            theme_eink_btn: Rect::new(280, 716, 120, 56),
         }
     }
 }
@@ -583,8 +583,8 @@ fn render_charging(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) 
         pal,
     );
     let cards = [
-        Rect::new(16, 178, 616, 290),
-        Rect::new(648, 178, 616, 290),
+        Rect::new(16, 196, 616, 272),
+        Rect::new(648, 196, 616, 272),
         Rect::new(16, 484, 616, 300),
         Rect::new(648, 484, 616, 300),
     ];
@@ -892,8 +892,8 @@ fn render_generator(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette)
         pal,
     );
     let cards = [
-        Rect::new(16, 178, 616, 290),
-        Rect::new(648, 178, 616, 290),
+        Rect::new(16, 196, 616, 272),
+        Rect::new(648, 196, 616, 272),
         Rect::new(16, 484, 616, 300),
         Rect::new(648, 484, 616, 300),
     ];
