@@ -170,7 +170,8 @@
         claimError = res.error ?? 'Claim failed — check the code and try again.';
         return;
       }
-      if (res.owner_token) saveEdgeToken(res.owner_token);
+      const deviceToken = res.device_token ?? res.owner_token;
+      if (deviceToken) saveEdgeToken(deviceToken);
       claimedSiteName = res.site_name ?? state?.site_name ?? null;
       phase = 'connected';
       // The code is single-use; confirm the daemon now reports claimed,

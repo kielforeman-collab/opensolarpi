@@ -241,12 +241,18 @@ export interface ControlConfig {
 
 export interface EdgeAuthStatus {
   auth_enforced: boolean;
+  /** True only when no owner exists yet (no paired device, no password). */
   setup_required: boolean;
+  owner_exists?: boolean;
+  /** Whether the optional admin-password fallback is configured. */
+  password_configured?: boolean;
   authenticated: boolean;
   username: string | null;
   token_file: string;
   /** True when token-free GUI first-boot setup works from this device. */
   local_setup_available: boolean;
+  /** Only present when authenticated: paired-device count. */
+  paired_device_count?: number;
   /** Only present when authenticated: whether the admin has TOTP enabled. */
   totp_enabled?: boolean;
   /** Only present when authenticated and TOTP is enabled: unused recovery codes. */
@@ -451,10 +457,27 @@ export interface ClaimResponse {
   claimed: boolean;
   site_id: string;
   site_name?: string | null;
-  /** Passwordless owner credential minted on successful claim. */
+  /** Passwordless owner credential minted on successful claim
+   *  (`osp_dev_v1.sha-512.…`); store it — it IS the admin credential. */
+  device_token?: string | null;
+  /** Legacy field name some daemon builds used for the same token. */
   owner_token?: string | null;
+  device?: PairedDeviceInfo | null;
+  /** Short-lived session token issued alongside the device token. */
+  token?: string | null;
   expires_at?: string | null;
   error?: string | null;
+}
+
+/** A phone paired by the QR claim flow (Settings → Security). */
+export interface PairedDeviceInfo {
+  id: string;
+  name: string;
+  device_public_key?: string | null;
+  credential_version: number;
+  hash_alg: string;
+  created_at: number;
+  last_used_at?: number | null;
 }
 
 /** Tailscale interactive login (Phase 1b #2): the daemon runs

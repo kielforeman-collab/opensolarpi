@@ -115,14 +115,15 @@ and invent a password."
    invalidates after use; reuse the relay's existing pattern (rotate after
    repeated failed attempts, per-IP backoff). This is the local equivalent
    of the relay's `claim_site_by_code_for_site`.
-5. **S–M — Passwordless owner credentials, auto-generated.** On a
-   successful claim the Pi mints the owner credential behind the scenes —
-   local passkey (WebAuthn; the relay already has Passkey auth) or a
-   device-bound long-lived token held in the phone (Capacitor secure
-   storage / PWA storage) with the existing biometric lock in front of
-   writes. No password is ever typed, chosen, or stored. The bootstrap
-   token + invented-password flow stays only as a fallback for headless /
-   SSH users.
+5. **S–M — Passwordless owner credentials, auto-generated. DONE
+   (Dec 11, 2026).** On a successful claim the Pi mints a device-bound
+   long-lived token held in the phone (Capacitor secure storage / PWA
+   storage); that token IS the owner credential. No password is typed or
+   required at first boot — the admin password is an optional Settings
+   fallback, Tailscale identity covers remote (opt-in owner login),
+   passkeys come later once HTTPS exists. Crypto is CNSA 2.0 highest
+   category (AES-256-GCM, SHA-512; ML-KEM-1024/ML-DSA-87 staged).
+   Full model: `docs/auth.md`.
    *Why: "no passwords for the user to worry about" is the point.*
 6. **S–M — Phone-side scan + handoff.** PWA path (no app-store
    dependency): camera QR scan → parse payload → claim handshake →
