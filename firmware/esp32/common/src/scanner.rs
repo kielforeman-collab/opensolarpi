@@ -173,7 +173,10 @@ pub fn run(
     config: &ScanConfig,
 ) -> ScanReport {
     let mut report = ScanReport::default();
-    let inv = batteries::profile(target.inverter_brand);
+    // Inverter brands resolve in the inverters registry first (with a
+    // fallback to the batteries registry for Sigenergy/SolarEdge, whose
+    // inverter tables still live there — see inverters::profile).
+    let inv = crate::inverters::profile(target.inverter_brand);
     let batt = batteries::profile(target.battery_brand);
 
     // --- Inverter bus: targeted probe for the installed brand. ---
@@ -506,8 +509,10 @@ mod tests {
     #[test]
     fn targeted_probes_find_configured_devices() {
         let mut fake = Fake::new();
-        // RUiXU has no table: probe is addr 0 count 1.
-        fake.answer(Bus::Inverter, 1, 0, &[0x0001]);
+        // RUiXU inverter: probe is the SAJ table's first register
+        // (0x4004 mode, 2 = Running). RUiXU battery: PACE head
+        // block at addr 0.
+        fake.answer(Bus::Inverter, 1, 0x4004, &[2]);
         fake.answer(Bus::Packs, 2, 0, &[0x0002]);
         let report = run(&mut fake, &target(), &ScanConfig::default());
         assert_eq!(report.inverter.len(), 1);

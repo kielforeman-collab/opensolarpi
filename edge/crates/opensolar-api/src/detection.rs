@@ -564,14 +564,16 @@ mod tests {
 
     /// Tripwire for Phase 3 #18: NO shipped profile may declare a
     /// `generator_dry_contact_enable` register until a live hardware
-    /// scan pins the real register address down. The RX-12K's
-    /// `gen_auto_start_soc` / `gen_auto_stop_soc` (13850/13851) are SOC
-    /// thresholds for the inverter's own two-wire start, NOT a
-    /// dry-contact enable — and the 12000XP's `gen_charge_*` thresholds
-    /// (hold 194-197) are charge thresholds, not a relay enable. If
-    /// this test fails, someone added the register: make sure the
-    /// address came from the live scan (or the vendor spec it cites),
-    /// then update this test deliberately — never to a guessed address.
+    /// scan pins the real register address down. The RX-12K profile
+    /// used to carry `gen_auto_start_soc` / `gen_auto_stop_soc` at
+    /// 13850/13851, but the SAJ H2 map shows those addresses are
+    /// charge-schedule registers, not generator settings — they were
+    /// removed 2026-12-10 (see register-map-report.md §3.5/§3.6). The
+    /// 12000XP's `gen_charge_*` thresholds (hold 194-197) are charge
+    /// thresholds, not a relay enable. If this test fails, someone
+    /// added the register: make sure the address came from the live
+    /// scan (or the vendor spec it cites), then update this test
+    /// deliberately — never to a guessed address.
     #[test]
     fn no_shipped_profile_declares_generator_dry_contact_yet() {
         let reg = ProfileRegistry::load(None).unwrap();

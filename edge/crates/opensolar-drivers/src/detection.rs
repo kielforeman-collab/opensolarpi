@@ -532,45 +532,58 @@ mod tests {
     use tokio::sync::RwLock as AsyncRwLock;
 
     fn rx12k_regs() -> Vec<u16> {
-        // First 32 holding registers @16384 of a live RX-12K (SAJ H2 block).
-        let mut regs = vec![0u16; 32];
-        regs[4] = 2; // 16388 device_mode = Self-Use (Normal)
-        regs[6] = 4020; // 16390 pv_voltage_1 = 402.0 V
-        regs[7] = 1230; // 16391 pv_current_1 = 12.30 A
-        regs[8] = 4800; // 16392 pv_power_1 = 4800 W
-        regs[20] = 1210; // 16404 grid_voltage_l1 = 121.0 V
-        regs[21] = 1205; // 16405 grid_voltage_l2 = 120.5 V
-        regs[22] = 6001; // 16406 grid_frequency = 60.01 Hz
-        regs[23] = 1500; // 16407 grid_power_l1 = 1500 W
-        regs[24] = 1400; // 16408 grid_power_l2 = 1400 W
-        regs[28] = 1400; // 16412 load_voltage_l1 = 140.0 V (see note below)
-        regs
+        // The RX-12K's first read block (grid, 0x4031-0x4045) as a live
+        // unit reports it: R/S/T phase voltages ~120 V, currents ~12 A,
+        // frequencies 60.01 Hz, powers ~1.5 kW. The detection probe
+        // reads this block (21 registers @16433), so these are the
+        // values that score the candidate. The 0x4000 head (mode,
+        // faults, temps) is NOT probed — it carries almost no
+        // identification signal.
+        vec![
+            1210, // 16433 grid_voltage_l1 = 121.0 V
+            1230, // 16434 grid_current_r = 12.30 A
+            6001, // 16435 grid_frequency = 60.01 Hz
+            0,    // 16436 grid_dc_component_r
+            1500, // 16437 grid_power_l1 = 1500 W
+            1500, // 16438 grid_apparent_power_r = 1500 VA
+            100,  // 16439 grid_power_factor_r
+            1205, // 16440 grid_voltage_l2 = 120.5 V
+            1150, // 16441 grid_current_s = 11.50 A
+            6001, // 16442 grid_frequency_s = 60.01 Hz
+            0,    // 16443 grid_dc_component_s
+            1400, // 16444 grid_power_l2 = 1400 W
+            1400, // 16445 grid_apparent_power_s = 1400 VA
+            100,  // 16446 grid_power_factor_s
+            1215, // 16447 grid_voltage_t = 121.5 V
+            1100, // 16448 grid_current_t = 11.00 A
+            6001, // 16449 grid_frequency_t = 60.01 Hz
+            0,    // 16450 grid_dc_component_t
+            1350, // 16451 grid_power_t = 1350 W
+            1350, // 16452 grid_apparent_power_t = 1350 VA
+            100,  // 16453 grid_power_factor_t
+        ]
     }
 
     #[test]
-    fn scores_sane_rx12k_window_high_with_enum_evidence() {
+    fn scores_sane_rx12k_window_high() {
         let reg = ProfileRegistry::load(None).unwrap();
         let prof = reg.get("ruixu_rx12k_saj_h2").unwrap();
-        // load_voltage_l1 140.0 V is within 0..700 so it counts sane; the
-        // point is the window as a whole, not any single value.
-        let (conf, evidence) = score_profile_match(
-            prof,
-            RegisterSpace::Holding,
-            16384,
-            &rx12k_regs(),
-            87,
+        // 18 of the 21 grid readings decode to plausible values, so
+        // the sane bonus caps at +0.35: 0.40 + 0.35 = 0.75. No enum
+        // metric sits in the probed grid block (device_mode lives in
+        // the 0x4000 head), so there is no +0.10 on top.
+        let (conf, evidence) =
+            score_profile_match(prof, RegisterSpace::Holding, 16433, &rx12k_regs(), 87);
+        assert!(
+            conf >= 0.70,
+            "sane RX-12K grid window must score >= 0.70, got {conf:.2}"
         );
         assert!(
-            conf >= 0.80,
-            "sane RX-12K window must score >= 0.80, got {conf:.2}"
-        );
-        assert!(evidence.iter().any(|e| e.contains("battery_soc") || e.contains("pv_voltage_1") || e.contains("grid_frequency")), "evidence must name sane metrics: {evidence:?}");
-        assert!(
-            evidence.iter().any(|e| e.contains("Self-Use")),
-            "known enum value device_mode=2 must appear in evidence: {evidence:?}"
+            evidence.iter().any(|e| e.contains("grid_frequency")),
+            "evidence must name sane metrics: {evidence:?}"
         );
         assert!(
-            evidence[0].contains("holding@16384"),
+            evidence[0].contains("holding@16433"),
             "first evidence line must name the probed block: {}",
             evidence[0]
         );
@@ -615,11 +628,19 @@ mod tests {
     fn known_enum_value_scores_higher_than_unknown_enum_value() {
         let reg = ProfileRegistry::load(None).unwrap();
         let prof = reg.get("ruixu_rx12k_saj_h2").unwrap();
-        let mut known = rx12k_regs();
-        known[4] = 2; // device_mode = Self-Use (known)
-        let mut unknown = rx12k_regs();
+        // The 0x4000 head window (32 regs @16384): device_mode at
+        // offset 4 plus two sane temps. An enum match counts as both
+        // a known value (+0.10) and a sane reading (+0.05), so the
+        // marginal value is +0.15 here — the old +0.10 assertion only
+        // held because the old dense window saturated the sane cap.
+        let mut head = vec![0u16; 32];
+        head[4] = 2; // device_mode = Running (known)
+        head[16] = 412; // inverter_temp = 41.2 C
+        head[17] = 250; // environment_temp = 25.0 C
+        let known = head.clone();
+        let mut unknown = head.clone();
         unknown[4] = 99; // device_mode = 99 (not in enum_map)
-        let (conf_known, _) =
+        let (conf_known, evidence) =
             score_profile_match(prof, RegisterSpace::Holding, 16384, &known, 50);
         let (conf_unknown, _) =
             score_profile_match(prof, RegisterSpace::Holding, 16384, &unknown, 50);
@@ -628,9 +649,13 @@ mod tests {
             "known enum value must outscore unknown one: {conf_known:.2} vs {conf_unknown:.2}"
         );
         assert!(
-            (conf_known - conf_unknown - 0.10).abs() < 1e-9,
-            "enum match must be worth exactly +0.10, got diff {:.2}",
+            (conf_known - conf_unknown - 0.15).abs() < 1e-9,
+            "enum match must be worth +0.10 known-value plus +0.05 sane, got diff {:.2}",
             conf_known - conf_unknown
+        );
+        assert!(
+            evidence.iter().any(|e| e.contains("Running")),
+            "known enum value device_mode=2 must appear in evidence: {evidence:?}"
         );
     }
 
@@ -638,16 +663,14 @@ mod tests {
     fn implausible_soc_is_flagged_and_lowers_confidence() {
         let reg = ProfileRegistry::load(None).unwrap();
         let prof = reg.get("ruixu_rx12k_saj_h2").unwrap();
-        // Battery SOC lives at 16423 (offset 39) — outside the 32-register
-        // probe window, so use grid_frequency instead: 16406 raw 9000
-        // decodes to 90.00 Hz, outside 45..65.
+        // Corrupt the R-phase frequency in the probed grid window:
+        // 16435 raw 9000 decodes to 90.00 Hz, outside 45..65.
         let sane = rx12k_regs();
         let mut insane = rx12k_regs();
-        insane[22] = 9000; // grid_frequency = 90.00 Hz
-        let (conf_sane, _) =
-            score_profile_match(prof, RegisterSpace::Holding, 16384, &sane, 50);
+        insane[2] = 9000; // grid_frequency = 90.00 Hz
+        let (conf_sane, _) = score_profile_match(prof, RegisterSpace::Holding, 16433, &sane, 50);
         let (conf_insane, evidence) =
-            score_profile_match(prof, RegisterSpace::Holding, 16384, &insane, 50);
+            score_profile_match(prof, RegisterSpace::Holding, 16433, &insane, 50);
         assert!(
             conf_insane < conf_sane,
             "implausible frequency must lower confidence: {conf_insane:.2} vs {conf_sane:.2}"
@@ -721,9 +744,10 @@ mod tests {
         let bank = Arc::new(AsyncRwLock::new(RegisterBank::default()));
         {
             let mut b = bank.write().await;
-            // RX-12K holding block @16384.
+            // RX-12K first read block (grid @16433) as a live unit
+            // reports it — see rx12k_regs().
             for (i, v) in rx12k_regs().into_iter().enumerate() {
-                b.holding.insert(16384 + i as u16, v);
+                b.holding.insert(16433 + i as u16, v);
             }
             // EG4 12000XP input block @0: battery 51.2 V, SOC 74% packed,
             // PV 402.0 V / 4800 W, grid 121.3/121.0 V.
