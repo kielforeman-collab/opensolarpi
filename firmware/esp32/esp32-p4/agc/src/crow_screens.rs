@@ -858,8 +858,17 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         fb.text(r.x + 12, r.y + 48, "OFF", 5, pal.ink);
         fb.text(r.x + 12, r.y + 92, &kw(s.gen_kw), 3, pal.ink);
     }
-    fb.text(r.x + 12, r.y + 124, "IDLE IS A STATE,", 2, pal.muted);
-    fb.text(r.x + 12, r.y + 142, "NOT A BLANK", 2, pal.muted);
+    fb.text(
+        r.x + 12,
+        r.y + 124,
+        if demo::gen_running(s.gen_kw) {
+            "CHARGING BATTERY"
+        } else {
+            "STANDBY"
+        },
+        2,
+        pal.muted,
+    );
     fb.text(
         r.x + 12,
         r.y + 160,
@@ -1320,7 +1329,7 @@ fn render_generator(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette)
         }
     } else {
         fb.text(r.x + 12, r.y + 36, "OFF", 5, pal.ink);
-        for (i, line) in wrap(fb, "0.0 KW - OUTPUT IDLE, SHOWN EXPLICITLY", 352, 2)
+        for (i, line) in wrap(fb, &format!("{} - STANDBY", kw(s.gen_kw)), 352, 2)
             .iter()
             .enumerate()
         {
