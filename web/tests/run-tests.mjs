@@ -41,7 +41,7 @@ fs.writeFileSync(
   fs.readFileSync(voiceJsPath, 'utf8').replace("from './connection'", "from './connection.js'")
 );
 
-const res = spawnSync('node', ['--test', 'tests/onboarding.test.mjs', 'tests/detection.test.mjs', 'tests/homestead.test.mjs', 'tests/layout-config.test.mjs', 'tests/voice.test.mjs', 'tests/connection.test.mjs'], {
+const res = spawnSync('node', ['--test', 'tests/onboarding.test.mjs', 'tests/detection.test.mjs', 'tests/homestead.test.mjs', 'tests/layout-config.test.mjs', 'tests/voice.test.mjs', 'tests/connection.test.mjs', 'tests/layout-sections.test.mjs'], {
   cwd: webDir,
   stdio: 'inherit'
 });
