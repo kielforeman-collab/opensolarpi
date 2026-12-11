@@ -1126,6 +1126,55 @@ async fn hotspot_password_change_requires_reauth_and_persists_file() {
 }
 
 #[tokio::test]
+async fn secure_step_works_with_device_token_and_no_admin_password() {
+    // Dec 11 2026 first-boot decision: Secure stays in first boot, but
+    // the owner claimed by QR has no admin password — the paired
+    // device token alone must authorise the hotspot password change.
+    let dir = std::env::temp_dir().join(format!("osp_secure_dev_{}", Uuid::new_v4()));
+    let state = make_test_state(&dir);
+    {
+        let mut cfg = state.config.write().await;
+        cfg.remote.claim_code = "OSP-2345-6789".to_string();
+        cfg.remote.claim_expires_at_unix = i64::MAX;
+        cfg.remote.claimed = false;
+    }
+    let addr = spawn_test_server(Arc::clone(&state)).await;
+    let client = reqwest::Client::new();
+    let claimed: serde_json::Value = client
+        .post(format!("http://{addr}/api/v1/setup/claim"))
+        .json(&serde_json::json!({"claim_code": "OSP-2345-6789", "device_name": "Phone"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let device_token = claimed["device_token"].as_str().unwrap().to_string();
+
+    // No current_password at all — device token is the credential.
+    let ok = client
+        .post(format!("http://{addr}/api/v1/sys/hotspot-password"))
+        .bearer_auth(&device_token)
+        .json(&serde_json::json!({ "new_password": "owner-hotspot-pw" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+
+    // A bogus bearer still fails the gate.
+    let bad = client
+        .post(format!("http://{addr}/api/v1/sys/hotspot-password"))
+        .bearer_auth("osp_dev_not-a-real-token")
+        .json(&serde_json::json!({ "new_password": "owner-hotspot-pw" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn os_password_change_without_helper_is_honest_503() {
     // Phase 2 #15: without the image's root helper the endpoint must
     // say the install cannot do it (503), never pretend it worked.
@@ -2245,6 +2294,50 @@ async fn no_cache_shell_marks_spa_subroutes_and_sw_uncacheable_but_leaves_hashed
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test]
+async fn expired_claim_code_rotates_on_state_read() {
+    // Dec 11 2026 decision: claim code/QR rotates every 10 minutes
+    // while unclaimed. An expired code is replaced before it is
+    // shown again, and presenting the stale code fails.
+    let dir = std::env::temp_dir().join(format!("osp_claim_exp_{}", Uuid::new_v4()));
+    let state = make_test_state(&dir);
+    {
+        let mut cfg = state.config.write().await;
+        cfg.remote.claim_code = "OSP-2345-6789".into();
+        cfg.remote.claim_expires_at_unix = 1; // long expired
+        cfg.remote.claimed = false;
+        state.storage.save_config(&cfg).unwrap();
+    }
+    let addr = spawn_test_server(Arc::clone(&state)).await;
+    let client = reqwest::Client::new();
+    let st: serde_json::Value = client
+        .get(format!("http://{addr}/api/v1/setup/state"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(st["claim_code"], "OSP-2345-6789");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let exp = st["claim_expires_at_unix"].as_i64().unwrap();
+    assert!(
+        exp > now && exp <= now + 600,
+        "expiry {exp} not within 10m of {now}"
+    );
+    let stale = client
+        .post(format!("http://{addr}/api/v1/setup/claim"))
+        .json(&serde_json::json!({"claim_code": "OSP-2345-6789"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::UNAUTHORIZED);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Phase 1 #4/#5/#8/#9 end-to-end over HTTP: unclaimed state exposes
 /// the code + onboarding URI, the QR renders, a wrong code is rejected,
 /// the typed bare code claims the site (single-use: the old code then
@@ -2257,6 +2350,7 @@ async fn setup_claim_flow_single_use_and_device_token() {
     {
         let mut cfg = state.config.write().await;
         cfg.remote.claim_code = "OSP-2345-6789".into();
+        cfg.remote.claim_expires_at_unix = i64::MAX;
         cfg.remote.claimed = false;
         state.storage.save_config(&cfg).unwrap();
     }
@@ -2275,6 +2369,8 @@ async fn setup_claim_flow_single_use_and_device_token() {
     assert_eq!(st["claimed"], false);
     assert_eq!(st["owner_exists"], false);
     assert_eq!(st["claim_code"], "OSP-2345-6789");
+    assert_eq!(st["claim_expires_at_unix"], i64::MAX);
+    assert!(st["softap_active"].is_boolean());
     let onboarding_uri = st["onboarding_uri"].as_str().unwrap();
     assert!(
         onboarding_uri.starts_with("http://") && onboarding_uri.contains(":8080/setup?v=1&"),

@@ -43,9 +43,73 @@ fn host_from_lan_hint(lan_hint: &Option<String>) -> String {
     }
 }
 
-/// Builds the current onboarding payload: fresh 15-minute expiry on every
-/// call, so a photographed QR stops working shortly after it leaves the screen.
+/// Claim code / QR lifetime while unclaimed (Dec 11 2026 decision):
+/// rotates every 10 minutes, expiry shown on the first-run screens.
+pub const CLAIM_ROTATION_SECS: i64 = 600;
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// True when the stored claim code is missing or past its expiry and
+/// must rotate before it is shown or accepted again.
+pub fn claim_needs_rotation(
+    claimed: bool,
+    claim_code: &str,
+    expires_at_unix: i64,
+    now: i64,
+) -> bool {
+    !claimed && (claim_code.trim().is_empty() || expires_at_unix <= now)
+}
+
+/// Rotate the claim code if it has expired (unclaimed only) and
+/// persist. Returns the current config. This is what makes the
+/// 10-minute rotation real: every setup-state / QR read and every
+/// claim attempt passes through here first, so a photographed QR
+/// stops working at most 10 minutes after it leaves the screen.
+pub async fn ensure_fresh_claim(state: &Arc<SharedState>) -> opensolar_core::AppConfig {
+    {
+        let cfg = state.config.read().await;
+        if !claim_needs_rotation(
+            cfg.remote.claimed,
+            &cfg.remote.claim_code,
+            cfg.remote.claim_expires_at_unix,
+            now_unix(),
+        ) {
+            return cfg.clone();
+        }
+    }
+    let mut cfg = state.config.write().await;
+    // Re-check under the write lock: a concurrent read may have
+    // rotated already, and rotating twice would invalidate the QR
+    // that read just handed out.
+    if claim_needs_rotation(
+        cfg.remote.claimed,
+        &cfg.remote.claim_code,
+        cfg.remote.claim_expires_at_unix,
+        now_unix(),
+    ) {
+        cfg.remote.claim_code = generate_claim_code();
+        cfg.remote.claim_expires_at_unix = now_unix() + CLAIM_ROTATION_SECS;
+        if let Err(e) = state.storage.save_config(&cfg) {
+            tracing::error!("Failed persisting rotated claim code: {e}");
+        }
+    }
+    cfg.clone()
+}
+
+/// Builds the current onboarding payload. Its `exp` is the claim
+/// code's own expiry (10-minute rotation), not a fresh window per
+/// render — the QR on screen and the code under it die together.
 pub fn build_onboarding_payload(cfg: &opensolar_core::AppConfig) -> OnboardingPayload {
+    let ttl = if cfg.remote.claim_expires_at_unix > 0 {
+        (cfg.remote.claim_expires_at_unix - now_unix()).max(0)
+    } else {
+        CLAIM_ROTATION_SECS
+    };
     OnboardingPayload::new(
         host_from_lan_hint(&cfg.remote.lan_hint),
         detect_lan_ip(),
@@ -53,12 +117,12 @@ pub fn build_onboarding_payload(cfg: &opensolar_core::AppConfig) -> OnboardingPa
         Some(cfg.site_name.clone()),
         cfg.remote.device_public_key.clone(),
         cfg.remote.claim_code.clone(),
-        None,
+        Some(ttl),
     )
 }
 
 pub async fn get_setup_state(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await.clone();
+    let cfg = ensure_fresh_claim(&state).await;
     let claimed = cfg.remote.claimed;
     let owner_exists = state.auth.owner_exists().await;
     let setup_required = state.auth.setup_required().await;
@@ -70,17 +134,28 @@ pub async fn get_setup_state(State(state): State<Arc<SharedState>>) -> impl Into
         "site_name": cfg.site_name,
     });
     // While unclaimed the first-run screens need the claim code and the
-    // onboarding URI; once claimed both disappear for good.
+    // onboarding URI; once claimed both disappear for good. The web
+    // flow also needs the expiry (shown honestly), the host/LAN IP,
+    // and whether the Pi is on its setup hotspot — the Wi-Fi step
+    // appears only then (Dec 11 2026 decision).
     if !claimed {
         let payload = build_onboarding_payload(&cfg);
+        let wifi = opensolar_sys::detect_wifi_status(&cfg.appliance.softap_ssid_prefix, false);
         body["claim_code"] = serde_json::json!(cfg.remote.claim_code);
+        body["claim_expires_at_unix"] = serde_json::json!(cfg.remote.claim_expires_at_unix);
         body["onboarding_uri"] = serde_json::json!(payload.to_uri());
+        body["onboarding_payload"] = serde_json::json!(payload.to_uri());
+        body["host"] = serde_json::json!(payload.host);
+        body["lan_ip"] = serde_json::json!(payload.ip);
+        body["softap_active"] = serde_json::json!(wifi.softap_active);
+    } else {
+        body["softap_active"] = serde_json::json!(false);
     }
     Json(body)
 }
 
 pub async fn get_onboarding_qr_svg(State(state): State<Arc<SharedState>>) -> Response {
-    let cfg = state.config.read().await.clone();
+    let cfg = ensure_fresh_claim(&state).await;
     if cfg.remote.claimed {
         return (
             StatusCode::GONE,
@@ -169,6 +244,9 @@ pub async fn post_setup_claim(
             .into_response();
     }
 
+    // An expired code rotates before the compare, so presenting a
+    // stale photographed QR fails against the fresh code.
+    ensure_fresh_claim(&state).await;
     let presented = normalize_claim_code(&req.claim_code).unwrap_or_default();
 
     // Single-use claim, made atomic (F2 race fix): the compare, the
@@ -222,6 +300,7 @@ pub async fn post_setup_claim(
     let new_code = generate_claim_code();
     let was_claimed = cfg.remote.claimed;
     cfg.remote.claim_code = new_code;
+    cfg.remote.claim_expires_at_unix = now_unix() + CLAIM_ROTATION_SECS;
     cfg.remote.claimed = true;
     let hdmi_mode = cfg.appliance.hdmi_mode;
     let kiosk_on_first_boot = cfg.appliance.kiosk_on_first_boot;
@@ -316,6 +395,26 @@ mod tests {
         );
         assert_eq!(host_from_lan_hint(&None), "opensolar.local");
         assert_eq!(host_from_lan_hint(&Some("".into())), "opensolar.local");
+    }
+
+    #[test]
+    fn claim_rotation_window_is_ten_minutes() {
+        assert_eq!(CLAIM_ROTATION_SECS, 600);
+        let now = 1_700_000_000;
+        // Fresh code: no rotation.
+        assert!(!claim_needs_rotation(
+            false,
+            "OSP-AAAA-BBBB",
+            now + 599,
+            now
+        ));
+        // Expired or unrecorded expiry (older configs): rotate.
+        assert!(claim_needs_rotation(false, "OSP-AAAA-BBBB", now, now));
+        assert!(claim_needs_rotation(false, "OSP-AAAA-BBBB", 0, now));
+        assert!(claim_needs_rotation(false, "", now + 599, now));
+        // Claimed sites never rotate from the setup path (re-pair
+        // rotation is the authenticated Settings endpoint).
+        assert!(!claim_needs_rotation(true, "OSP-AAAA-BBBB", 0, now));
     }
 
     #[test]

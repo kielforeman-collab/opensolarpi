@@ -191,6 +191,11 @@ async fn main() -> Result<()> {
     }
     if config.remote.claim_code.trim().is_empty() || config.remote.claim_code == "OSP-4829-RX12" {
         config.remote.claim_code = generate_claim_code();
+        config.remote.claim_expires_at_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+            + crate::setup::CLAIM_ROTATION_SECS;
         cfg_dirty = true;
     }
     if cfg_dirty {
