@@ -1888,3 +1888,39 @@ pre.codebox {
     order: 4;
   }
 }
+
+/* Alerts log (web cleanup P0): viewport-filling scroll region with a
+   visible scrollbar — the log used to be exactly as tall as its rows,
+   a small strip at the top of a mostly-empty window. */
+.main.alerts-main {
+  flex: 1;
+  min-height: 0;
+}
+.alerts-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.alerts-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.alerts-panel .events {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.alerts-panel .events::-webkit-scrollbar {
+  width: 10px;
+}
+.alerts-panel .events::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 5px;
+}

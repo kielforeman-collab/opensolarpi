@@ -556,19 +556,22 @@ export const SETTING_SUBPAGES = [
   'opensolarpi-settings-security-and-2fa'
 ] as const;
 
+// Labels must match the statusItems in opensolarpi-settings.lcars.json
+// exactly, and stems must name real files in ./layouts/ — the old
+// table matched only 3 of 14 rows, leaving 11 dead rows (audit P0).
 export const SETTING_SECTIONS: [string, string][] = [
   ['Site & Polling', 'opensolarpi-settings-site-and-polling'],
-  ['Alerts & Thresholds', 'opensolarpi-settings-alerts-and-thresholds'],
-  ['Display & Sound', 'opensolarpi-settings-display-and-sound'],
-  ['Wi-Fi & Network', 'opensolarpi-settings-wifi-and-network'],
-  ['System & Power', 'opensolarpi-settings-system-and-power'],
-  ['Generator & AGS', 'opensolarpi-settings-generator-and-ags'],
-  ['User & Admin', 'opensolarpi-settings-user-and-admin'],
-  ['Devices & Profiles', 'opensolarpi-settings-devices-and-profiles'],
-  ['Remote & Sites', 'opensolarpi-settings-remote-and-sites'],
-  ['Ecosystem & Integrations', 'opensolarpi-settings-ecosystem-and-integrations'],
-  ['TOU & Rates', 'opensolarpi-settings-tou-and-rates'],
-  ['Updates & Backup', 'opensolarpi-settings-updates-and-backup'],
+  ['Devices', 'opensolarpi-settings-devices'],
+  ['Write Safety', 'opensolarpi-settings-write-safety'],
+  ['Generator (AGS)', 'opensolarpi-settings-generator-ags'],
+  ['Battery & CAN-BMS', 'opensolarpi-settings-battery-and-can-bms'],
+  ['Load Shedding', 'opensolarpi-settings-load-shedding'],
+  ['Alerts', 'opensolarpi-settings-alerts'],
+  ['Homestead & Hardware', 'opensolarpi-settings-homestead-and-hardware'],
+  ['MQTT', 'opensolarpi-settings-mqtt'],
+  ['Plugins', 'opensolarpi-settings-plugins'],
+  ['OTA & Appliance', 'opensolarpi-settings-ota-and-appliance'],
+  ['Profiles', 'opensolarpi-settings-profiles'],
   ['Appearance', 'opensolarpi-settings-appearance'],
   ['Security & 2FA', 'opensolarpi-settings-security-and-2fa']
 ];
