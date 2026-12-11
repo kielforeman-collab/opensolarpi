@@ -34,7 +34,8 @@ mountOnboardingWizard(document.getElementById('onboarding')!, {
 });
 ```
 
-- `payload.ts` — parses/validates the `osp://onboard?...` QR payload.
+- `payload.ts` — parses/validates the plain setup-link QR payload
+  (`http://<ip>:8080/setup?...`; legacy `osp://onboard?...` also parses).
   Mirrors the daemon source of truth
   (`edge/crates/opensolar-core/src/onboarding.rs`), including its
   claim-code alphabet (`23456789ABCDEFGHJKLMNPQRSTUVWXYZ` — 2–9, A–Z

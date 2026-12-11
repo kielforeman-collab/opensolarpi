@@ -2275,10 +2275,11 @@ async fn setup_claim_flow_single_use_and_device_token() {
     assert_eq!(st["claimed"], false);
     assert_eq!(st["owner_exists"], false);
     assert_eq!(st["claim_code"], "OSP-2345-6789");
-    assert!(st["onboarding_uri"]
-        .as_str()
-        .unwrap()
-        .starts_with("osp://onboard?v=1&"));
+    let onboarding_uri = st["onboarding_uri"].as_str().unwrap();
+    assert!(
+        onboarding_uri.starts_with("http://") && onboarding_uri.contains(":8080/setup?v=1&"),
+        "QR payload must be a plain web link, got: {onboarding_uri}"
+    );
     let qr = client
         .get(format!("http://{addr}/api/v1/setup/onboarding-qr.svg"))
         .send()

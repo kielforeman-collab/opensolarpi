@@ -28,7 +28,8 @@ export type CameraState =
   | 'done';
 
 export interface QrScanResult {
-  /** Raw decoded text — expected to be an `osp://onboard?...` payload. */
+  /** Raw decoded text — expected to be a plain setup-link payload
+   *  (`http://<ip>:8080/setup?...`; legacy `osp://onboard?...` also parses). */
   text: string;
 }
 

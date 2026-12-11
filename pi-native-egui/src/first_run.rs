@@ -3,8 +3,10 @@
 //! Shown on first boot when no owner exists, and never again once the
 //! site is claimed. Two QRs, both EcLevel H with the UFP centre emblem
 //! (see `auth::qr_image_with_logo`):
-//! - Left: the onboarding payload (`osp://onboard?v=1&host=…&ip=…&site=…
-//!   &pub=…&claim=OSP-XXXX-XXXX&exp=…`) + the 8-char claim code in
+//! - Left: the onboarding payload (plain link
+//!   `http://<lan-ip>:8080/setup?v=1&host=…&ip=…&site=…&pub=…
+//!   &claim=OSP-XXXX-XXXX&exp=…`, openable by any phone camera) +
+//!   the 8-char claim code in
 //!   large type as the no-camera fallback.
 //! - Right: the Tailscale interactive-login URL, with states waiting /
 //!   waiting-for-approval / connected / login-expired / no-internet.
@@ -16,7 +18,7 @@
 //! - `GET /api/v1/setup/state` ->
 //!   `{claimed, owner_exists, setup_required, site_id, site_name,
 //!     claim_code?, onboarding_uri?}` — the URI is the canonical
-//!   `osp://onboard?v=1&host=…&site=…&pub=…&claim=…&exp=…&ip=…`
+//!   `http://<lan-ip>:8080/setup?v=1&host=…&site=…&pub=…&claim=…&exp=…&ip=…`
 //!   (optional `&name=…`), fresh 15-minute expiry per call.
 //! - `POST /api/v1/remote/tailscale/login/start` `{}` and
 //!   `GET /api/v1/remote/tailscale/login/status` ->
@@ -30,7 +32,7 @@
 //! to endpoints that exist today: `GET /api/v1/auth/status`
 //! (`setup_required` = unclaimed) + `GET /api/v1/remote/status`
 //! (`claim_code`, `site_id`, `device_public_key`, `lan_hint`), and
-//! the `osp://` payload is built client-side from those fields in the
+//! the setup-link payload is built client-side from those fields in the
 //! same canonical shape. A missing Tailscale login endpoint degrades
 //! to `TsState::Unavailable` instead of failing the screen. A daemon
 //! that does not answer at all degrades to a waiting state — the
@@ -57,7 +59,7 @@ pub struct SetupPoll {
     pub claimed: bool,
     /// A phone has connected but the claim has not completed yet.
     pub phone_connected: bool,
-    /// Full `osp://onboard?…` payload to encode, if known.
+    /// Full setup-link payload to encode, if known.
     pub payload: Option<String>,
     /// 8-char claim code (`OSP-XXXX-XXXX`), if known.
     pub claim_code: Option<String>,
@@ -152,8 +154,13 @@ pub fn build_onboarding_payload(
     claim: &str,
     exp_unix: u64,
 ) -> String {
+    // Plain web link (Dec 7 phone test: a custom osp:// scheme scans
+    // as "app not found" with no app installed). Authority is the LAN
+    // IP when known, else the mDNS host — same rule as the daemon's
+    // OnboardingPayload::to_uri.
+    let authority = if ip.is_empty() { host } else { ip };
     let mut uri = format!(
-        "osp://onboard?v=1&host={}&site={}&pub={}&claim={}&exp={}",
+        "http://{authority}:8080/setup?v=1&host={}&site={}&pub={}&claim={}&exp={}",
         api::url_encode(host),
         api::url_encode(site),
         api::url_encode(pubkey),
@@ -878,12 +885,13 @@ mod tests {
             "OSP-AB12-CD34",
             1790000000,
         );
-        assert!(p.starts_with("osp://onboard?v=1&"));
+        // Plain web link; authority is the LAN IP when known.
+        assert!(p.starts_with("http://192.168.1.42:8080/setup?v=1&"));
         // Canonical param order (daemon OnboardingPayload::to_uri):
         // v, host, site, pub, claim, exp, then &ip=.
-        assert!(
-            p.starts_with("osp://onboard?v=1&host=opensolar.local&site=osp-home&pub=ed25519%3A")
-        );
+        assert!(p.starts_with(
+            "http://192.168.1.42:8080/setup?v=1&host=opensolar.local&site=osp-home&pub=ed25519%3A"
+        ));
         assert!(p.ends_with("&ip=192.168.1.42"));
         for kv in [
             "host=opensolar.local",

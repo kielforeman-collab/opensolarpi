@@ -11,6 +11,8 @@ import {
 
 const NOW = 1_795_000_000; // fixed "now" for expiry tests
 const GOOD =
+  'http://192.168.1.42:8080/setup?v=1&host=opensolar.local&ip=192.168.1.42&site=site-1&name=Home&pub=ed25519:AAA&claim=OSP-ABCD-EFGH&exp=1795003600';
+const LEGACY_GOOD =
   'osp://onboard?v=1&host=opensolar.local&ip=192.168.1.42&site=site-1&name=Home&pub=ed25519:AAA&claim=OSP-ABCD-EFGH&exp=1795003600';
 
 describe('parseOnboardingPayload', () => {
@@ -26,6 +28,12 @@ describe('parseOnboardingPayload', () => {
       claimCode: 'OSP-ABCD-EFGH',
       exp: 1795003600
     });
+  });
+
+  it('still accepts the legacy osp:// form', () => {
+    expect(parseOnboardingPayload(LEGACY_GOOD, NOW)).toEqual(
+      parseOnboardingPayload(GOOD, NOW)
+    );
   });
 
   it('accepts a host-only payload (mDNS fallback path)', () => {

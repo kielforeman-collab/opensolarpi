@@ -5,7 +5,8 @@
 //!   whether an owner exists yet, plus the current onboarding payload
 //!   while unclaimed.
 //! - `GET /api/v1/setup/onboarding-qr.svg` — public while unclaimed;
-//!   renders the versioned `osp://onboard` QR at error-correction H.
+//!   renders the versioned plain-link setup QR
+//!   (`http://<lan-ip>:8080/setup?...`) at error-correction H.
 //! - `POST /api/v1/setup/claim` — public, LAN/SoftAP only, never via
 //!   remote access. The phone presents the 8-char claim code (scanned or typed)
 //!   plus its device public key; the daemon verifies it, marks the site

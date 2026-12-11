@@ -4,8 +4,14 @@
  * Canonical shape (single source of truth: the daemon's
  * `edge/crates/opensolar-core/src/onboarding.rs`, Phase 1 #3):
  *
- *   osp://onboard?v=1&host=opensolar.local&ip=<lan-ip>&site=<site-id>
- *     &pub=<ed25519 device key>&claim=OSP-XXXX-XXXX&exp=<unix-expiry>
+ *   http://<lan-ip>:8080/setup?v=1&host=opensolar.local&ip=<lan-ip>
+ *     &site=<site-id>&pub=<ed25519 device key>&claim=OSP-XXXX-XXXX
+ *     &exp=<unix-expiry>
+ *
+ * A plain web link any phone camera can open (the legacy osp://onboard
+ * custom scheme scanned as "app not found" with no app installed);
+ * this parser still accepts the legacy form for in-app scans of older
+ * codes.
  *
  * `host` and `ip` are both optional but at least one must be present.
  * Reach order follows the daemon spec (onboarding.rs): `host` (mDNS) is
@@ -95,8 +101,10 @@ function isValidIpv4(s: string): boolean {
 }
 
 /**
- * Parse an `osp://onboard?...` QR payload. `nowSeconds` is injectable for
- * tests (defaults to the current time).
+ * Parse an onboarding QR payload: the canonical plain link
+ * `http://<ip-or-host>:8080/setup?...` or the legacy
+ * `osp://onboard?...`. `nowSeconds` is injectable for tests (defaults
+ * to the current time).
  *
  * @throws PayloadParseError with a machine-readable `code` for UI copy.
  */
@@ -108,11 +116,14 @@ export function parseOnboardingPayload(raw: string, nowSeconds?: number): Onboar
   } catch {
     throw new PayloadParseError('not-osp-url', 'Not a URL — is that the OpenSolarPi QR code?');
   }
-  if (url.protocol !== 'osp:') {
-    throw new PayloadParseError('wrong-scheme', `Expected an osp:// code, got ${url.protocol}`);
-  }
-  if (url.hostname.toLowerCase() !== 'onboard') {
-    throw new PayloadParseError('not-osp-url', 'Not an onboarding code (expected osp://onboard)');
+  const isLegacy = url.protocol === 'osp:' && url.hostname.toLowerCase() === 'onboard';
+  const isSetupLink =
+    url.protocol === 'http:' && url.port === '8080' && url.pathname === '/setup';
+  if (!isLegacy && !isSetupLink) {
+    throw new PayloadParseError(
+      url.protocol === 'osp:' || url.protocol === 'http:' ? 'not-osp-url' : 'wrong-scheme',
+      'Not an OpenSolarPi setup code (expected an http://…:8080/setup link)'
+    );
   }
   const q = url.searchParams;
   const version = q.get('v');

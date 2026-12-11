@@ -93,7 +93,7 @@ confirm UI on the phone is still open — `confirmDetectionCandidate`
 is exported for it, but the wizard records the step without persisting
 the pick yet (the web wizard already does the full flow).
 
-## 4. QR payload — `osp://onboard?...` (Phase 1 #3, LANDED in daemon)
+## 4. QR payload — plain setup link (Phase 1 #3, LANDED in daemon)
 
 Source of truth: `edge/crates/opensolar-core/src/onboarding.rs`
 (`OnboardingPayload::to_uri` / `parse`, `normalize_claim_code`).
@@ -103,9 +103,16 @@ including its claim-code alphabet (`23456789ABCDEFGHJKLMNPQRSTUVWXYZ` —
 payload TTL.
 
 ```
-osp://onboard?v=1&host=opensolar.local&ip=<lan-ip>&site=<site-id>
+http://<lan-ip>:8080/setup?v=1&host=opensolar.local&ip=<lan-ip>&site=<site-id>
   &name=<site-name>?&pub=<ed25519 device key>&claim=OSP-XXXX-XXXX&exp=<unix-expiry>
 ```
+
+A plain web link any phone camera can open — the original
+`osp://onboard` custom scheme scanned as "app not found" on a phone
+with no app installed (Kiel's Dec 7 phone test), so the daemon now
+emits the link form (authority = LAN IP when known, else mDNS host)
+and the PWA `/setup` screen claims from its parameters. Parsers
+still accept the legacy `osp://onboard?...` form.
 
 Parsed by `mobile/src/onboarding/payload.ts`. `host` and `ip` are each
 optional but at least one must be present; `exp` is unix seconds and an

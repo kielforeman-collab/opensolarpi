@@ -1,12 +1,22 @@
 //! Versioned first-boot onboarding QR payload — the single source of truth
-//! for the `osp://onboard` URI shared by the Pi (egui/Slint/web first-run
+//! for the setup link shared by the Pi (egui/Slint/web first-run
 //! screens), the phone app, and the PWA.
 //!
-//! Canonical shape (Phase 1 #3):
+//! Canonical shape (Phase 1 #3; plain-link form since the Dec 7 phone
+//! test showed a custom `osp://` scheme scans as "app not found" on a
+//! phone with no app installed):
 //! ```text
-//! osp://onboard?v=1&host=opensolar.local&ip=<lan-ip>&site=<site-id>
-//!     &pub=<ed25519 device key>&claim=OSP-XXXX-XXXX&exp=<unix-expiry>
+//! http://<lan-ip>:8080/setup?v=1&host=opensolar.local&ip=<lan-ip>
+//!     &site=<site-id>&pub=<ed25519 device key>&claim=OSP-XXXX-XXXX
+//!     &exp=<unix-expiry>
 //! ```
+//! A phone camera opens that as a plain web link: the daemon serves the
+//! PWA setup screen at `/setup`, which reads the same parameters and
+//! drives the claim. The URL authority is the LAN IP when known (mDNS
+//! does not resolve everywhere, notably Android Chrome), else the mDNS
+//! host. [`OnboardingPayload::parse`] still accepts the legacy
+//! `osp://onboard?...` form so older printed/screenshotted codes and
+//! the phone app's in-app scanner keep working.
 //!
 //! LAN-first: the phone reaches the Pi at `host` (mDNS, `opensolar.local`)
 //! with `ip` as the fallback when mDNS does not resolve (notably Android
@@ -32,8 +42,16 @@ pub const ONBOARDING_PAYLOAD_VERSION: u32 = 1;
 /// is still current.
 pub const ONBOARDING_PAYLOAD_TTL_SECS: i64 = 900;
 
-/// URI scheme + host for the onboarding payload.
-pub const ONBOARDING_URI_SCHEME: &str = "osp://onboard";
+/// Legacy custom-scheme prefix for the onboarding payload. No longer
+/// emitted (a phone without the app scans it as "app not found");
+/// [`OnboardingPayload::parse`] still accepts it.
+pub const ONBOARDING_LEGACY_URI_SCHEME: &str = "osp://onboard";
+
+/// Port the daemon serves the PWA on; the QR link points here.
+pub const ONBOARDING_SETUP_PORT: u16 = 8080;
+
+/// Path of the daemon-served setup screen the QR link opens.
+pub const ONBOARDING_SETUP_PATH: &str = "/setup";
 
 /// The Crockford-style alphabet used by claim codes (no 0/O/1/I; L is allowed).
 pub const CLAIM_CODE_ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -162,7 +180,10 @@ impl OnboardingPayload {
         }
     }
 
-    /// Serializes to the canonical `osp://onboard?...` URI.
+    /// Serializes to the canonical plain web link
+    /// `http://<ip-or-host>:8080/setup?...` a phone camera can open
+    /// with no app installed. The pairing parameters are unchanged
+    /// from the legacy `osp://onboard` form.
     pub fn to_uri(&self) -> String {
         let mut q = format!(
             "v={}&host={}&site={}&pub={}&claim={}&exp={}",
@@ -179,18 +200,19 @@ impl OnboardingPayload {
         if let Some(name) = &self.site_name {
             q.push_str(&format!("&name={}", percent_encode(name)));
         }
-        format!("{ONBOARDING_URI_SCHEME}?{q}")
+        // Authority: LAN IP when known (reachable even where mDNS is
+        // not), else the mDNS host. Both stay in the query as well so
+        // parsers keep the full reach-order information.
+        let authority = self.ip.as_deref().unwrap_or(&self.host);
+        format!("http://{authority}:{ONBOARDING_SETUP_PORT}{ONBOARDING_SETUP_PATH}?{q}")
     }
 
-    /// Parses and validates an `osp://onboard?...` URI. Rejects unknown
-    /// versions, malformed claim codes, missing required fields, and
-    /// expired payloads.
+    /// Parses and validates an onboarding payload: the canonical plain
+    /// link `http://<ip-or-host>:8080/setup?...`, or the legacy
+    /// `osp://onboard?...` form. Rejects unknown versions, malformed
+    /// claim codes, missing required fields, and expired payloads.
     pub fn parse(uri: &str) -> Result<Self, String> {
-        let query = uri
-            .strip_prefix(ONBOARDING_URI_SCHEME)
-            .ok_or_else(|| format!("onboarding payload must start with {ONBOARDING_URI_SCHEME}"))?
-            .strip_prefix('?')
-            .ok_or_else(|| "onboarding payload has no query string".to_string())?;
+        let query = extract_query(uri)?;
 
         let mut get = |key: &str| -> Option<String> {
             query.split('&').find_map(|pair| {
@@ -247,6 +269,31 @@ impl OnboardingPayload {
     }
 }
 
+/// Extracts the query string from either payload form, validating the
+/// envelope: legacy `osp://onboard?...`, or
+/// `http://<authority>:8080/setup?...` with a non-empty authority.
+fn extract_query(uri: &str) -> Result<&str, String> {
+    if let Some(rest) = uri.strip_prefix(ONBOARDING_LEGACY_URI_SCHEME) {
+        return rest
+            .strip_prefix('?')
+            .ok_or_else(|| "onboarding payload has no query string".to_string());
+    }
+    let (base, query) = uri
+        .split_once('?')
+        .ok_or_else(|| "onboarding payload has no query string".to_string())?;
+    let authority = base
+        .strip_prefix("http://")
+        .and_then(|rest| rest.strip_suffix(ONBOARDING_SETUP_PATH))
+        .and_then(|rest| rest.strip_suffix(&format!(":{ONBOARDING_SETUP_PORT}")))
+        .filter(|a| !a.is_empty() && !a.contains(['/', ':', '@']));
+    match authority {
+        Some(_) => Ok(query),
+        None => Err(format!(
+            "onboarding payload must be http://<host>:{ONBOARDING_SETUP_PORT}{ONBOARDING_SETUP_PATH}?... (or legacy {ONBOARDING_LEGACY_URI_SCHEME}?...)"
+        )),
+    }
+}
+
 /// Best-effort LAN IPv4 of this host: opens a UDP socket to a public
 /// address (no packets are sent — `connect` only selects the source
 /// address the kernel would use) and reads the local address back.
@@ -282,7 +329,12 @@ mod tests {
     fn round_trip_uri_parse() {
         let p = sample();
         let uri = p.to_uri();
-        assert!(uri.starts_with("osp://onboard?v=1&"));
+        // Plain web link a phone camera can open; authority is the LAN
+        // IP when known, parameters unchanged.
+        assert!(
+            uri.starts_with("http://192.168.1.42:8080/setup?v=1&"),
+            "unexpected payload link: {uri}"
+        );
         let back = OnboardingPayload::parse(&uri).unwrap();
         assert_eq!(back, p);
     }
@@ -298,10 +350,23 @@ mod tests {
             "OSP-ABCD-EFGH",
             None,
         );
+        // No LAN IP known: the mDNS host becomes the authority.
+        assert!(p
+            .to_uri()
+            .starts_with("http://opensolar.local:8080/setup?v=1&"));
         let back = OnboardingPayload::parse(&p.to_uri()).unwrap();
         assert_eq!(back.ip, None);
         assert_eq!(back.site_name, None);
         assert_eq!(back.claim_code, "OSP-ABCD-EFGH");
+    }
+
+    #[test]
+    fn parse_still_accepts_legacy_osp_scheme() {
+        let p = sample();
+        let legacy = p
+            .to_uri()
+            .replacen("http://192.168.1.42:8080/setup", "osp://onboard", 1);
+        assert_eq!(OnboardingPayload::parse(&legacy).unwrap(), p);
     }
 
     #[test]
@@ -324,6 +389,8 @@ mod tests {
     #[test]
     fn parse_rejects_wrong_scheme_missing_fields_and_bad_claim() {
         assert!(OnboardingPayload::parse("https://example.com/?v=1").is_err());
+        assert!(OnboardingPayload::parse("http://192.168.1.42:8080/other?v=1").is_err());
+        assert!(OnboardingPayload::parse("http://192.168.1.42/setup?v=1").is_err());
         assert!(OnboardingPayload::parse("osp://onboard?v=1&host=x").is_err());
         let mut p = sample();
         p.claim_code = "OSP-0000-0000".into();
