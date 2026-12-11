@@ -9,6 +9,18 @@
   import ControlsView from './lib/components/ControlsView.svelte';
   import SoundToggle from './lib/components/SoundToggle.svelte';
   import { playUiSound, playAlertSound, setLcarsActive } from './lib/sounds';
+  import {
+    MENU_GROUPS,
+    PHONE_LABELS,
+    PHONE_PAGES,
+    VIEW_LABELS,
+    isView,
+    stepMainView,
+    stepPhonePage,
+    swipeStep,
+    type PhonePage,
+    type View
+  } from './lib/mobileNav';
   import { applyTheme, getTheme, resolveInitialTheme } from './lib/themes';
   import RemotePortal from './lib/components/RemotePortal.svelte';
   import SetupScreen from './lib/components/SetupScreen.svelte';
@@ -63,7 +75,6 @@
   // on as sections inside these views — nothing was deleted. Chat is
   // not a view any more: the offline voice listener lives in the
   // title bar (TitleBarVoice) on every page.
-  type View = 'overview' | 'energy' | 'devices' | 'controls' | 'alerts' | 'settings';
   type SettingsSection = 'settings' | 'remote' | 'ecosystem' | 'kiosk';
 
   // Kiosk mode (?kiosk=1): glanceable Victron-style power-flow screen for
@@ -85,9 +96,7 @@
   // wizard's "View it in Devices" link after a device is confirmed.
   const initialView: View = ((): View => {
     const v = params?.get('view');
-    return v === 'overview' || v === 'energy' || v === 'devices' || v === 'controls' || v === 'alerts' || v === 'settings'
-      ? v
-      : 'overview';
+    return isView(v) ? v : 'overview';
   })();
 
   let activeView = $state<View>(initialView);
@@ -130,18 +139,13 @@
   // segmented control. Other themes keep the 1/6/12/24 H buttons.
   let overviewRange = $state<'24h' | '7d'>('24h');
 
-  // Overview phone pages (mockup layout only): Flow / Battery / System /
-  // Log — tab menu + Prev/Next + swipe. On desktop the wrappers are
-  // display:contents, so all four pages show stacked exactly as before.
-  type PhonePage = 'flow' | 'battery' | 'system' | 'log';
-  const PHONE_PAGES: PhonePage[] = ['flow', 'battery', 'system', 'log'];
-  const PHONE_LABELS: Record<PhonePage, string> = {
-    flow: 'Flow',
-    battery: 'Battery',
-    system: 'System',
-    log: 'Log'
-  };
+  // Overview phone pages: Flow / Battery / System / Log — tab menu +
+  // Prev/Next + swipe (see lib/mobileNav.ts). On desktop the wrappers
+  // are display:contents, so all four pages show stacked as before.
   let phonePage = $state<PhonePage>('flow');
+  // Mobile hamburger drawer (≤900px): the full desktop menu plus the
+  // lock / notifications / admin rows that leave the title bar.
+  let menuOpen = $state(false);
   function setPhonePage(page: PhonePage) {
     if (!PHONE_PAGES.includes(page)) return;
     phonePage = page;
@@ -293,6 +297,7 @@
   function goView(view: View, section?: SettingsSection) {
     activeView = view;
     if (view === 'settings' && section) settingsSection = section;
+    menuOpen = false;
     playUiSound('view');
     if (view === 'energy') loadHistory(historyHours);
     if (view === 'overview' && isMockupLayout) loadHistory(overviewRange === '7d' ? 168 : 24);
@@ -486,7 +491,12 @@
     clockTimer = setInterval(() => (now = Date.now()), 1000);
     document.addEventListener('touchstart', onTouchStart, { passive: true });
     document.addEventListener('touchend', onTouchEnd, { passive: true });
+    document.addEventListener('keydown', onKeydown);
   });
+
+  function onKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape') menuOpen = false;
+  }
 
   onDestroy(() => {
     stopEdgeTokenRefresh();
@@ -494,12 +504,14 @@
     if (clockTimer) clearInterval(clockTimer);
     document.removeEventListener('touchstart', onTouchStart);
     document.removeEventListener('touchend', onTouchEnd);
+    document.removeEventListener('keydown', onKeydown);
   });
 
-  // Phone swipe (mockup layout only, ≤900px): inside Overview a swipe
-  // moves between its four pages; on the other main views it moves
-  // between Overview / Energy / Devices / Controls. Swipes starting on
-  // a slider, switch, form field or the chart are left alone.
+  // Phone swipe (≤900px, every theme): inside Overview a swipe moves
+  // between its four pages; on the other main views it moves between
+  // Overview / Energy / Devices / Controls. Swipes starting on a
+  // slider, switch, form field or the chart are left alone, as are
+  // swipes while the hamburger drawer is open.
   let swipeX: number | null = null;
   let swipeY: number | null = null;
   let swipeSkip = false;
@@ -522,26 +534,19 @@
       swipeX = null;
       return;
     }
-    if (!isMockupLayout || !window.matchMedia('(max-width: 900px)').matches) {
+    if (menuOpen || !window.matchMedia('(max-width: 900px)').matches) {
       swipeX = null;
       return;
     }
     const t = e.changedTouches[0];
-    const dx = t.clientX - swipeX;
-    const dy = t.clientY - swipeY;
+    const dir = swipeStep(t.clientX - swipeX, t.clientY - swipeY);
     swipeX = null;
-    if (Math.abs(dx) < 64 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
-    const dir = dx < 0 ? 1 : -1;
+    if (dir === 0) return;
     if (activeView === 'overview') {
-      const idx = PHONE_PAGES.indexOf(phonePage);
-      setPhonePage(PHONE_PAGES[Math.max(0, Math.min(PHONE_PAGES.length - 1, idx + dir))]);
+      setPhonePage(stepPhonePage(phonePage, dir));
     } else {
-      const mainViews: View[] = ['overview', 'energy', 'devices', 'controls'];
-      const idx = mainViews.indexOf(activeView);
-      if (idx >= 0) {
-        const nv = mainViews[Math.max(0, Math.min(mainViews.length - 1, idx + dir))];
-        if (nv !== activeView) goView(nv);
-      }
+      const nv = stepMainView(activeView, dir);
+      if (nv !== activeView) goView(nv);
     }
   }
 
@@ -1142,19 +1147,17 @@
           </div>
         {/if}
 
-        {#if isMockupLayout}
-          <nav class="phone-pager" aria-label="Overview sections — tap or swipe to switch">
-            {#each PHONE_PAGES as p}
-              <button
-                class:active={phonePage === p}
-                aria-current={phonePage === p ? 'page' : undefined}
-                onclick={() => setPhonePage(p)}
-              >
-                {PHONE_LABELS[p]}
-              </button>
-            {/each}
-          </nav>
-        {/if}
+        <nav class="phone-pager" aria-label="Overview sections — tap or swipe to switch">
+          {#each PHONE_PAGES as p}
+            <button
+              class:active={phonePage === p}
+              aria-current={phonePage === p ? 'page' : undefined}
+              onclick={() => setPhonePage(p)}
+            >
+              {PHONE_LABELS[p]}
+            </button>
+          {/each}
+        </nav>
 
         <!-- Phone page: Flow — the flow schematic + TODAY scoreboard -->
         <div class="phone-page" data-phone-page="flow" class:active={phonePage === 'flow'}>
@@ -1511,29 +1514,25 @@
           </div>
         </section>
         </div><!-- /phone-page log -->
-        {#if isMockupLayout}
-          <div class="phone-pagenav">
-            <button
-              class="btn"
-              disabled={phonePage === 'flow'}
-              onclick={() =>
-                setPhonePage(PHONE_PAGES[Math.max(0, PHONE_PAGES.indexOf(phonePage) - 1)])}
-            >
-              ← Prev
-            </button>
-            <span class="pg-lab mono">
-              {PHONE_PAGES.indexOf(phonePage) + 1} of 4 · {PHONE_LABELS[phonePage]}
-            </span>
-            <button
-              class="btn"
-              disabled={phonePage === 'log'}
-              onclick={() =>
-                setPhonePage(PHONE_PAGES[Math.min(3, PHONE_PAGES.indexOf(phonePage) + 1)])}
-            >
-              Next →
-            </button>
-          </div>
-        {/if}
+        <div class="phone-pagenav">
+          <button
+            class="btn"
+            disabled={phonePage === 'flow'}
+            onclick={() => setPhonePage(stepPhonePage(phonePage, -1))}
+          >
+            ← Prev
+          </button>
+          <span class="pg-lab mono">
+            {PHONE_PAGES.indexOf(phonePage) + 1} of 4 · {PHONE_LABELS[phonePage]}
+          </span>
+          <button
+            class="btn"
+            disabled={phonePage === 'log'}
+            onclick={() => setPhonePage(stepPhonePage(phonePage, 1))}
+          >
+            Next →
+          </button>
+        </div>
       {:else if activeView === 'devices'}
         <DevicesView
           {snap}
@@ -1679,9 +1678,12 @@
     </main>
   </div>
 
-  <!-- ============ BOTTOM NAV (≤900px) ============ -->
+  <!-- ============ BOTTOM NAV (mobile only, ≤900px) ============
+       Four most-used destinations + Menu. The hamburger drawer holds
+       the full desktop menu; Alerts/Settings live there, with the
+       unresolved-alert badge on Menu so nothing is hidden. -->
   <nav class="bottomnav" aria-label="Primary mobile">
-    <div class="row" class:four={isMockupLayout}>
+    <div class="row">
       <button class:active={activeView === 'overview'} onclick={() => goView('overview')}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5" /><rect x="14" y="3" width="7" height="5" rx="1.5" /><rect x="14" y="12" width="7" height="9" rx="1.5" /><rect x="3" y="16" width="7" height="5" rx="1.5" /></svg>
         Overview
@@ -1698,18 +1700,82 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 8h10M18 8h2M4 16h2M10 16h10" /><circle cx="16" cy="8" r="2.2" /><circle cx="8" cy="16" r="2.2" /></svg>
         Controls
       </button>
-      {#if !isMockupLayout}
-        <button class:active={activeView === 'alerts'} onclick={() => goView('alerts')}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8" /><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0" /></svg>
-          Alerts
-          {#if alertCount > 0}<span class="badge">{alertCount}</span>{/if}
-        </button>
-        <button class:active={activeView === 'settings'} onclick={() => goView('settings')}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.9 2.9l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.9-2.9l.1-.1a1.7 1.7 0 0 0-.3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.9-2.9l.1.1a1.7 1.7 0 0 0 1.9.3h0a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5h0a1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.9 2.9l-.1.1a1.7 1.7 0 0 0-.3 1.9v0a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.4 1z" /></svg>
-          Settings
-        </button>
-      {/if}
+      <button
+        class:active={menuOpen || activeView === 'alerts' || activeView === 'settings'}
+        aria-expanded={menuOpen}
+        aria-haspopup="true"
+        onclick={() => (menuOpen = !menuOpen)}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+        Menu
+        {#if alertCount > 0}<span class="badge">{alertCount}</span>{/if}
+      </button>
     </div>
   </nav>
+
+  <!-- Hamburger drawer (mobile only): full desktop menu, plus the
+       lock / notifications / admin / connection rows that leave the
+       one-row title bar. No chat/voice entry — voice is Pi-only. -->
+  {#if menuOpen}
+    <button class="menu-backdrop" aria-label="Close menu" onclick={() => (menuOpen = false)}></button>
+    <div class="mobile-menu" role="menu" aria-label="All sections">
+      {#each MENU_GROUPS as group}
+        <div class="navlabel">{group.label}</div>
+        {#each group.views as v}
+          <button
+            class="menu-row"
+            class:active={activeView === v}
+            role="menuitem"
+            aria-current={activeView === v ? 'page' : undefined}
+            onclick={() => goView(v)}
+          >
+            <span>{VIEW_LABELS[v]}</span>
+            {#if v === 'alerts' && alertCount > 0}<span class="badge">{alertCount}</span>{/if}
+          </button>
+        {/each}
+      {/each}
+      <div class="navlabel">This device</div>
+      <button class="menu-row" role="menuitem" onclick={() => goView('settings', 'remote')}>
+        <span>
+          <span class="dot" class:live={wsConnected}></span>
+          {activeConn.transport === 'tailscale' ? 'Tailscale' : 'LAN connected'}
+          <span class="mono menu-sub">{lanHost}</span>
+        </span>
+      </button>
+      {#if snap?.active_tou_tier}
+        <div class="menu-row menu-info mono">
+          TOU: {snap.active_tou_tier} (${snap.active_tou_rate_usd?.toFixed(2)}/kWh)
+        </div>
+      {/if}
+      {#if activeConn.transport === 'lan' && edgeAuth}
+        <button
+          class="menu-row"
+          role="menuitem"
+          onclick={() => {
+            menuOpen = false;
+            if (edgeAuth.authenticated) handleEdgeLogout();
+            else {
+              showAuthPanel = true;
+              window.scrollTo({ top: 0 });
+            }
+          }}
+        >
+          <span>
+            {edgeAuth.authenticated
+              ? 'Admin unlocked — Lock session'
+              : edgeAuth.setup_required
+                ? 'Pair / Admin sign-in'
+                : 'Admin sign in'}
+          </span>
+        </button>
+      {/if}
+      {#if theme.id === 'lcars'}
+        <div class="menu-row menu-info"><SoundToggle /></div>
+      {/if}
+      <div class="menu-foot mono">
+        {siteName} · OpenSolarPi v{snap?.system.version ?? '0.1.0'}
+      </div>
+    </div>
+  {/if}
   {/if}
 </div>

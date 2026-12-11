@@ -1448,12 +1448,9 @@ pre.codebox {
 
 .bottomnav .row {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  /* Four most-used destinations + Menu (hamburger). */
+  grid-template-columns: repeat(5, 1fr);
   gap: 4px;
-}
-
-.bottomnav .row.four {
-  grid-template-columns: repeat(4, 1fr);
 }
 
 .bottomnav button {
@@ -1488,6 +1485,83 @@ pre.codebox {
   position: absolute;
   top: 2px;
   right: calc(50% - 22px);
+}
+
+/* Hamburger drawer (mobile only): full desktop menu above the bottom
+   bar. Rendered only while open; hidden outright above 900px so a
+   resize/rotate to desktop can never strand it over the sidebar. */
+.menu-backdrop,
+.mobile-menu {
+  display: none;
+}
+@media (max-width: 900px) {
+  .menu-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 28;
+    background: rgba(0, 0, 0, 0.45);
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+  }
+  .mobile-menu {
+    display: block;
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: calc(72px + env(safe-area-inset-bottom));
+    z-index: 29;
+    max-height: min(70dvh, 560px);
+    overflow-y: auto;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.28);
+    padding: 10px;
+  }
+  .mobile-menu .navlabel {
+    padding: 10px 10px 4px;
+  }
+  .mobile-menu .menu-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    min-height: 48px;
+    padding: 10px;
+    border: 0;
+    border-radius: 10px;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+  }
+  .mobile-menu .menu-row.active {
+    color: var(--solar);
+    background: var(--solar-soft);
+  }
+  .mobile-menu .menu-info {
+    cursor: default;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+  .mobile-menu .menu-sub {
+    display: block;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+  .mobile-menu .menu-foot {
+    padding: 10px;
+    font-size: 11.5px;
+    color: var(--text-faint);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1550,7 +1624,29 @@ pre.codebox {
     display: block;
   }
   .main {
-    padding: 16px 14px 110px;
+    /* Clear the fixed bottom bar + home-indicator safe area. */
+    padding: 16px 14px calc(96px + env(safe-area-inset-bottom));
+  }
+  /* One-row title bar on mobile: no chat/voice icon (voice is
+     Pi-only), and lock / notifications / admin / connection chips
+     move under the hamburger drawer. */
+  .topbar .tbv,
+  .mockup-topbar .icon-btn,
+  .topbar-meta {
+    display: none;
+  }
+  .topbar {
+    flex-wrap: nowrap;
+    padding: 10px 12px;
+  }
+  .topbar .brand {
+    min-width: 0;
+  }
+  .brand-title,
+  .brand-sub {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .mockup-topbar {
     padding: 10px 12px;
@@ -1602,15 +1698,16 @@ pre.codebox {
   .ring {
     margin: 0 auto;
   }
-  .topbar {
-    flex-wrap: wrap;
-  }
 }
 
 @media (max-width: 480px) {
   .mockup-topbar .brand-mini {
     font-size: 0;
     gap: 0;
+  }
+  /* One title-bar row down to 320px: the hardware line yields. */
+  .brand-sub {
+    display: none;
   }
   .mockup-topbar .icon-btn {
     width: 38px;
@@ -1654,7 +1751,7 @@ pre.codebox {
   }
 }
 
-/* Narrowest phones (320–380px): the six-button bottom nav only fits if
+/* Narrowest phones (320–380px): the five-button bottom nav only fits if
    the buttons may shrink below their min-content width. */
 @media (max-width: 380px) {
   .bottomnav {
@@ -1778,14 +1875,16 @@ pre.codebox {
   color: var(--text-muted);
 }
 
-/* Phone pages: hidden pager/nav on desktop; the four page wrappers
-   are display:contents so everything stacks exactly as before. */
-.mockup-layout .phone-pager,
-.mockup-layout .phone-pagenav {
+/* Phone pages (every theme): hidden pager/nav on desktop; the four
+   page wrappers are display:contents so everything stacks exactly as
+   before. At phone widths one page shows at a time — tap the pager,
+   Prev/Next, or swipe. */
+.phone-pager,
+.phone-pagenav {
   display: none;
 }
 @media (min-width: 901px) {
-  .mockup-layout .phone-page {
+  .phone-page {
     display: contents;
   }
 }
@@ -1798,7 +1897,7 @@ pre.codebox {
   .mockup-layout .ss-fresh {
     margin-left: 0;
   }
-  .mockup-layout .phone-pager {
+  .phone-pager {
     display: flex;
     gap: 5px;
     position: sticky;
@@ -1811,7 +1910,7 @@ pre.codebox {
     padding: 5px;
     margin-bottom: 14px;
   }
-  .mockup-layout .phone-pager button {
+  .phone-pager button {
     flex: 1 1 0;
     min-height: 44px;
     border-radius: 8px;
@@ -1824,45 +1923,45 @@ pre.codebox {
     background: none;
     border: 0;
   }
-  .mockup-layout .phone-pager button.active {
+  .phone-pager button.active {
     background: var(--solar-soft);
     color: var(--solar);
   }
-  .mockup-layout .phone-page {
+  .phone-page {
     display: none;
   }
-  .mockup-layout .phone-page.active {
+  .phone-page.active {
     display: block;
   }
-  .mockup-layout .phone-page .grid-2,
-  .mockup-layout .phone-page .grid-3,
-  .mockup-layout .phone-page .grid-2b {
+  .phone-page .grid-2,
+  .phone-page .grid-3,
+  .phone-page .grid-2b {
     margin-bottom: 0;
   }
   /* Battery detail leads its own page; the chart sits below it. */
-  .mockup-layout .phone-page[data-phone-page='battery'] .grid-2 {
+  .phone-page[data-phone-page='battery'] .grid-2 {
     display: flex;
     flex-direction: column;
     gap: 14px;
   }
-  .mockup-layout #batteryCard {
+  .phone-page #batteryCard {
     order: -1;
   }
-  .mockup-layout .phone-pagenav {
+  .phone-pagenav {
     display: flex;
     align-items: center;
     gap: 10px;
     margin-top: 14px;
   }
-  .mockup-layout .phone-pagenav .btn {
+  .phone-pagenav .btn {
     flex: 1;
     min-height: 48px;
   }
-  .mockup-layout .phone-pagenav .btn:disabled {
+  .phone-pagenav .btn:disabled {
     opacity: 0.4;
     cursor: default;
   }
-  .mockup-layout .phone-pagenav .pg-lab {
+  .phone-pagenav .pg-lab {
     font-size: 12.5px;
     font-weight: 600;
     color: var(--text-faint);
