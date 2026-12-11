@@ -1,24 +1,55 @@
+# RUiXU Lithi2-16 — PACE BMS vendor map (DOCUMENTED, UNVERIFIED)
+#
+# Provenance (see ~/workspace/ruixu-manuals/register-map-report.md §5, 2026-12-10):
+# - PACE BMS Modbus Protocol for RS485 V1.3 (2017-06-27), vendor-published,
+#   §4.1 "Data acquisition". Transport: Modbus RTU, 9600 baud, 8N1,
+#   slave/unit ID 1 by default, big-endian, 0-based addressing, FC 0x03 read.
+# - Sign convention (printed in the document): pack current is POSITIVE
+#   while CHARGING, negative while discharging — the OPPOSITE of the
+#   Deye/Sunsynk battery-power convention. Do not conflate them.
+# - Same register map as ruixu_rxlfp48100.yaml (the Lithi2-16 is the
+#   SUNON 12 bundle battery and shares the 16S PACE BMS map); only the
+#   pack metadata differs (16 kWh / 314 Ah vs 5.12 kWh / 100 Ah).
+# - This map REPLACES the previous repo map (2026-12-10), which had the
+#   same errors as the old RX-LFP48100 map (voltage/current swapped, SOC
+#   scale 0.1, cycles at 6, cell voltages off by one).
+#
+# Status: support `documented` (vendor-published map transcribed) but
+# `register_map_verified: false` — NOT verified against a live Lithi2-16
+# pack. Whether the pack speaks standard PACE_MODBUS or a RUiXU variant
+# is UNCONFIRMED and needs the Phase 3 live scan.
 id: ruixu_lithi2_16
 vendor: RUiXU
 model: Lithi2-16 (16kWh 51.2V 16S LiFePO4 BMS)
 kind: battery_bms
 
 firmware:
-  support: unverified_map
-  support_note: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
+  support: documented
+  support_note: "register map from PACE-BMS-Modbus-Protocol-for-RS485-V1.3 §4.1 (vendor-published), unverified by live scan — pack may speak standard PACE or a RUiXU variant"
   pack_access: via_master
+  poll_fc: holding
+  rtu:
+    baud: 9600
+    parity: none
+    stop_bits: 1
   nominal_v: 51.2
   capacity_kwh: 16.0
   capacity_ah: 314
 phase_config: single_phase230
 description: >
   Direct RS485 Modbus BMS profile for RUiXU Lithi2-16 (16kWh 51.2V 16S LiFePO4 BMS).
-  Provides pack SOC, SOH, cycles, MOSFET state, temperatures, and all 16 cell voltages (mV).
+  Provides pack SOC, SOH, cycles, warning/protection/status/balance flags,
+  temperatures, and all 16 cell voltages (mV).
   For the RX-LFP48100 rack-mount pack use the dedicated `ruixu_rxlfp48100` profile instead
   (same register map, pack-specific metadata).
 wiring_notes: >
   Connect USB-RS485 adapter to open RS485 monitoring port on the master battery pack
   (9600 8N1) while keeping CAN connected to the RUiXU RX-12K / EG4 12000XP inverter.
+register_map_verified: false
+source_reference: >
+  PACE BMS Modbus Protocol for RS485 V1.3 (2017-06-27), §4.1 "Data acquisition"
+  (vendor-published). Cross-checked against the repo's sok_pace_bms.yaml, which
+  matches the same document exactly.
 transport_defaults:
   baud_rate: 9600
   unit_id: 1
@@ -30,164 +61,240 @@ read_blocks:
   - name: bms_pack_and_cells
     space: holding
     start: 0
-    count: 36
+    count: 37
 
 metrics:
-  - field: voltage
-    space: holding
-    address: 0
-    data_type: u16
-    scale: 0.01
-    unit: "V"
   - field: current
     space: holding
-    address: 1
+    address: 0
     data_type: i16
     scale: 0.01
     unit: "A"
+    label: "Current (positive = charging, per PACE V1.3)"
+  - field: voltage
+    space: holding
+    address: 1
+    data_type: u16
+    scale: 0.01
+    unit: "V"
+    label: "Voltage of pack"
   - field: soc
     space: holding
     address: 2
     data_type: u16
-    scale: 0.1
+    scale: 1.0
     unit: "%"
+    label: "State of charge"
   - field: soh
     space: holding
     address: 3
     data_type: u16
-    scale: 0.1
+    scale: 1.0
     unit: "%"
+    label: "SOH"
   - field: remaining_ah
     space: holding
     address: 4
     data_type: u16
-    scale: 0.1
+    scale: 0.01
     unit: "Ah"
+    label: "Remain capacity"
   - field: full_ah
     space: holding
     address: 5
     data_type: u16
-    scale: 0.1
+    scale: 0.01
     unit: "Ah"
-  - field: cycles
+    label: "Full capacity"
+  - field: design_capacity_ah
     space: holding
     address: 6
     data_type: u16
-    scale: 1.0
-    unit: ""
-  - field: mosfet_status
+    scale: 0.01
+    unit: "Ah"
+    label: "Design capacity"
+  - field: cycles
     space: holding
     address: 7
     data_type: u16
+    scale: 1.0
     unit: ""
-  - field: balancing_active
-    space: holding
-    address: 8
-    data_type: u16
-    unit: ""
-  - field: temp_1
+    label: "Charging cycles count"
+  - field: warning_flag
     space: holding
     address: 9
-    data_type: i16
-    scale: 0.1
-    unit: "°C"
-  - field: temp_2
+    data_type: u16
+    unit: ""
+    label: "Warning flag"
+  - field: protection_flag
     space: holding
     address: 10
-    data_type: i16
-    scale: 0.1
-    unit: "°C"
-  - field: temp_3
+    data_type: u16
+    unit: ""
+    label: "Protection flag"
+  - field: status_flag
     space: holding
     address: 11
-    data_type: i16
-    scale: 0.1
-    unit: "°C"
-  - field: temp_4
+    data_type: u16
+    unit: ""
+    label: "Status/Fault flag"
+  - field: balance_status
     space: holding
     address: 12
-    data_type: i16
-    scale: 0.1
-    unit: "°C"
-
-  # 16S LiFePO4 Cell Voltages (mV)
+    data_type: u16
+    unit: ""
+    label: "Balance status"
   - field: cell_voltage_1
+    space: holding
+    address: 15
+    data_type: u16
+    scale: 0.001
+    unit: "V"
+    label: "Cell voltage 1"
+  - field: cell_voltage_2
     space: holding
     address: 16
     data_type: u16
+    scale: 0.001
     unit: "V"
-  - field: cell_voltage_2
+    label: "Cell voltage 2"
+  - field: cell_voltage_3
     space: holding
     address: 17
     data_type: u16
+    scale: 0.001
     unit: "V"
-  - field: cell_voltage_3
+    label: "Cell voltage 3"
+  - field: cell_voltage_4
     space: holding
     address: 18
     data_type: u16
+    scale: 0.001
     unit: "V"
-  - field: cell_voltage_4
+    label: "Cell voltage 4"
+  - field: cell_voltage_5
     space: holding
     address: 19
     data_type: u16
+    scale: 0.001
     unit: "V"
-  - field: cell_voltage_5
+    label: "Cell voltage 5"
+  - field: cell_voltage_6
     space: holding
     address: 20
     data_type: u16
+    scale: 0.001
     unit: "V"
-  - field: cell_voltage_6
+    label: "Cell voltage 6"
+  - field: cell_voltage_7
     space: holding
     address: 21
     data_type: u16
+    scale: 0.001
     unit: "V"
-  - field: cell_voltage_7
+    label: "Cell voltage 7"
+  - field: cell_voltage_8
     space: holding
     address: 22
     data_type: u16
+    scale: 0.001
     unit: "V"
-  - field: cell_voltage_8
+    label: "Cell voltage 8"
+  - field: cell_voltage_9
     space: holding
     address: 23
     data_type: u16
+    scale: 0.001
     unit: "V"
-  - field: cell_voltage_9
+    label: "Cell voltage 9"
+  - field: cell_voltage_10
     space: holding
     address: 24
     data_type: u16
+    scale: 0.001
     unit: "V"
-  - field: cell_voltage_10
+    label: "Cell voltage 10"
+  - field: cell_voltage_11
     space: holding
     address: 25
     data_type: u16
+    scale: 0.001
     unit: "V"
-  - field: cell_voltage_11
+    label: "Cell voltage 11"
+  - field: cell_voltage_12
     space: holding
     address: 26
     data_type: u16
+    scale: 0.001
     unit: "V"
-  - field: cell_voltage_12
+    label: "Cell voltage 12"
+  - field: cell_voltage_13
     space: holding
     address: 27
     data_type: u16
+    scale: 0.001
     unit: "V"
-  - field: cell_voltage_13
+    label: "Cell voltage 13"
+  - field: cell_voltage_14
     space: holding
     address: 28
     data_type: u16
+    scale: 0.001
     unit: "V"
-  - field: cell_voltage_14
+    label: "Cell voltage 14"
+  - field: cell_voltage_15
     space: holding
     address: 29
     data_type: u16
+    scale: 0.001
     unit: "V"
-  - field: cell_voltage_15
+    label: "Cell voltage 15"
+  - field: cell_voltage_16
     space: holding
     address: 30
     data_type: u16
+    scale: 0.001
     unit: "V"
-  - field: cell_voltage_16
+    label: "Cell voltage 16"
+  - field: temp_1
     space: holding
     address: 31
-    data_type: u16
-    unit: "V"
+    data_type: i16
+    scale: 0.1
+    unit: "°C"
+    label: "Battery temperature 1"
+  - field: temp_2
+    space: holding
+    address: 32
+    data_type: i16
+    scale: 0.1
+    unit: "°C"
+    label: "Battery temperature 2"
+  - field: temp_3
+    space: holding
+    address: 33
+    data_type: i16
+    scale: 0.1
+    unit: "°C"
+    label: "Battery temperature 3"
+  - field: temp_4
+    space: holding
+    address: 34
+    data_type: i16
+    scale: 0.1
+    unit: "°C"
+    label: "Battery temperature 4"
+  - field: mosfet_temp
+    space: holding
+    address: 35
+    data_type: i16
+    scale: 0.1
+    unit: "°C"
+    label: "MOSFET temperature"
+  - field: environment_temp
+    space: holding
+    address: 36
+    data_type: i16
+    scale: 0.1
+    unit: "°C"
+    label: "Environment temperature"

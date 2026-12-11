@@ -487,8 +487,17 @@ pub fn default_demo_rules() -> Vec<AutomationRule> {
         AutomationRule {
             id: "rule-pre-peak-charge".into(),
             name: "Pre-Peak Low-SOC Grid Top-Up".into(),
-            description: "If battery SOC is below 60% and remaining solar forecast today is under 12 kWh, enable AC grid charge on RUiXU RX-12K before 4 PM Peak.".into(),
-            enabled: true,
+            // PARKED (2026-12-10): the SAJ H2 proxy map has no
+            // grid-charge-enable register — the old `grid_charge_enable`
+            // setting was removed with the wrong RX-12K map — so this
+            // template cannot run against the RX-12K as written. It
+            // stays as documentation of the intended behaviour until a
+            // documented grid-charge mechanism exists (work_mode TOU
+            // alone does not charge without the multi-register time
+            // slots at 0x3604-0x362F, which are not single settings).
+            // Disabled so enabling it cannot fail on a missing setting.
+            description: "If battery SOC is below 60% and remaining solar forecast today is under 12 kWh, enable AC grid charge on RUiXU RX-12K before 4 PM Peak. PARKED: no grid-charge-enable register in the SAJ H2 map.".into(),
+            enabled: false,
             priority: 10,
             logic: LogicOp::And,
             conditions: vec![

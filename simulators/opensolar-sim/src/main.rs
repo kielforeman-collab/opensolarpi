@@ -36,24 +36,26 @@ async fn main() -> Result<()> {
     let eg4_bank = Arc::new(RwLock::new(RegisterBank::default()));
     let bms_bank = Arc::new(RwLock::new(RegisterBank::default()));
 
-    // Seed realistic Phase 2 writable holding register defaults for RUiXU RX-12K
+    // Seed realistic writable holding register defaults for RUiXU RX-12K
+    // (SAJ H2 proxy map — the old work_mode / grid-charge / TOU-hour /
+    // gen-SOC / smart-load settings do not exist in the SAJ settings
+    // block and are gone; 13850/13851 are charge-schedule registers,
+    // not generator SOC thresholds — never seed them as such).
     {
         let mut b = rx12k_bank.write().await;
         let h = &mut b.holding;
-        h.insert(13824, 0); // work_mode = Self-Use
-        h.insert(13825, 0); // grid_charge_enable = Disabled
-        h.insert(13830, 80); // max_grid_charge_current_a = 80 A
-        h.insert(13831, 180); // max_solar_charge_current_a = 180 A
-        h.insert(13832, 200); // max_discharge_current_a = 200 A
-        h.insert(13833, 25); // backup_reserve_soc = 25%
-        h.insert(13834, 8000); // grid_export_limit_w = 8000 W
-        h.insert(13840, 0); // tou_charge_start_hour = 00:00
-        h.insert(13841, 6); // tou_charge_end_hour = 06:00
-        h.insert(13842, 85); // tou_charge_target_soc = 85%
-        h.insert(13850, 15); // gen_auto_start_soc = 15%
-        h.insert(13851, 80); // gen_auto_stop_soc = 80%
-        h.insert(13856, 75); // smart_load_on_soc = 75%
-        h.insert(13857, 45); // smart_load_off_soc = 45%
+        h.insert(13895, 0); // work_mode = Self-Use (0x3647)
+        h.insert(13878, 0); // passive_charge_enable = Disabled (0x3636)
+        h.insert(13892, 80); // battery_on_grid_discharge_depth = 80% (0x3644)
+        h.insert(13893, 80); // battery_off_grid_discharge_depth = 80% (0x3645)
+        h.insert(13894, 100); // battery_max_charge_soc = 100% (0x3646)
+        h.insert(13901, 1000); // battery_charge_power_limit = 100% (0x364D)
+        h.insert(13902, 1000); // battery_discharge_power_limit = 100% (0x364E)
+        h.insert(13903, 1000); // grid_charge_power_limit = 100% (0x364F)
+        h.insert(13904, 1000); // grid_discharge_power_limit = 100% (0x3650)
+        h.insert(13914, 0); // anti_reflux_power_limit = 0 (0x365A)
+        h.insert(13919, 0); // tou_outside_mode = 0 (0x365F)
+        h.insert(13920, 0); // time_sharing_discharge_allow = 0 (0x3660)
     }
 
     // Seed realistic Phase 2 writable holding register defaults for EG4 12000XP.

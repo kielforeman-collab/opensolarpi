@@ -758,7 +758,7 @@ async fn get_settings_serves_cached_copy_without_blocking_on_modbus() {
         category: "Mode".into(),
         unit: None,
         description: Some("Cached setting".into()),
-        address: 13824,
+        address: 13895, // work_mode = App Mode 0x3647
         current_value: Some(2.0),
         current_label: Some("Backup".into()),
         min: Some(0.0),
@@ -2486,21 +2486,34 @@ async fn detection_scan_to_confirm_flow_over_http() {
     let dir = std::env::temp_dir().join(format!("osp_detect_{}", Uuid::new_v4()));
     let state = make_test_state(&dir);
 
-    // Virtual RX-12K: holding block @16384 with live-looking values.
+    // Virtual RX-12K: holding registers with live-looking values at
+    // the SAJ H2 proxy addresses. The detection probe reads the
+    // profile's first read block (grid, 0x4031-0x4045), so the grid
+    // values below are what scores the candidate; the mode, temp, PV
+    // and battery values make the virtual device coherent.
     let bank = Arc::new(tokio::sync::RwLock::new(RegisterBank::default()));
     {
         let mut b = bank.write().await;
-        let vals: [(u16, u16); 10] = [
-            (16388, 2),    // device_mode = Self-Use (Normal)
-            (16390, 4020), // pv_voltage_1 = 402.0 V
-            (16391, 1230), // pv_current_1 = 12.30 A
-            (16392, 4800), // pv_power_1 = 4800 W
-            (16404, 1210), // grid_voltage_l1 = 121.0 V
-            (16405, 1205), // grid_voltage_l2 = 120.5 V
-            (16406, 6001), // grid_frequency = 60.01 Hz
-            (16407, 1500), // grid_power_l1 = 1500 W
-            (16420, 520),  // battery_voltage = 52.0 V
-            (16423, 523),  // battery_soc = 52.3 %
+        let vals: [(u16, u16); 19] = [
+            (16388, 2),    // device_mode = Running (0x4004)
+            (16400, 412),  // inverter_temp = 41.2 C (0x4010)
+            (16433, 1210), // grid_voltage_l1 = 121.0 V (0x4031)
+            (16434, 1230), // grid_current_r = 12.30 A (0x4032)
+            (16435, 6001), // grid_frequency = 60.01 Hz (0x4033)
+            (16437, 1500), // grid_power_l1 = 1500 W (0x4035)
+            (16440, 1205), // grid_voltage_l2 = 120.5 V (0x4038)
+            (16441, 1150), // grid_current_s = 11.50 A (0x4039)
+            (16442, 6001), // grid_frequency_s = 60.01 Hz (0x403A)
+            (16444, 1400), // grid_power_l2 = 1400 W (0x403C)
+            (16447, 1215), // grid_voltage_t = 121.5 V (0x403F)
+            (16448, 1100), // grid_current_t = 11.00 A (0x4040)
+            (16449, 6001), // grid_frequency_t = 60.01 Hz (0x4041)
+            (16451, 1350), // grid_power_t = 1350 W (0x4043)
+            (16497, 4020), // pv_voltage_1 = 402.0 V (0x4071)
+            (16498, 1230), // pv_current_1 = 12.30 A (0x4072)
+            (16499, 4800), // pv_power_1 = 4800 W (0x4073)
+            (16489, 520),  // battery_voltage = 52.0 V (0x4069)
+            (16495, 52),   // battery_soc = 52 % (0x406F)
         ];
         for (addr, val) in vals {
             b.holding.insert(addr, val);
@@ -2742,7 +2755,10 @@ async fn detection_scan_to_confirm_flow_over_http() {
     assert_eq!(write.status(), StatusCode::OK);
     let write_body: serde_json::Value = write.json().await.unwrap();
     assert_eq!(write_body["status"], "APPLIED");
-    assert_eq!(bank.read().await.holding.get(&13824), Some(&1));
+    // work_mode is App Mode 0x3647 = 13895 in the SAJ H2 proxy map
+    // (the old map's 13824 was the settings-block start, not the
+    // app-mode register).
+    assert_eq!(bank.read().await.holding.get(&13895), Some(&1));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

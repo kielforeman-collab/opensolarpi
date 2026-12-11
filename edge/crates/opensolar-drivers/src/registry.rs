@@ -9,6 +9,7 @@ const BUILTIN_PROFILES: &[&str] = &[
     include_str!("../../../profiles/inverters/eg4_12000xp_luxpower.yaml"),
     include_str!("../../../profiles/inverters/eg4_18kpv_flexboss_luxpower.yaml"),
     include_str!("../../../profiles/inverters/deye_sunsynk_solark_15k.yaml"),
+    include_str!("../../../profiles/inverters/sunon12_deye_sg01lp1.yaml"),
     include_str!("../../../profiles/inverters/growatt_sph_spf.yaml"),
     include_str!("../../../profiles/inverters/srne_powmr_sungoldpower.yaml"),
     include_str!("../../../profiles/inverters/voltronic_axpert_max.yaml"),

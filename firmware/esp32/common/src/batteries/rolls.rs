@@ -223,6 +223,7 @@ pub const FLOODED: Profile = Profile {
     pack_count_addr: None,
     temp_addr: None,
     cycles_addr: None,
+    inverter: None,
 };
 
 /// AGM profile (same brand key, sibling handle for the AGM table).
@@ -242,6 +243,7 @@ pub const AGM: Profile = Profile {
     pack_count_addr: None,
     temp_addr: None,
     cycles_addr: None,
+    inverter: None,
 };
 
 /// Gel profile (same brand key, sibling handle for the gel table).
@@ -261,6 +263,7 @@ pub const GEL: Profile = Profile {
     pack_count_addr: None,
     temp_addr: None,
     cycles_addr: None,
+    inverter: None,
 };
 
 /// Uniform profile handle for the scanner/gateway (flooded table).

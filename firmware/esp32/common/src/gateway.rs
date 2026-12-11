@@ -103,7 +103,11 @@ impl PollPlan {
         let mut inverter_rtu = None;
         let mut packs_rtu = None;
 
-        if let Some(p) = batteries::profile(inverter_brand) {
+        // Inverter brands resolve in the inverters registry first
+        // (with a fallback to the batteries registry for
+        // Sigenergy/SolarEdge, whose inverter tables still live there
+        // — see inverters::profile).
+        if let Some(p) = crate::inverters::profile(inverter_brand) {
             inverter_rtu = p.rtu;
             slots.extend(slots_for_table(
                 p.brand,
@@ -255,6 +259,22 @@ pub struct GatewayView {
     pub battery_voltage_v: Option<f32>,
     /// Pack-domain power, kW (+ charging).
     pub battery_power_kw: Option<f32>,
+    /// Total PV power, kW (inverter domain).
+    pub solar_kw: Option<f32>,
+    /// Today's PV energy, kWh (inverter domain).
+    pub solar_today_kwh: Option<f32>,
+    /// Per-string PV readings, in string order (inverter domain).
+    pub strings: [Option<m::PvString>; m::STRING_COUNT],
+    /// Total load power, kW (inverter domain).
+    pub load_kw: Option<f32>,
+    /// Today's load energy, kWh (inverter domain).
+    pub load_today_kwh: Option<f32>,
+    /// AC output voltage, V (inverter domain).
+    pub ac_v: Option<f32>,
+    /// AC output frequency, Hz (inverter domain).
+    pub ac_hz: Option<f32>,
+    /// Inverter (sink) temperature, °C (inverter domain).
+    pub inv_temp_c: Option<f32>,
     /// Number of packs, where a map reports it.
     pub pack_count: Option<u16>,
     /// Per-pack readings (index = pack position).
@@ -276,6 +296,14 @@ impl Default for GatewayView {
             battery_soc: None,
             battery_voltage_v: None,
             battery_power_kw: None,
+            solar_kw: None,
+            solar_today_kwh: None,
+            strings: [None; m::STRING_COUNT],
+            load_kw: None,
+            load_today_kwh: None,
+            ac_v: None,
+            ac_hz: None,
+            inv_temp_c: None,
             pack_count: None,
             packs: [None; m::PACK_COUNT],
             inverter_ts_ms: None,
@@ -373,9 +401,16 @@ impl Gateway {
     }
 
     /// Decode one slot's registers into the view, using the slot
-    /// brand's table and headline addresses.
+    /// brand's table and headline addresses. Inverter slots resolve
+    /// in the inverters registry (fallback: batteries registry);
+    /// pack slots in the batteries registry — the two buses can
+    /// carry different tables under the same brand key (RUiXU: SAJ
+    /// inverter vs PACE battery).
     fn decode(&mut self, slot: PollSlot, regs: &[u16], now_ms: u64) {
-        let Some(p) = batteries::profile(slot.brand) else {
+        let Some(p) = (match slot.bus {
+            Bus::Inverter => crate::inverters::profile(slot.brand),
+            Bus::Packs => batteries::profile(slot.brand),
+        }) else {
             return;
         };
         match slot.bus {
@@ -424,14 +459,61 @@ impl Gateway {
                 amps = Some(value);
             }
             if Some(r.addr) == p.power_addr {
-                let kw = match r.unit {
-                    "kW" => value,
-                    "W" => value / 1000.0,
-                    _ => value,
-                };
+                let kw = to_kw(value, r.unit);
                 match slot.bus {
                     Bus::Inverter => self.view.inverter_power_kw = Some(kw),
                     Bus::Packs => self.view.battery_power_kw = Some(kw),
+                }
+            }
+            // Inverter-domain readings (solar / load / AC), where the
+            // brand's map reports them. Only the inverter bus carries
+            // them; a battery profile has `inverter: None`.
+            if slot.bus == Bus::Inverter {
+                if let Some(inv) = p.inverter {
+                    if Some(r.addr) == inv.solar_power {
+                        self.view.solar_kw = Some(to_kw(value, r.unit));
+                    }
+                    if Some(r.addr) == inv.solar_today {
+                        self.view.solar_today_kwh = Some(value);
+                    }
+                    if Some(r.addr) == inv.load_power {
+                        self.view.load_kw = Some(to_kw(value, r.unit));
+                    }
+                    if Some(r.addr) == inv.load_today {
+                        self.view.load_today_kwh = Some(value);
+                    }
+                    if Some(r.addr) == inv.ac_voltage {
+                        self.view.ac_v = Some(value);
+                    }
+                    if Some(r.addr) == inv.ac_freq {
+                        self.view.ac_hz = Some(value);
+                    }
+                    if Some(r.addr) == inv.inverter_temp {
+                        self.view.inv_temp_c = Some(value);
+                    }
+                    for (idx, s) in inv.pv_strings.iter().enumerate() {
+                        if idx >= m::STRING_COUNT {
+                            break;
+                        }
+                        if r.addr == s.volts || r.addr == s.amps || r.addr == s.power {
+                            let mut string = self.view.strings[idx].unwrap_or(m::PvString {
+                                kw: 0.0,
+                                volts: 0.0,
+                                amps: 0.0,
+                                mppt: idx as u8 + 1,
+                            });
+                            if r.addr == s.volts {
+                                string.volts = value;
+                            }
+                            if r.addr == s.amps {
+                                string.amps = value;
+                            }
+                            if r.addr == s.power {
+                                string.kw = to_kw(value, r.unit);
+                            }
+                            self.view.strings[idx] = Some(string);
+                        }
+                    }
                 }
             }
             if Some(r.addr) == p.pack_count_addr {
@@ -466,6 +548,8 @@ impl Gateway {
     /// bank capacity (`model::BANK_KWH`, 10 × RX-LFP48100). Timestamps
     /// flow through so the model's staleness rule applies. `gen_locked`
     /// is deliberately NOT touched — housekeeping owns it (PLAN.md §7).
+    /// Generator readings stay `None`: no documented map reports a
+    /// generator power/voltage register for either reference inverter.
     pub fn apply_to_state(&self, state: &mut m::SystemState) {
         let soc = self.view.battery_soc.or(self.view.inverter_soc);
         state.batt_soc = soc;
@@ -473,12 +557,31 @@ impl Gateway {
         state.batt_kw = self.view.battery_power_kw.or(self.view.inverter_power_kw);
         state.batt_kwh = soc.map(|s| s / 100.0 * m::BANK_KWH);
         state.packs = self.view.packs;
+        state.solar_kw = self.view.solar_kw;
+        state.solar_today_kwh = self.view.solar_today_kwh;
+        state.strings = self.view.strings;
+        state.load_kw = self.view.load_kw;
+        state.load_today_kwh = self.view.load_today_kwh;
+        state.ac_v = self.view.ac_v;
+        state.ac_hz = self.view.ac_hz;
+        state.inv_temp_c = self.view.inv_temp_c;
         state.inverter_ts_ms = self.view.inverter_ts_ms;
         state.packs_ts_ms = self.view.packs_ts_ms;
         let fresh = |ts: Option<u64>| {
             ts.is_some_and(|t| state.now_ms.saturating_sub(t) <= m::STALE_AFTER_MS)
         };
         state.modbus_link_live = fresh(state.inverter_ts_ms) || fresh(state.packs_ts_ms);
+    }
+}
+
+/// A power value in kW, from a decoded register value and its unit.
+/// The register tables carry power in "W" (SAJ, Deye) or "kW"
+/// (Sigenergy ESS); anything else passes through unchanged.
+fn to_kw(value: f32, unit: &str) -> f32 {
+    match unit {
+        "kW" => value,
+        "W" => value / 1000.0,
+        _ => value,
     }
 }
 
@@ -543,16 +646,25 @@ fn set_pack_cycles(view: &mut GatewayView, idx: u8, cycles: u32) {
 // gateway over a fake transport that answers from the brands' own
 // published tables. The host renderers (simulator `--live`, agc and
 // crowpanel host mains) use it to pixel-check what the firmware screens
-// show once live data flows — and what they show when it cannot (the
-// reference RUiXU pair has no register map, so its fixture answers the
-// probes and decodes nothing: every reading stays "—"). Never compiled
-// into firmware: the values are canned, and canned values must never
-// ship on the panel.
+// show once live data flows — and what they show when it cannot (a
+// brand with no register map answers the probes and decodes nothing:
+// every reading stays "—"). Never compiled into firmware: the values
+// are canned, and canned values must never ship on the panel.
 // ---------------------------------------------------------------------------
 
 /// Fixture value for one headline register: the sample day's values,
 /// so live renders are comparable to the demo renders. Per-pack
 /// brands vary by pack index (the slave id on the pack bus).
+/// - Battery SOC 78%, 53.1 V, 6 A, 24.5 °C, 212 cycles (the reference
+///   RUiXU bank at noon, charging), pack count 10.
+/// - RUiXU inverter domain (SAJ): PV 3805 W — the sum of the four
+///   strings (1152 + 1143 + 758 + 752 W); strings ~380 V / 2–3 A;
+///   load 1800 W; AC 240.1 V / 60 Hz; inverter temp 41.2 °C; solar
+///   today 18.5 kWh, load today 12.3 kWh.
+/// - Deye (SUNON 12): solar is PV1 power only, so the sample is one
+///   string's worth (1200 W); the rest uses the same sample day.
+/// - Generator has no documented register — the fixture has no value
+///   to give, so it stays "—" (see `model::safety`).
 #[cfg(not(target_os = "espidf"))]
 fn fixture_headline_value(
     p: &batteries::Profile,
@@ -560,6 +672,43 @@ fn fixture_headline_value(
     pack_index: Option<u8>,
 ) -> Option<f32> {
     let i = pack_index.unwrap_or(0) as usize;
+    if let Some(inv) = p.inverter {
+        if Some(addr) == inv.solar_power {
+            // Deye solar is PV1 power only; the SAJ value is the
+            // four-string total. A Deye PV1 of 3.8 kW would be one
+            // string carrying the whole array — use one string.
+            return Some(if p.brand == "deye" { 1200.0 } else { 3805.0 });
+        }
+        if Some(addr) == inv.solar_today {
+            return Some(18.5);
+        }
+        if Some(addr) == inv.load_power {
+            return Some(1800.0);
+        }
+        if Some(addr) == inv.load_today {
+            return Some(12.3);
+        }
+        if Some(addr) == inv.ac_voltage {
+            return Some(240.1);
+        }
+        if Some(addr) == inv.ac_freq {
+            return Some(60.0);
+        }
+        if Some(addr) == inv.inverter_temp {
+            return Some(41.2);
+        }
+        for (idx, s) in inv.pv_strings.iter().enumerate() {
+            if addr == s.volts {
+                return Some([384.0, 381.0, 379.0, 376.0][idx]);
+            }
+            if addr == s.amps {
+                return Some([3.0, 3.0, 2.0, 2.0][idx]);
+            }
+            if addr == s.power {
+                return Some([1152.0, 1143.0, 758.0, 752.0][idx]);
+            }
+        }
+    }
     if Some(addr) == p.soc_addr {
         return Some(match pack_index {
             Some(_) => [79.0, 78.0, 78.0, 77.0, 79.0, 78.0, 76.0, 78.0, 79.0, 77.0][i % 10],
@@ -605,9 +754,8 @@ fn fixture_headline_value(
 /// Fake transport for the fixture: answers every read in range from
 /// the brand profile for that bus, so the gateway decodes exactly
 /// what the published tables publish. Per-pack slaves past the 10
-/// installed packs stay silent; a brand with no table (reference
-/// RUiXU) answers the probe with a single register and decodes
-/// nothing.
+/// installed packs stay silent; a brand with no table (EG4) answers
+/// the probe with a single register and decodes nothing.
 #[cfg(not(target_os = "espidf"))]
 struct FixtureTransport {
     inverter_brand: &'static str,
@@ -650,7 +798,13 @@ impl ScanTransport for FixtureTransport {
                 }
             }
         };
-        let Some(p) = batteries::profile(brand) else {
+        // Inverter slots resolve in the inverters registry (fallback:
+        // batteries registry); pack slots in the batteries registry —
+        // same split as the gateway decode.
+        let Some(p) = (match bus {
+            Bus::Inverter => crate::inverters::profile(brand),
+            Bus::Packs => batteries::profile(brand),
+        }) else {
             return Err(ModbusError::Timeout);
         };
         for r in p.registers {
@@ -766,14 +920,33 @@ mod tests {
     }
 
     #[test]
-    fn plan_for_reference_system_is_two_probe_slots() {
-        // RUiXU inverter + RUiXU battery: no tables, so one probe
-        // slot per bus.
+    fn plan_for_reference_system_has_documented_slots() {
+        // RUiXU inverter (SAJ H2 proxy map) + RUiXU battery (PACE
+        // map): seven inverter slots and one pack slot.
         let plan = PollPlan::for_system("ruixu", "ruixu", 1, 2);
-        assert_eq!(plan.slots.len(), 2);
-        assert_eq!(plan.slots[0].bus, Bus::Inverter);
-        assert_eq!(plan.slots[0].addr, 0);
-        assert_eq!(plan.slots[1].bus, Bus::Packs);
+        assert_eq!(plan.slots.len(), 8);
+        let inv: Vec<_> = plan
+            .slots
+            .iter()
+            .filter(|s| s.bus == Bus::Inverter)
+            .collect();
+        assert_eq!(inv.len(), 7);
+        // Mode/fault/temps, then the big grid/inverter/off-grid run,
+        // PV strings, totals, energy counters, battery block (split
+        // where the 0xA002–0xA00A gap exceeds the slot gap).
+        assert_eq!((inv[0].addr, inv[0].count), (0x4004, 19));
+        assert_eq!((inv[1].addr, inv[1].count), (0x4031, 63));
+        assert_eq!((inv[2].addr, inv[2].count), (0x4071, 12));
+        assert_eq!((inv[3].addr, inv[3].count), (0x408D, 33));
+        // Energy counters run the full documented 0x40BF-0x40FD set
+        // (PV/battery/inverter/load/backup/sell/feed-in day/month/year/
+        // total) — 64 registers, matching the YAML energy_counters block.
+        assert_eq!((inv[4].addr, inv[4].count), (0x40BF, 64));
+        assert_eq!((inv[5].addr, inv[5].count), (0xA000, 2));
+        assert_eq!((inv[6].addr, inv[6].count), (0xA00B, 1));
+        let packs: Vec<_> = plan.slots.iter().filter(|s| s.bus == Bus::Packs).collect();
+        assert_eq!(packs.len(), 1);
+        assert_eq!((packs[0].addr, packs[0].count), (0, 37));
         assert!(!plan.shared_bus_conflict);
     }
 
@@ -865,7 +1038,7 @@ mod tests {
         let mut gw = Gateway::new(plan, "ruixu", "ruixu");
         let mut fake = Fake::new();
         // Only the inverter answers; the pack master stays silent.
-        fake.answer(Bus::Inverter, 1, 0, &[1]);
+        fake.answer(Bus::Inverter, 1, 0x4004, &[1]);
         let o1 = gw.step(&mut fake, 1000);
         assert_eq!(
             o1,
@@ -875,17 +1048,28 @@ mod tests {
                 ok: true
             }
         );
-        let o2 = gw.step(&mut fake, 1100);
+        // The next seven steps run the remaining inverter slots
+        // (silent in this fake) and then the pack slot.
+        let mut pack_outcome = None;
+        for i in 0..7 {
+            let o = gw.step(&mut fake, 1100 + i * 100);
+            if let StepOutcome::Polled {
+                bus: Bus::Packs, ..
+            } = o
+            {
+                pack_outcome = Some(o);
+            }
+        }
         assert_eq!(
-            o2,
-            StepOutcome::Polled {
+            pack_outcome,
+            Some(StepOutcome::Polled {
                 bus: Bus::Packs,
                 slave: 2,
                 ok: false
-            }
+            })
         );
         // Cursor wrapped: the inverter is polled again.
-        let o3 = gw.step(&mut fake, 1200);
+        let o3 = gw.step(&mut fake, 1800);
         assert_eq!(
             o3,
             StepOutcome::Polled {
@@ -894,7 +1078,7 @@ mod tests {
                 ok: true
             }
         );
-        assert_eq!(gw.view().inverter_ts_ms, Some(1200));
+        assert_eq!(gw.view().inverter_ts_ms, Some(1800));
         assert_eq!(gw.view().packs_ts_ms, None);
     }
 
@@ -912,8 +1096,9 @@ mod tests {
         regs[7] = 42;
         regs[31] = 245;
         fake.answer(Bus::Packs, 0, 0, &regs);
-        // Step until the pack-0 slot runs (inverter probe first).
-        for i in 0..4 {
+        // Step until the pack-0 slot runs (seven inverter slots
+        // first, then the pack slot).
+        for i in 0..8 {
             gw.step(&mut fake, 1000 + i * 100);
         }
         let pack = gw.view().packs[0].expect("pack 0 filled");
@@ -987,17 +1172,42 @@ mod tests {
     }
 
     #[test]
-    fn fixture_ruixu_reference_answers_probes_but_decodes_nothing() {
-        // The reference system has no register map: the probes answer,
-        // the timestamps go fresh, and every reading stays unknown.
+    fn fixture_ruixu_reference_decodes_documented_values() {
+        // The reference system now has documented maps (SAJ H2 proxy
+        // inverter, PACE battery): the fixture answers from the
+        // published tables, so the gateway decodes real values and
+        // the state shows them — no demo data anywhere.
         let s = fixture_live_state("ruixu", "ruixu", 1, 2, 120_000);
         assert!(!s.demo_mode);
-        assert_eq!(s.batt_soc, None);
-        assert_eq!(s.batt_v, None);
-        assert_eq!(s.batt_kw, None);
+        // Battery (pack bus wins): PACE sample day — 78%, 53.1 V,
+        // 6 A -> 0.3186 kW, 39.936 kWh of the 51.2 kWh bank.
+        assert_eq!(s.batt_soc, Some(78.0));
+        assert!((s.batt_v.unwrap() - 53.1).abs() < 0.05);
+        assert!((s.batt_kw.unwrap() - 0.3186).abs() < 0.001);
+        assert!((s.batt_kwh.unwrap() - 39.936).abs() < 0.05);
+        // ViaMaster: no per-pack slots, so no per-pack rows.
         assert!(s.packs.iter().all(|p| p.is_none()));
-        assert_eq!(s.solar_kw, None);
-        // The link is live (devices answered) even with no values.
+        // Inverter domain: SAJ sample day.
+        assert!((s.solar_kw.unwrap() - 3.805).abs() < 0.001);
+        assert!((s.solar_today_kwh.unwrap() - 18.5).abs() < 0.01);
+        assert!((s.load_kw.unwrap() - 1.8).abs() < 0.001);
+        assert!((s.load_today_kwh.unwrap() - 12.3).abs() < 0.01);
+        assert!((s.ac_v.unwrap() - 240.1).abs() < 0.05);
+        assert!((s.ac_hz.unwrap() - 60.0).abs() < 0.05);
+        assert!((s.inv_temp_c.unwrap() - 41.2).abs() < 0.05);
+        let volts = [384.0, 381.0, 379.0, 376.0];
+        let amps = [3.0, 3.0, 2.0, 2.0];
+        let kw = [1.152, 1.143, 0.758, 0.752];
+        for (i, string) in s.strings.iter().enumerate() {
+            let st = string.expect("string decoded");
+            assert_eq!(st.mppt, i as u8 + 1);
+            assert!((st.volts - volts[i]).abs() < 0.05);
+            assert!((st.amps - amps[i]).abs() < 0.05);
+            assert!((st.kw - kw[i]).abs() < 0.001);
+        }
+        // Generator: no documented register, so it stays unknown.
+        assert_eq!(s.gen_kw, None);
+        // The link is live (devices answered) with real values.
         assert!(!s.inverter_is_stale());
         assert!(!s.packs_is_stale());
         assert!(s.modbus_link_live);
@@ -1009,6 +1219,26 @@ mod tests {
         assert!(aged.packs_is_stale());
         let gated = aged.gated_for_display();
         assert_eq!(gated.batt_soc, None);
+        assert_eq!(gated.solar_kw, None);
+    }
+
+    #[test]
+    fn fixture_deye_sunon_decodes_pv1_only() {
+        // SUNON 12 (Deye SG01LP1 proxy) + RUiXU battery: solar is
+        // PV1 power only, and the map has no load-power or AC
+        // registers — those stay unknown, never sample values.
+        let s = fixture_live_state("deye", "ruixu", 1, 2, 120_000);
+        assert!(!s.demo_mode);
+        assert!((s.solar_kw.unwrap() - 1.2).abs() < 0.001);
+        assert!((s.solar_today_kwh.unwrap() - 18.5).abs() < 0.01);
+        assert!((s.load_today_kwh.unwrap() - 12.3).abs() < 0.01);
+        assert_eq!(s.load_kw, None);
+        assert_eq!(s.ac_v, None);
+        assert_eq!(s.ac_hz, None);
+        assert_eq!(s.inv_temp_c, None);
+        assert_eq!(s.strings, [None; m::STRING_COUNT]);
+        assert_eq!(s.batt_soc, Some(78.0));
+        assert!(s.modbus_link_live);
     }
 
     #[test]

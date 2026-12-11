@@ -652,8 +652,8 @@ mod tests {
         let bank = Arc::new(RwLock::new(RegisterBank::default()));
         {
             let mut b = bank.write().await;
-            b.holding.insert(13824, 0); // work_mode = Self-Use
-            b.holding.insert(13830, 80); // max_grid_charge_current_a = 80 A
+            b.holding.insert(13895, 0); // work_mode = Self-Use (0x3647)
+            b.holding.insert(13892, 80); // battery_on_grid_discharge_depth = 80 % (0x3644)
         }
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -715,7 +715,7 @@ mod tests {
             .await;
         assert_eq!(res_dry.status, WriteStatus::DryRun);
         assert_eq!(res_dry.previous_value, Some(0.0));
-        assert_eq!(bank.read().await.holding.get(&13824), Some(&0));
+        assert_eq!(bank.read().await.holding.get(&13895), Some(&0));
 
         // 3. Opt in to bidirectional control — still rejected because profile register map is unverified
         cfg.read_only_mode = false;
@@ -729,7 +729,7 @@ mod tests {
         // WITHOUT the global opt-in (Phase 3 #19). A different setting
         // from step 5 so the work_mode expectations below stay intact.
         let verified_req = WriteRequest {
-            setting_key: "max_grid_charge_current_a".into(),
+            setting_key: "battery_on_grid_discharge_depth".into(),
             value: 10.0,
             ..req.clone()
         };
@@ -744,7 +744,7 @@ mod tests {
 
         // 4. Out-of-bounds rejected
         let bad_req = WriteRequest {
-            setting_key: "max_grid_charge_current_a".into(),
+            setting_key: "battery_on_grid_discharge_depth".into(),
             value: 999.0,
             ..req.clone()
         };
@@ -763,7 +763,7 @@ mod tests {
         assert_eq!(res_ok.status, WriteStatus::Applied);
         assert_eq!(res_ok.previous_value, Some(0.0));
         assert_eq!(res_ok.verified_value, Some(1.0));
-        assert_eq!(bank.read().await.holding.get(&13824), Some(&1));
+        assert_eq!(bank.read().await.holding.get(&13895), Some(&1));
 
         // 6. Writing same value again skips EEPROM (Unchanged)
         let res_same = pipeline
@@ -780,13 +780,13 @@ mod tests {
             .execute_write(&req_flip, &cfg, &dev, &profile, false)
             .await;
         assert_eq!(res_cool.status, WriteStatus::CooldownBlocked);
-        assert_eq!(bank.read().await.holding.get(&13824), Some(&1));
+        assert_eq!(bank.read().await.holding.get(&13895), Some(&1));
     }
 
     #[tokio::test]
     async fn execute_write_releases_bus_lock_during_verify_settle_delay() {
         let bank = Arc::new(RwLock::new(RegisterBank::default()));
-        bank.write().await.holding.insert(13824, 0);
+        bank.write().await.holding.insert(13895, 0);
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -857,7 +857,7 @@ mod tests {
     #[tokio::test]
     async fn concurrent_writes_to_same_device_serialize_and_both_verify_cleanly() {
         let bank = Arc::new(RwLock::new(RegisterBank::default()));
-        bank.write().await.holding.insert(13824, 0);
+        bank.write().await.holding.insert(13895, 0);
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -936,6 +936,6 @@ mod tests {
         );
         assert_eq!(r2.previous_value, Some(1.0));
         assert_eq!(r2.verified_value, Some(2.0));
-        assert_eq!(bank.read().await.holding.get(&13824), Some(&2));
+        assert_eq!(bank.read().await.holding.get(&13895), Some(&2));
     }
 }

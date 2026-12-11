@@ -718,7 +718,7 @@ mod tests {
                 category: "mode".into(),
                 unit: None,
                 description: None,
-                address: 13824,
+                address: 13895, // work_mode = App Mode 0x3647
                 current_value: Some(2.0),
                 current_label: Some("Backup".into()),
                 min: Some(0.0),

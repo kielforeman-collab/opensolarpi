@@ -415,4 +415,5 @@ pub const PROFILE: Profile = Profile {
     pack_count_addr: None,
     temp_addr: Some(31),
     cycles_addr: Some(7),
+    inverter: None,
 };

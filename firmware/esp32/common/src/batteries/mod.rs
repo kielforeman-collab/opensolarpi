@@ -215,6 +215,48 @@ pub struct Profile {
     pub temp_addr: Option<u16>,
     /// Charge-cycle count (per-pack slots).
     pub cycles_addr: Option<u16>,
+    /// Inverter-domain headline addresses (solar / load / AC), for
+    /// profiles that ARE an inverter (or expose inverter registers).
+    /// `None` for pure battery profiles. The gateway decodes these
+    /// into its view; `apply_to_state` maps them into `SystemState`.
+    pub inverter: Option<&'static InverterAddrs>,
+}
+
+/// (voltage, current, power) register addresses for one PV string,
+/// in string order. The gateway decodes them into `SystemState.strings`.
+#[derive(Clone, Copy, Debug)]
+pub struct PvStringAddrs {
+    /// String voltage register, V.
+    pub volts: u16,
+    /// String current register, A.
+    pub amps: u16,
+    /// String power register, W.
+    pub power: u16,
+}
+
+/// Headline addresses for the inverter domain: the registers the
+/// gateway decodes into solar / load / AC readings. Every address is
+/// `Option` — `None` means the brand's map does not report that value
+/// (the reading stays "—", never synthesized).
+#[derive(Clone, Copy, Debug)]
+pub struct InverterAddrs {
+    /// Total PV power, W.
+    pub solar_power: Option<u16>,
+    /// Today's PV energy, kWh.
+    pub solar_today: Option<u16>,
+    /// Total load power, W.
+    pub load_power: Option<u16>,
+    /// Today's load energy, kWh.
+    pub load_today: Option<u16>,
+    /// AC output voltage, V (off-grid output R-phase where the map has one).
+    pub ac_voltage: Option<u16>,
+    /// AC output frequency, Hz.
+    pub ac_freq: Option<u16>,
+    /// Inverter (sink) temperature, °C.
+    pub inverter_temp: Option<u16>,
+    /// Per-string PV addresses, in string order (empty where the map
+    /// does not establish per-string V/I/P).
+    pub pv_strings: &'static [PvStringAddrs],
 }
 
 /// Registry keys, one per brand module.
@@ -360,7 +402,7 @@ mod tests {
             }
         }
         // Spot-check the levels themselves.
-        assert_eq!(ruixu::SUPPORT, Support::ViaInverter);
+        assert_eq!(ruixu::SUPPORT, Support::Documented);
         assert_eq!(sigenergy::SUPPORT, Support::Documented);
         assert_eq!(sok::SUPPORT, Support::Documented);
         assert_eq!(solaredge::SUPPORT, Support::Documented);
@@ -446,6 +488,36 @@ mod tests {
                     "{} headline address {addr} is not in its table",
                     p.brand
                 );
+            }
+            // Same rule for the inverter-domain addresses.
+            if let Some(inv) = p.inverter {
+                for addr in [
+                    inv.solar_power,
+                    inv.solar_today,
+                    inv.load_power,
+                    inv.load_today,
+                    inv.ac_voltage,
+                    inv.ac_freq,
+                    inv.inverter_temp,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    assert!(
+                        p.registers.iter().any(|r| r.addr == addr),
+                        "{} inverter address {addr} is not in its table",
+                        p.brand
+                    );
+                }
+                for s in inv.pv_strings {
+                    for addr in [s.volts, s.amps, s.power] {
+                        assert!(
+                            p.registers.iter().any(|r| r.addr == addr),
+                            "{} PV string address {addr} is not in its table",
+                            p.brand
+                        );
+                    }
+                }
             }
         }
     }

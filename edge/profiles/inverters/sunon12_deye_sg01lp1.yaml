@@ -1,0 +1,153 @@
+# RUiXU SUNON 12 — Deye SG01LP1 proxy map (DOCUMENTED, UNVERIFIED)
+#
+# Provenance (see ~/workspace/ruixu-manuals/register-map-report.md §6, 2026-12-10):
+# - Identity/specs: RUiXU SUNON12 User Manual V1.2 (57 pp., via Cabin Depot).
+#   All-in-one off-grid inverter, 12 kW split-phase 120/240 V, 2 MPPT groups,
+#   48 V battery, IP20 indoor. A DIFFERENT machine from the RX-12K (hybrid,
+#   4 MPPT, SAJ H2 family) — different topology, firmware family, Modbus map.
+# - OEM lineage (INFERRED, not vendor-confirmed): the SUNON 12 manual tracks
+#   the Deye SUN-12K-SG01LP1-EU manual section-for-section, and Deye units
+#   ship with IGEN-Tech (Solarman) Wi-Fi loggers — the same logger ecosystem
+#   as the SUNON 12. No vendor-published SUNON 12 Modbus document was found;
+#   the manual itself has no register table.
+# - Register addresses from community Deye/Sunsynk single-phase sources:
+#   Valtoris "Deye / Sunsynk RS485 Modbus to MQTT: Register Map Guide",
+#   Svitgrid "Deye Modbus: Solarman V5, RTU, and register map", and the
+#   sunsynk-modbus library (map follows kellerza/sunsynk single-phase
+#   definitions). Addresses are decimal, base-0. This is a PROXY map.
+#
+# Status: support `unverified_map` — the Deye lineage is inferred, not
+# vendor-confirmed, and no address below has been verified against a live
+# SUNON 12. Live-scan test: read regs 169/183/184/186/190/191 at 9600 8N1,
+# slave 01. Sane values confirm the proxy; silence kills the Deye
+# hypothesis and the SUNON 12 has its own map.
+#
+# NOTE: this is NOT the existing deye_sunsynk_solark_15k.yaml map — that
+# profile uses the 500-700 register space (three-phase SG04LP3 / Sol-Ark
+# style). The SUNON 12 is single-phase SG01LP1: grid power at 169, battery
+# SOC at 184, PV1 power at 186. Do not merge the two maps.
+#
+# OPEN QUESTIONS (live scan must settle):
+# - Is the SUNON 12 really a Deye SG01LP1? (see live-scan test above)
+# - Per-string PV voltage/current, AC voltage/frequency, inverter
+#   temperature assignment, fault codes — not established from the sources
+#   checked. Pull the kellerza/sunsynk sensor definitions in full, then
+#   confirm each address on the live scan.
+# - Generator: NO Modbus register exists. Generator start/stop is a
+#   physical GEN dry-contact relay (N-NO-NC terminals) driven by the
+#   inverter's EMS settings (SUNON manual §5.4.3.2: Gen Charge Start/Stop
+#   SOC or voltage). There is intentionally NO generator setting here.
+# - Transport warnings from the Deye sources: slave/unit ID is the Modbus
+#   SN field on the inverter screen (default 01); address 00 is broadcast
+#   and the inverter never answers on it; a firmware update can reset
+#   Modbus SN to 00, silencing the unit entirely. Do NOT connect an
+#   external Modbus master to the Meter port while the inverter polls an
+#   external meter — use the dedicated Modbus/RS485 port.
+id: sunon12_deye_sg01lp1
+vendor: RUiXU
+model: SUNON 12 (12kW Off-Grid / Deye SG01LP1 proxy)
+kind: inverter
+
+firmware:
+  support: unverified_map
+  support_note: "Deye SG01LP1 proxy map from community sources (Valtoris, Svitgrid, sunsynk-modbus); no vendor-published SUNON Modbus document; Deye lineage inferred from manual structure, unverified by live scan"
+  nominal_v: 48.0
+  rating_kw: 12.0
+phase_config: split_phase120_240
+description: >
+  RUiXU SUNON 12 12kW all-in-one off-grid inverter (120/240V split-phase,
+  2 MPPT groups, 48V battery). Register map is the Deye SG01LP1
+  single-phase proxy map (see header provenance) — a different address
+  space from the RX-12K's SAJ H2 map and from the 500-700 Deye map in
+  deye_sunsynk_solark_15k.yaml. Generator start/stop is a physical
+  dry-contact relay driven by the inverter's EMS settings menu — there is
+  no Modbus generator register in any document.
+wiring_notes: >
+  RS485 Modbus RTU, 9600 8N1, holding registers, FC 0x03. Slave/unit ID is
+  the Modbus SN field on the inverter screen (default 01). RJ45: pin 7
+  (mirrored pin 2) = A+, pin 8 (mirrored pin 1) = B-, pin 6 (or 3) = GND.
+  Use the dedicated Modbus/RS485 port, NOT the Meter port while the
+  inverter polls an external meter.
+source_reference: >
+  Valtoris "Deye / Sunsynk RS485 Modbus to MQTT: Register Map Guide";
+  Svitgrid "Deye Modbus: Solarman V5, RTU, and register map"; sunsynk-modbus
+  (kellerza/sunsynk single-phase definitions); RUiXU SUNON12 User Manual V1.2.
+  Full citation record: ~/workspace/ruixu-manuals/register-map-report.md §6.
+transport_defaults:
+  baud_rate: 9600
+  unit_id: 1
+  inter_frame_delay_ms: 60
+  timeout_ms: 1500
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: daily_counters
+    space: holding
+    start: 76 # daily grid import (76), load (84), PV (108); all x0.1 kWh
+    count: 33
+  - name: power_core
+    space: holding
+    start: 169 # grid power (169), battery V/SOC (183/184), PV1 power (186), battery P/I (190/191)
+    count: 23
+
+metrics:
+  - field: daily_grid_import_kwh
+    space: holding
+    address: 76
+    data_type: u16
+    scale: 0.1
+    unit: "kWh"
+  - field: daily_load_kwh
+    space: holding
+    address: 84
+    data_type: u16
+    scale: 0.1
+    unit: "kWh"
+  - field: daily_pv_kwh
+    space: holding
+    address: 108
+    data_type: u16
+    scale: 0.1
+    unit: "kWh"
+  - field: grid_power
+    space: holding
+    address: 169
+    data_type: i16
+    scale: 1.0
+    unit: "W"
+    label: "Total active grid power (negative = export, positive = import)"
+  - field: battery_voltage
+    space: holding
+    address: 183
+    data_type: u16
+    scale: 0.01
+    unit: "V"
+  - field: battery_soc
+    space: holding
+    address: 184
+    data_type: u16
+    scale: 1.0
+    unit: "%"
+  - field: pv_power_1
+    space: holding
+    address: 186
+    data_type: i16
+    scale: 1.0
+    unit: "W"
+    label: "PV1 power (PV2 / PV total not established from the sources checked)"
+  - field: battery_power
+    space: holding
+    address: 190
+    data_type: i16
+    scale: 1.0
+    unit: "W"
+    invert_sign: true
+    label: "Battery output power (Deye: positive = discharging; inverted to the daemon convention positive = charging)"
+  - field: battery_current
+    space: holding
+    address: 191
+    data_type: i16
+    scale: 0.01
+    unit: "A"
+    invert_sign: true
+    label: "Battery output current (same sign as battery power)"
