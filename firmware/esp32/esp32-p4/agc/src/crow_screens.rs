@@ -15,21 +15,26 @@
 //! How the port works (the S3 layout is hardcoded 800x480):
 //! the render code below still draws in 800x480 *logical* coordinates,
 //! through `CrowFb`, which scales to the physical framebuffer — identity
-//! at 800x480, uniform 1.6x (vertically centred, 16 px slack top and
-//! bottom) at 1280x800. Font scales map the same way (2 -> 3, 3 -> 5,
-//! 4 -> 6, 5 -> 8, 8 -> 13 at 1.6x), so text stays proportional to the
-//! cards. Hit-testing maps physical tap coordinates back to logical
-//! ones before calling `hit_at`. The host renderer asserts no screen
-//! clips a draw at either size, in every theme.
+//! at 800x480. At 1280x800, `render` dispatches to the native hi-res
+//! layout in `crow_hires.rs` instead of scaling this one up: the
+//! backport below is the small-panel path only now. Font scales map
+//! the same way here (2 -> 3, 3 -> 5, 4 -> 6, 5 -> 8, 8 -> 13 at
+//! 1.6x) — kept for the record, since this path no longer renders at
+//! 1280x800. Hit-testing maps physical tap coordinates back to logical
+//! ones before calling `hit_at` (1280x800 hit-tests natively in
+//! `crow_hires`). The host renderer asserts no screen clips a draw at
+//! either size, in every theme.
 //!
 //! Text here is the pre-rasterized Inter atlas (`crate::font::AtlasFont`,
 //! baked per physical size by `build.rs`), NOT the 5x7 bitmap font the
 //! wireframe UI uses: the atlas is generated at each size's physical
-//! scales (2, 3, 4, 5, 8 at 800x480; 3, 5, 6, 8, 13 at 1280x800), so
-//! the 1280x800 glyphs are rasterized at that size, never the 800x480
-//! bitmaps scaled 1.6x. The shared framebuffer stays `Fb<BitmapFont>`
-//! (the wireframe UI needs it); the Crow text goes through the atlas
-//! via the `Font` trait's cross-framebuffer `draw_text`.
+//! scales (2, 3, 4, 5, 8 at 800x480; 2, 3, 4, 6, 8, 9, 14 for the
+//! native 1280x800 hi-res layout, plus 5 and 13 for the scaled
+//! backport the host tests still render), so the 1280x800 glyphs are
+//! rasterized at that size, never the 800x480 bitmaps scaled 1.6x.
+//! The shared framebuffer stays `Fb<BitmapFont>` (the wireframe UI
+//! needs it); the Crow text goes through the atlas via the `Font`
+//! trait's cross-framebuffer `draw_text`.
 //!
 //! Deliberate P4 differences from the S3 source:
 //! - E-ink is switchable in the GUI here: the P4 has no outside theme
@@ -551,14 +556,33 @@ fn mppt_kw(s: &m::SystemState, mppt: u8) -> Option<f32> {
 // ---------------------------------------------------------------------------
 
 /// Render the clean-room UI into a physical framebuffer of any
-/// supported size (800x480 identity, 1280x800 scaled 1.6x).
+/// supported size. 1280x800 uses the native hi-res layout
+/// (`crow_hires`); 800x480 keeps the S3 backport.
 pub fn render(fb: &mut Fb, s: &m::SystemState, ui: &Ui) {
+    if fb.width() == 1280 && fb.height() == 800 {
+        // Same stale-reading gate as the backport path.
+        let gated = s.gated_for_display();
+        crate::crow_hires::render(fb, &gated, ui);
+        return;
+    }
     let sc = CrowScale::for_size(fb.width() as i32, fb.height() as i32);
     let mut cfb = CrowFb::new(fb, sc);
     render_inner(&mut cfb, s, ui);
 }
 
-/// Hit-test a physical tap: map to logical coordinates first.
+/// Test-only: render the 800x480 backport scaled 1.6x into a 1280x800
+/// framebuffer — the layout the hi-res module replaces. Lets the
+/// hi-res tests prove the new layout is genuinely different.
+#[cfg(test)]
+pub fn render_scaled_1280_for_test(fb: &mut Fb, s: &m::SystemState, ui: &Ui) {
+    let sc = CrowScale::for_size(1280, 800);
+    let mut cfb = CrowFb::new(fb, sc);
+    render_inner(&mut cfb, s, ui);
+}
+
+/// Hit-test a physical tap. 1280x800 uses the native hi-res layout
+/// (coordinates are already physical); 800x480 maps to logical
+/// coordinates first.
 pub fn hit_at_physical(
     x: i32,
     y: i32,
@@ -567,6 +591,9 @@ pub fn hit_at_physical(
     w: i32,
     h: i32,
 ) -> Option<Action> {
+    if w == 1280 && h == 800 {
+        return crate::crow_hires::hit_at(x, y, s, ui);
+    }
     let sc = CrowScale::for_size(w, h);
     let (lx, ly) = sc.to_logical(x, y);
     hit_at(lx, ly, s, ui, &Layout::for_800x480())
@@ -1774,12 +1801,13 @@ mod tests {
                 render(&mut fb, &s, &ui);
                 assert!(!fb.clipped);
                 // No non-background pixel in the strip just above the
-                // tabbar (logical y 404..424) except the tabbar's own
-                // top border at 424. Content must end by y 404.
-                let scale = CrowScale::for_size(w, h);
+                // tabbar. 800x480 backport: logical y 404..424, content
+                // ends by y 404. 1280x800 renders the native hi-res
+                // layout, which has NO bottom tabbar (hamburger-only
+                // navigation): content runs to the 16 px bottom
+                // margin, so the clear strip is physical y 786..800.
                 let bg = Theme::EInk.palette().bg;
-                let y0 = scale.sy(404);
-                let y1 = scale.sy(424);
+                let (y0, y1) = if w == 1280 { (786, 800) } else { (404, 424) };
                 for y in y0..y1 {
                     for x in 0..w as usize {
                         assert_eq!(
@@ -1890,11 +1918,17 @@ mod tests {
             hit_at(100, 383, &s, &ui_drawer, &lay),
             Some(Action::CycleBattery)
         );
-        // Physical hit-testing maps back to logical coordinates:
-        // physical (160, 461) is logical (100, 278), the AGC UI row.
+        // Physical hit-testing at 1280x800 uses the native hi-res
+        // layout: (200, 458) is the AGC UI drawer row there (drawer
+        // rows stretch to fill the height), and the brand rows cycle
+        // brands there too.
         assert_eq!(
-            hit_at_physical(160, 461, &s, &ui_drawer, 1280, 800),
+            hit_at_physical(200, 458, &s, &ui_drawer, 1280, 800),
             Some(Action::SwitchToAgc)
+        );
+        assert_eq!(
+            hit_at_physical(200, 577, &s, &ui_drawer, 1280, 800),
+            Some(Action::CycleInverter)
         );
     }
 

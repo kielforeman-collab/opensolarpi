@@ -24,6 +24,7 @@
 //! all state, so there is no shared mutex and the muse tap deadlock
 //! cannot occur here by construction.
 
+mod crow_hires;
 mod crow_screens;
 mod crow_theme;
 mod font;

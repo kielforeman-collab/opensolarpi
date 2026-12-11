@@ -23,19 +23,23 @@
 //
 // Per-size atlases: the Crow UI runs at two physical sizes and each
 // size's glyphs are rasterized at that size — the 1280x800 version is
-// NOT the 800x480 bitmaps scaled 1.6x. `CrowFb` maps logical scales
-// to physical ones (2 -> 3, 3 -> 5, 4 -> 6, 5 -> 8, 8 -> 13 at 1.6x),
-// so the atlas covers the physical scales each size requests:
+// NOT the 800x480 bitmaps scaled 1.6x. At 1280x800 the native hi-res
+// layout (`crow_hires.rs`) draws in physical coordinates, so its
+// scales (2, 3, 4, 6, 8, 9, 14) are baked as-is; 5 and 13 stay for
+// the scaled backport the host tests still render (logical scales map
+// 2 -> 3, 3 -> 5, 4 -> 6, 5 -> 8, 8 -> 13 at 1.6x). The atlas covers
+// the physical scales each size requests:
 // - 800x480 (identity, `panel-800x480`): 2, 3, 4, 5, 8.
-// - 1280x800 (default): 3, 5, 6, 8, 13.
+// - 1280x800 (default): 2, 3, 4, 5, 6, 8, 9, 13, 14.
 // - Host builds (the renderer draws both sizes in one binary):
-//   the union, 2, 3, 4, 5, 6, 8, 13.
+//   the union, 2, 3, 4, 5, 6, 8, 9, 13, 14.
 // Weight: scale 2 renders Regular, scale >= 3 renders SemiBold.
-// Charset: scales 2-6 and 8 get the full UI set (A-Z, 0-9, space and
-// the punctuation/markers the screens use); only scale 13 only ever
-// renders a percentage, so it alone gets digits + '%'. Scale 8 must
-// be full: at 1280x800 it is the 1.6x image of logical scale 5
-// (hero values like "6.53 KW"), which are full strings.
+// Charset: scales 2-6, 8 and 9 get the full UI set (A-Z, 0-9, space
+// and the punctuation/markers the screens use); scales 13 and 14 only
+// ever render a percentage, so they alone get digits + '%'. Scale 8
+// must be full: at 1280x800 it is the 1.6x image of logical scale 5
+// (hero values like "6.53 KW"), which are full strings. Scale 9 is
+// the hi-res hero value scale, also full strings.
 //
 // Reproducibility: the subsets in `assets/` were made from Inter
 // (SIL OFL 1.1) with fontTools — see `assets/README.md`.
@@ -47,25 +51,25 @@ use std::path::PathBuf;
 
 use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont};
 
-/// Charset: scales 2-6 and 8 get the full UI set (A-Z, 0-9, space and
-/// the punctuation/markers the screens use); scale 13 only ever
-/// renders a percentage, so it gets digits + '%'.
+/// Charset: scales 2-6, 8 and 9 get the full UI set (A-Z, 0-9, space
+/// and the punctuation/markers the screens use); scales 13 and 14
+/// only ever render a percentage, so they get digits + '%'.
 /// NOTE: scale 8 must be the FULL charset, not just digits — at
 /// 1280x800 it is the 1.6x image of logical scale 5 (hero values like
 /// "6.53 KW", "CHARGING +3.18 KW"), which are full strings. Only
 /// scale 13 (the 1.6x image of logical scale 8, the battery SoC) is
 /// percentage-only.
 const CHARSET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:%/-+()<>=°·!▲▼✓—,;";
-/// Scale 13 only ever renders a percentage ("82%") — or "—%" when
+/// Scales 13/14 only ever render a percentage ("82%") — or "—%" when
 /// no live SoC has been polled yet (live mode boots empty).
 const CHARSET_BIG: &str = "0123456789%—";
 
 /// Physical scales baked for the 800x480 panel (identity).
 const SCALES_SMALL: [u8; 5] = [2, 3, 4, 5, 8];
 /// Physical scales baked for the 1280x800 panel (1.6x-mapped).
-const SCALES_LARGE: [u8; 5] = [3, 5, 6, 8, 13];
+const SCALES_LARGE: [u8; 9] = [2, 3, 4, 5, 6, 8, 9, 13, 14];
 /// Host builds bake the union so one binary renders both sizes.
-const SCALES_HOST: [u8; 7] = [2, 3, 4, 5, 6, 8, 13];
+const SCALES_HOST: [u8; 9] = [2, 3, 4, 5, 6, 8, 9, 13, 14];
 
 /// Inter cap height / units-per-em (2048): 1490/2048 = 0.7275.
 /// em px = round(scale * 7 / 0.7275).
@@ -74,7 +78,7 @@ fn em_px(scale: u8) -> f32 {
 }
 
 fn charset_for(scale: u8) -> &'static str {
-    if scale == 13 {
+    if scale == 13 || scale == 14 {
         CHARSET_BIG
     } else {
         CHARSET
