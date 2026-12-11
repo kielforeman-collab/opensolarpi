@@ -65,90 +65,26 @@
 //! slave 01. Sane values confirm the proxy; silence kills the Deye
 //! hypothesis and the SUNON 12 has its own map.
 
-use super::{RegKind, Register, Support};
-use crate::batteries::{BusConfig, InverterAddrs, Parity};
+// NAME / SUPPORT / SUPPORT_NOTE / REGISTERS / PROFILE are generated from `edge/profiles/inverters/sunon12_deye_sg01lp1.yaml`
+// by the profiles crate — edit the YAML, not a table here.
+pub use open_solar_esp32_profiles::inverters::deye::{
+    INVERTER_ADDRS, NAME, PROFILE, REGISTERS, SUPPORT, SUPPORT_NOTE,
+};
 
 /// Brand name (the OEM whose map this is).
 pub const BRAND: &str = "Deye";
 /// Model (the Deye unit the SUNON 12 is inferred to be).
 pub const MODEL: &str = "SUN-12K-SG01LP1";
-/// Full display name.
-pub const NAME: &str = "Deye SUN-12K-SG01LP1 (RUiXU SUNON 12 proxy)";
 /// Continuous AC rating, kW.
 pub const RATING_KW: f32 = 12.0;
 /// DC bus class, V (48 V system; the pack nominal is 51.2 V).
 pub const NOMINAL_V: f32 = 48.0;
-
-/// Honest support level: Deye SG01LP1 proxy map from community
-/// sources, unverified by live scan.
-pub const SUPPORT: Support = Support::Documented;
-/// What is still missing.
-pub const SUPPORT_NOTE: &str =
-    "Deye SG01LP1 proxy map from community sources (Valtoris, Svitgrid, sunsynk-modbus); Deye lineage inferred, unverified by live scan";
 
 /// Slave id of the SUNON 12 on the shared RS485 bus: the Modbus SN
 /// field on the inverter screen (default 01). A firmware update can
 /// reset Modbus SN to 00, which silences the unit — the live scan
 /// confirms the SN before trusting it.
 pub const SLAVE_ID: u8 = 1;
-
-/// Register map: Deye SG01LP1 single-phase proxy (see module docs).
-/// Addresses are DECIMAL, base-0, as the community sources number
-/// them (add +1 for base-1 tools).
-pub const REGISTERS: &[Register] = &[
-    Register { addr: 76, count: 1, kind: RegKind::U16, name: "Daily grid import", unit: "kWh", scale: 0.1, offset: 0.0 },
-    Register { addr: 84, count: 1, kind: RegKind::U16, name: "Daily load", unit: "kWh", scale: 0.1, offset: 0.0 },
-    Register { addr: 108, count: 1, kind: RegKind::U16, name: "Daily PV generation", unit: "kWh", scale: 0.1, offset: 0.0 },
-    Register { addr: 169, count: 1, kind: RegKind::I16, name: "Total active grid power", unit: "W", scale: 1.0, offset: 0.0 },
-    Register { addr: 183, count: 1, kind: RegKind::U16, name: "Battery voltage", unit: "V", scale: 0.01, offset: 0.0 },
-    Register { addr: 184, count: 1, kind: RegKind::U16, name: "Battery SOC", unit: "%", scale: 1.0, offset: 0.0 },
-    Register { addr: 186, count: 1, kind: RegKind::I16, name: "PV1 power", unit: "W", scale: 1.0, offset: 0.0 },
-    Register { addr: 190, count: 1, kind: RegKind::I16, name: "Battery output power", unit: "W", scale: 1.0, offset: 0.0 },
-    Register { addr: 191, count: 1, kind: RegKind::I16, name: "Battery output current", unit: "A", scale: 0.01, offset: 0.0 },
-];
-
-/// Inverter-domain headline addresses the gateway decodes. Solar is
-/// PV1 power ONLY (186) — PV2 / PV total were not established from
-/// the sources checked, so the panel shows PV1 until the live scan
-/// pins the rest down. No AC voltage/frequency, load power, or
-/// inverter temperature registers are established for this map.
-pub const INVERTER_ADDRS: InverterAddrs = InverterAddrs {
-    solar_power: Some(186),
-    solar_today: Some(108),
-    load_power: None,
-    load_today: Some(84),
-    ac_voltage: None,
-    ac_freq: None,
-    inverter_temp: None,
-    pv_strings: &[],
-};
-
-/// Uniform profile handle for the scanner/gateway. Battery power and
-/// current are positive while DISCHARGING (Deye convention, opposite
-/// to PACE); the gateway decodes them as reported and the daemon
-/// inverts them to its own convention.
-pub const PROFILE: crate::batteries::Profile = crate::batteries::Profile {
-    brand: "deye",
-    name: NAME,
-    support: crate::batteries::Support::Documented,
-    registers: REGISTERS,
-    poll_fc: crate::modbus::FC_READ_HOLDING,
-    pack_access: crate::batteries::PackAccess::NotOnPackBus,
-    rtu: Some(BusConfig {
-        baud: 9600,
-        parity: Parity::None,
-        stop_bits: Some(1),
-    }),
-    charge: None,
-    soc_addr: Some(184),
-    voltage_addr: Some(183),
-    current_addr: Some(191),
-    power_addr: Some(190),
-    pack_count_addr: None,
-    temp_addr: None,
-    cycles_addr: None,
-    inverter: Some(&INVERTER_ADDRS),
-};
 
 /// Inverter card title on the clean-room UI.
 pub const INVERTER_CARD_TITLE: &str = "INVERTER - SUNON 12";

@@ -30,14 +30,16 @@
 //! factors and chain-discovered offsets, and are read through the
 //! SunSpec walk, not a fixed table.
 
-use super::{sunspec, BusConfig, PackAccess, Parity, Profile, Register, Support};
+// NAME / SUPPORT / SUPPORT_NOTE / REGISTERS / PROFILE are generated from `edge/profiles/batteries/solaredge_energy_bank.yaml`
+// by the profiles crate — edit the YAML, not a table here.
+pub use open_solar_esp32_profiles::batteries::solaredge::{
+    NAME, PROFILE, REGISTERS, SUPPORT, SUPPORT_NOTE,
+};
 
 /// Brand name.
 pub const BRAND: &str = "SolarEdge";
 /// Model.
 pub const MODEL: &str = "BAT-10K1PS0B-02";
-/// Full display name.
-pub const NAME: &str = "SolarEdge Energy Bank";
 /// Capacity, kWh.
 pub const CAPACITY_KWH: f32 = 9.7;
 /// DC-coupled to SolarEdge Home Hub inverters; no 48 V rack model.
@@ -55,35 +57,3 @@ pub const RTU_DEVICE_FIRST: u8 = 1;
 pub const RTU_DEVICE_LAST: u8 = 247;
 /// SunSpec model ids the inverter exposes (single / split / three phase).
 pub const INVERTER_MODELS: &[u16] = &[101, 102, 103];
-
-/// Honest support level: documented from the vendor tech note, unverified.
-pub const SUPPORT: Support = Support::Documented;
-/// What is still missing.
-pub const SUPPORT_NOTE: &str = "transport + SunSpec common block from SolarEdge Tech Note v3.2, unverified by live scan; battery model 802 at chain-discovered offset";
-
-/// Register table: the SunSpec Common Model block (see `sunspec`).
-pub const REGISTERS: &[Register] = sunspec::COMMON_REGISTERS;
-
-/// Uniform profile handle for the scanner/gateway.
-pub const PROFILE: Profile = Profile {
-    brand: "solaredge",
-    name: NAME,
-    support: SUPPORT,
-    registers: REGISTERS,
-    poll_fc: crate::modbus::FC_READ_HOLDING,
-    pack_access: PackAccess::NotOnPackBus,
-    rtu: Some(BusConfig {
-        baud: RTU_BAUD,
-        parity: Parity::Unknown,
-        stop_bits: None,
-    }),
-    charge: None,
-    soc_addr: None,
-    voltage_addr: None,
-    current_addr: None,
-    power_addr: None,
-    pack_count_addr: None,
-    temp_addr: None,
-    cycles_addr: None,
-    inverter: None,
-};

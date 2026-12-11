@@ -27,6 +27,9 @@ firmware:
           bulk_v: 14.7
           absorb_v: 14.7
           float_v: 13.6
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "HubPower HUB lead-acid lines"
+  panel_battery_order: 17
 
 description: >
   HubPower lead-carbon and AGM lines. No BMS or comms electronics; charge voltages

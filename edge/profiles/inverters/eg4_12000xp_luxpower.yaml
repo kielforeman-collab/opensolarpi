@@ -118,6 +118,12 @@ firmware:
   support_note: "register map from EG4 18KPV-12LV Modbus RTU Protocol (official EG4/Luxpower spec), desk-validated, unverified by live scan"
   nominal_v: 48.0
   rating_kw: 12.0
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "EG4 12000XP"
+  brand_key: eg4
+  panel_support: stub
+  panel_support_note: "register map unknown — needs vendor doc or live scan; no addresses implemented"
+  panel_registers: none
 phase_config: split_phase120_240
 description: >
   EG4 12000XP 12kW US Split-Phase (120/240V, 60Hz) Off-Grid Inverter with 2 MPPTs

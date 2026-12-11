@@ -36,12 +36,14 @@
 //! from the Victron Modbus-TCP register list (Excel, Whitepapers
 //! section on victronenergy.com). Do NOT fill this in from memory.
 
-use super::{PackAccess, Profile, Register, Support};
+// NAME / SUPPORT / SUPPORT_NOTE / REGISTERS / PROFILE are generated from `edge/profiles/batteries/victron_lithium_gx.yaml`
+// by the profiles crate — edit the YAML, not a table here.
+pub use open_solar_esp32_profiles::batteries::victron::{
+    NAME, PROFILE, REGISTERS, SUPPORT, SUPPORT_NOTE,
+};
 
 /// Brand name.
 pub const BRAND: &str = "Victron Energy";
-/// Full display name.
-pub const NAME: &str = "Victron lithium via GX (SuperPack / LFP-Smart)";
 /// Models HubPower carries.
 pub const MODELS: &[&str] = &["Lithium SuperPack 12.8V & 25.6V", "LFP-Smart 25.6/200"];
 
@@ -57,31 +59,3 @@ pub const LYNX_FIRST: u16 = 1282;
 pub const LYNX_LAST: u16 = 1301;
 /// Modbus TCP port on the GX device.
 pub const MODBUS_TCP_PORT: u16 = 502;
-
-/// Honest support level: stub — range documented, table not transcribed.
-pub const SUPPORT: Support = Support::Stub;
-/// What is still missing.
-pub const SUPPORT_NOTE: &str = "GX Modbus-TCP path documented (com.victronenergy.battery, regs 259-319, FC03/04, port 502); per-register table not yet transcribed from the Victron Excel register list";
-
-/// Register map: empty until transcribed from the Excel register list.
-pub const REGISTERS: &[Register] = &[];
-
-/// Uniform profile handle for the scanner/gateway.
-pub const PROFILE: Profile = Profile {
-    brand: "victron",
-    name: NAME,
-    support: SUPPORT,
-    registers: REGISTERS,
-    poll_fc: crate::modbus::FC_READ_HOLDING,
-    pack_access: PackAccess::NotOnPackBus,
-    rtu: None,
-    charge: None,
-    soc_addr: None,
-    voltage_addr: None,
-    current_addr: None,
-    power_addr: None,
-    pack_count_addr: None,
-    temp_addr: None,
-    cycles_addr: None,
-    inverter: None,
-};

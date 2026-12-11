@@ -11,6 +11,9 @@ firmware:
   pack_access: not_on_pack_bus
   nominal_v: 51.2
   capacity_kwh: 5.12
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "Canbat CLI100-48LT"
+  panel_battery_order: 13
 
 description: >
   Canbat CLI100-48LT — heated 51.2 V LiFePO4. CAN/RS485; no vendor-published Modbus

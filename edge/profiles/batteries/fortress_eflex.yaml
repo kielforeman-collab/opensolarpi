@@ -12,6 +12,9 @@ firmware:
   nominal_v: 51.2
   capacity_kwh: 5.37
   capacity_ah: 105
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "Fortress Power eFlex 5.4"
+  panel_battery_order: 6
 
 description: >
   Fortress Power eFlex 5.4. RS485 Modbus on the wire (Modbus ID 5, CAN ID 6); no

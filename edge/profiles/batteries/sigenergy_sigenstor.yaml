@@ -13,6 +13,13 @@ firmware:
     baud: 9600
     parity: none
     stop_bits: 1
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "Sigenergy SigenStor"
+  panel_battery_order: 1
+  headline:
+    soc: 30014
+    power: 30037
+    pack_count: 31024
 
 description: >
   Sigenergy SigenStor — modular high-voltage stack (installer-only).

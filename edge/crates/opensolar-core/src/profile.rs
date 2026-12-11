@@ -153,9 +153,84 @@ pub struct FirmwareChargeTable {
     pub sets: Vec<FirmwareChargeSetpoint>,
 }
 
+/// Which register table the ESP32 panel compiles for a profile.
+/// The daemon always polls `metrics`; the panel sometimes must not
+/// (a battery read through its paired inverter, an inverter whose
+/// map the panel does not implement yet), and the SunSpec brands
+/// share the common-model probe block instead of owning a table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirmwarePanelRegisters {
+    /// Generate the table from `metrics` (minus `panel_exclude_fields`).
+    Metrics,
+    /// Empty table on the panel, whatever `metrics` holds.
+    None,
+    /// The SunSpec Common Model block (`sunspec_common.yaml`).
+    SunspecCommon,
+}
+
+/// Headline register addresses the panel gateway decodes into its
+/// single read-only view. Absent/`None` = the map does not report
+/// that value (the reading stays "—", never synthesized).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirmwareHeadline {
+    #[serde(default)]
+    pub soc: Option<u16>,
+    #[serde(default)]
+    pub voltage: Option<u16>,
+    #[serde(default)]
+    pub current: Option<u16>,
+    #[serde(default)]
+    pub power: Option<u16>,
+    #[serde(default)]
+    pub pack_count: Option<u16>,
+    #[serde(default)]
+    pub temp: Option<u16>,
+    #[serde(default)]
+    pub cycles: Option<u16>,
+}
+
+/// (voltage, current, power) register addresses for one PV string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirmwarePvString {
+    pub volts: u16,
+    pub amps: u16,
+    pub power: u16,
+}
+
+/// Inverter-domain headline addresses for the panel gateway
+/// (solar / load / AC), for profiles that are an inverter.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirmwareInverterAddrs {
+    #[serde(default)]
+    pub solar_power: Option<u16>,
+    #[serde(default)]
+    pub solar_today: Option<u16>,
+    #[serde(default)]
+    pub load_power: Option<u16>,
+    #[serde(default)]
+    pub load_today: Option<u16>,
+    #[serde(default)]
+    pub ac_voltage: Option<u16>,
+    #[serde(default)]
+    pub ac_freq: Option<u16>,
+    #[serde(default)]
+    pub inverter_temp: Option<u16>,
+    #[serde(default)]
+    pub pv_strings: Vec<FirmwarePvString>,
+}
+
 /// Firmware-side metadata for one YAML profile. Everything here is
 /// optional: the firmware codegen derives what is missing from the
 /// rest of the YAML (see the profiles crate docs for the rules).
+///
+/// The `panel_*` fields are the panel's view where it honestly
+/// differs from the daemon's: the daemon may poll a battery BMS
+/// directly (`support: unverified_map`, metrics present) while the
+/// panel reads that battery through its paired inverter
+/// (`panel_support: via_inverter`, `panel_registers: none`). Both
+/// statements live here, in the one canonical YAML; neither side
+/// hand-maintains a second copy.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FirmwareMeta {
     /// Honest support level. Absent = derived (see codegen rules).
@@ -165,10 +240,54 @@ pub struct FirmwareMeta {
     /// generated note naming the YAML file and its verification state.
     #[serde(default)]
     pub support_note: Option<String>,
-    /// Firmware brand-registry key this profile serves (battery
-    /// profiles only). At most one YAML per brand key.
+    /// Firmware brand-registry key this profile serves. At most one
+    /// YAML per brand key within each kind (battery/inverter).
     #[serde(default)]
     pub brand_key: Option<String>,
+    /// Display name on the panel. Absent = `"{vendor} {model}"`.
+    #[serde(default)]
+    pub panel_name: Option<String>,
+    /// Panel support level where it differs from `support` (see the
+    /// struct docs). Absent = `support`.
+    #[serde(default)]
+    pub panel_support: Option<FirmwareSupport>,
+    /// Panel support note where it differs from `support_note`.
+    #[serde(default)]
+    pub panel_support_note: Option<String>,
+    /// Which register table the panel compiles. Absent = `metrics`
+    /// when metrics exist, else `none`.
+    #[serde(default)]
+    pub panel_registers: Option<FirmwarePanelRegisters>,
+    /// Metric fields the panel table excludes (e.g. a device-info
+    /// block the daemon reads once during detection; the panel's
+    /// table is the realtime block only). Each name must match a
+    /// metric field — the codegen fails the build otherwise.
+    #[serde(default)]
+    pub panel_exclude_fields: Vec<String>,
+    /// Panel pack-bus access where it differs from `pack_access`.
+    #[serde(default)]
+    pub panel_pack_access: Option<FirmwarePackAccess>,
+    /// Position in the panel's battery registry. Presence puts the
+    /// brand in the registry; orders must be unique.
+    #[serde(default)]
+    pub panel_battery_order: Option<u16>,
+    /// The panel's inverter lookup (`inverters::profile`) resolves
+    /// this profile by brand key. Only the designed-for inverters
+    /// set this; other inverter brands resolve through the battery
+    /// registry fallback or not at all.
+    #[serde(default)]
+    pub panel_profile_lookup: bool,
+    /// No RTU bus on the panel (Modbus TCP gateway brands, charge
+    /// tables): the generated profile carries `rtu: None` even
+    /// though `transport_defaults` names a baud rate.
+    #[serde(default)]
+    pub no_rtu: bool,
+    /// Headline addresses the panel gateway decodes.
+    #[serde(default)]
+    pub headline: Option<FirmwareHeadline>,
+    /// Inverter-domain headline addresses (inverter profiles).
+    #[serde(default)]
+    pub inverter_addrs: Option<FirmwareInverterAddrs>,
     /// Modbus function code to poll with. Absent = derived from the
     /// metric spaces (all holding → FC03, all input → FC04).
     #[serde(default)]
@@ -180,8 +299,10 @@ pub struct FirmwareMeta {
     /// How many pack slaves to sweep (`per_pack_slave` only).
     #[serde(default)]
     pub pack_max_slaves: Option<u8>,
-    /// RTU settings when the vendor publishes them. Absent = baud
-    /// from `transport_defaults`, parity unknown, stop bits unset.
+    /// RTU settings when the vendor publishes them. Absent (or
+    /// `no_rtu`) = the generated panel profile carries `rtu: None`;
+    /// the codegen never invents bus settings from
+    /// `transport_defaults`.
     #[serde(default)]
     pub rtu: Option<FirmwareRtu>,
     /// Nominal DC bus voltage, V (e.g. 51.2 for a 16S LFP pack).
@@ -307,6 +428,11 @@ pub struct MetricBinding {
     /// The daemon ignores it.
     #[serde(default)]
     pub label: Option<String>,
+    /// Shorter register name for the panel's generated table, where
+    /// `label` carries a caveat too long for the panel table. Absent
+    /// = `label`. The daemon ignores it.
+    #[serde(default)]
+    pub panel_label: Option<String>,
     /// Registers to read, for `str` (and 32-bit) values. Absent = 1
     /// for 16-bit kinds, 2 for 32-bit kinds. The daemon reads whole
     /// blocks and ignores it.

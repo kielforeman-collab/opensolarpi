@@ -19,6 +19,9 @@ firmware:
           bulk_v: 56.4
           absorb_v: 56.4
           float_v: 54.0
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "MidNite Solar Powerflo5"
+  panel_battery_order: 11
 
 description: >
   MidNite Solar LiFePO4. CAN/RS485/RS232 Pylontech-protocol closed-loop, published

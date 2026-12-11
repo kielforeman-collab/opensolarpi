@@ -13,6 +13,14 @@ firmware:
     parity: unknown
   nominal_v: 51.2
   capacity_kwh: 5.12
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "EG4 LifePower4 / LL-S / PowerPro"
+  panel_battery_order: 4
+  panel_support: via_inverter
+  panel_support_note: "CAN/RS485 closed-loop to a paired inverter; EG4 publishes no battery Modbus register map — read via the inverter"
+  panel_registers: none
+  panel_pack_access: not_on_pack_bus
+  poll_fc: input
 phase_config: single_phase230
 description: >
   Direct RS485 Modbus BMS profile for EG4 LL-S, LifePower4 v2, and WallMount 280Ah packs.

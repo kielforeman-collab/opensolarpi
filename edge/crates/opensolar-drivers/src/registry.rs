@@ -46,6 +46,7 @@ const BUILTIN_PROFILES: &[&str] = &[
     include_str!("../../../profiles/batteries/midnite_battery.yaml"),
     include_str!("../../../profiles/batteries/rolls.yaml"),
     include_str!("../../../profiles/batteries/victron_lithium_gx.yaml"),
+    include_str!("../../../profiles/batteries/pytes.yaml"),
     // Smart Meters
     include_str!("../../../profiles/meters/shelly_pro_3em_modbus.yaml"),
 ];
@@ -309,6 +310,7 @@ mod tests {
             "midnite_battery",
             "rolls",
             "victron_lithium_gx",
+            "pytes",
             "shelly_pro_3em_modbus",
         ];
 

@@ -10,6 +10,14 @@ firmware:
   pack_access: via_master
   nominal_v: 48.0
   capacity_kwh: 4.8
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "Pylontech US5000"
+  panel_battery_order: 10
+  panel_support: via_inverter
+  panel_support_note: "CAN/RS485, Victron-tested; proprietary Pylontech protocol, no public Modbus RTU register map — monitor via inverter / GX Modbus TCP"
+  panel_registers: none
+  panel_pack_access: not_on_pack_bus
+  poll_fc: input
 phase_config: single_phase230
 description: >
   Pylontech US2000C / US3000C / US5000 RS485 BMS profile (Modbus-mapped pack telemetry & 15S cell voltages).

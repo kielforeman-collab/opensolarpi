@@ -49,8 +49,8 @@
 
 ### 1.1 `edge/profiles/` — ⭐ SOURCE OF TRUTH for device profiles
 
-Canonical YAML register maps. **38 YAML files total, counted:**
-`batteries/` 22, `inverters/` 15, `meters/` 1 (`shelly_pro_3em_modbus.yaml`).
+Canonical YAML register maps. **39 YAML files total, counted:**
+`batteries/` 23, `inverters/` 15, `meters/` 1 (`shelly_pro_3em_modbus.yaml`).
 
 - `inverters/` — RX-12K (SAJ H2), EG4 12000XP / 18KPV, Deye/SunSynk/Sol-Ark,
   Growatt, GoodWe, Solis, Victron Venus, Voltronic, epever, Midnite Classic,
@@ -59,7 +59,8 @@ Canonical YAML register maps. **38 YAML files total, counted:**
 - `batteries/` — RUiXU RX-LFP48100 / Lithi2-16, EG4 LL-S, Pylontech, JK/JBD,
   Seplos, + 15 brands landed in PR #77: BYD, Canadian Solar EP
   Cube, Canbat, Discover, Eguana, Enphase, Fortress, HubPower/HUBLiON,
-  Midnite, Rolls, Sigenergy, SOK, SolarEdge, Victron.
+  Midnite, Rolls, Sigenergy, SOK, SolarEdge, Victron. Pytes added with
+  the profiles codegen (it was the one panel brand with no YAML).
 - `meters/` — Shelly Pro 3EM only.
 
 Rules that apply here: read-only unless a profile explicitly supports a write;
@@ -94,9 +95,9 @@ updated Dec 10, 2026) — the firmware below is built and running.
 
 | Path | What it is |
 |---|---|
-| `common/` | Shared library crate used by all three variants: `gateway.rs` (1,252 lines — Modbus gateway + `GatewayView`, decodes solar / per-string PV / load / AC / inverter temp since PR #81), `scanner.rs` (627 — read-only Modbus scanner), `modbus.rs` (frame helpers + `UartIo` trait), `fb.rs` (framebuffer), `font.rs`, `dsi.rs` (DSI driver), `touch.rs` (GT911), `cpu.rs`, `demo.rs`, `batteries/` (20 brand `.rs` tables), `inverters/` (5 brand tables: deye, eg4, ruixu, schneider, victron). |
+| `common/` | Shared library crate used by all three variants: `gateway.rs` (1,252 lines — Modbus gateway + `GatewayView`, decodes solar / per-string PV / load / AC / inverter temp since PR #81), `scanner.rs` (627 — read-only Modbus scanner), `modbus.rs` (frame helpers + `UartIo` trait), `fb.rs` (framebuffer), `font.rs`, `dsi.rs` (DSI driver), `touch.rs` (GT911), `cpu.rs`, `demo.rs`, `batteries/` (20 brand modules — models/quirks/docs only; tables generated, see `profiles/`), `inverters/` (5 brand modules: deye, eg4, ruixu, schneider, victron). |
 | `common/model/` | Standalone `open-solar-esp32-model` crate — the shared telemetry model (`SystemState`, staleness gating). |
-| `profiles/` | ⚠️ **Tracked skeleton, not landed** — see §5. Only `Cargo.toml` exists; no `build.rs`/`src/` yet. Intended home of the generated profile crate. |
+| `profiles/` | ✅ **Generated profile crate.** `build.rs` generates the panel register tables, profiles, support levels and charge tables from `edge/profiles/*.yaml` (the `panel_*` firmware fields declare where the panel view differs from the daemon's). `common` re-exports them; no hand-maintained tables remain. |
 | `esp32-p4/muse/` | Main Slint GUI (ESP32-P4, 10.1" DSI 1280×800). `src/` (main, lib, modbus, network, platform, ui_glue, chirp), `simulator/` (host simulator subcrate, `--live` flag), `ui/`, `assets/`, `build.sh`, `flash.sh`, `sdkconfig.defaults`. |
 | `esp32-p4/agc/` | Green wireframe / AGC variant (no Slint, direct-draw). `src/` (main, screens, crow_screens, crow_theme, font, modbus). |
 | `esp32-s3/crowpanel/` | Elecrow CrowPanel ESP32-S3 clean-room UI (800×480 RGB). `src/` (main, display, fb, font, screens, theme, modbus), `partitions.csv`. |
@@ -144,8 +145,8 @@ Solar hardware (RX-12K inverter, 10× RX-LFP48100 packs, generator)
 ESP32 firmware (separate path, no Pi needed for live readings):
   hardware ──► common/gateway.rs + scanner.rs ──► common/model SystemState
         ──► muse / agc / crowpanel UI on the panel itself
-  Firmware .rs tables (common/src/batteries, inverters) are the
-  firmware-side copy of the YAML profiles — see §5.
+  Firmware tables are generated from the same YAML profiles by
+  firmware/esp32/profiles/build.rs — see §5.
 ```
 
 Key boundaries:
@@ -168,18 +169,20 @@ Key boundaries:
 | Claim | Status |
 |---|---|
 | `edge/profiles/*.yaml` is canonical for the **daemon** | ✅ Landed, in use by `opensolar-drivers`. |
-| Firmware `.rs` tables generated from YAML | 🟡 **In progress, NOT landed.** `firmware/esp32/profiles/` exists only as a **tracked** skeleton: a single `Cargo.toml` whose description says `build.rs` generates the Rust tables from `edge/profiles/` — but no `build.rs` and no `src/` files exist yet. The hand-maintained tables in `common/src/batteries/` (20 brands) and `common/src/inverters/` (5 brands) are still what the firmware compiles. |
-| Phase 2 shared-profiles work | ✅ **Landed (PR #77, main `a4a56b4`).** YAML is now canonical for the daemon: 38 files (22 batteries, 15 inverters, 1 meter), all tracked. The remaining step is the firmware `build.rs` generation (see row above). |
+| Firmware `.rs` tables generated from YAML | ✅ **Landed.** `firmware/esp32/profiles/build.rs` generates the panel tables/profiles/charge tables from `edge/profiles/`; `common` brand modules keep only models/quirks/docs. Parity with the hand-maintained tables was proven by a byte-identical canonical dump (6,399 lines) before the switch. Panel-vs-daemon differences are declared in the YAML `panel_*` firmware fields. |
+| Phase 2 shared-profiles work | ✅ **Landed (PR #77, main `a4a56b4`; codegen completed after).** YAML is canonical for daemon and firmware: 39 files (23 batteries, 15 inverters, 1 meter), all tracked. |
 | Folder rename `open-solar-esp32` → `esp32` | ✅ Landed (PR #75, main `2d5f4b8`). |
 | Gateway wiring (PR #73, main `cfb9451`) | ✅ Landed. |
 | Battery profiles / scanner / gateway (PR #72) | ✅ Landed. |
 
 ## 6. Surprises found while surveying
 
-1. **`firmware/esp32/profiles/` is a one-file skeleton.**
-   Only `Cargo.toml` exists (tracked since the rename); the `build.rs` its
-   own description promises is absent, as is any generated output. Phase 2's
-   generated-tables crate has not been written yet, only named.
+1. **Panel view ≠ daemon view, declared in YAML.** The daemon polls some
+   batteries directly (EG4 LL-S, Pylontech: `unverified_map` + metrics)
+   while the panel reads them via the paired inverter; Enphase/SolarEdge
+   are `via_inverter` for the daemon but `documented` SunSpec on the
+   panel. The `panel_*` firmware fields carry both statements — check
+   them before assuming `support:` is what the panel compiles.
 2. **Layout drift.** `web/src/lib/layouts/` vs `pi-native-egui/layouts/`:
    same 20 filenames, only 4 byte-identical, 16 differ. Two copies of the
    same screens are being maintained separately.

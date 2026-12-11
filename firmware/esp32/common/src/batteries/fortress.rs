@@ -15,7 +15,11 @@
 //! Register map: empty on purpose — nothing to implement until a
 //! vendor doc is found and cited or a live scan records the real map.
 
-use super::{PackAccess, Profile, Register, Support};
+// NAME / SUPPORT / SUPPORT_NOTE / REGISTERS / PROFILE are generated from `edge/profiles/batteries/fortress_eflex.yaml`
+// by the profiles crate — edit the YAML, not a table here.
+pub use open_solar_esp32_profiles::batteries::fortress::{
+    NAME, PROFILE, REGISTERS, SUPPORT, SUPPORT_NOTE,
+};
 
 /// Brand name.
 pub const BRAND: &str = "Fortress Power";
@@ -25,8 +29,6 @@ pub const MODELS: &[&str] = &[
     "eForce 9.6 kWh",
     "FlexTower 16.2–21.6 kWh",
 ];
-/// Full display name.
-pub const NAME: &str = "Fortress Power eFlex 5.4";
 /// Nominal voltage, V.
 pub const NOMINAL_V: f32 = 51.2;
 /// Capacity, kWh.
@@ -42,31 +44,3 @@ pub const MODBUS_ID: u8 = 5;
 pub const CAN_ID: u8 = 6;
 /// RJ45 pinout: pins 1–2 CAN1, 4–5 CAN2, 7–8 RS485 A/B (Modbus).
 pub const RJ45_PINS: &str = "1-2 CAN1, 4-5 CAN2, 7-8 RS485 A/B";
-
-/// Honest support level: Modbus on the wire, no published map.
-pub const SUPPORT: Support = Support::ViaInverter;
-/// What is still missing.
-pub const SUPPORT_NOTE: &str = "RS485 Modbus on the wire (Modbus ID 5, CAN ID 6); no vendor-published register map — read via the inverter";
-
-/// Register map: empty. No vendor Modbus register map found.
-pub const REGISTERS: &[Register] = &[];
-
-/// Uniform profile handle for the scanner/gateway.
-pub const PROFILE: Profile = Profile {
-    brand: "fortress",
-    name: NAME,
-    support: SUPPORT,
-    registers: REGISTERS,
-    poll_fc: crate::modbus::FC_READ_INPUT,
-    pack_access: PackAccess::NotOnPackBus,
-    rtu: None,
-    charge: None,
-    soc_addr: None,
-    voltage_addr: None,
-    current_addr: None,
-    power_addr: None,
-    pack_count_addr: None,
-    temp_addr: None,
-    cycles_addr: None,
-    inverter: None,
-};

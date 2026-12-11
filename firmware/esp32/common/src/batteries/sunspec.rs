@@ -27,7 +27,10 @@
 //! scale 1.0 and the gateway must combine a value with its `_SF`
 //! register — the table alone does not decode a SunSpec measurement.
 
-use super::{RegKind, Register};
+// COMMON_REGISTERS is generated from `edge/profiles/inverters/sunspec_common.yaml`
+// by the profiles crate — edit the YAML, not a table here.
+pub use super::Register;
+pub use open_solar_esp32_profiles::inverters::sunspec_common::REGISTERS as COMMON_REGISTERS;
 
 /// SunSpec model id: Common Model block.
 pub const MODEL_COMMON: u16 = 1;
@@ -39,84 +42,6 @@ pub const END_MARKER: u16 = 0xFFFF;
 pub const COMMON_BASE: u16 = 40000;
 /// Base address of the first model block after the Common Model block.
 pub const FIRST_MODEL_BASE: u16 = 40069;
-
-/// The SunSpec Common Model block, transcribed from the SolarEdge
-/// Technical Note v3.2 (base-0 addresses). This is the probe/identity
-/// block: reading it proves SunSpec and identifies the device.
-pub const COMMON_REGISTERS: &[Register] = &[
-    Register {
-        addr: 40000,
-        count: 2,
-        kind: RegKind::U32,
-        name: "SunSpec ID (\"SunS\" = 0x53756e53)",
-        unit: "",
-        scale: 1.0,
-        offset: 0.0,
-    },
-    Register {
-        addr: 40002,
-        count: 1,
-        kind: RegKind::U16,
-        name: "SunSpec DID (0x0001 = Common Model)",
-        unit: "",
-        scale: 1.0,
-        offset: 0.0,
-    },
-    Register {
-        addr: 40003,
-        count: 1,
-        kind: RegKind::U16,
-        name: "SunSpec block length (65)",
-        unit: "",
-        scale: 1.0,
-        offset: 0.0,
-    },
-    Register {
-        addr: 40004,
-        count: 16,
-        kind: RegKind::Str,
-        name: "Manufacturer (\"SolarEdge\")",
-        unit: "",
-        scale: 1.0,
-        offset: 0.0,
-    },
-    Register {
-        addr: 40020,
-        count: 16,
-        kind: RegKind::Str,
-        name: "Model",
-        unit: "",
-        scale: 1.0,
-        offset: 0.0,
-    },
-    Register {
-        addr: 40044,
-        count: 8,
-        kind: RegKind::Str,
-        name: "Version (CPU software version)",
-        unit: "",
-        scale: 1.0,
-        offset: 0.0,
-    },
-    Register {
-        addr: 40052,
-        count: 16,
-        kind: RegKind::Str,
-        name: "Serial number",
-        unit: "",
-        scale: 1.0,
-        offset: 0.0,
-    },
-    Register {
-        addr: 40068,
-        count: 1,
-        kind: RegKind::U16,
-        name: "Device Modbus ID",
-        unit: "",
-        scale: 1.0,
-        offset: 0.0,
-    },
-];
 
 /// Check a 4-register read of 40000–40003: is this a SunSpec device?
 /// Expects `[SunS_hi, SunS_lo, DID, Length]`.

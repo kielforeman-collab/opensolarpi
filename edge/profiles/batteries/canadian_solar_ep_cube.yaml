@@ -9,6 +9,9 @@ firmware:
   brand_key: epcube
   poll_fc: input
   pack_access: not_on_pack_bus
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "Canadian Solar EP Cube"
+  panel_battery_order: 7
 
 description: >
   Canadian Solar EP Cube. Smart Gateway lists Modbus RTU/TCP; no vendor-published

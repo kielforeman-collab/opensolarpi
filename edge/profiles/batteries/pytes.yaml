@@ -1,0 +1,37 @@
+# Pytes V5° / V5+ / E-Box 48100R — via-inverter (no direct map)
+#
+# CAN/RS485 with closed-loop CAN to Victron, Sol-Ark, Solis, Deye and
+# others, but no vendor-published Modbus RTU register map or CAN
+# protocol document for direct third-party polling was found. Pytes
+# publishes inverter-specific CAN/RS485 wiring diagrams, not a generic
+# Modbus map. Monitoring is normally via the inverter or Pytes' Wi-Fi /
+# remote monitoring. Register map is empty on purpose — nothing to
+# implement until a vendor doc is found and cited or a live scan
+# records the real map.
+id: pytes
+vendor: Pytes
+model: V5° / V5+ / E-Box 48100R
+kind: battery_bms
+
+firmware:
+  support: via_inverter
+  support_note: "CAN/RS485 closed-loop to a paired inverter; no vendor-published Modbus register map — read via the inverter"
+  brand_key: pytes
+  poll_fc: input
+  pack_access: not_on_pack_bus
+  nominal_v: 51.2
+  capacity_kwh: 5.12
+  capacity_ah: 100
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "Pytes V5° / V5+ / E-Box 48100R"
+  panel_battery_order: 5
+
+description: >
+  Pytes V5° / V5+ / E-Box 48100R 5.12 kWh 51.2V/100Ah LiFePO4 packs.
+  Closed-loop CAN to a paired inverter; no vendor-published Modbus
+  register map — read via the inverter.
+transport_defaults: {}
+
+read_blocks: []
+
+metrics: []

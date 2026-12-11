@@ -24,12 +24,15 @@
 //! products (incl. HP-series starters, Odyssey 34-78-PC1500), covered
 //! as a generic AGM category — individual SKUs were not enumerated.
 
-use super::{ChargeSetpoint, ChargeTable, PackAccess, Profile, Register, Support};
+// NAME / SUPPORT / SUPPORT_NOTE / REGISTERS / PROFILE are generated from `edge/profiles/batteries/hubpower.yaml`
+// by the profiles crate — edit the YAML, not a table here.
+pub use open_solar_esp32_profiles::batteries::hubpower::{AGM_TABLE, CARBON_TABLE};
+pub use open_solar_esp32_profiles::batteries::hubpower::{
+    NAME, PROFILE, REGISTERS, SUPPORT, SUPPORT_NOTE,
+};
 
 /// Brand name.
 pub const BRAND: &str = "HubPower (HUB lead-acid)";
-/// Full display name.
-pub const NAME: &str = "HubPower HUB lead-acid lines";
 
 /// HUB Carbon lead-carbon AGM models (11).
 pub const CARBON_MODELS: &[&str] = &[
@@ -48,58 +51,3 @@ pub const AGM_MODELS: &[&str] = &[
 ];
 /// US Battery flooded models (verified examples).
 pub const US_BATTERY_MODELS: &[&str] = &["US8VGC-UTL (8V, 170Ah)", "US8VGCHC-UTL (8V, 183Ah)"];
-
-/// Honest support level: no comms electronics — charge tables only.
-pub const SUPPORT: Support = Support::ChargeTable;
-/// What is still missing.
-pub const SUPPORT_NOTE: &str = "no BMS or comms electronics; charge voltages published in HubPower FAQ Q13 — voltage-based (shunt) monitoring only";
-
-/// HUB Carbon lead-carbon AGM charge table (FAQ Q13: 12 V bulk/abs
-/// 14.6 V, float 13.7 V).
-pub const CARBON_TABLE: ChargeTable = ChargeTable {
-    chemistry: "lead-carbon AGM",
-    temp_comp_mv_per_c_per_cell: 0.0,
-    sets: &[ChargeSetpoint {
-        bank_v: 12.0,
-        bulk_v: 14.6,
-        absorb_v: 14.6,
-        float_v: 13.7,
-        equalize_v: None,
-    }],
-};
-/// HUB AGM sealed deep-cycle charge table (FAQ Q13: 12 V bulk/abs
-/// 14.7 V, float 13.6 V).
-pub const AGM_TABLE: ChargeTable = ChargeTable {
-    chemistry: "AGM lead-acid (sealed)",
-    temp_comp_mv_per_c_per_cell: 0.0,
-    sets: &[ChargeSetpoint {
-        bank_v: 12.0,
-        bulk_v: 14.7,
-        absorb_v: 14.7,
-        float_v: 13.6,
-        equalize_v: None,
-    }],
-};
-
-/// Register map: empty. No bus exists.
-pub const REGISTERS: &[Register] = &[];
-
-/// Uniform profile handle for the scanner/gateway (carbon table).
-pub const PROFILE: Profile = Profile {
-    brand: "hubpower",
-    name: NAME,
-    support: SUPPORT,
-    registers: REGISTERS,
-    poll_fc: crate::modbus::FC_READ_INPUT,
-    pack_access: PackAccess::NotOnPackBus,
-    rtu: None,
-    charge: Some(&CARBON_TABLE),
-    soc_addr: None,
-    voltage_addr: None,
-    current_addr: None,
-    power_addr: None,
-    pack_count_addr: None,
-    temp_addr: None,
-    cycles_addr: None,
-    inverter: None,
-};

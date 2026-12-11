@@ -33,32 +33,20 @@
 //! in here either. A live scan against a real 12000XP (or a vendor
 //! Modbus document from EG4) is what fills this module in.
 
-use super::{Register, Support};
+// NAME / SUPPORT / SUPPORT_NOTE / REGISTERS are generated from `edge/profiles/inverters/eg4_12000xp_luxpower.yaml`
+// by the profiles crate — edit the YAML, not a table here.
+pub use open_solar_esp32_profiles::inverters::eg4::{NAME, REGISTERS, SUPPORT, SUPPORT_NOTE};
 
 /// Brand name.
 pub const BRAND: &str = "EG4";
 /// Model.
 pub const MODEL: &str = "12000XP";
-/// Full display name.
-pub const NAME: &str = "EG4 12000XP";
 /// Continuous AC rating, kW (product page: 12 kW AC, 24 kW PV in).
 pub const RATING_KW: f32 = 12.0;
 /// PV input rating, kW (product page: 24 kW PV input).
 pub const PV_KW: f32 = 24.0;
 /// DC bus class, V (48 V system).
 pub const NOMINAL_V: f32 = 48.0;
-
-/// Honest support level: stub — no register map.
-pub const SUPPORT: Support = Support::Stub;
-/// What is still missing.
-pub const SUPPORT_NOTE: &str =
-    "register map unknown — needs vendor doc or live scan; no addresses implemented";
-
-/// Register map: empty. EG4 publishes no Modbus register map for
-/// the 12000XP, so there is nothing to implement. Do NOT fill this in
-/// from a community protocol without a cited vendor doc or a live
-/// scan — see the module docs.
-pub const REGISTERS: &[Register] = &[];
 
 /// Battery-link protocol the 12000XP manual names for the battery
 /// connection (inverter setting "battery type", option 6 = LuxPower).

@@ -11,6 +11,11 @@ firmware:
   pack_access: not_on_pack_bus
   no_rtu: true
   capacity_kwh: 5.0
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "Enphase IQ Battery 5P"
+  panel_battery_order: 3
+  panel_support: documented
+  panel_registers: sunspec_common
 
 description: >
   Enphase IQ Battery 5P — AC-coupled LFP modules (installer-only).
