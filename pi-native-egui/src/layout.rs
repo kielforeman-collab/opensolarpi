@@ -1829,6 +1829,26 @@ mod tests {
         }
     }
 
+    /// The web app carries its own copy of every layout
+    /// (`web/src/lib/layouts/`). The two copies drifted once (16 of 20
+    /// files differed; the web devices screen was missing the CPU USE
+    /// row). They must stay byte-identical — edit both, or neither.
+    #[test]
+    fn web_layout_copies_match_embedded() {
+        let web_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../web/src/lib/layouts");
+        for (stem, json) in SCREENS.iter().chain(SETTING_SUBPAGES.iter()) {
+            let path = web_dir.join(format!("{stem}.lcars.json"));
+            let web = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(
+                web, *json,
+                "{stem}: web copy differs from pi-native-egui/layouts/ — \
+                 copy the same file to both folders"
+            );
+        }
+    }
+
     #[test]
     fn version_rejected() {
         let bad = power_flow_json().replacen("\"version\": 2", "\"version\": 3", 1);

@@ -85,7 +85,8 @@
           "code": "06-09",
           "color": "muted",
           "active": true
-        }      ]
+        }
+      ]
     },
     {
       "id": "sec-sections",
