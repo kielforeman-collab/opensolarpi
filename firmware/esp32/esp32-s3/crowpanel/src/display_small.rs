@@ -20,7 +20,7 @@
 
 use esp_idf_hal::gpio::{AnyIOPin, Output, PinDriver};
 use esp_idf_hal::spi::config::{Config, DriverConfig};
-use esp_idf_hal::spi::{SpiDeviceDriver, SpiDriver};
+use esp_idf_hal::spi::SpiSingleDeviceDriver;
 use esp_idf_hal::sys::EspError;
 use esp_idf_hal::units::Hertz;
 
@@ -41,7 +41,10 @@ pub const SPI_HZ: u32 = 20_000_000;
 // lives in one place.
 
 pub struct Display<'d> {
-    spi: SpiDeviceDriver<'d, &'static SpiDriver<'d>>,
+    // The device driver owns the bus driver (SpiSingleDeviceDriver
+    // = SpiDeviceDriver<'d, SpiDriver<'d>>): no leaked reference,
+    // lifetimes stay inside 'd like the CrowPanel driver's pins.
+    spi: SpiSingleDeviceDriver<'d>,
     dc: PinDriver<'d, Output>,
     _rst: PinDriver<'d, Output>,
     _backlight: PinDriver<'d, Output>,
@@ -59,16 +62,19 @@ impl<'d> Display<'d> {
         rst: AnyIOPin<'d>,
         backlight: AnyIOPin<'d>,
     ) -> Result<Self, EspError> {
-        let driver = SpiDriver::new(spi, sclk, mosi, None::<AnyIOPin>, &DriverConfig::new())?;
-        // The device borrows the bus driver; leak it for the life of
-        // the program (the display never shuts down), same pattern
-        // as other always-on IDF drivers in this tree.
-        let driver: &'static SpiDriver<'d> = Box::leak(Box::new(driver));
         let config = Config::new().baudrate(Hertz(SPI_HZ));
-        let spi = SpiDeviceDriver::new(driver, Some(cs), &config)?;
-        let mut dc = PinDriver::output(dc)?;
+        let spi = SpiSingleDeviceDriver::new_single(
+            spi,
+            sclk,
+            mosi,
+            None::<AnyIOPin>,
+            Some(cs),
+            &DriverConfig::new(),
+            &config,
+        )?;
+        let dc = PinDriver::output(dc)?;
         let mut rst = PinDriver::output(rst)?;
-        let mut bl = PinDriver::output(backlight)?;
+        let bl = PinDriver::output(backlight)?;
 
         // Hardware reset pulse (ILI9488 datasheet timing, generic).
         rst.set_low()?;

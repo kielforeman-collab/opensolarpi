@@ -42,6 +42,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::cpu::{CpuMeter, CpuTemp};
+// Demo data is host-render only; firmware never shows sample numbers.
+#[cfg(not(target_os = "espidf"))]
 use open_solar_esp32_common::demo;
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::gateway::{Gateway, PollPlan, StepOutcome};
@@ -198,7 +200,7 @@ fn main() -> anyhow::Result<()> {
 
     let peripherals = esp_idf_svc::hal::peripherals::Peripherals::take()?;
     #[cfg(not(feature = "panel-480x320"))]
-    let display = match Display::new(peripherals.pins.gpio2.into()) {
+    let mut display = match Display::new(peripherals.pins.gpio2.into()) {
         Ok(d) => Some(d),
         Err(e) => {
             // Headless is not fatal: keep ticking (and logging) so the
@@ -215,7 +217,7 @@ fn main() -> anyhow::Result<()> {
     // pinout (SCLK 12 / MOSI 11 / CS 10 / DC 9 / RST 8 / BL 2) —
     // no board SKU named yet, see display_small.rs + PLAN.md.
     #[cfg(feature = "panel-480x320")]
-    let display = match Display::new(
+    let mut display = match Display::new(
         peripherals.spi2,
         peripherals.pins.gpio12.into(),
         peripherals.pins.gpio11.into(),
@@ -428,7 +430,7 @@ fn main() -> anyhow::Result<()> {
         if dirty {
             dirty = false;
             render(&mut fb, &state, &ui);
-            if let Some(d) = &display {
+            if let Some(d) = &mut display {
                 if let Err(e) = d.push(&fb.buf) {
                     log::error!("crowpanel: panel push failed ({:?})", e);
                 }
