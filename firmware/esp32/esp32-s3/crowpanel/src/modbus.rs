@@ -38,8 +38,12 @@ use open_solar_esp32_common::scanner::{Bus, ScanTransport};
 /// VERIFY — same caveat.
 pub const SLAVE_BMS: u8 = 2;
 
-/// Baud rate for the shared bus. VERIFY — the RX-12K and the BMS must
-/// agree; if they do not, they cannot share a bus (see module docs).
+/// Default baud for the shared bus when neither selected brand
+/// publishes RTU settings. The bus is created at the plan's agreed
+/// baud (`PollPlan::shared_baud`) and reconfigured live on brand
+/// change (`SharedBus::set_baud`) — no reboot. VERIFY — the RX-12K
+/// and the BMS must agree; if they do not, they cannot share a bus
+/// (see module docs).
 pub const BUS_BAUD: u32 = 9600;
 
 /// UART1 pins to the isolated RS485 module (Elecrow wiki).
@@ -62,6 +66,9 @@ pub struct SharedBus<'d> {
     pub verified: bool,
     /// Instant of the last successful read on this bus.
     pub last_ok: Option<std::time::Instant>,
+    /// Baud the UART currently runs at. Tracked so a brand change can
+    /// reconfigure live (`set_baud`) instead of waiting for reboot.
+    pub baud: u32,
 }
 
 #[cfg(target_os = "espidf")]
@@ -71,12 +78,13 @@ impl<'d> SharedBus<'d> {
         tx: esp_idf_svc::hal::gpio::AnyIOPin<'d>,
         rx: esp_idf_svc::hal::gpio::AnyIOPin<'d>,
         de: Option<esp_idf_svc::hal::gpio::AnyIOPin<'d>>,
+        baud: u32,
     ) -> Result<Self, ModbusError> {
         use esp_idf_hal::gpio::PinDriver;
         use esp_idf_hal::uart::config::Config;
         use esp_idf_hal::units::Hertz;
 
-        let config = Config::new().baudrate(Hertz(BUS_BAUD));
+        let config = Config::new().baudrate(Hertz(baud));
         let driver = esp_idf_hal::uart::UartDriver::new(
             uart,
             tx,
@@ -100,7 +108,32 @@ impl<'d> SharedBus<'d> {
             de_re,
             verified: false,
             last_ok: None,
+            baud,
         })
+    }
+
+    /// Reconfigure the UART to a new baud live (brand change to a
+    /// different-baud device — no reboot). Call only between
+    /// transactions, never mid-poll: the main loop owns this bus,
+    /// so calling from its brand-change path quiesces polling by
+    /// construction. DE drops to receive, any partial frame clocked
+    /// in at the old baud is discarded, and `last_ok` clears so the
+    /// link reads honestly dead until the new device answers. On
+    /// error the tracked baud is left unchanged.
+    pub fn set_baud(&mut self, baud: u32) -> Result<(), ModbusError> {
+        if baud == self.baud {
+            return Ok(());
+        }
+        if let Some(de) = &mut self.de_re {
+            de.set_low().map_err(|_| ModbusError::Uart)?;
+        }
+        self.uart
+            .change_baudrate(esp_idf_hal::units::Hertz(baud))
+            .map_err(|_| ModbusError::Uart)?;
+        let _ = self.uart.clear_rx();
+        self.baud = baud;
+        self.last_ok = None;
+        Ok(())
     }
 
     /// Read `count` input/holding registers starting at `addr` from

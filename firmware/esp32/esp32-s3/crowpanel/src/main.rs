@@ -46,7 +46,7 @@ use open_solar_esp32_common::cpu::{CpuMeter, CpuTemp};
 #[cfg(not(target_os = "espidf"))]
 use open_solar_esp32_common::demo;
 #[cfg(target_os = "espidf")]
-use open_solar_esp32_common::gateway::{Gateway, PollPlan, StepOutcome};
+use open_solar_esp32_common::gateway::{shared_baud_switch, Gateway, PollPlan, StepOutcome};
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::inverters::ruixu;
 #[cfg(target_os = "espidf")]
@@ -312,25 +312,11 @@ fn main() -> anyhow::Result<()> {
             Touch::disabled()
         }
     };
-    // Modbus shared bus (UART1, TX 43 / RX 44, DE 38 if the module needs
-    // one). Read-only: the gateway polls it in the loop below. A bus
-    // that answers nothing leaves the UI on stale ("—") readings.
-    let mut bus = match modbus::SharedBus::new(
-        peripherals.uart1,
-        peripherals.pins.gpio43.into(),
-        peripherals.pins.gpio44.into(),
-        Some(peripherals.pins.gpio38.into()),
-    ) {
-        Ok(b) => Some(b),
-        Err(e) => {
-            log::error!("modbus: UART1 init failed ({:?}) — no live data", e);
-            None
-        }
-    };
     // --- Gateway poll plan (Phase 4, live mode). The inverter and the
     // --- BMS master share one bus, so their RTU settings must agree —
     // --- a conflict means they cannot share these wires at all.
     // --- Installed brands from settings (NVS, default ruixu/ruixu).
+    // --- Plan first: the bus is created at the plan's agreed baud.
     let (sel, nvs) = load_selection();
     state.inverter_brand = sel.inverter.to_string();
     state.battery_brand = sel.battery.to_string();
@@ -343,6 +329,26 @@ fn main() -> anyhow::Result<()> {
     if plan.shared_bus_conflict {
         log::warn!("modbus: inverter/pack RTU settings conflict — the two devices cannot share one bus; use the second bus (UART2) fallback");
     }
+    // On conflict no baud satisfies both: start at the default and
+    // stay there until the selection agrees (logged above).
+    let mut bus_baud = plan.shared_baud().unwrap_or(modbus::BUS_BAUD);
+    // Modbus shared bus (UART1, TX 43 / RX 44, DE 38 if the module needs
+    // one). Read-only: the gateway polls it in the loop below. A bus
+    // that answers nothing leaves the UI on stale ("—") readings.
+    log::info!("modbus: UART1 TX/RX/DE GPIO 43/44/38 @ {} baud", bus_baud);
+    let mut bus = match modbus::SharedBus::new(
+        peripherals.uart1,
+        peripherals.pins.gpio43.into(),
+        peripherals.pins.gpio44.into(),
+        Some(peripherals.pins.gpio38.into()),
+        bus_baud,
+    ) {
+        Ok(b) => Some(b),
+        Err(e) => {
+            log::error!("modbus: UART1 init failed ({:?}) — no live data", e);
+            None
+        }
+    };
     let mut gateway = Gateway::new(plan, sel.inverter, sel.battery);
 
     let mut ui = Ui::default();
@@ -371,9 +377,10 @@ fn main() -> anyhow::Result<()> {
 
         // Brand picker changed the selection: persist, rebuild the
         // plan, clear readings (old-brand values must not show as
-        // live), and re-probe. The shared bus baud is fixed at
-        // channel creation (BUS_BAUD), so a different-baud brand
-        // applies fully on reboot; a shared-bus RTU conflict is
+        // live), reconfigure the shared bus baud live if the new
+        // brands agree on a different one (no reboot — this loop
+        // owns polling, so no poll is in flight), and re-probe. A
+        // shared-bus RTU conflict keeps the current baud and is
         // logged, as at boot.
         let want =
             BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
@@ -387,6 +394,21 @@ fn main() -> anyhow::Result<()> {
             let plan = PollPlan::for_selection(&want, ruixu::SLAVE_ID, modbus::SLAVE_BMS);
             if plan.shared_bus_conflict {
                 log::warn!("modbus: inverter/pack RTU settings conflict — the two devices cannot share one bus; use the second bus (UART2) fallback");
+            }
+            if let Some(baud) = shared_baud_switch(bus_baud, &plan) {
+                match bus.as_mut().map(|b| b.set_baud(baud)) {
+                    Some(Ok(())) => {
+                        log::info!("modbus: shared bus baud {} -> {} (live)", bus_baud, baud);
+                        bus_baud = baud;
+                    }
+                    Some(Err(e)) => log::error!(
+                        "modbus: shared bus baud switch to {} failed ({:?}) — staying at {}",
+                        baud,
+                        e,
+                        bus_baud
+                    ),
+                    None => bus_baud = baud,
+                }
             }
             gateway.reselect(plan, &want);
             gateway.apply_to_state(&mut state);
