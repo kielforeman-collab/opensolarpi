@@ -1,8 +1,8 @@
 # Firmware OTA — panel-side design (Dec 12, 2026)
 
 Kiel picked firmware OTA on Dec 12, 2026. This document is the decided
-design for the panel half; the daemon half (serving the files) is a
-separate job in `edge/`. Policy is unchanged from PLAN.md §3/§9:
+design; the daemon half (serving the files from
+`{data_dir}/firmware/{variant}/`) is in `edge/` in the same PR. Policy is unchanged from PLAN.md §3/§9:
 
 - **RSA-3072 signing only.** ECDSA secure boot is ROM-broken on
   shipping ESP32-P4 silicon (advisory AR2026-006) and is rejected

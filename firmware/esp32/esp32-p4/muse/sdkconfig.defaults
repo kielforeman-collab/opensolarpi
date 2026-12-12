@@ -48,6 +48,9 @@ CONFIG_ETH_PHY_LAN8720=y
 # secure boot is ROM-broken on the P4 (AR2026-006) — manifest signing
 # is RSA-3072 at the application level.
 CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+# IDF resolves this relative to the esp-idf-sys OUT_DIR
+# (target/<triple>/release/build/esp-idf-sys-<hash>/out), not the
+# crate root — six levels up is the crate root partitions.csv.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../../../../../partitions.csv"
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
