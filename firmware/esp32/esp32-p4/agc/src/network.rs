@@ -496,18 +496,19 @@ fn build_geom(p: GeomParams) -> NetGeom {
 }
 
 impl NetGeom {
-    /// Crow UI, 800x480 logical (strip 56, tabbar 56).
+    /// Crow UI, 800x480 logical (strip 56, no bottom tab bar —
+    /// fields stretch into the reclaimed height).
     pub fn crow_800x480() -> Self {
         build_geom(GeomParams {
             x: 12,
             w: 776,
             title: Some((12, 64)),
-            tabs_y: 96,
-            tab_h: 40,
-            gap: 8,
-            toggle_h: 42,
-            field_h: 56,
-            ota_version_h: 26,
+            tabs_y: 100,
+            tab_h: 48,
+            gap: 10,
+            toggle_h: 52,
+            field_h: 64,
+            ota_version_h: 30,
             kb_y: 194,
             kb_h: 286,
             kb_header_h: 76,
@@ -521,7 +522,7 @@ impl NetGeom {
         })
     }
 
-    /// Crow UI, native 1280x800 (strip 72, no tabbar).
+    /// Crow UI, native 1280x800 (strip 72, no bottom tab bar).
     pub fn crow_1280x800() -> Self {
         build_geom(GeomParams {
             x: 16,
@@ -1142,7 +1143,8 @@ fn field_row(cv: &mut dyn Canvas, r: Rect, label: &str, value: &str, dim: bool, 
     cv.outline(r, Col::Line, dim && cv.dashed_locked());
     let label_y = r.y + 6;
     cv.text(r.x + 10, label_y, label, g.label_scale, Col::Muted);
-    let vy = label_y + cap_h(g.label_scale) + 5;
+    // Value sits low in taller fields (no dead space at the bottom).
+    let vy = (label_y + cap_h(g.label_scale) + 5).max(r.y + r.h - cap_h(g.value_scale) - 8);
     let shown = fit_head(cv, value, r.w - 20, g.value_scale);
     cv.text(
         r.x + 10,
@@ -1428,7 +1430,7 @@ fn render_keyboard(cv: &mut dyn Canvas, s: &m::SystemState, ui: &NetUi, g: &NetG
 }
 
 /// Crow skin: tabs + visible tab. Keyboard is drawn separately,
-/// after the strip/tabbar/drawer, so it covers them while editing.
+/// after the strip/drawer, so it covers them while editing.
 pub fn render_crow(fb: &mut CrowFb, s: &m::SystemState, ui: &NetUi, g: &NetGeom, pal: &Palette) {
     let mut cv = CrowCanvas { fb, pal };
     render_tabs(&mut cv, s, ui, g);

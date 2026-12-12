@@ -87,9 +87,9 @@ impl Screen {
 }
 
 /// Clean-room UI screens (the Crow UI, default UI of the Slint port).
-/// The four bottom tabs are Flow / Battery / History / Generator;
-/// Charging has no tab — it is reached from the drawer (and from the
-/// Flow screen's battery card).
+/// Navigation is hamburger-drawer only — no bottom tab bar on
+/// embedded panels (Kiel, Dec 11/12; the bottom bar is mobile-web
+/// only). Charging is also reached from the Flow battery card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CrowScreen {
     Flow,
@@ -116,16 +116,6 @@ impl CrowScreen {
             3 => CrowScreen::History,
             4 => CrowScreen::Generator,
             _ => CrowScreen::Flow,
-        }
-    }
-    /// Bottom-tab index, or None for Charging (drawer only).
-    pub fn tab_index(self) -> Option<usize> {
-        match self {
-            CrowScreen::Flow => Some(0),
-            CrowScreen::Battery => Some(1),
-            CrowScreen::History => Some(2),
-            CrowScreen::Generator => Some(3),
-            CrowScreen::Charging => None,
         }
     }
 }
