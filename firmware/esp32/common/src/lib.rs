@@ -39,8 +39,15 @@
 //!   Publishes fresh telemetry under `{prefix}/panel/{id}/…`, retained
 //!   status with LWT, subscribes only to the daemon's `{prefix}/status`.
 //!   No control path — nothing here can start the generator.
+//! - Networking (`eth`, `wifi`, `netsettings`): the P4 variants are
+//!   Ethernet-only (internal EMAC + RMII, `eth`, RISC-V only); the S3
+//!   CrowPanel is Wi-Fi station only (`wifi`, Xtensa only — no AP
+//!   mode ever). `netsettings` is the shared NVS persistence for
+//!   Ethernet/Wi-Fi/MQTT/OTA-host settings (namespace `osp32`), so
+//!   every variant reads and writes the same keys.
 //!
-//! ESP-only modules (`dsi`, `touch`, the UART half of `modbus`) are
+//! ESP-only modules (`dsi`, `eth`, `touch`, the UART half of
+//! `modbus`, the transport halves of `wifi`/`netsettings`) are
 //! `cfg(target_os = "espidf")`-gated so the host test builds — which
 //! render every screen and run the unit tests — never see ESP-IDF.
 //! The batteries, scanner and gateway modules are pure logic over the
@@ -52,14 +59,22 @@ pub mod demo;
 // DSI exists only on the P4 (RISC-V); the S3 has no DSI peripheral and its IDF bindings omit every DSI symbol.
 #[cfg(all(target_os = "espidf", target_arch = "riscv32"))]
 pub mod dsi;
+// Ethernet exists only on the P4 (RISC-V internal EMAC); the S3 has
+// no EMAC and is Wi-Fi-only.
+#[cfg(all(target_os = "espidf", target_arch = "riscv32"))]
+pub mod eth;
 pub mod fb;
 pub mod font;
 pub mod gateway;
 pub mod inverters;
 pub mod modbus;
 pub mod mqtt;
+pub mod netsettings;
 pub mod ota;
 pub mod scanner;
 pub mod selection;
 #[cfg(target_os = "espidf")]
 pub mod touch;
+// Wi-Fi station (pure half host-tested; the transport thread inside
+// is cfg(all(espidf, xtensa)) — the S3 has the radio, the P4 does not).
+pub mod wifi;

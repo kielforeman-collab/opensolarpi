@@ -31,6 +31,19 @@ CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER=y
 # No Ethernet on the CrowPanel: Wi-Fi only (built into the S3), and the
 # panel talks Modbus over UART1 to the isolated RS485 module(s).
 # (Deliberately no CONFIG_ETH_* here.)
+#
+# Wi-Fi station only (common::wifi): the panel joins the house
+# network as a client for MQTT/OTA. ESP_WIFI_ENABLED and WPA3 SAE
+# already default on for the S3 in IDF 5.5; pinned explicitly so a
+# future IDF default change cannot silently drop Wi-Fi or WPA3
+# (the station requests WPA2/WPA3-personal transition mode).
+# SoftAP support is compiled OUT: no access-point mode, ever.
+# Credentials live in the panel's own NVS settings (osp32
+# namespace); the IDF driver's Wi-Fi NVS storage stays off in code
+# (EspWifi::new with no NVS partition), so no CONFIG for that.
+CONFIG_ESP_WIFI_ENABLED=y
+CONFIG_ESP_WIFI_ENABLE_WPA3_SAE=y
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
 
 # RGB LCD (LCD_CAM) peripheral: the driver needs the LCD peripheral
 # clocked. Defaults are fine; the pixel clock is set in code (15 MHz,

@@ -151,13 +151,20 @@ call sites are deliberate.
 - **muse-p4 — transport wired.** Settings → UPDATE (host editor,
   CHECK, INSTALL, progress, honest states), OTA thread in
   `common::ota`, mark-valid after network + UI init.
-- **agc-p4 — partitions + rollback + mark-valid only.** No network
-  stack in the AGC variant yet, so no transport. The shared
-  `common::ota` client is ready to wire when it gets one.
-- **crowpanel-s3 / crowpanel-s3-small — partitions + rollback +
-  mark-valid only.** Wi-Fi is not built yet. The drawer settings
-  section shows the running version and `UPDATE: USB ONLY (NO WI-FI
-  YET)` instead of offering a check that cannot run.
+- **agc-p4 — transport wired** (Dec 12). Ethernet only (the P4 has
+  no Wi-Fi radio; internal EMAC + RMII via `common::eth`, DHCP or
+  static from NVS, edits apply on reboot as on muse) + the shared
+  OTA thread; the NETWORK screen (ETHERNET | MQTT | UPDATE tabs,
+  reachable from both the wireframe and clean-room UIs) carries the
+  daemon-host editor, CHECK, INSTALL and honest states. Mark-valid
+  stays right after display init + framebuffer allocation — an
+  Ethernet bring-up never gates rollback confirmation.
+- **crowpanel-s3 / crowpanel-s3-small — transport wired** (Dec 12).
+  Wi-Fi station (`common::wifi`, station only) + the shared OTA
+  thread; the drawer NETWORK row opens WIFI | MQTT | UPDATE tabs
+  (daemon-host editor, CHECK, INSTALL, honest states). Mark-valid
+  stays right after display init + framebuffer allocation — a
+  Wi-Fi join never gates rollback confirmation.
 
 Daemon side (separate job): serve the two files per variant from the
 daemon, with the manifest/image placed there by the release process.
@@ -181,6 +188,11 @@ signature above. Do not conflate the two keys.
   production key).
 - `esp32-p4/muse/ui/settings.slint` + `model.slint` + `ui_glue.rs` +
   `main.rs` — UPDATE tab, NVS `ota_host`, tap plumbing, state mirror.
+- `esp32-p4/agc/src/network.rs` + `main.rs` — NETWORK screen
+  (ETHERNET | MQTT | UPDATE) in both UIs, Ethernet bring-up, MQTT/OTA
+  thread spawn, NVS via `common::netsettings`, state mirror.
+- `esp32-s3/crowpanel/src/network.rs` + `main.rs` — NETWORK screen
+  (WIFI | MQTT | UPDATE), Wi-Fi station spawn, same shared wiring.
 - `tools/sign-firmware.sh` — release signing (script only, no keys).
 
 ## Hardware-gated verification (still owed)

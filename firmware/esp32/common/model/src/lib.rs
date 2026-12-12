@@ -355,7 +355,9 @@ impl MqttPanelSettings {
             0 => c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-',
             1 => c.is_ascii_digit(),
             4 | 5 => c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_',
-            _ => c.is_ascii_graphic(),
+            // Space included (like Wi-Fi): MQTT passwords may contain it,
+            // and every panel keyboard offers a SPACE key.
+            _ => c.is_ascii_graphic() || c == ' ',
         };
         if ok {
             self.edit[field].push(c);
@@ -467,6 +469,193 @@ impl MqttPanelSettings {
     }
 }
 
+/// Wi-Fi station settings as the settings screen edits them (firmware
+/// persists these to NVS: wifi_en/ssid/pass). Station only — there is
+/// deliberately no access-point mode anywhere in the panels (the P4
+/// variants are Ethernet-only and never show this editor; the S3
+/// CrowPanel joins the house network as a client). Saved values and
+/// the on-screen edit buffers are separate, like `mqtt`: typing
+/// changes `edit`, DONE validates and commits, CANCEL restores.
+/// `status` mirrors the Wi-Fi thread's atomic (0 off, 1 connecting,
+/// 2 connected — see common::wifi).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WifiPanelSettings {
+    pub enabled: bool,
+    pub ssid: String,
+    pub password: String,
+    /// Edit buffers: 0 ssid, 1 password.
+    pub edit: [String; 2],
+    pub editing: bool,
+    pub field: u8,
+    pub show_password: bool,
+    /// Keyboard layers: shift = uppercase, symbols = punctuation.
+    pub shift: bool,
+    pub symbols: bool,
+    /// Validation message shown in the edit card; empty = none.
+    pub error: String,
+    pub status: u8,
+}
+
+impl Default for WifiPanelSettings {
+    fn default() -> Self {
+        let mut w = Self {
+            enabled: false,
+            ssid: String::new(),
+            password: String::new(),
+            edit: Default::default(),
+            editing: false,
+            field: 0,
+            show_password: false,
+            shift: false,
+            symbols: false,
+            error: String::new(),
+            status: 0,
+        };
+        w.sync_edit();
+        w
+    }
+}
+
+impl WifiPanelSettings {
+    pub const FIELD_LABELS: [&'static str; 2] = ["NETWORK (SSID)", "PASSWORD"];
+
+    /// Edit buffers mirror the saved values.
+    pub fn sync_edit(&mut self) {
+        self.edit = [self.ssid.clone(), self.password.clone()];
+    }
+
+    pub fn begin_edit(&mut self, field: u8) {
+        if !self.enabled {
+            return;
+        }
+        self.sync_edit();
+        self.field = field.min(1);
+        self.editing = true;
+        self.shift = false;
+        self.symbols = false;
+        self.error.clear();
+    }
+
+    pub fn cancel_edit(&mut self) {
+        self.sync_edit();
+        self.editing = false;
+        self.show_password = false;
+        self.error.clear();
+    }
+
+    /// One keyboard tap. Both fields take printable ASCII (space
+    /// included — SSIDs and passphrases may contain it); caps are the
+    /// 802.11 limits: SSID 32, WPA passphrase 63.
+    pub fn key_press(&mut self, key: &str) {
+        if !self.editing {
+            return;
+        }
+        let field = self.field as usize;
+        if key == "\u{232b}" {
+            self.edit[field].pop();
+            return;
+        }
+        let mut chars = key.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            return;
+        };
+        let cap = if field == 0 { 32 } else { 63 };
+        if self.edit[field].len() >= cap {
+            return;
+        }
+        if c.is_ascii_graphic() || c == ' ' {
+            self.edit[field].push(c);
+            self.error.clear();
+        }
+    }
+
+    /// Validate the edit buffers as a whole. The SSID is required
+    /// only while Wi-Fi is on, so a half-configured panel can still
+    /// save with the toggle off; its format (<= 32 printable ASCII)
+    /// is always checked. An empty password means an open network;
+    /// a non-empty one must be a valid WPA passphrase (8-63
+    /// printable ASCII). SSID/password are never trimmed — spaces
+    /// can be significant in both.
+    fn validate_edit(&self) -> Result<(), (u8, &'static str)> {
+        let ssid = &self.edit[0];
+        if self.enabled && ssid.is_empty() {
+            return Err((0, "Network name (SSID) is required while Wi-Fi is on."));
+        }
+        if ssid.len() > 32 || !ssid.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+            return Err((0, "SSID must be at most 32 printable characters."));
+        }
+        let password = &self.edit[1];
+        if !password.is_empty()
+            && (!(8..=63).contains(&password.len())
+                || !password.bytes().all(|b| (0x20..=0x7e).contains(&b)))
+        {
+            return Err((
+                1,
+                "Password must be 8-63 characters, or empty for an open network.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// DONE: validate everything, commit, leave the editor. Invalid
+    /// input stays in the editor on the offending field with `error`
+    /// set — nothing is saved.
+    pub fn commit_edit(&mut self) -> bool {
+        match self.validate_edit() {
+            Ok(()) => {
+                self.ssid = self.edit[0].clone();
+                self.password = self.edit[1].clone();
+                self.sync_edit();
+                self.editing = false;
+                self.show_password = false;
+                self.error.clear();
+                true
+            }
+            Err((field, msg)) => {
+                self.field = field;
+                self.error = msg.to_string();
+                false
+            }
+        }
+    }
+
+    /// NEXT FIELD: advance, wrapping past the last field into DONE.
+    pub fn next_field(&mut self) {
+        if self.field >= 1 {
+            self.commit_edit();
+        } else {
+            self.field += 1;
+            self.shift = false;
+            self.symbols = false;
+            self.error.clear();
+        }
+    }
+
+    /// Masked password for display: fixed width, never leaks length.
+    /// Empty (open network) displays as empty.
+    pub fn password_display(&self) -> String {
+        if self.password.is_empty() {
+            String::new()
+        } else if self.show_password {
+            self.password.clone()
+        } else {
+            "********".to_string()
+        }
+    }
+
+    /// Status-pill text.
+    pub fn status_text(&self) -> String {
+        if !self.enabled {
+            return "Off".to_string();
+        }
+        match self.status {
+            2 => "Connected".to_string(),
+            1 => "Connecting".to_string(),
+            _ => "Not started".to_string(),
+        }
+    }
+}
+
 /// The whole system, as the UI sees it.
 /// `PartialEq` lets the firmware push to the UI only when something
 /// visible changed (change-driven `push_state` in `main.rs`); all fields
@@ -495,6 +684,10 @@ pub struct SystemState {
     pub settings_tab: u8,
     /// MQTT broker settings + editor state (settings screen).
     pub mqtt: MqttPanelSettings,
+    /// Wi-Fi station settings + editor state (settings screen).
+    /// Only the S3 CrowPanel has a radio; the P4 variants leave this
+    /// at its default and never display it (Ethernet-only).
+    pub wifi: WifiPanelSettings,
     /// OTA update settings + status (settings screen, OTA.md).
     pub ota: ota::OtaPanelSettings,
     /// Sample data on screen, labelled "SAMPLE DATA". True in the simulator
@@ -688,6 +881,7 @@ impl SystemState {
             compact_layout: false,
             settings_tab: 0,
             mqtt: MqttPanelSettings::default(),
+            wifi: WifiPanelSettings::default(),
             ota: ota::OtaPanelSettings::default(),
             demo_mode: false,
             light_theme: false,
@@ -815,6 +1009,13 @@ pub fn sample_state() -> SystemState {
     s.mqtt.status = 2;
     s.mqtt.daemon = 1;
     s.mqtt.sync_edit();
+    // Wi-Fi settings sample (CrowPanel preview values; the P4
+    // variants never display these — Ethernet-only).
+    s.wifi.enabled = true;
+    s.wifi.ssid = "HomeWiFi".to_string();
+    s.wifi.password = "wifipass123".to_string();
+    s.wifi.status = 2;
+    s.wifi.sync_edit();
     // OTA settings sample: daemon on the same Pi as the broker, idle.
     s.ota.host = "192.168.1.10".to_string();
     s.ota.edit = s.ota.host.clone();
@@ -1377,5 +1578,119 @@ mod tests {
         assert_eq!(m.status_text(), "Connected \u{b7} daemon online");
         m.daemon = 2;
         assert_eq!(m.status_text(), "Connected \u{b7} daemon offline");
+    }
+
+    #[test]
+    fn wifi_editor_commit_cancel_and_validation() {
+        let mut w = WifiPanelSettings::default();
+        assert!(!w.enabled);
+        w.begin_edit(0);
+        assert!(!w.editing, "fields stay locked while Wi-Fi is off");
+        w.enabled = true;
+        w.begin_edit(0);
+        // SSID required while Wi-Fi is on.
+        assert!(!w.commit_edit());
+        assert_eq!(w.field, 0);
+        assert!(!w.error.is_empty());
+        assert!(w.ssid.is_empty(), "saved values untouched on invalid DONE");
+        for k in ["H", "o", "m", "e", " ", "W", "i", "F", "i"] {
+            w.key_press(k);
+        }
+        assert_eq!(w.edit[0], "Home WiFi");
+        w.next_field();
+        assert_eq!(w.field, 1);
+        // Too-short password must not save (empty = open is the only
+        // short option).
+        for k in ["s", "h", "o", "r", "t"] {
+            w.key_press(k);
+        }
+        assert!(!w.commit_edit());
+        assert_eq!(w.field, 1);
+        assert!(w.password.is_empty());
+        for _ in 0..5 {
+            w.key_press("\u{232b}");
+        }
+        assert!(w.edit[1].is_empty());
+        assert!(w.commit_edit(), "empty password = open network");
+        assert_eq!(w.ssid, "Home WiFi");
+        assert!(w.password.is_empty());
+        assert!(!w.editing);
+        // Cancel restores the saved values.
+        w.begin_edit(0);
+        w.key_press("x");
+        w.cancel_edit();
+        assert_eq!(w.ssid, "Home WiFi");
+        assert_eq!(w.edit[0], "Home WiFi");
+    }
+
+    #[test]
+    fn wifi_editor_caps_charset_and_password_rules() {
+        let mut w = WifiPanelSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        w.begin_edit(0);
+        // Non-printable / non-ASCII taps are ignored.
+        w.key_press("\u{e9}");
+        w.key_press("\t");
+        w.key_press("ab");
+        assert!(w.edit[0].is_empty());
+        // SSID cap is 32.
+        for _ in 0..40 {
+            w.key_press("a");
+        }
+        assert_eq!(w.edit[0].len(), 32);
+        w.next_field();
+        // Password cap is 63; 63 is a valid passphrase length.
+        for _ in 0..70 {
+            w.key_press("p");
+        }
+        assert_eq!(w.edit[1].len(), 63);
+        assert!(w.commit_edit());
+        assert_eq!(w.password.len(), 63);
+        // Over-long values smuggled past the keyboard still fail DONE.
+        w.begin_edit(0);
+        w.edit[0] = "x".repeat(33);
+        assert!(!w.commit_edit());
+        assert_eq!(w.field, 0);
+        w.edit[0] = "ok".to_string();
+        w.edit[1] = "y".repeat(64);
+        assert!(!w.commit_edit());
+        assert_eq!(w.field, 1);
+        w.edit[1] = "1234567".to_string(); // 7: too short for WPA
+        assert!(!w.commit_edit());
+        w.edit[1] = "12345678".to_string(); // 8: minimum
+        assert!(w.commit_edit());
+        assert_eq!(w.ssid, "ok");
+    }
+
+    #[test]
+    fn wifi_editor_disabled_saves_half_configured() {
+        // Like the MQTT editor: with the toggle off, an empty SSID
+        // still commits (the format rules still apply).
+        // begin_edit is locked while off; force editing for the test.
+        let mut w = WifiPanelSettings {
+            editing: true,
+            ..Default::default()
+        };
+        assert!(w.commit_edit());
+        assert!(w.ssid.is_empty());
+    }
+
+    #[test]
+    fn wifi_password_display_and_status_text() {
+        let mut w = WifiPanelSettings::default();
+        assert_eq!(w.password_display(), "");
+        assert_eq!(w.status_text(), "Off");
+        w.enabled = true;
+        assert_eq!(w.status_text(), "Not started");
+        w.status = 1;
+        assert_eq!(w.status_text(), "Connecting");
+        w.status = 2;
+        assert_eq!(w.status_text(), "Connected");
+        w.password = "correct horse".to_string();
+        assert_eq!(w.password_display(), "********");
+        w.show_password = true;
+        assert_eq!(w.password_display(), "correct horse");
     }
 }

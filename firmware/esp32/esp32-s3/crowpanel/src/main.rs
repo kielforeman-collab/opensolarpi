@@ -25,6 +25,16 @@
 //! LOCKED (gen_locked) until a live Modbus link is verified — the button
 //! renders disabled with a "LOCKED - NO LIVE LINK" note, and taps on it
 //! do nothing. There is no write path in this crate at all.
+//!
+//! Networking (Dec 12, Kiel): Wi-Fi station only (common::wifi — joins
+//! the house LAN as a client, no access-point mode), MQTT telemetry
+//! publishing (common::mqtt) and OTA check/install (common::ota),
+//! configured on the drawer's NETWORK screen (WIFI | MQTT | UPDATE
+//! tabs + keyboard, `network.rs`) and persisted to NVS namespace
+//! `osp32` via common::netsettings. The network threads share
+//! settings/telemetry with this single-threaded loop through
+//! `Arc<Mutex<..>>` snapshots the loop refreshes; statuses mirror
+//! back into the state on the 1 s tick. UNVERIFIED on hardware.
 
 #[cfg(all(target_os = "espidf", not(feature = "panel-480x320")))]
 mod display;
@@ -33,6 +43,7 @@ mod display_small;
 mod fb;
 mod font;
 mod modbus;
+mod network;
 mod screens;
 mod screens_small;
 mod theme;
@@ -50,7 +61,17 @@ use open_solar_esp32_common::gateway::{shared_baud_switch, Gateway, PollPlan, St
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::inverters::ruixu;
 #[cfg(target_os = "espidf")]
+use open_solar_esp32_common::mqtt::{self, MqttSettings, MqttStatus, Telemetry};
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::netsettings;
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::ota::{self as ota_client, OtaHandle};
+#[cfg(target_os = "espidf")]
 use open_solar_esp32_common::scanner::{self, ScanConfig, ScanTarget};
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::wifi::{self, WifiCreds, WifiStatus};
+#[cfg(target_os = "espidf")]
+use std::sync::{Arc, Mutex};
 // Host render main doesn't drive selection; the ESP main does.
 #[cfg_attr(not(target_os = "espidf"), allow(unused_imports))]
 use open_solar_esp32_common::selection::{self, BrandSelection};
@@ -76,10 +97,30 @@ use crate::screens_small::render;
 use crate::screens_small::{hit_at, LayoutSmall as Layout};
 use crate::theme::Theme;
 
-/// Apply one tap action. Returns true if the visible screen changed.
-/// ESP only (the host build renders, it does not take taps).
+/// Shared snapshots + handles the network threads read. The loop
+/// refreshes the settings mutexes whenever the Network screen saves,
+/// and the telemetry mutex on the 1 s tick; the Wi-Fi/MQTT threads
+/// only ever lock-copy-unlock, so they cannot stall the UI.
 #[cfg(target_os = "espidf")]
-fn apply_action(action: Action, state: &mut m::SystemState, ui: &mut Ui) -> bool {
+struct NetIo {
+    wifi_cfg: Arc<Mutex<WifiCreds>>,
+    mqtt_cfg: Arc<Mutex<MqttSettings>>,
+    ota: OtaHandle,
+}
+
+/// Apply one tap action. Returns true if the visible screen changed.
+/// ESP only (the host build renders, it does not take taps). Network
+/// actions route through the pure editor logic in `network.rs`; this
+/// function performs the side effects its outcome flags ask for
+/// (NVS saves, shared-settings refresh, OTA thread requests).
+#[cfg(target_os = "espidf")]
+fn apply_action(
+    action: Action,
+    state: &mut m::SystemState,
+    ui: &mut Ui,
+    nvs: &Option<esp_idf_svc::nvs::EspDefaultNvs>,
+    net: &NetIo,
+) -> bool {
     match action {
         Action::OpenDrawer => {
             ui.drawer_open = true;
@@ -148,6 +189,63 @@ fn apply_action(action: Action, state: &mut m::SystemState, ui: &mut Ui) -> bool
             sel.cycle_battery(1);
             state.battery_brand = sel.battery.to_string();
             true
+        }
+        Action::NetTab(_)
+        | Action::WifiToggle
+        | Action::WifiField(_)
+        | Action::MqttToggle
+        | Action::MqttField(_)
+        | Action::OtaHostField
+        | Action::OtaCheck
+        | Action::OtaInstall
+        | Action::Key(_)
+        | Action::KeyShift
+        | Action::KeySymbols
+        | Action::KeyDone
+        | Action::KeyCancel
+        | Action::KeyNext
+        | Action::ToggleShowPass => {
+            let out = network::apply_net_action(action, state, ui);
+            if out.save_wifi {
+                let creds = netsettings::wifi_creds_from_state(state);
+                if let Some(n) = nvs {
+                    netsettings::save_wifi(n, &creds);
+                }
+                *net.wifi_cfg.lock().unwrap() = creds;
+                log::info!(
+                    "wifi: settings saved (enabled={}, ssid set={})",
+                    state.wifi.enabled,
+                    !state.wifi.ssid.is_empty()
+                );
+            }
+            if out.save_mqtt {
+                let settings = netsettings::mqtt_settings_from_state(state);
+                if let Some(n) = nvs {
+                    netsettings::save_mqtt(n, &settings);
+                }
+                *net.mqtt_cfg.lock().unwrap() = settings;
+                log::info!("mqtt: settings saved (enabled={})", state.mqtt.enabled);
+            }
+            if out.save_ota {
+                if let Some(n) = nvs {
+                    netsettings::save_ota_host(n, &state.ota.host);
+                }
+            }
+            if out.ota_host_changed {
+                net.ota.reset(&state.ota.host);
+            }
+            if out.ota_check {
+                state.ota.status = net.ota.request_check(&state.ota.host);
+            }
+            if out.ota_install {
+                state.ota.status = net.ota.request_install(&state.ota.host);
+            }
+            if out.ota_check || out.ota_install || out.ota_host_changed {
+                let (status, available) = net.ota.snapshot();
+                state.ota.status = status;
+                state.ota.available_version = available;
+            }
+            out.changed
         }
     }
 }
@@ -259,10 +357,10 @@ fn main() -> anyhow::Result<()> {
     // OTA rollback confirm (OTA.md): display init was attempted and
     // the framebuffer is up, so this boot demonstrably works — confirm
     // the running image, cancelling bootloader rollback for a freshly
-    // OTA-installed image (harmless on a factory/USB image). The OTA
-    // transport itself is staged for this variant (no network stack
-    // yet); partitions + rollback land now so a later transport does
-    // not need another partition change.
+    // OTA-installed image (harmless on a factory/USB image). This
+    // stays HERE, before any networking: a Wi-Fi join must never gate
+    // rollback confirmation (a bad network config would roll back a
+    // good image).
     match open_solar_esp32_common::ota::mark_running_valid() {
         Ok(()) => log::info!("ota: running image confirmed (rollback cancelled)"),
         Err(e) => log::warn!("{e}"),
@@ -320,6 +418,22 @@ fn main() -> anyhow::Result<()> {
     let (sel, nvs) = load_selection();
     state.inverter_brand = sel.inverter.to_string();
     state.battery_brand = sel.battery.to_string();
+    // Network settings (Wi-Fi / MQTT / OTA daemon host) from the same
+    // NVS namespace, through the shared loaders every variant uses.
+    // Defaults are all-off/empty: an unconfigured panel makes no
+    // connection attempts.
+    if let Some(n) = &nvs {
+        netsettings::apply_wifi_to_state(&netsettings::load_wifi(n), &mut state);
+        netsettings::apply_mqtt_to_state(&netsettings::load_mqtt(n), &mut state);
+        netsettings::apply_ota_host_to_state(&netsettings::load_ota_host(n), &mut state);
+    }
+    log::info!(
+        "network: wifi enabled={} ssid set={}, mqtt enabled={}, ota host set={}",
+        state.wifi.enabled,
+        !state.wifi.ssid.is_empty(),
+        state.mqtt.enabled,
+        !state.ota.host.is_empty()
+    );
     log::info!(
         "modbus: brands inverter={} battery={}",
         sel.inverter,
@@ -351,6 +465,61 @@ fn main() -> anyhow::Result<()> {
     };
     let mut gateway = Gateway::new(plan, sel.inverter, sel.battery);
 
+    // --- Networking threads (Wi-Fi STA / MQTT / OTA). Settings and
+    // --- telemetry cross to the threads as Arc<Mutex<..>> snapshots
+    // --- this loop refreshes; statuses mirror back on the 1 s tick.
+    // --- Spawn failures log and leave the panel fully usable offline.
+    let net = NetIo {
+        wifi_cfg: Arc::new(Mutex::new(netsettings::wifi_creds_from_state(&state))),
+        mqtt_cfg: Arc::new(Mutex::new(netsettings::mqtt_settings_from_state(&state))),
+        ota: OtaHandle::new(),
+    };
+    net.ota.reset(&state.ota.host);
+    {
+        let (status, available) = net.ota.snapshot();
+        state.ota.status = status;
+        state.ota.available_version = available;
+    }
+    let wifi_status = Arc::new(WifiStatus::default());
+    match esp_idf_svc::eventloop::EspSystemEventLoop::take() {
+        Ok(sysloop) => {
+            let cfg = net.wifi_cfg.clone();
+            if wifi::spawn(
+                peripherals.modem,
+                sysloop,
+                move || cfg.lock().map(|g| g.clone()).unwrap_or_default(),
+                wifi_status.clone(),
+            ) {
+                log::info!("wifi: station thread started (station only, no AP mode)");
+            }
+        }
+        Err(e) => log::error!("wifi: system event loop unavailable ({e:?}) — Wi-Fi disabled"),
+    }
+    let mqtt_status = Arc::new(MqttStatus::default());
+    let telemetry = Arc::new(Mutex::new(Telemetry::from_state(&state)));
+    {
+        let cfg = net.mqtt_cfg.clone();
+        let snap = telemetry.clone();
+        if mqtt::spawn(
+            move || cfg.lock().map(|g| g.clone()).unwrap_or_default(),
+            mqtt_status.clone(),
+            move || snap.lock().map(|g| *g).unwrap_or_default(),
+        ) {
+            log::info!("mqtt: client thread started");
+        }
+    }
+    #[cfg(not(feature = "panel-480x320"))]
+    let ota_variant = m::ota::VARIANT_CROWPANEL_S3;
+    #[cfg(feature = "panel-480x320")]
+    let ota_variant = m::ota::VARIANT_CROWPANEL_S3_SMALL;
+    if ota_client::spawn(ota_variant, net.ota.clone()) {
+        log::info!(
+            "ota: update thread started (firmware {}, variant {})",
+            ota_client::FIRMWARE_VERSION,
+            ota_variant
+        );
+    }
+
     let mut ui = Ui::default();
     let mut touch_pressed = false;
     let boot = Instant::now();
@@ -368,7 +537,7 @@ fn main() -> anyhow::Result<()> {
             touch_pressed = now_pressed;
             if let Some(m::TouchEvent::Released { x, y }) = ev {
                 if let Some(a) = hit_at(x as i32, y as i32, &state, &ui, &lay) {
-                    if apply_action(a, &mut state, &mut ui) {
+                    if apply_action(a, &mut state, &mut ui, &nvs, &net) {
                         dirty = true;
                     }
                 }
@@ -447,6 +616,41 @@ fn main() -> anyhow::Result<()> {
             if let Some(t) = temp.sample() {
                 state.cpu_temp_c = Some(t);
             }
+            // Telemetry snapshot for the MQTT thread (fresh readings
+            // only — Telemetry::from_state drops stale/demo values).
+            *telemetry.lock().unwrap() = Telemetry::from_state(&state);
+            // Mirror network statuses into the state the UI renders.
+            let before = (
+                state.wifi.status,
+                state.link_up,
+                state.current_ip,
+                state.mqtt.status,
+                state.mqtt.daemon,
+                state.ota.status.clone(),
+                state.ota.available_version,
+            );
+            state.wifi.status = wifi_status.state();
+            state.link_up = state.wifi.status == 2;
+            state.current_ip = wifi_status.ip();
+            state.mqtt.status = mqtt_status.state.load(std::sync::atomic::Ordering::Relaxed);
+            state.mqtt.daemon = mqtt_status
+                .daemon
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let (ota_status, ota_available) = net.ota.snapshot();
+            state.ota.status = ota_status;
+            state.ota.available_version = ota_available;
+            let after = (
+                state.wifi.status,
+                state.link_up,
+                state.current_ip,
+                state.mqtt.status,
+                state.mqtt.daemon,
+                state.ota.status.clone(),
+                state.ota.available_version,
+            );
+            if before != after {
+                dirty = true;
+            }
             dirty = true;
         }
 
@@ -515,7 +719,7 @@ fn main() {
     let mut failed = false;
     let mut n = 0usize;
 
-    // 5 screens x 3 themes.
+    // 6 screens x 3 themes.
     for sc in CrowScreen::ALL {
         for theme in [Theme::Light, Theme::Dark, Theme::EInk] {
             let ui = Ui {
@@ -540,6 +744,105 @@ fn main() {
         render_one(&out.join(name), &state, &ui, &mut failed);
         n += 1;
     }
+    // Network screen: 3 tabs x 3 themes, configured + connected, so
+    // the field rows/status lines render their real shapes.
+    let mut net_state = state.clone();
+    net_state.wifi.enabled = true;
+    net_state.wifi.ssid = "HomeNet".to_string();
+    net_state.wifi.password = "correct horse".to_string();
+    net_state.wifi.sync_edit();
+    net_state.wifi.status = 2;
+    net_state.link_up = true;
+    net_state.current_ip = Some([192, 168, 1, 142]);
+    net_state.mqtt.enabled = true;
+    net_state.mqtt.host = "192.168.1.10".to_string();
+    net_state.mqtt.username = "panel".to_string();
+    net_state.mqtt.password = "secret".to_string();
+    net_state.mqtt.sync_edit();
+    net_state.mqtt.status = 2;
+    net_state.mqtt.daemon = 1;
+    net_state.ota.host = "192.168.1.10".to_string();
+    net_state.ota.edit = net_state.ota.host.clone();
+    net_state.ota.status = m::ota::OtaState::Idle;
+    for (tab, tab_name) in [(0u8, "wifi"), (1, "mqtt"), (2, "update")] {
+        for theme in [Theme::Light, Theme::Dark, Theme::EInk] {
+            let ui = Ui {
+                screen: CrowScreen::Network,
+                theme,
+                net_tab: tab,
+                ..Default::default()
+            };
+            let name = format!("crowpanel-network-{}-{:?}.ppm", tab_name, theme).to_lowercase();
+            render_one(&out.join(name), &net_state, &ui, &mut failed);
+            n += 1;
+        }
+    }
+    // UPDATE with a verified newer version on offer (INSTALL lit).
+    let mut avail = net_state.clone();
+    avail.ota.status = m::ota::OtaState::Available {
+        version: m::ota::Version::new(0, 2, 0),
+    };
+    avail.ota.available_version = Some(m::ota::Version::new(0, 2, 0));
+    let ui = Ui {
+        screen: CrowScreen::Network,
+        theme: Theme::Light,
+        net_tab: 2,
+        ..Default::default()
+    };
+    render_one(
+        &out.join("crowpanel-network-update-available-light.ppm"),
+        &avail,
+        &ui,
+        &mut failed,
+    );
+    n += 1;
+    // Keyboard overlay: Wi-Fi password (all themes), MQTT password
+    // symbols layer, OTA host (restricted charset).
+    let mut kb_wifi = net_state.clone();
+    kb_wifi.wifi.begin_edit(1);
+    for theme in [Theme::Light, Theme::Dark, Theme::EInk] {
+        let ui = Ui {
+            screen: CrowScreen::Network,
+            theme,
+            net_tab: 0,
+            ..Default::default()
+        };
+        let name = format!("crowpanel-keyboard-wifi-{:?}.ppm", theme).to_lowercase();
+        render_one(&out.join(name), &kb_wifi, &ui, &mut failed);
+        n += 1;
+    }
+    let mut kb_mqtt = net_state.clone();
+    kb_mqtt.mqtt.begin_edit(3);
+    kb_mqtt.mqtt.symbols = true;
+    let ui = Ui {
+        screen: CrowScreen::Network,
+        theme: Theme::Light,
+        net_tab: 1,
+        ..Default::default()
+    };
+    render_one(
+        &out.join("crowpanel-keyboard-mqtt-symbols-light.ppm"),
+        &kb_mqtt,
+        &ui,
+        &mut failed,
+    );
+    n += 1;
+    let mut kb_ota = net_state.clone();
+    kb_ota.ota.begin_edit();
+    let ui = Ui {
+        screen: CrowScreen::Network,
+        theme: Theme::Light,
+        net_tab: 2,
+        ..Default::default()
+    };
+    render_one(
+        &out.join("crowpanel-keyboard-ota-light.ppm"),
+        &kb_ota,
+        &ui,
+        &mut failed,
+    );
+    n += 1;
+
     // Battery detail page 2 (all themes).
     for theme in [Theme::Light, Theme::Dark, Theme::EInk] {
         let ui = Ui {

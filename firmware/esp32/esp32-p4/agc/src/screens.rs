@@ -31,6 +31,8 @@ use open_solar_esp32_common::inverters::ruixu;
 use open_solar_esp32_common::selection::BrandSelection;
 use open_solar_esp32_model as m;
 
+use crate::network::{self, NetAction, NetGeom, NetUi};
+
 /// Phosphor green #33FF66 as RGB565.
 pub const GREEN: u16 = 0x37ec;
 /// Dim green for secondary labels (half brightness, channel-wise).
@@ -158,6 +160,8 @@ pub enum Action {
     CycleBattery,
     /// Ninth menu row: switch to the clean-room CrowPanel UI.
     SwitchToCrow,
+    /// Network screen tap (tabs/fields/keyboard, `network.rs`).
+    Net(NetAction),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1110,83 +1114,18 @@ fn render_inverter(fb: &mut Fb, _s: &m::SystemState, lay: &Layout) {
     fb.text(32, 690, "DC FROM BATTERY BECOMES AC FOR THE HOME", b, DIM);
 }
 
-fn render_network(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
-    let b = lay.body;
-    if lay.small {
-        render_sub_header(fb, lay, "NETWORK");
-        let rows: Vec<(String, String)> = vec![
-            (
-                "LINK".to_string(),
-                if s.link_up {
-                    "UP".into()
-                } else {
-                    "DOWN".into()
-                },
-            ),
-            (
-                "CURRENT IP".to_string(),
-                s.current_ip
-                    .map(m::fmt_ip)
-                    .unwrap_or_else(|| "--".to_string()),
-            ),
-            (
-                "DHCP".to_string(),
-                if s.net.dhcp {
-                    "ON".into()
-                } else {
-                    "OFF".into()
-                },
-            ),
-            ("STATIC IP".to_string(), m::fmt_ip(s.net.ip)),
-            ("MASK".to_string(), m::fmt_ip(s.net.mask)),
-            ("GATEWAY".to_string(), m::fmt_ip(s.net.gateway)),
-            ("DNS".to_string(), m::fmt_ip(s.net.dns)),
-        ];
-        for (i, (k, v)) in rows.iter().enumerate() {
-            let y = 128 + i as i32 * 48;
-            fb.rect(12, y, 776, 40, GREEN);
-            fb.text(24, y + 10, k, b, DIM);
-            fb.text_right(776, y + 10, v, b, GREEN);
-        }
-        return;
-    }
-    render_sub_header(fb, lay, "NETWORK · ETHERNET 100 MBPS");
-    let rows: Vec<(String, String)> = vec![
-        (
-            "LINK".to_string(),
-            if s.link_up {
-                "UP".into()
-            } else {
-                "DOWN".into()
-            },
-        ),
-        (
-            "CURRENT IP".to_string(),
-            s.current_ip
-                .map(m::fmt_ip)
-                .unwrap_or_else(|| "--".to_string()),
-        ),
-        (
-            "DHCP".to_string(),
-            if s.net.dhcp {
-                "ON".into()
-            } else {
-                "OFF".into()
-            },
-        ),
-        ("STATIC IP".to_string(), m::fmt_ip(s.net.ip)),
-        ("MASK".to_string(), m::fmt_ip(s.net.mask)),
-        ("GATEWAY".to_string(), m::fmt_ip(s.net.gateway)),
-        ("DNS".to_string(), m::fmt_ip(s.net.dns)),
-    ];
-    for (i, (k, v)) in rows.iter().enumerate() {
-        let y = 168 + i as i32 * 64;
-        fb.rect(16, y, 1248, 56, GREEN);
-        fb.text(32, y + 18, k, b, DIM);
-        fb.text_right(1248, y + 18, v, b, GREEN);
-    }
-    fb.text(16, 640, "STATIC FIELDS UNLOCK WHEN DHCP IS OFF", b, DIM);
-    fb.text(16, 664, "ON-SCREEN KEYPAD EDITS THE STATIC FIELDS", b, DIM);
+fn render_network(fb: &mut Fb, s: &m::SystemState, net: &NetUi, lay: &Layout) {
+    // Tabbed ETHERNET | MQTT | UPDATE editor (network.rs), green
+    // wireframe skin. Ethernet is the only link on the P4 (no
+    // Wi-Fi radio); DHCP/static changes apply on reboot and the
+    // screen says so.
+    render_sub_header(fb, lay, "NETWORK");
+    let g = if lay.small {
+        NetGeom::wire_800x480()
+    } else {
+        NetGeom::wire_1280x800()
+    };
+    network::render_wire(fb, s, net, &g);
 }
 
 fn render_settings(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
@@ -1203,7 +1142,7 @@ fn render_settings(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     fb.text(
         lay.margin,
         hint_y,
-        "TAP INVERTER / BATTERY TO CHANGE BRAND",
+        "TAP INVERTER / BATTERY / NETWORK",
         b,
         DIM,
     );
@@ -1238,11 +1177,26 @@ fn settings_rows(s: &m::SystemState, lay: &Layout) -> Vec<(String, String)> {
             "SYSTEM".to_string(),
             "OPENSOLARPI ESP32 · AGC VARIANT".into(),
         ),
-        ("INVERTER >".to_string(), sel.inverter_label_fit(max)),
-        ("BATTERY >".to_string(), sel.battery_label_fit(max)),
+        // Uppercase explicitly: the bitmap font preserves case now
+        // (Network credentials), the wireframe labels stay caps.
+        (
+            "INVERTER >".to_string(),
+            sel.inverter_label_fit(max).to_uppercase(),
+        ),
+        (
+            "BATTERY >".to_string(),
+            sel.battery_label_fit(max).to_uppercase(),
+        ),
         ("POWER".to_string(), "OFF-GRID · 12 KW · 51.2 KWH".into()),
         ("ALERTS".to_string(), "STALE DATA 5 S · WATCHDOG ON".into()),
-        ("CONNECTIONS".to_string(), "ETHERNET · MODBUS RS485".into()),
+        (
+            "NETWORK >".to_string(),
+            match (s.link_up, s.current_ip) {
+                (true, Some(ip)) => format!("ETHERNET {}", m::fmt_ip(ip)),
+                (true, None) => "ETHERNET LINK UP".into(),
+                _ => "ETHERNET NO LINK".into(),
+            },
+        ),
         ("DISPLAY".to_string(), "AGC GREEN WIREFRAME · STATIC".into()),
         (
             "SECURITY".to_string(),
@@ -1291,7 +1245,7 @@ fn render_menu(fb: &mut Fb, current: AgcScreen, lay: &Layout) {
     fb.text(16, 744, "TAP A ROW TO OPEN · TAP X TO CLOSE", b, DIM);
 }
 
-pub fn render(fb: &mut Fb, s: &m::SystemState, screen: AgcScreen, menu_open: bool) {
+pub fn render(fb: &mut Fb, s: &m::SystemState, screen: AgcScreen, menu_open: bool, net: &NetUi) {
     let lay = Layout::for_size(fb.width() as i32, fb.height() as i32);
     fb.clear();
     // Stale readings render "--", never a frozen or zero number: gate
@@ -1311,7 +1265,7 @@ pub fn render(fb: &mut Fb, s: &m::SystemState, screen: AgcScreen, menu_open: boo
         AgcScreen::Generator => render_generator(fb, &s, &lay),
         AgcScreen::HomeLoad => render_home_load(fb, &s, &lay),
         AgcScreen::Inverter => render_inverter(fb, &s, &lay),
-        AgcScreen::Network => render_network(fb, &s, &lay),
+        AgcScreen::Network => render_network(fb, &s, net, &lay),
         AgcScreen::Settings => render_settings(fb, &s, &lay),
     }
 }
@@ -1328,7 +1282,7 @@ pub fn hit(
     menu_open: bool,
 ) -> Option<Action> {
     let lay = Layout::for_size(1280, 800);
-    hit_at(x, y, s, screen, menu_open, &lay)
+    hit_at(x, y, s, screen, menu_open, &lay, &NetUi::default())
 }
 
 pub fn hit_at(
@@ -1338,6 +1292,7 @@ pub fn hit_at(
     screen: AgcScreen,
     menu_open: bool,
     lay: &Layout,
+    net: &NetUi,
 ) -> Option<Action> {
     let (hw, hh) = if lay.small { (40, 44) } else { (56, 48) };
     let hy = (lay.title_h - hh) / 2;
@@ -1394,6 +1349,18 @@ pub fn hit_at(
         }
         return None;
     }
+    // Keyboard overlay first on the Network screen (it covers the
+    // bottom of the panel while editing).
+    if screen == AgcScreen::Network {
+        let g = if lay.small {
+            NetGeom::wire_800x480()
+        } else {
+            NetGeom::wire_1280x800()
+        };
+        if let Some(a) = network::keyboard_hit(s, net, &g, x, y) {
+            return Some(Action::Net(a));
+        }
+    }
     if hamburger.contains(x, y) {
         return Some(Action::OpenMenu);
     }
@@ -1420,7 +1387,28 @@ pub fn hit_at(
             if settings_row_rect(2, lay).contains(x, y) {
                 return Some(Action::CycleBattery);
             }
+            if settings_row_rect(5, lay).contains(x, y) {
+                return Some(Action::Goto(AgcScreen::Network));
+            }
             None
+        }
+        AgcScreen::Network => {
+            let bw = BitmapFont.text_width("< BACK", lay.body) as i32 + 32;
+            let back = Rect {
+                x: lay.margin,
+                y: lay.content_top + 8,
+                w: bw,
+                h: if lay.small { 40 } else { 48 },
+            };
+            if back.contains(x, y) {
+                return Some(Action::Back);
+            }
+            let g = if lay.small {
+                NetGeom::wire_800x480()
+            } else {
+                NetGeom::wire_1280x800()
+            };
+            network::network_hit(s, net, &g, x, y).map(Action::Net)
         }
         AgcScreen::Flow => {
             let cards: [(Rect, AgcScreen); 5] = if lay.small {
@@ -1594,11 +1582,11 @@ mod tests {
         for (w, h) in [(1280, 800), (800, 480)] {
             for sc in AgcScreen::ALL {
                 let mut fb = Fb::new_sized(w, h);
-                render(&mut fb, &s, sc, false);
+                render(&mut fb, &s, sc, false, &NetUi::default());
                 assert!(!fb.clipped, "screen {:?} clipped a draw at {}x{}", sc, w, h);
             }
             let mut fb = Fb::new_sized(w, h);
-            render(&mut fb, &s, AgcScreen::Flow, true);
+            render(&mut fb, &s, AgcScreen::Flow, true, &NetUi::default());
             assert!(!fb.clipped, "menu clipped a draw at {}x{}", w, h);
         }
     }
@@ -1613,7 +1601,7 @@ mod tests {
             live.now_ms = 120_000;
             for sc in AgcScreen::ALL {
                 let mut fb = Fb::new_sized(w, h);
-                render(&mut fb, &live, sc, false);
+                render(&mut fb, &live, sc, false, &NetUi::default());
                 assert!(!fb.clipped, "live-empty {:?} clipped at {}x{}", sc, w, h);
             }
             let mut stale = open_solar_esp32_common::gateway::fixture_live_state(
@@ -1623,7 +1611,7 @@ mod tests {
             assert!(stale.any_stale(), "aged fixture must be stale");
             for sc in AgcScreen::ALL {
                 let mut fb = Fb::new_sized(w, h);
-                render(&mut fb, &stale, sc, false);
+                render(&mut fb, &stale, sc, false, &NetUi::default());
                 assert!(!fb.clipped, "stale {:?} clipped at {}x{}", sc, w, h);
             }
         }
@@ -1634,7 +1622,11 @@ mod tests {
         let s = state();
         for (w, h) in [(1280, 800), (800, 480)] {
             let lay = Layout::for_size(w, h);
-            for (row, want) in [(1, Action::CycleInverter), (2, Action::CycleBattery)] {
+            for (row, want) in [
+                (1, Action::CycleInverter),
+                (2, Action::CycleBattery),
+                (5, Action::Goto(AgcScreen::Network)),
+            ] {
                 let r = settings_row_rect(row, &lay);
                 assert_eq!(
                     hit_at(
@@ -1643,7 +1635,8 @@ mod tests {
                         &s,
                         AgcScreen::Settings,
                         false,
-                        &lay
+                        &lay,
+                        &NetUi::default()
                     ),
                     Some(want),
                     "row {row} at {w}x{h}"
@@ -1657,7 +1650,8 @@ mod tests {
                     &s,
                     AgcScreen::Settings,
                     false,
-                    &lay
+                    &lay,
+                    &NetUi::default()
                 ),
                 Some(Action::Back)
             );
@@ -1719,7 +1713,15 @@ mod tests {
         // Small panel: hamburger, sound pill, and flow cards hit too.
         let small = Layout::for_size(800, 480);
         assert_eq!(
-            hit_at(30, 28, &s, AgcScreen::Flow, false, &small),
+            hit_at(
+                30,
+                28,
+                &s,
+                AgcScreen::Flow,
+                false,
+                &small,
+                &NetUi::default()
+            ),
             Some(Action::OpenMenu)
         );
         let sp = title_pills(&s, &small);
@@ -1730,24 +1732,57 @@ mod tests {
                 &s,
                 AgcScreen::Flow,
                 false,
-                &small
+                &small,
+                &NetUi::default()
             ),
             Some(Action::ToggleSound)
         );
         assert_eq!(
-            hit_at(100, 150, &s, AgcScreen::Flow, false, &small),
+            hit_at(
+                100,
+                150,
+                &s,
+                AgcScreen::Flow,
+                false,
+                &small,
+                &NetUi::default()
+            ),
             Some(Action::Goto(AgcScreen::Solar))
         );
         assert_eq!(
-            hit_at(500, 150, &s, AgcScreen::Flow, false, &small),
+            hit_at(
+                500,
+                150,
+                &s,
+                AgcScreen::Flow,
+                false,
+                &small,
+                &NetUi::default()
+            ),
             Some(Action::Goto(AgcScreen::Inverter))
         );
         assert_eq!(
-            hit_at(500, 300, &s, AgcScreen::Flow, false, &small),
+            hit_at(
+                500,
+                300,
+                &s,
+                AgcScreen::Flow,
+                false,
+                &small,
+                &NetUi::default()
+            ),
             Some(Action::Goto(AgcScreen::Battery))
         );
         assert_eq!(
-            hit_at(50, 85, &s, AgcScreen::Battery, false, &small),
+            hit_at(
+                50,
+                85,
+                &s,
+                AgcScreen::Battery,
+                false,
+                &small,
+                &NetUi::default()
+            ),
             Some(Action::Back)
         );
     }

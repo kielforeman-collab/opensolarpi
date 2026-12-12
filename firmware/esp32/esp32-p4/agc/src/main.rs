@@ -23,14 +23,29 @@
 //! the UI renders with taps doing nothing. The single-threaded loop owns
 //! all state, so there is no shared mutex and the muse tap deadlock
 //! cannot occur here by construction.
+//!
+//! Networking (Dec 12, Kiel): Ethernet only — the P4 has no Wi-Fi
+//! radio, so this panel is hardwired (common::eth, internal EMAC +
+//! RMII, DHCP or static from NVS; edits apply on reboot, as on
+//! muse). MQTT telemetry publishing (common::mqtt) and OTA
+//! check/install (common::ota, variant `agc-p4`) are configured on
+//! the NETWORK screen (ETHERNET | MQTT | UPDATE tabs + keyboard,
+//! `network.rs`, reachable from both UIs) and persisted to NVS
+//! namespace `osp32` via common::netsettings. The network threads
+//! share settings/telemetry with this single-threaded loop through
+//! `Arc<Mutex<..>>` snapshots the loop refreshes; statuses mirror
+//! back into the state on the 1 s tick. UNVERIFIED on hardware.
 
 mod crow_hires;
 mod crow_screens;
 mod crow_theme;
 mod font;
 mod modbus;
+mod network;
 mod screens;
 
+#[cfg(target_os = "espidf")]
+use std::sync::{Arc, Mutex};
 #[cfg(target_os = "espidf")]
 use std::time::{Duration, Instant};
 
@@ -41,11 +56,19 @@ use open_solar_esp32_common::cpu::{CpuMeter, CpuTemp};
 use open_solar_esp32_common::demo;
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::dsi::{Display, DsiConfig};
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::eth::EthNetwork;
 use open_solar_esp32_common::fb::Fb;
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::gateway::{baud_switch, Gateway, PollPlan, StepOutcome};
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::inverters::ruixu;
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::mqtt::{self, MqttSettings, MqttStatus, Telemetry};
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::netsettings;
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common::ota::{self as ota_client, OtaHandle};
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::scanner::{self, ScanConfig, ScanTarget};
 // Host render main doesn't drive selection; the ESP main does.
@@ -59,6 +82,69 @@ use open_solar_esp32_model as m;
 use crate::screens::{hit_at, Action, Layout};
 use crate::screens::{render, AgcScreen};
 
+/// Shared snapshots + handles the network threads read. The loop
+/// refreshes the MQTT settings mutex whenever the Network screen
+/// saves, and the telemetry mutex on the 1 s tick; the MQTT/OTA
+/// threads only ever lock-copy-unlock, so they cannot stall the UI.
+/// Ethernet itself is loop-owned (`EthNetwork` in `main`): bring-up
+/// happens once at boot from the saved settings, as on muse.
+#[cfg(target_os = "espidf")]
+struct NetIo {
+    mqtt_cfg: Arc<Mutex<MqttSettings>>,
+    ota: OtaHandle,
+}
+
+/// Perform the side effects a network action's outcome flags ask
+/// for (NVS saves, shared-settings refresh, OTA thread requests).
+/// Returns true if the visible screen changed.
+#[cfg(target_os = "espidf")]
+fn apply_net_outcome(
+    action: network::NetAction,
+    state: &mut m::SystemState,
+    net_ui: &mut network::NetUi,
+    nvs: &Option<esp_idf_svc::nvs::EspDefaultNvs>,
+    net: &NetIo,
+) -> bool {
+    let out = network::apply_net_action(action, state, net_ui);
+    if out.save_eth {
+        if let Some(n) = nvs {
+            netsettings::save_eth(n, &state.net);
+        }
+        log::info!(
+            "network: ethernet settings saved (dhcp={}) - applies on reboot",
+            state.net.dhcp
+        );
+    }
+    if out.save_mqtt {
+        let settings = netsettings::mqtt_settings_from_state(state);
+        if let Some(n) = nvs {
+            netsettings::save_mqtt(n, &settings);
+        }
+        *net.mqtt_cfg.lock().unwrap() = settings;
+        log::info!("mqtt: settings saved (enabled={})", state.mqtt.enabled);
+    }
+    if out.save_ota {
+        if let Some(n) = nvs {
+            netsettings::save_ota_host(n, &state.ota.host);
+        }
+    }
+    if out.ota_host_changed {
+        net.ota.reset(&state.ota.host);
+    }
+    if out.ota_check {
+        state.ota.status = net.ota.request_check(&state.ota.host);
+    }
+    if out.ota_install {
+        state.ota.status = net.ota.request_install(&state.ota.host);
+    }
+    if out.ota_check || out.ota_install || out.ota_host_changed {
+        let (status, available) = net.ota.snapshot();
+        state.ota.status = status;
+        state.ota.available_version = available;
+    }
+    out.changed
+}
+
 /// Apply one tap action. Returns true if the visible screen changed.
 /// ESP only: the host build renders without input.
 #[cfg(target_os = "espidf")]
@@ -67,6 +153,9 @@ fn apply_action(
     state: &mut m::SystemState,
     screen: &mut AgcScreen,
     menu_open: &mut bool,
+    net_ui: &mut network::NetUi,
+    nvs: &Option<esp_idf_svc::nvs::EspDefaultNvs>,
+    net: &NetIo,
 ) -> bool {
     match action {
         Action::OpenMenu => {
@@ -78,14 +167,18 @@ fn apply_action(
             true
         }
         Action::Goto(sc) => {
+            // Leaving the Network screen cancels any open editor.
+            network::cancel_editors(state, net_ui);
             *screen = sc;
             *menu_open = false;
             true
         }
         Action::Back => {
+            network::cancel_editors(state, net_ui);
             *screen = AgcScreen::Flow;
             true
         }
+        Action::Net(a) => apply_net_outcome(a, state, net_ui, nvs, net),
         Action::ToggleSound => {
             state.sound_on = !state.sound_on;
             true
@@ -123,6 +216,8 @@ fn apply_crow_action(
     state: &mut m::SystemState,
     ui: &mut crow_screens::Ui,
     mode: &mut UiMode,
+    nvs: &Option<esp_idf_svc::nvs::EspDefaultNvs>,
+    net: &NetIo,
 ) -> bool {
     use crow_screens::Action as CA;
     match action {
@@ -135,10 +230,12 @@ fn apply_crow_action(
             true
         }
         CA::Goto(sc) => {
+            network::cancel_editors(state, &mut ui.net);
             ui.screen = sc;
             ui.drawer_open = false;
             true
         }
+        CA::Net(a) => apply_net_outcome(a, state, &mut ui.net, nvs, net),
         CA::BatteryPagePrev => {
             ui.battery_page = ui.battery_page.saturating_sub(1);
             true
@@ -175,6 +272,7 @@ fn apply_crow_action(
         }
         CA::GenLocked | CA::GenStart | CA::GenStop => false,
         CA::SwitchToAgc => {
+            network::cancel_editors(state, &mut ui.net);
             *mode = UiMode::Agc;
             ui.drawer_open = false;
             true
@@ -259,10 +357,10 @@ fn main() -> anyhow::Result<()> {
     // OTA rollback confirm (OTA.md): display init was attempted and
     // the framebuffer is up, so this boot demonstrably works — confirm
     // the running image, cancelling bootloader rollback for a freshly
-    // OTA-installed image (harmless on a factory/USB image). The OTA
-    // transport itself is staged for this variant (no network stack
-    // yet); partitions + rollback land now so a later transport does
-    // not need another partition change.
+    // OTA-installed image (harmless on a factory/USB image). This
+    // stays HERE, before any networking: an Ethernet bring-up must
+    // never gate rollback confirmation (a bad network config would
+    // roll back a good image).
     match open_solar_esp32_common::ota::mark_running_valid() {
         Ok(()) => log::info!("ota: running image confirmed (rollback cancelled)"),
         Err(e) => log::warn!("{e}"),
@@ -311,6 +409,21 @@ fn main() -> anyhow::Result<()> {
     let (sel, nvs) = load_selection();
     state.inverter_brand = sel.inverter.to_string();
     state.battery_brand = sel.battery.to_string();
+    // Network settings (Ethernet / MQTT / OTA daemon host) from the
+    // same NVS namespace, through the shared loaders every variant
+    // uses. Defaults: DHCP on, MQTT off, no daemon host — an
+    // unconfigured panel makes no connection attempts beyond DHCP.
+    if let Some(n) = &nvs {
+        netsettings::apply_eth_to_state(&netsettings::load_eth(n), &mut state);
+        netsettings::apply_mqtt_to_state(&netsettings::load_mqtt(n), &mut state);
+        netsettings::apply_ota_host_to_state(&netsettings::load_ota_host(n), &mut state);
+    }
+    log::info!(
+        "network: ethernet dhcp={}, mqtt enabled={}, ota host set={}",
+        state.net.dhcp,
+        state.mqtt.enabled,
+        !state.ota.host.is_empty()
+    );
     log::info!(
         "modbus: brands inverter={} battery={}",
         sel.inverter,
@@ -355,6 +468,64 @@ fn main() -> anyhow::Result<()> {
         Err(e) => log::error!("modbus: UART2 init failed ({:?}) — pack bus dead", e),
     }
     let mut gateway = Gateway::new(plan, sel.inverter, sel.battery);
+
+    // --- Networking (Ethernet / MQTT / OTA). Ethernet bring-up
+    // --- happens once, here, from the saved settings — the same
+    // --- boot-only pattern as muse, so DHCP/static edits apply on
+    // --- reboot (the Network screen says so). Failure logs and the
+    // --- panel continues fully usable offline. Settings/telemetry
+    // --- cross to the MQTT/OTA threads as Arc<Mutex<..>> snapshots
+    // --- this loop refreshes; statuses mirror back on the 1 s tick.
+    let net = NetIo {
+        mqtt_cfg: Arc::new(Mutex::new(netsettings::mqtt_settings_from_state(&state))),
+        ota: OtaHandle::new(),
+    };
+    net.ota.reset(&state.ota.host);
+    {
+        let (status, available) = net.ota.snapshot();
+        state.ota.status = status;
+        state.ota.available_version = available;
+    }
+    let ethernet = match esp_idf_svc::eventloop::EspSystemEventLoop::take() {
+        Ok(sysloop) => match EthNetwork::bring_up(peripherals.mac, sysloop, &state.net) {
+            Ok(n) => {
+                log::info!("network: ethernet up");
+                Some(n)
+            }
+            Err(e) => {
+                log::error!(
+                    "network: ethernet bring-up failed ({:?}) - continuing offline",
+                    e
+                );
+                None
+            }
+        },
+        Err(e) => {
+            log::error!("network: system event loop unavailable ({e:?}) - ethernet disabled");
+            None
+        }
+    };
+    let mqtt_status = Arc::new(MqttStatus::default());
+    let telemetry = Arc::new(Mutex::new(Telemetry::from_state(&state)));
+    {
+        let cfg = net.mqtt_cfg.clone();
+        let snap = telemetry.clone();
+        if mqtt::spawn(
+            move || cfg.lock().map(|g| g.clone()).unwrap_or_default(),
+            mqtt_status.clone(),
+            move || snap.lock().map(|g| *g).unwrap_or_default(),
+        ) {
+            log::info!("mqtt: client thread started");
+        }
+    }
+    if ota_client::spawn(m::ota::VARIANT_AGC_P4, net.ota.clone()) {
+        log::info!(
+            "ota: update thread started (firmware {}, variant {})",
+            ota_client::FIRMWARE_VERSION,
+            m::ota::VARIANT_AGC_P4
+        );
+    }
+
     let mut scanned = false;
     let mut last_poll = Instant::now();
     let mut touch_pressed = false;
@@ -376,13 +547,29 @@ fn main() -> anyhow::Result<()> {
             if let Some(m::TouchEvent::Released { x, y }) = ev {
                 match mode {
                     UiMode::Agc => {
-                        if let Some(a) = hit_at(x as i32, y as i32, &state, screen, menu_open, &lay)
-                        {
+                        if let Some(a) = hit_at(
+                            x as i32,
+                            y as i32,
+                            &state,
+                            screen,
+                            menu_open,
+                            &lay,
+                            &crow_ui.net,
+                        ) {
                             if a == Action::SwitchToCrow {
+                                network::cancel_editors(&mut state, &mut crow_ui.net);
                                 mode = UiMode::Crow;
                                 menu_open = false;
                                 dirty = true;
-                            } else if apply_action(a, &mut state, &mut screen, &mut menu_open) {
+                            } else if apply_action(
+                                a,
+                                &mut state,
+                                &mut screen,
+                                &mut menu_open,
+                                &mut crow_ui.net,
+                                &nvs,
+                                &net,
+                            ) {
                                 dirty = true;
                             }
                         }
@@ -396,7 +583,8 @@ fn main() -> anyhow::Result<()> {
                             fb.width() as i32,
                             fb.height() as i32,
                         ) {
-                            if apply_crow_action(a, &mut state, &mut crow_ui, &mut mode) {
+                            if apply_crow_action(a, &mut state, &mut crow_ui, &mut mode, &nvs, &net)
+                            {
                                 dirty = true;
                             }
                         }
@@ -485,6 +673,38 @@ fn main() -> anyhow::Result<()> {
             if let Some(t) = temp.sample() {
                 state.cpu_temp_c = Some(t);
             }
+            // Telemetry snapshot for the MQTT thread (fresh readings
+            // only — Telemetry::from_state drops stale/demo values).
+            *telemetry.lock().unwrap() = Telemetry::from_state(&state);
+            // Mirror network statuses into the state the UI renders.
+            let before = (
+                state.link_up,
+                state.current_ip,
+                state.mqtt.status,
+                state.mqtt.daemon,
+                state.ota.status.clone(),
+                state.ota.available_version,
+            );
+            state.link_up = ethernet.as_ref().map(|n| n.is_connected()).unwrap_or(false);
+            state.current_ip = ethernet.as_ref().and_then(|n| n.ip());
+            state.mqtt.status = mqtt_status.state.load(std::sync::atomic::Ordering::Relaxed);
+            state.mqtt.daemon = mqtt_status
+                .daemon
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let (ota_status, ota_available) = net.ota.snapshot();
+            state.ota.status = ota_status;
+            state.ota.available_version = ota_available;
+            let after = (
+                state.link_up,
+                state.current_ip,
+                state.mqtt.status,
+                state.mqtt.daemon,
+                state.ota.status.clone(),
+                state.ota.available_version,
+            );
+            if before != after {
+                dirty = true;
+            }
             dirty = true;
         }
 
@@ -492,7 +712,7 @@ fn main() -> anyhow::Result<()> {
             dirty = false;
             crow_ui.anim_ms = boot.elapsed().as_millis() as u64;
             match mode {
-                UiMode::Agc => render(&mut fb, &state, screen, menu_open),
+                UiMode::Agc => render(&mut fb, &state, screen, menu_open, &crow_ui.net),
                 UiMode::Crow => crow_screens::render(&mut fb, &state, &crow_ui),
             }
             if let Some(d) = &display {
@@ -542,8 +762,9 @@ fn main() -> anyhow::Result<()> {
 /// `out/` and assert none of them clips a draw. This is the visual
 /// verification path — run `cargo run --release`, then view the PNGs.
 /// Covers both UIs: the AGC wireframe (8 screens + menu) and the
-/// clean-room Crow UI (5 screens x 3 themes, drawer open, battery
-/// page 2, generator running).
+/// clean-room Crow UI (6 screens x 3 themes, drawer open, battery
+/// page 2, generator running), plus the Network screen's three tabs
+/// and keyboard overlays in both UIs at both sizes.
 #[cfg(not(target_os = "espidf"))]
 fn main() {
     let mut state = m::sample_state();
@@ -555,7 +776,7 @@ fn main() {
     for (w, h) in [(1280, 800), (800, 480)] {
         for sc in AgcScreen::ALL {
             let mut fb = Fb::new_sized(w, h);
-            render(&mut fb, &state, sc, false);
+            render(&mut fb, &state, sc, false, &network::NetUi::default());
             let name = format!("agc-{:?}-{}x{}.ppm", sc, w, h).to_lowercase();
             write_ppm(&out.join(name), &fb);
             if fb.clipped {
@@ -564,7 +785,13 @@ fn main() {
             }
         }
         let mut fb = Fb::new_sized(w, h);
-        render(&mut fb, &state, AgcScreen::Flow, true);
+        render(
+            &mut fb,
+            &state,
+            AgcScreen::Flow,
+            true,
+            &network::NetUi::default(),
+        );
         write_ppm(&out.join(format!("agc-menu-{}x{}.ppm", w, h)), &fb);
         if fb.clipped {
             eprintln!("FAIL: menu clipped a draw at {}x{}", w, h);
@@ -651,6 +878,93 @@ fn main() {
             failed = true;
         }
     }
+    // --- Network screen pass: three tabs + keyboard overlays in
+    // --- both UIs at both sizes. Static IP (DHCP off) so the
+    // --- Ethernet fields are unlocked; MQTT password editor open
+    // --- for the full QWERTY/symbols keyboard.
+    {
+        let mut net_state = state.clone();
+        net_state.net.dhcp = false;
+        net_state.net_edit = [
+            m::fmt_ip(net_state.net.ip),
+            m::fmt_ip(net_state.net.mask),
+            m::fmt_ip(net_state.net.gateway),
+            m::fmt_ip(net_state.net.dns),
+        ];
+        for (w, h) in [(1280usize, 800usize), (800, 480)] {
+            for tab in 0..3u8 {
+                let net_ui = network::NetUi {
+                    tab,
+                    ..Default::default()
+                };
+                let mut fb = Fb::new_sized(w, h);
+                render(&mut fb, &net_state, AgcScreen::Network, false, &net_ui);
+                write_ppm(&out.join(format!("agc-network-tab{tab}-{w}x{h}.ppm")), &fb);
+                if fb.clipped {
+                    eprintln!("FAIL: wire network tab {tab} clipped at {w}x{h}");
+                    failed = true;
+                }
+                for theme in [
+                    crow_theme::Theme::Light,
+                    crow_theme::Theme::Dark,
+                    crow_theme::Theme::EInk,
+                ] {
+                    let mut fb = Fb::new_sized(w, h);
+                    let ui = crow_screens::Ui {
+                        screen: crow_screens::CrowScreen::Network,
+                        theme,
+                        net: net_ui,
+                        ..Default::default()
+                    };
+                    crow_screens::render(&mut fb, &net_state, &ui);
+                    write_ppm(
+                        &out.join(
+                            format!("crow-network-tab{tab}-{:?}-{w}x{h}.ppm", theme).to_lowercase(),
+                        ),
+                        &fb,
+                    );
+                    if fb.clipped {
+                        eprintln!(
+                            "FAIL: crow network tab {tab} theme {theme:?} clipped at {w}x{h}"
+                        );
+                        failed = true;
+                    }
+                }
+            }
+            // Keyboards: IP pad (Ethernet) and MQTT password QWERTY.
+            for (name, field, tab) in [
+                ("ip-pad", network::NetAction::EthField(0), 0u8),
+                ("mqtt-kb", network::NetAction::MqttField(3), 1u8),
+            ] {
+                let mut kb_state = net_state.clone();
+                let mut net_ui = network::NetUi {
+                    tab,
+                    ..Default::default()
+                };
+                network::apply_net_action(field, &mut kb_state, &mut net_ui);
+                let mut fb = Fb::new_sized(w, h);
+                render(&mut fb, &kb_state, AgcScreen::Network, false, &net_ui);
+                write_ppm(&out.join(format!("agc-network-{name}-{w}x{h}.ppm")), &fb);
+                if fb.clipped {
+                    eprintln!("FAIL: wire network {name} clipped at {w}x{h}");
+                    failed = true;
+                }
+                let mut fb = Fb::new_sized(w, h);
+                let ui = crow_screens::Ui {
+                    screen: crow_screens::CrowScreen::Network,
+                    theme: crow_theme::Theme::Light,
+                    net: net_ui,
+                    ..Default::default()
+                };
+                crow_screens::render(&mut fb, &kb_state, &ui);
+                write_ppm(&out.join(format!("crow-network-{name}-{w}x{h}.ppm")), &fb);
+                if fb.clipped {
+                    eprintln!("FAIL: crow network {name} clipped at {w}x{h}");
+                    failed = true;
+                }
+            }
+        }
+    }
     // --- live pass: the gateway's two host fixtures, same screens.
     // --- Wireframe Flow/Battery/HomeLoad/Generator x 2 sizes, Crow
     // --- Flow/Battery/History/Generator x Light theme. No demo data:
@@ -679,7 +993,7 @@ fn main() {
                 AgcScreen::Generator,
             ] {
                 let mut fb = Fb::new_sized(w, h);
-                render(&mut fb, &fixture, sc, false);
+                render(&mut fb, &fixture, sc, false, &network::NetUi::default());
                 let name = format!("{}-agc-{:?}-{}x{}.ppm", prefix, sc, w, h).to_lowercase();
                 write_ppm(&out.join(name), &fb);
                 if fb.clipped {
@@ -712,7 +1026,7 @@ fn main() {
     if failed {
         std::process::exit(1);
     }
-    println!("ok: AGC 8 screens + menu and Crow 5 screens x 3 themes + drawer + battery p2 + generator running rendered at 1280x800 and 800x480 with no clipped draws");
+    println!("ok: AGC 8 screens + menu and Crow 6 screens x 3 themes + drawer + battery p2 + generator running + network tabs/keyboards rendered at 1280x800 and 800x480 with no clipped draws");
 }
 
 #[cfg(not(target_os = "espidf"))]

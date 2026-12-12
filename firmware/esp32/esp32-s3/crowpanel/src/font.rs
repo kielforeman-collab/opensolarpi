@@ -18,9 +18,11 @@
 //! is chosen so Inter's cap height matches the old glyph height
 //! (7 px * scale); scale 2 renders Regular, scale >= 3 SemiBold.
 //!
-//! The UI is all-caps by design: both `text_width` and `draw_text`
-//! uppercase their input, and the atlas only bakes A-Z (plus digits,
-//! space and the punctuation/markers the screens use).
+//! The monitoring UI is all-caps by design (call sites pass
+//! uppercase literals), but text renders exactly as given: scales
+//! 2-3 bake printable ASCII so the Network screen's typed values
+//! (SSIDs, passwords — case-sensitive) show as entered. Scales 4-5
+//! bake only the all-caps set; hero values never show typed text.
 
 use open_solar_esp32_common::fb::Fb;
 use open_solar_esp32_common::font::Font;
@@ -56,7 +58,7 @@ impl Font for AtlasFont {
     fn text_width(&self, s: &str, scale: u8) -> usize {
         let mut pen = 0.0f32;
         let mut right = 0.0f32;
-        for ch in s.chars().map(|c| c.to_ascii_uppercase()) {
+        for ch in s.chars() {
             let Some(m) = glyph_meta(scale, ch) else {
                 debug_assert!(
                     false,
@@ -81,7 +83,7 @@ impl Font for AtlasFont {
     fn draw_text<G: Font>(&self, fb: &mut Fb<G>, x: i32, y: i32, s: &str, scale: u8, color: u16) {
         let baseline = y + cap_px(scale);
         let mut pen = x as f32;
-        for ch in s.chars().map(|c| c.to_ascii_uppercase()) {
+        for ch in s.chars() {
             let Some(m) = glyph_meta(scale, ch) else {
                 debug_assert!(
                     false,
@@ -120,6 +122,8 @@ mod tests {
     use super::*;
 
     const CHARSET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:%/-+()<>=°·!▲▼✓—,;";
+    // Scales 2-3: printable ASCII (Network keyboard + typed values).
+    const CHARSET_TEXT: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .:%/-+()<>=°·!▲▼✓—,;@#$^&*_[]{}'\"?\\`~|";
 
     #[test]
     fn scale_sizes_match_old_glyph_heights() {
@@ -139,7 +143,8 @@ mod tests {
     #[test]
     fn atlas_covers_the_ui_charset() {
         for scale in [2u8, 3, 4, 5] {
-            for ch in CHARSET.chars() {
+            let charset = if scale <= 3 { CHARSET_TEXT } else { CHARSET };
+            for ch in charset.chars() {
                 let m = glyph_meta(scale, ch);
                 assert!(m.is_some(), "missing {ch:?} at scale {scale}");
                 let m = m.unwrap();
@@ -159,8 +164,11 @@ mod tests {
         for ch in "0123456789%—".chars() {
             assert!(glyph_meta(8, ch).is_some(), "missing {ch:?} at scale 8");
         }
-        // Lowercase is never baked — the UI uppercases before lookup.
-        assert!(glyph_meta(2, 'a').is_none());
+        // Lowercase/symbols bake at text scales only (2-3): typed
+        // values render as entered; hero scales stay all-caps.
+        assert!(glyph_meta(2, 'a').is_some());
+        assert!(glyph_meta(3, '@').is_some());
+        assert!(glyph_meta(4, 'a').is_none());
     }
 
     #[test]
@@ -172,8 +180,9 @@ mod tests {
         // Scale 8 only bakes digits + '%' (it only ever renders a
         // percentage), so compare widths with a percentage there.
         assert!(AtlasFont.text_width("82%", 8) > AtlasFont.text_width("82%", 5));
-        // Same string, same width regardless of input case (uppercased).
-        assert_eq!(
+        // Case is preserved (passwords are case-sensitive): lowercase
+        // measures differently from uppercase.
+        assert_ne!(
             AtlasFont.text_width("solar", 2),
             AtlasFont.text_width("SOLAR", 2)
         );

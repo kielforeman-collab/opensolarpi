@@ -4,8 +4,12 @@ Client only — the broker is Eclipse Mosquitto on the Pi
 (`deploy/docker-compose.yml`, os-image). No broker ever runs in ESP32
 firmware. Shared implementation: `common/src/mqtt.rs`
 (`open_solar_esp32_common::mqtt`), so every variant shares one client.
-Wired into the P4 muse variant (the only variant with Ethernet bring-up
-today); AGC and CrowPanel get it when they get networking.
+Wired into every variant (Dec 12, Kiel): the P4 muse and agc
+variants over Ethernet (the P4 has no Wi-Fi radio — hardwired
+only), and the S3 CrowPanel variants over Wi-Fi station
+(`common::wifi` — station only, no AP mode). Settings live on each
+variant's NETWORK screen, MQTT tab (muse: Settings → MQTT; agc:
+NETWORK screen in both UIs; CrowPanel: drawer NETWORK row).
 
 **UNVERIFIED on hardware.** No broker or panel was available when this
 landed; host tests and ESP-target builds are the verification so far.
@@ -35,7 +39,7 @@ Field names/units mirror the daemon's `total/…` map. Client id is
 Keep-alive 20 s, matching the daemon.
 
 The client subscribes to exactly one topic: `{prefix}/status`, the
-daemon's availability, tracked for a future status line.
+daemon's availability, shown on the MQTT tab's status line.
 
 **No control path.** No `/set` subscription, no generator command.
 Generator Start/Stop stays locked until a live Modbus scan verifies
@@ -59,11 +63,12 @@ the LAN for now; TLS is future work.
   attempts. The thread still spawns and idles, re-checking settings
   every 2 s, so enabling MQTT in the UI starts it live.
 
-## Provisioning (Settings → MQTT, muse variant)
+## Provisioning (NETWORK screen → MQTT tab, every variant)
 
-Edited on the panel: Settings gets DEVICES / NETWORK / MQTT section
-pills, and the clean-room drawer's MQTT SETTINGS row opens the same
-MQTT tab. PUBLISH TELEMETRY toggle (off by default; fields dim and
+Edited on the panel (muse: Settings section pills; agc: NETWORK
+screen ETHERNET | MQTT | UPDATE tabs in both the wireframe and
+clean-room UIs; CrowPanel: drawer NETWORK row, WIFI | MQTT |
+UPDATE tabs). PUBLISH TELEMETRY toggle (off by default; fields dim and
 lock while off), broker host + port, username + password (masked,
 SHOW/HIDE), panel ID + topic prefix, and a status pill (connection
 state + daemon availability). Tap a field to edit — QWERTY keyboard

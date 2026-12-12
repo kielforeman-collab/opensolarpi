@@ -35,9 +35,12 @@
 //! FULL charset: they render hero values like "6.53 KW", which are
 //! full strings — the tests caught this (see build.rs).
 //!
-//! The UI is all-caps by design: both `text_width` and `draw_text`
-//! uppercase their input, and the atlas only bakes A-Z (plus digits,
-//! space and the punctuation/markers the screens use).
+//! The screens are all-caps by writing their labels in caps; the
+//! font itself preserves case. The Network screen edits
+//! case-sensitive MQTT credentials, so scales 2-5 bake lowercase +
+//! the keyboard symbol layer (build.rs `CHARSET_TEXT`) and neither
+//! `text_width` nor `draw_text` uppercases — what was typed is what
+//! shows. Larger scales bake A-Z only, as before.
 
 use open_solar_esp32_common::fb::Fb;
 use open_solar_esp32_common::font::Font;
@@ -73,7 +76,7 @@ impl Font for AtlasFont {
     fn text_width(&self, s: &str, scale: u8) -> usize {
         let mut pen = 0.0f32;
         let mut right = 0.0f32;
-        for ch in s.chars().map(|c| c.to_ascii_uppercase()) {
+        for ch in s.chars() {
             let Some(m) = glyph_meta(scale, ch) else {
                 debug_assert!(
                     false,
@@ -103,7 +106,7 @@ impl Font for AtlasFont {
     fn draw_text<G: Font>(&self, fb: &mut Fb<G>, x: i32, y: i32, s: &str, scale: u8, color: u16) {
         let baseline = y + cap_px(scale);
         let mut pen = x as f32;
-        for ch in s.chars().map(|c| c.to_ascii_uppercase()) {
+        for ch in s.chars() {
             let Some(m) = glyph_meta(scale, ch) else {
                 debug_assert!(
                     false,
@@ -195,8 +198,16 @@ mod tests {
                 );
             }
         }
-        // Lowercase is never baked — the UI uppercases before lookup.
-        assert!(glyph_meta(2, 'a').is_none());
+        // Lowercase + symbol layer baked at text scales (Network
+        // keyboard); hero scales stay A-Z only.
+        for scale in [2u8, 3, 4, 5] {
+            for ch in "abcdefghijklmnopqrstuvwxyz@#$^&*_[]{}'\"?\\`~|".chars() {
+                let m = glyph_meta(scale, ch);
+                assert!(m.is_some(), "missing {ch:?} at scale {scale}");
+                assert!(m.unwrap().advance > 0.0);
+            }
+        }
+        assert!(glyph_meta(6, 'a').is_none());
     }
 
     #[test]
@@ -209,8 +220,10 @@ mod tests {
         // percentage), so compare widths with a percentage there.
         assert!(AtlasFont.text_width("82%", 8) > AtlasFont.text_width("82%", 5));
         assert!(AtlasFont.text_width("82%", 13) > AtlasFont.text_width("82%", 8));
-        // Same string, same width regardless of input case (uppercased).
-        assert_eq!(
+        // Case is preserved (passwords are case-sensitive): lowercase
+        // measures with its own advances, not the uppercase ones.
+        assert!(AtlasFont.text_width("solar", 2) > 0);
+        assert_ne!(
             AtlasFont.text_width("solar", 2),
             AtlasFont.text_width("SOLAR", 2)
         );

@@ -14,7 +14,6 @@
 
 mod chirp;
 mod modbus;
-mod network;
 mod platform;
 
 use std::sync::{Arc, Mutex};
@@ -31,9 +30,11 @@ use slint::ComponentHandle;
 
 use open_solar_esp32_common::cpu::CpuMeter;
 use open_solar_esp32_common::dsi::{Display, DsiConfig};
+use open_solar_esp32_common::eth::EthNetwork;
 use open_solar_esp32_common::gateway::{baud_switch, Gateway, PollPlan};
 use open_solar_esp32_common::inverters::ruixu;
-use open_solar_esp32_common::mqtt::{self, MqttSettings, MqttStatus, Telemetry};
+use open_solar_esp32_common::mqtt::{self, MqttStatus, Telemetry};
+use open_solar_esp32_common::netsettings::{self, NVS_NAMESPACE};
 use open_solar_esp32_common::ota::{self, OtaHandle};
 use open_solar_esp32_common::scanner::{self, ScanConfig, ScanTarget};
 use open_solar_esp32_common::selection::{self, BrandSelection};
@@ -43,9 +44,6 @@ use crate::chirp::Chirp;
 use crate::platform::EspPlatform;
 use open_solar_esp32::ui_glue::{push_state, tick_ui, wire_callbacks, UiActions};
 use open_solar_esp32::{MainWindow, Model};
-
-/// NVS namespace for this monitor's settings.
-const NVS_NAMESPACE: &str = "osp32";
 
 /// Shared app state. The UI thread (this one) owns the Slint window; the
 /// Modbus tasks only ever touch `state` through this mutex.
@@ -361,7 +359,7 @@ impl Actions {
         let mut g = self.shared.lock().unwrap();
         let field = g.state.keypad_field as usize;
         let text = g.state.net_edit[field].clone();
-        if let Some(ip) = parse_ipv4(&text) {
+        if let Some(ip) = netsettings::parse_ipv4(&text) {
             match field {
                 0 => g.state.net.ip = ip,
                 1 => g.state.net.mask = ip,
@@ -373,22 +371,10 @@ impl Actions {
     }
 }
 
-fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
-    let parts: Vec<&str> = s.split('.').collect();
-    if parts.len() != 4 {
-        return None;
-    }
-    let mut out = [0u8; 4];
-    for (i, p) in parts.iter().enumerate() {
-        if p.is_empty() || p.len() > 3 {
-            return None;
-        }
-        out[i] = p.parse().ok()?;
-    }
-    Some(out)
-}
-
 /// Load settings from NVS into a state (defaults when nothing is stored).
+/// Network groups (Ethernet/MQTT/OTA host) load through the shared
+/// `netsettings` module — same namespace, keys and defaults as every
+/// variant. No Wi-Fi here: the P4 is Ethernet-only.
 fn load_settings(nvs: &EspDefaultNvs, state: &mut m::SystemState) {
     if let Ok(Some(v)) = nvs.get_u8("light") {
         state.light_theme = v != 0;
@@ -398,9 +384,6 @@ fn load_settings(nvs: &EspDefaultNvs, state: &mut m::SystemState) {
     }
     if let Ok(Some(v)) = nvs.get_u8("sound") {
         state.sound_on = v != 0;
-    }
-    if let Ok(Some(v)) = nvs.get_u8("dhcp") {
-        state.net.dhcp = v != 0;
     }
     if let Ok(Some(v)) = nvs.get_u8("start_soc") {
         state.gen.start_soc = v;
@@ -426,43 +409,10 @@ fn load_settings(nvs: &EspDefaultNvs, state: &mut m::SystemState) {
     let sel = BrandSelection::from_keys(inv.as_deref(), batt.as_deref());
     state.inverter_brand = sel.inverter.to_string();
     state.battery_brand = sel.battery.to_string();
-    let mut buf = [0u8; 32];
-    for (key, slot) in [
-        ("ip", &mut state.net.ip),
-        ("mask", &mut state.net.mask),
-        ("gw", &mut state.net.gateway),
-        ("dns", &mut state.net.dns),
-    ] {
-        if let Ok(Some(s)) = nvs.get_str(key, &mut buf) {
-            if let Some(ip) = parse_ipv4(s) {
-                *slot = ip;
-            }
-        }
-    }
-    state.net_edit = [
-        m::fmt_ip(state.net.ip),
-        m::fmt_ip(state.net.mask),
-        m::fmt_ip(state.net.gateway),
-        m::fmt_ip(state.net.dns),
-    ];
-    let mqtt = load_mqtt_settings(nvs);
-    state.mqtt.enabled = mqtt.enabled;
-    state.mqtt.host = mqtt.broker;
-    state.mqtt.port = mqtt.port;
-    state.mqtt.username = mqtt.username.unwrap_or_default();
-    state.mqtt.password = mqtt.password.unwrap_or_default();
-    state.mqtt.panel_id = mqtt.panel_id;
-    state.mqtt.prefix = mqtt.topic_prefix;
-    state.mqtt.sync_edit();
+    netsettings::apply_eth_to_state(&netsettings::load_eth(nvs), state);
+    netsettings::apply_mqtt_to_state(&netsettings::load_mqtt(nvs), state);
     // OTA daemon host (Settings -> UPDATE; empty = check unavailable).
-    let mut ota_buf = [0u8; 64];
-    if let Ok(Some(host)) = nvs.get_str("ota_host", &mut ota_buf) {
-        state.ota.host = host.to_string();
-        state.ota.edit = state.ota.host.clone();
-        if m::ota::valid_daemon_host(&state.ota.host) {
-            state.ota.status = m::ota::OtaState::Idle;
-        }
-    }
+    netsettings::apply_ota_host_to_state(&netsettings::load_ota_host(nvs), state);
 }
 
 /// Write the settings that changed back to NVS.
@@ -470,72 +420,14 @@ fn save_settings(nvs: &EspDefaultNvs, s: &m::SystemState) {
     let _ = nvs.set_u8("light", s.light_theme as u8);
     let _ = nvs.set_u8("eink", s.eink_theme as u8);
     let _ = nvs.set_u8("sound", s.sound_on as u8);
-    let _ = nvs.set_u8("dhcp", s.net.dhcp as u8);
     let _ = nvs.set_u8("start_soc", s.gen.start_soc);
     let _ = nvs.set_u8("stop_soc", s.gen.stop_soc);
     let _ = nvs.set_u8("min_run", s.gen.min_run_h);
-    let _ = nvs.set_str("ip", &m::fmt_ip(s.net.ip));
-    let _ = nvs.set_str("mask", &m::fmt_ip(s.net.mask));
-    let _ = nvs.set_str("gw", &m::fmt_ip(s.net.gateway));
-    let _ = nvs.set_str("dns", &m::fmt_ip(s.net.dns));
     let _ = nvs.set_str(selection::NVS_KEY_INVERTER, &s.inverter_brand);
     let _ = nvs.set_str(selection::NVS_KEY_BATTERY, &s.battery_brand);
-    let _ = nvs.set_u8("mqtt_en", s.mqtt.enabled as u8);
-    let _ = nvs.set_str("mqtt_host", &s.mqtt.host);
-    let _ = nvs.set_u16("mqtt_port", s.mqtt.port);
-    let _ = nvs.set_str("mqtt_user", &s.mqtt.username);
-    let _ = nvs.set_str("mqtt_pass", &s.mqtt.password);
-    let _ = nvs.set_str("mqtt_id", &s.mqtt.panel_id);
-    let _ = nvs.set_str("mqtt_pfx", &s.mqtt.prefix);
-    let _ = nvs.set_str("ota_host", &s.ota.host);
-}
-
-/// MQTT broker settings from NVS (edited on the Settings -> MQTT
-/// screen; keys `mqtt_en` (u8), `mqtt_host`, `mqtt_port` (u16),
-/// `mqtt_user`, `mqtt_pass`, `mqtt_id` (panel id), `mqtt_pfx` (prefix)).
-/// Defaults are disabled with no broker, so an unconfigured panel makes
-/// no connection attempts.
-fn load_mqtt_settings(nvs: &EspDefaultNvs) -> MqttSettings {
-    let mut s = MqttSettings::default();
-    if let Ok(Some(v)) = nvs.get_u8("mqtt_en") {
-        s.enabled = v != 0;
-    }
-    if let Ok(Some(v)) = nvs.get_u16("mqtt_port") {
-        s.port = v;
-    }
-    let mut buf = [0u8; 64];
-    let mut get = |key: &str| {
-        nvs.get_str(key, &mut buf)
-            .ok()
-            .flatten()
-            .map(|v| v.to_string())
-            .filter(|v| !v.is_empty())
-    };
-    if let Some(v) = get("mqtt_host") {
-        s.broker = v;
-    }
-    s.username = get("mqtt_user");
-    s.password = get("mqtt_pass");
-    if let Some(v) = get("mqtt_id") {
-        s.panel_id = v;
-    }
-    if let Some(v) = get("mqtt_pfx") {
-        s.topic_prefix = v;
-    }
-    s
-}
-
-/// Saved MQTT settings from the shared state, for the client thread.
-fn mqtt_settings_from_state(s: &m::SystemState) -> MqttSettings {
-    MqttSettings {
-        enabled: s.mqtt.enabled,
-        broker: s.mqtt.host.clone(),
-        port: s.mqtt.port,
-        username: (!s.mqtt.username.is_empty()).then(|| s.mqtt.username.clone()),
-        password: (!s.mqtt.password.is_empty()).then(|| s.mqtt.password.clone()),
-        panel_id: s.mqtt.panel_id.clone(),
-        topic_prefix: s.mqtt.prefix.clone(),
-    }
+    netsettings::save_eth(nvs, &s.net);
+    netsettings::save_mqtt(nvs, &netsettings::mqtt_settings_from_state(s));
+    netsettings::save_ota_host(nvs, &s.ota.host);
 }
 
 fn main() -> anyhow::Result<()> {
@@ -598,23 +490,20 @@ fn main() -> anyhow::Result<()> {
     let mut touch = Touch::disabled();
 
     // --- network (may fail on placeholder pins — UI shows Disconnected) ---
-    let network = match network::Network::bring_up(
-        peripherals.mac,
-        sysloop,
-        &shared.lock().unwrap().state.net,
-    ) {
-        Ok(n) => {
-            log::info!("network: up");
-            Some(n)
-        }
-        Err(e) => {
-            log::error!(
-                "network: bring-up failed ({:?}) — continuing without Ethernet",
-                e
-            );
-            None
-        }
-    };
+    let network =
+        match EthNetwork::bring_up(peripherals.mac, sysloop, &shared.lock().unwrap().state.net) {
+            Ok(n) => {
+                log::info!("network: up");
+                Some(n)
+            }
+            Err(e) => {
+                log::error!(
+                    "network: bring-up failed ({:?}) — continuing without Ethernet",
+                    e
+                );
+                None
+            }
+        };
     let network = Arc::new(Mutex::new(network));
 
     // --- OTA rollback confirm + update thread (OTA.md). The UI is up
@@ -655,7 +544,7 @@ fn main() -> anyhow::Result<()> {
             move || {
                 shared_settings
                     .lock()
-                    .map(|g| mqtt_settings_from_state(&g.state))
+                    .map(|g| netsettings::mqtt_settings_from_state(&g.state))
                     .unwrap_or_default()
             },
             mqtt_status.clone(),

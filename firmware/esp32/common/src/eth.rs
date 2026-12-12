@@ -1,8 +1,11 @@
-//! Ethernet (wired only — Kiel: "I like hardwired only").
+//! Ethernet for the P4 panels (wired only — Kiel: "I like hardwired
+//! only"; the P4 has no Wi-Fi radio, so muse/agc are Ethernet-only
+//! and the S3 CrowPanel is the Wi-Fi variant — see `wifi`).
 //!
 //! P4 internal EMAC + RMII PHY over `esp_idf_svc::eth`. DHCP by default;
 //! static IP/mask/gateway/DNS from NVS when DHCP is off. Link status and
-//! the current IP feed the Settings screen.
+//! the current IP feed the Settings screen. Shared by both P4
+//! variants; compiled only on `riscv32` (the S3 has no EMAC).
 //!
 //! **RMII pins and PHY model are UNVERIFIED (PLAN.md Q1).** The pin
 //! numbers and `LAN87XX` below are placeholders: the EMAC signals are
@@ -44,11 +47,11 @@ pub const RMII_PHY_RST: Option<i32> = None;
 /// PHY model — UNVERIFIED. LAN8720 is the most common PHY on these boards.
 pub const PHY_CHIPSET: RmiiEthChipset = RmiiEthChipset::LAN87XX;
 
-pub struct Network<'d> {
+pub struct EthNetwork<'d> {
     eth: EspEth<'d, RmiiEth>,
 }
 
-impl<'d> Network<'d> {
+impl<'d> EthNetwork<'d> {
     pub fn bring_up(
         mac: MAC<'d>,
         sysloop: EspSystemEventLoop,

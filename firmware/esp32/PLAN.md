@@ -301,11 +301,17 @@ RX-LFP48100 bus ──RS485 #2──┘          ↓
   confirm in review (§11).
 
 ### Networking
-- Ethernet 100 Mbps, PoE-powered. DHCP **on by default**; static
-  IP/mask/gateway/DNS fields on the Settings screen; on-screen numeric keypad
-  for entry; link status shown.
-- No Wi-Fi, no Bluetooth, no access point. Nothing to configure for radio
-  because there is none.
+- Ethernet 100 Mbps, PoE-powered (P4 variants muse/agc). DHCP **on
+  by default**; static IP/mask/gateway/DNS fields on the NETWORK
+  screen; on-screen numeric keypad for entry; link status and
+  current IP shown. Edits save to NVS and apply on reboot.
+- No Wi-Fi, no Bluetooth, no access point on the P4 — nothing to
+  configure for radio because there is none. (The S3 CrowPanel
+  variant is the exception: Wi-Fi station only, joining the house
+  LAN as a client, still no access point.)
+- MQTT telemetry publishing and OTA check/install are wired into
+  every variant (Dec 12, `MQTT.md` / `OTA.md`), configured on the
+  same NETWORK screens. UNVERIFIED on hardware.
 - Network settings persist in NVS (ESP-IDF non-volatile storage), along with
   generator thresholds (§7) and theme/sound preferences.
 
@@ -545,11 +551,14 @@ Full design: `OTA.md`. Summary:
   bootloader rolls back. NVS is separate and survives OTA.
   **The partition change requires one USB reflash**; OTA works from
   then on.
-- **Staging:** muse transport is wired (Settings → UPDATE, OTA
-  thread in `common::ota`). agc and crowpanel get partitions +
-  rollback + mark-valid only — agc has no network stack and
-  crowpanel Wi-Fi is not built yet, so their transport is staged;
-  the crowpanel drawer says `UPDATE: USB ONLY (NO WI-FI YET)`.
+- **Staging:** all variants wired (Dec 12). muse: Settings →
+  UPDATE. CrowPanel: Wi-Fi station + NETWORK screen
+  WIFI | MQTT | UPDATE. agc: Ethernet (P4, no Wi-Fi radio) +
+  NETWORK screen ETHERNET | MQTT | UPDATE in both UIs; DHCP/static
+  edits apply on reboot. OTA thread is `common::ota` everywhere;
+  MQTT publishing (`common::mqtt`, see `MQTT.md`) is wired into
+  every variant on the same NETWORK screens. All of it UNVERIFIED
+  on hardware.
 - **Status:** panel half implemented and host-tested (including a
   real openssl RSA-3072 sign/verify vector); daemon serving is a
   separate job. Nothing has run on hardware — see the

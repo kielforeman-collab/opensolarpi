@@ -50,6 +50,7 @@
 
 use crate::crow_theme::{Palette, Theme};
 use crate::font::AtlasFont;
+use crate::network::{self, NetAction, NetGeom, NetUi};
 use open_solar_esp32_common::demo;
 use open_solar_esp32_common::fb::Fb;
 use open_solar_esp32_common::font::Font;
@@ -324,25 +325,28 @@ pub enum CrowScreen {
     Battery,
     History,
     Generator,
+    /// Ethernet/MQTT/UPDATE settings (drawer only, `network.rs`).
+    Network,
 }
 
 impl CrowScreen {
-    pub const ALL: [CrowScreen; 5] = [
+    pub const ALL: [CrowScreen; 6] = [
         CrowScreen::Flow,
         CrowScreen::Charging,
         CrowScreen::Battery,
         CrowScreen::History,
         CrowScreen::Generator,
+        CrowScreen::Network,
     ];
 
-    /// Bottom-tab index, or None for Charging (drawer only).
+    /// Bottom-tab index, or None for Charging/Network (drawer only).
     pub fn tab_index(self) -> Option<usize> {
         match self {
             CrowScreen::Flow => Some(0),
             CrowScreen::Battery => Some(1),
             CrowScreen::History => Some(2),
             CrowScreen::Generator => Some(3),
-            CrowScreen::Charging => None,
+            CrowScreen::Charging | CrowScreen::Network => None,
         }
     }
 }
@@ -357,6 +361,9 @@ pub struct Ui {
     pub battery_page: u8,
     /// Milliseconds since boot, for the flow-dot crawl (colour themes).
     pub anim_ms: u64,
+    /// Network screen state (tab + Ethernet editor), shared with the
+    /// wireframe UI so it survives switching between them.
+    pub net: NetUi,
 }
 
 impl Default for Ui {
@@ -367,6 +374,7 @@ impl Default for Ui {
             drawer_open: false,
             battery_page: 0,
             anim_ms: 0,
+            net: NetUi::default(),
         }
     }
 }
@@ -393,6 +401,8 @@ pub enum Action {
     CycleInverter,
     /// Drawer BATTERY row: cycle the installed battery brand.
     CycleBattery,
+    /// Network screen tap (tabs/fields/keyboard, `network.rs`).
+    Net(NetAction),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -435,7 +445,7 @@ pub struct Layout {
     pub pager_next: Rect,
     pub pager_pill: Rect,
     pub drawer_close: Rect,
-    pub drawer_items: [Rect; 6],
+    pub drawer_items: [Rect; 7],
     pub brand_inv_row: Rect,
     pub brand_batt_row: Rect,
     pub theme_light_btn: Rect,
@@ -466,19 +476,21 @@ impl Layout {
             pager_next: Rect::new(480, 352, 150, 64),
             pager_pill: Rect::new(332, 352, 136, 64),
             drawer_close: Rect::new(240, 8, 44, 44),
+            // Seven rows (NETWORK joined Dec 12): 34 px pitch.
             drawer_items: [
-                Rect::new(8, 60, 280, 36),
-                Rect::new(8, 100, 280, 36),
-                Rect::new(8, 140, 280, 36),
-                Rect::new(8, 180, 280, 36),
-                Rect::new(8, 220, 280, 36),
-                Rect::new(8, 260, 280, 36),
+                Rect::new(8, 56, 280, 30),
+                Rect::new(8, 90, 280, 30),
+                Rect::new(8, 124, 280, 30),
+                Rect::new(8, 158, 280, 30),
+                Rect::new(8, 192, 280, 30),
+                Rect::new(8, 226, 280, 30),
+                Rect::new(8, 260, 280, 30),
             ],
-            brand_inv_row: Rect::new(8, 328, 280, 34),
-            brand_batt_row: Rect::new(8, 366, 280, 34),
-            theme_light_btn: Rect::new(16, 424, 88, 36),
-            theme_dark_btn: Rect::new(112, 424, 88, 36),
-            theme_eink_btn: Rect::new(208, 424, 88, 36),
+            brand_inv_row: Rect::new(8, 322, 280, 32),
+            brand_batt_row: Rect::new(8, 358, 280, 32),
+            theme_light_btn: Rect::new(16, 414, 88, 36),
+            theme_dark_btn: Rect::new(112, 414, 88, 36),
+            theme_eink_btn: Rect::new(208, 414, 88, 36),
         }
     }
 }
@@ -616,11 +628,18 @@ fn render_inner(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui) {
         CrowScreen::Battery => render_battery(fb, &s, ui, &pal),
         CrowScreen::History => render_history(fb, &s, ui, &pal),
         CrowScreen::Generator => render_generator(fb, &s, ui, &pal),
+        CrowScreen::Network => {
+            network::render_crow(fb, &s, &ui.net, &NetGeom::crow_800x480(), &pal)
+        }
     }
     render_strip(fb, &s, ui, &pal);
     render_tabbar(fb, ui, &pal);
     if ui.drawer_open {
         render_drawer(fb, &s, ui, &pal);
+    }
+    // Keyboard overlay last: it covers the tabbar while editing.
+    if ui.screen == CrowScreen::Network {
+        network::render_crow_keyboard(fb, &s, &ui.net, &NetGeom::crow_800x480(), &pal);
     }
 }
 
@@ -1481,14 +1500,16 @@ fn render_drawer(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     fb.rect_thick(close.x, close.y, close.w, close.h, pal.line, pal.outline_w);
     fb.text_center(close.cx(), close.y + 12, "X", 3, pal.ink);
 
-    // Sixth row switches back to the AGC wireframe UI (P4 only —
-    // the S3 drawer has five rows).
-    let items: [(&str, Option<CrowScreen>); 6] = [
+    // Seventh row switches back to the AGC wireframe UI (P4 only —
+    // the S3 drawer has six rows including NETWORK).
+    let net_label = network::drawer_network_label(s);
+    let items: [(&str, Option<CrowScreen>); 7] = [
         ("FLOW", Some(CrowScreen::Flow)),
         ("CHARGING", Some(CrowScreen::Charging)),
         ("BATTERY DETAIL", Some(CrowScreen::Battery)),
         ("BATTERY HISTORY", Some(CrowScreen::History)),
         ("GENERATOR", Some(CrowScreen::Generator)),
+        (net_label.as_str(), Some(CrowScreen::Network)),
         ("AGC UI", None),
     ];
     for (i, (label, sc)) in items.iter().enumerate() {
@@ -1500,12 +1521,12 @@ fn render_drawer(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         };
         // Scale 2: "BATTERY HISTORY" at scale 3 (270 px) would run into
         // the ">" arrow in a 296 px drawer; scale 2 (180 px) clears it.
-        fb.text(r.x + 12, r.y + 11, label, 2, c);
-        fb.text(r.x + r.w - 30, r.y + 11, ">", 2, pal.muted);
+        fb.text(r.x + 12, r.y + 8, label, 2, c);
+        fb.text(r.x + r.w - 30, r.y + 8, ">", 2, pal.muted);
     }
 
-    fb.hline(16, 280, 304, pal.line);
-    fb.text(16, 310, "DEVICES (TAP TO CHANGE)", 2, pal.muted);
+    fb.hline(16, 280, 298, pal.line);
+    fb.text(16, 304, "DEVICES (TAP TO CHANGE)", 2, pal.muted);
     let sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
     for (r, kind, value) in [
         (
@@ -1520,11 +1541,11 @@ fn render_drawer(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         ),
     ] {
         fb.fill_rect(r.x, r.y, r.w, r.h, pal.soft);
-        fb.text(r.x + 12, r.y + 2, &kind, 2, pal.muted);
-        fb.text(r.x + 12, r.y + 18, &value.to_uppercase(), 2, pal.ink);
-        fb.text(r.x + r.w - 30, r.y + 11, ">", 2, pal.muted);
+        fb.text(r.x + 12, r.y + 1, &kind, 2, pal.muted);
+        fb.text(r.x + 12, r.y + 16, &value.to_uppercase(), 2, pal.ink);
+        fb.text(r.x + r.w - 30, r.y + 9, ">", 2, pal.muted);
     }
-    fb.text(16, 406, "SETTINGS - DISPLAY THEME", 2, pal.muted);
+    fb.text(16, 396, "SETTINGS - DISPLAY THEME", 2, pal.muted);
 
     // Light / Dark / E-ink buttons. P4 difference from S3: there is no
     // outside theme switch on this panel, so all three buttons stay
@@ -1545,7 +1566,7 @@ fn render_drawer(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     draw_theme_btn(fb, dark_btn, "DARK", ui.theme == Theme::Dark);
     draw_theme_btn(fb, eink_btn, "E-INK", ui.theme == Theme::EInk);
 
-    fb.text(16, 464, "THEME SWITCHES HERE.", 2, pal.muted);
+    fb.text(16, 456, "THEME SWITCHES HERE.", 2, pal.muted);
 }
 
 // ---------------------------------------------------------------------------
@@ -1564,11 +1585,12 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Opti
             CrowScreen::Battery,
             CrowScreen::History,
             CrowScreen::Generator,
+            CrowScreen::Network,
         ];
         for (i, r) in lay.drawer_items.iter().enumerate() {
             if r.contains(x, y) {
-                // Sixth row leaves the clean-room UI for the AGC UI.
-                return Some(if i < 5 {
+                // Seventh row leaves the clean-room UI for the AGC UI.
+                return Some(if i < 6 {
                     Action::Goto(screens[i])
                 } else {
                     Action::SwitchToAgc
@@ -1596,6 +1618,16 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Opti
             return Some(Action::CloseDrawer);
         }
         return None;
+    }
+
+    // Keyboard overlay first (it covers the tabbar while editing);
+    // taps above it still reach the hamburger/tabs, and leaving the
+    // screen cancels the editor in the main loop.
+    if ui.screen == CrowScreen::Network {
+        let g = NetGeom::crow_800x480();
+        if let Some(a) = network::keyboard_hit(s, &ui.net, &g, x, y) {
+            return Some(Action::Net(a));
+        }
     }
 
     if lay.hamburger.contains(x, y) {
@@ -1634,6 +1666,9 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Opti
                 return Some(Action::BatteryPageNext);
             }
             None
+        }
+        CrowScreen::Network => {
+            network::network_hit(s, &ui.net, &NetGeom::crow_800x480(), x, y).map(Action::Net)
         }
         CrowScreen::Generator => {
             if lay.gen_button.contains(x, y) {

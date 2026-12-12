@@ -27,6 +27,7 @@ use open_solar_esp32_common::selection::BrandSelection;
 
 use crate::fb::Fb;
 use crate::font::AtlasFont;
+use crate::network::{self, NetGeom};
 use crate::screens::{Action, CrowScreen, Rect, Ui};
 use crate::theme::{Palette, Theme};
 use open_solar_esp32_model as m;
@@ -56,6 +57,10 @@ pub struct LayoutSmall {
     pub brand_batt_row: Rect,
     pub theme_light_btn: Rect,
     pub theme_dark_btn: Rect,
+    /// Drawer NETWORK row (link state -> Network screen).
+    pub drawer_network: Rect,
+    /// Network screen + keyboard geometry (shared with 800x480).
+    pub net: NetGeom,
 }
 
 impl LayoutSmall {
@@ -74,17 +79,20 @@ impl LayoutSmall {
             pager_pill: Rect::new(174, 252, 132, 56),
             drawer_close: Rect::new(252, 4, 40, 32),
             // Drawer rows fill the full 320 height, no dead space:
-            // header 40, 5 items x 32, DEVICES label + 2 rows x 40,
-            // theme buttons 36, margins between sections.
+            // header 40, 5 items x 28, DEVICES label + 2 rows x 34,
+            // NETWORK row 32 at the bottom (Dec 12 networking: the
+            // nav/device rows gave up the height, nothing overlaps).
             drawer_items: [
-                Rect::new(8, 44, 284, 32),
-                Rect::new(8, 78, 284, 32),
-                Rect::new(8, 112, 284, 32),
-                Rect::new(8, 146, 284, 32),
-                Rect::new(8, 180, 284, 32),
+                Rect::new(8, 42, 284, 28),
+                Rect::new(8, 72, 284, 28),
+                Rect::new(8, 102, 284, 28),
+                Rect::new(8, 132, 284, 28),
+                Rect::new(8, 162, 284, 28),
             ],
-            brand_inv_row: Rect::new(8, 232, 284, 40),
-            brand_batt_row: Rect::new(8, 274, 284, 40),
+            brand_inv_row: Rect::new(8, 210, 284, 34),
+            brand_batt_row: Rect::new(8, 246, 284, 34),
+            drawer_network: Rect::new(8, 284, 284, 32),
+            net: NetGeom::for_480x320(),
             // Theme buttons sit in the header row, left of close:
             // the drawer height is fully used by nav + devices.
             theme_light_btn: Rect::new(92, 4, 74, 32),
@@ -161,11 +169,15 @@ pub fn render(fb: &mut Fb, s: &m::SystemState, ui: &Ui) {
         CrowScreen::Battery => render_battery(fb, &s, ui, &pal),
         CrowScreen::History => render_history(fb, &s, &pal),
         CrowScreen::Generator => render_generator(fb, &s, &pal),
+        CrowScreen::Network => {
+            network::render_network(fb, &s, ui, &LayoutSmall::for_480x320().net, &pal)
+        }
     }
     render_strip(fb, &s, &pal);
     if ui.drawer_open {
         render_drawer(fb, &s, ui, &pal);
     }
+    network::render_keyboard_overlay(fb, &s, &LayoutSmall::for_480x320().net, &pal);
 }
 
 // ---------------------------------------------------------------------------
@@ -593,11 +605,11 @@ fn render_drawer(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         } else {
             pal.ink
         };
-        fb.text(r.x + 10, r.y + 9, label, 2, c);
-        fb.text(r.x + r.w - 24, r.y + 9, ">", 2, pal.muted);
+        fb.text(r.x + 10, r.y + 7, label, 2, c);
+        fb.text(r.x + r.w - 24, r.y + 7, ">", 2, pal.muted);
     }
 
-    fb.text(12, 216, "DEVICES (TAP TO CHANGE)", 2, pal.muted);
+    fb.text(12, 194, "DEVICES (TAP TO CHANGE)", 2, pal.muted);
     let sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
     // Honesty tag on the kind line, never truncated; the brand name
     // below truncates to fit the 284 px row.
@@ -614,10 +626,27 @@ fn render_drawer(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         ),
     ] {
         fb.fill_rect(r.x, r.y, r.w, r.h, pal.soft);
-        fb.text(r.x + 10, r.y + 3, &kind, 2, pal.muted);
-        fb.text(r.x + 10, r.y + 20, &value.to_uppercase(), 2, pal.ink);
-        fb.text(r.x + r.w - 24, r.y + 12, ">", 2, pal.muted);
+        fb.text(r.x + 10, r.y + 2, &kind, 2, pal.muted);
+        fb.text(r.x + 10, r.y + 18, &value.to_uppercase(), 2, pal.ink);
+        fb.text(r.x + r.w - 24, r.y + 10, ">", 2, pal.muted);
     }
+
+    // NETWORK row: Wi-Fi station / MQTT / OTA settings + link state.
+    let net_row = lay.drawer_network;
+    fb.fill_rect(net_row.x, net_row.y, net_row.w, net_row.h, pal.soft);
+    let c = if ui.screen == CrowScreen::Network {
+        pal.accent
+    } else {
+        pal.ink
+    };
+    fb.text(
+        net_row.x + 10,
+        net_row.y + 9,
+        &network::drawer_network_label(s),
+        2,
+        c,
+    );
+    fb.text(net_row.x + net_row.w - 24, net_row.y + 9, ">", 2, pal.muted);
 }
 
 // ---------------------------------------------------------------------------
@@ -625,6 +654,11 @@ fn render_drawer(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
 // ---------------------------------------------------------------------------
 
 pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &LayoutSmall) -> Option<Action> {
+    // Keyboard overlay first: it covers the bottom of the panel
+    // while an editor is open.
+    if let Some(a) = network::keyboard_hit(s, &lay.net, x, y) {
+        return Some(a);
+    }
     if ui.drawer_open {
         if lay.drawer_close.contains(x, y) {
             return Some(Action::CloseDrawer);
@@ -646,6 +680,9 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &LayoutSmall) ->
         }
         if lay.brand_batt_row.contains(x, y) {
             return Some(Action::CycleBattery);
+        }
+        if lay.drawer_network.contains(x, y) {
+            return Some(Action::Goto(CrowScreen::Network));
         }
         if ui.theme != Theme::EInk {
             if lay.theme_light_btn.contains(x, y) {
@@ -684,6 +721,7 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &LayoutSmall) ->
             }
             None
         }
+        CrowScreen::Network => network::network_hit(s, ui, &lay.net, x, y),
         CrowScreen::Generator => {
             if lay.gen_button.contains(x, y) {
                 if s.gen_locked {
@@ -806,8 +844,8 @@ mod tests {
     #[test]
     fn drawer_rows_fill_height_and_hit() {
         let lay = LayoutSmall::for_480x320();
-        // Last device row ends flush at the panel bottom.
-        assert_eq!(lay.brand_batt_row.y + lay.brand_batt_row.h, H - 6);
+        // NETWORK row ends flush at the panel bottom.
+        assert_eq!(lay.drawer_network.y + lay.drawer_network.h, H - 4);
         let s = state();
         let ui = Ui {
             drawer_open: true,
@@ -845,6 +883,64 @@ mod tests {
         );
         // Tap on the exposed strip closes.
         assert_eq!(hit_at(470, 160, &s, &ui, &lay), Some(Action::CloseDrawer));
+    }
+
+    #[test]
+    fn network_tabs_and_keyboard_render_without_clipping() {
+        let mut s = state();
+        s.wifi.enabled = true;
+        s.wifi.ssid = "HomeNet".into();
+        s.wifi.password = "correct horse".into();
+        s.wifi.sync_edit();
+        s.wifi.status = 2;
+        s.current_ip = Some([192, 168, 1, 142]);
+        s.mqtt.enabled = true;
+        s.mqtt.host = "192.168.1.10".into();
+        s.mqtt.password = "secret".into();
+        s.mqtt.sync_edit();
+        s.ota.host = "192.168.1.10".into();
+        for tab in 0..3u8 {
+            for theme in [Theme::Light, Theme::Dark, Theme::EInk] {
+                render_ok(
+                    &s,
+                    &Ui {
+                        screen: CrowScreen::Network,
+                        theme,
+                        net_tab: tab,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        s.mqtt.begin_edit(3);
+        s.mqtt.symbols = true;
+        for theme in [Theme::Light, Theme::Dark, Theme::EInk] {
+            render_ok(
+                &s,
+                &Ui {
+                    screen: CrowScreen::Network,
+                    theme,
+                    net_tab: 1,
+                    ..Default::default()
+                },
+            );
+        }
+        s.mqtt.cancel_edit();
+        let lay = LayoutSmall::for_480x320();
+        let ui = Ui {
+            drawer_open: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            hit_at(
+                lay.drawer_network.cx(),
+                lay.drawer_network.cy(),
+                &s,
+                &ui,
+                &lay
+            ),
+            Some(Action::Goto(CrowScreen::Network))
+        );
     }
 
     #[test]

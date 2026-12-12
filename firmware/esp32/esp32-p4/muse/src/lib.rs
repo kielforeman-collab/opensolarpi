@@ -10,7 +10,7 @@
 //! The lib needs no ESP-IDF: its only dependencies are Slint (MCU
 //! feature set — no `std`) and the system model, so it builds on host
 //! for the simulator and on ESP for the firmware. The ESP-only crates
-//! (esp-idf-svc/hal, embedded-svc, embassy-time) are gated to
+//! (esp-idf-svc/hal, embassy-time) are gated to
 //! `cfg(target_os = "espidf")` in Cargo.toml for exactly this reason.
 
 slint::include_modules!();
