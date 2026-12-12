@@ -63,3 +63,20 @@ CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../../../../../partitions.csv"
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Size trims (Dec 12, measured -18 KB combined on top of LTO): compile
+# out network paths the panel never uses. Wi-Fi is WPA2/WPA3-personal
+# station only (no WPA2-Enterprise/EAP in the settings UI), MQTT is
+# plain TCP to the Pi broker (no TLS/WebSocket transport), and OTA
+# fetches plain HTTP on the LAN with RSA-3072 manifest verification
+# (no HTTPS client, no CA bundle, TLS client-only for WPA3 SAE).
+# Log level stays INFO and IDF assertions stay ON deliberately:
+# disabling assertions would save ~59 KB and WARN logging ~9 KB,
+# priced and left as Kiel's call rather than silently dropped.
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
+CONFIG_MQTT_TRANSPORT_SSL=n
+CONFIG_MQTT_TRANSPORT_WEBSOCKET=n
+CONFIG_MQTT_TRANSPORT_WEBSOCKET_SECURE=n
+CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=n
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n
+CONFIG_MBEDTLS_TLS_CLIENT_ONLY=y

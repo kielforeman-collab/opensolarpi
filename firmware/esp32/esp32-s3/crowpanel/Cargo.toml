@@ -24,6 +24,12 @@ panel-480x320 = []
 
 [profile.release]
 opt-level = "s"
+# Fat LTO + one codegen unit: measured -115 KB on the S3 image
+# (1,490,960 -> 1,376,224 B, Dec 12) with no opt-level change, so no
+# UI speed trade. The CrowPanel OTA slot is 1.5 MB; this is what
+# keeps Wi-Fi+MQTT+OTA comfortably inside it. Build takes longer.
+lto = "fat"
+codegen-units = 1
 
 [profile.dev]
 debug = true
