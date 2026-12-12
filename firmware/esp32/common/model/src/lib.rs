@@ -491,10 +491,12 @@ pub struct SystemState {
     pub small_layout: bool,
     /// true at 800x600 (mid tier: compact title bar + settings).
     pub compact_layout: bool,
-    /// Settings section tab: 0 devices, 1 network, 2 MQTT.
+    /// Settings section tab: 0 devices, 1 network, 2 MQTT, 3 update.
     pub settings_tab: u8,
     /// MQTT broker settings + editor state (settings screen).
     pub mqtt: MqttPanelSettings,
+    /// OTA update settings + status (settings screen, OTA.md).
+    pub ota: ota::OtaPanelSettings,
     /// Sample data on screen, labelled "SAMPLE DATA". True in the simulator
     /// and on first flash (Phase 2); false once live Modbus data flows.
     pub demo_mode: bool,
@@ -686,6 +688,7 @@ impl SystemState {
             compact_layout: false,
             settings_tab: 0,
             mqtt: MqttPanelSettings::default(),
+            ota: ota::OtaPanelSettings::default(),
             demo_mode: false,
             light_theme: false,
             sound_on: true,
@@ -812,6 +815,10 @@ pub fn sample_state() -> SystemState {
     s.mqtt.status = 2;
     s.mqtt.daemon = 1;
     s.mqtt.sync_edit();
+    // OTA settings sample: daemon on the same Pi as the broker, idle.
+    s.ota.host = "192.168.1.10".to_string();
+    s.ota.edit = s.ota.host.clone();
+    s.ota.status = ota::OtaState::Idle;
     // Sample data is "fresh" at boot; the simulator and the firmware demo
     // keep it fresh via mark_all_live() so it never goes stale on screen.
     s.now_ms = 0;

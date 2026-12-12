@@ -42,3 +42,15 @@ CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER=y
 # confirmed against the actual board before first flash.
 CONFIG_ETH_USE_ESP32_EMAC=y
 CONFIG_ETH_PHY_LAN8720=y
+
+# OTA (OTA.md): dual-slot custom partition table + bootloader rollback.
+# A freshly OTA-installed image must confirm itself
+# (esp_ota_mark_app_valid_cancel_rollback) after a successful boot or
+# the bootloader rolls back on the next reset. Secure boot is NOT
+# enabled here: eFuse enabling is Kiel's explicit decision, and ECDSA
+# secure boot is ROM-broken on the P4 (AR2026-006) — manifest signing
+# is RSA-3072 at the application level.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y

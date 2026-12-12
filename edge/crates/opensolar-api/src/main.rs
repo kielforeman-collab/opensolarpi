@@ -52,11 +52,11 @@ use detection::{
     get_detection_scan, get_profile_verifications, post_detection_confirm, post_detection_scan,
 };
 use ecosystem::{
-    get_ev_charger_status, get_smart_meter_status, get_spot_tariffs, get_sys_ota,
-    get_sys_ota_check, get_sys_status, post_ev_charger_control, post_refresh_spot_tariffs,
-    post_sys_hdmi, post_sys_hotspot_password, post_sys_os_password, post_sys_ota_apply,
-    post_sys_ota_rollback, post_sys_ota_rotate_key, post_sys_wifi_provision, put_plugins_config,
-    run_ota_boot_watchdog_check, spawn_ota_boot_watchdog,
+    get_ev_charger_status, get_firmware_image, get_firmware_manifest, get_smart_meter_status,
+    get_spot_tariffs, get_sys_ota, get_sys_ota_check, get_sys_status, post_ev_charger_control,
+    post_refresh_spot_tariffs, post_sys_hdmi, post_sys_hotspot_password, post_sys_os_password,
+    post_sys_ota_apply, post_sys_ota_rollback, post_sys_ota_rotate_key, post_sys_wifi_provision,
+    put_plugins_config, run_ota_boot_watchdog_check, spawn_ota_boot_watchdog,
 };
 use offgrid::{
     delete_custom_profile, get_offgrid_backup_download, get_offgrid_status, list_custom_profiles,
@@ -510,6 +510,14 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         .route("/api/v1/sys/ota/apply", post(post_sys_ota_apply))
         .route("/api/v1/sys/ota/rollback", post(post_sys_ota_rollback))
         .route("/api/v1/sys/ota/key", post(post_sys_ota_rotate_key))
+        .route(
+            "/api/v1/firmware/:variant/manifest.json",
+            get(get_firmware_manifest),
+        )
+        .route(
+            "/api/v1/firmware/:variant/firmware.bin",
+            get(get_firmware_image),
+        )
         .route("/api/v1/plugins/config", put(put_plugins_config))
         .route("/api/v1/plugins/spot-tariffs", get(get_spot_tariffs))
         .route(

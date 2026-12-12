@@ -34,6 +34,7 @@ use open_solar_esp32_common::dsi::{Display, DsiConfig};
 use open_solar_esp32_common::gateway::{Gateway, PollPlan};
 use open_solar_esp32_common::inverters::ruixu;
 use open_solar_esp32_common::mqtt::{self, MqttSettings, MqttStatus, Telemetry};
+use open_solar_esp32_common::ota::{self, OtaHandle};
 use open_solar_esp32_common::scanner::{self, ScanConfig, ScanTarget};
 use open_solar_esp32_common::selection::{self, BrandSelection};
 use open_solar_esp32_common::touch::Touch;
@@ -57,6 +58,12 @@ struct Shared {
     gen_stop: bool,
     /// A tap happened — play the chirp once (if sound is on).
     chirp: bool,
+    /// OTA taps for the main loop to hand to the OTA thread handle
+    /// (explicit CHECK / INSTALL only — nothing runs on its own).
+    ota_check: bool,
+    ota_install: bool,
+    /// Daemon host was edited: prior check results no longer apply.
+    ota_host_changed: bool,
     menu_open: bool,
     touch_pressed: bool,
     boot: Instant,
@@ -244,8 +251,9 @@ impl UiActions for Actions {
     fn settings_tab_select(&self, tab: i32) {
         self.tap();
         let mut g = self.shared.lock().unwrap();
-        g.state.settings_tab = tab.clamp(0, 2) as u8;
+        g.state.settings_tab = tab.clamp(0, 3) as u8;
         g.state.mqtt.cancel_edit();
+        g.state.ota.cancel_edit();
     }
     fn mqtt_toggle(&self) {
         self.tap();
@@ -301,6 +309,40 @@ impl UiActions for Actions {
         if g.state.mqtt.symbols {
             g.state.mqtt.shift = false;
         }
+    }
+    fn ota_select_host(&self) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.state.ota.begin_edit();
+    }
+    fn ota_key(&self, key: slint::SharedString) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.state.ota.key_press(key.as_str());
+    }
+    fn ota_done(&self) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        if g.state.ota.commit_edit() {
+            g.settings_dirty = true;
+            g.ota_host_changed = true;
+        }
+    }
+    fn ota_cancel(&self) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.state.ota.cancel_edit();
+    }
+    fn ota_check(&self) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.state.ota.cancel_edit();
+        g.ota_check = true;
+    }
+    fn ota_install(&self) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.ota_install = true;
     }
     fn crow_open_mqtt(&self) {
         self.tap();
@@ -412,6 +454,15 @@ fn load_settings(nvs: &EspDefaultNvs, state: &mut m::SystemState) {
     state.mqtt.panel_id = mqtt.panel_id;
     state.mqtt.prefix = mqtt.topic_prefix;
     state.mqtt.sync_edit();
+    // OTA daemon host (Settings -> UPDATE; empty = check unavailable).
+    let mut ota_buf = [0u8; 64];
+    if let Ok(Some(host)) = nvs.get_str("ota_host", &mut ota_buf) {
+        state.ota.host = host.to_string();
+        state.ota.edit = state.ota.host.clone();
+        if m::ota::valid_daemon_host(&state.ota.host) {
+            state.ota.status = m::ota::OtaState::Idle;
+        }
+    }
 }
 
 /// Write the settings that changed back to NVS.
@@ -436,6 +487,7 @@ fn save_settings(nvs: &EspDefaultNvs, s: &m::SystemState) {
     let _ = nvs.set_str("mqtt_pass", &s.mqtt.password);
     let _ = nvs.set_str("mqtt_id", &s.mqtt.panel_id);
     let _ = nvs.set_str("mqtt_pfx", &s.mqtt.prefix);
+    let _ = nvs.set_str("ota_host", &s.ota.host);
 }
 
 /// MQTT broker settings from NVS (edited on the Settings -> MQTT
@@ -508,6 +560,9 @@ fn main() -> anyhow::Result<()> {
         gen_start: false,
         gen_stop: false,
         chirp: false,
+        ota_check: false,
+        ota_install: false,
+        ota_host_changed: false,
         menu_open: false,
         touch_pressed: false,
         boot: Instant::now(),
@@ -561,6 +616,28 @@ fn main() -> anyhow::Result<()> {
         }
     };
     let network = Arc::new(Mutex::new(network));
+
+    // --- OTA rollback confirm + update thread (OTA.md). The UI is up
+    // and network bring-up was attempted: this boot demonstrably works,
+    // so confirm the running image (cancels bootloader rollback for a
+    // freshly OTA-installed image; harmless on a factory/USB image).
+    // Before spawning the OTA thread — EspOta is a singleton.
+    match ota::mark_running_valid() {
+        Ok(()) => log::info!("ota: running image confirmed (rollback cancelled)"),
+        Err(e) => log::warn!("{e}"),
+    }
+    let ota_handle = OtaHandle::new();
+    {
+        let host = shared.lock().unwrap().state.ota.host.clone();
+        ota_handle.reset(&host);
+    }
+    if ota::spawn(m::ota::VARIANT_MUSE_P4, ota_handle.clone()) {
+        log::info!(
+            "ota: update thread started (firmware {}, variant {})",
+            ota::FIRMWARE_VERSION,
+            m::ota::VARIANT_MUSE_P4
+        );
+    }
 
     // --- MQTT client (common::mqtt): publishes fresh telemetry to the
     // Pi's Mosquitto under {prefix}/panel/{id}/…, retained status + LWT,
@@ -799,10 +876,12 @@ fn main() -> anyhow::Result<()> {
                         g.state.current_ip = ip_now;
                     }
                     // MQTT status pill (client thread atomics).
-                    g.state.mqtt.status =
-                        mqtt_status_hk.state.load(core::sync::atomic::Ordering::Relaxed);
-                    g.state.mqtt.daemon =
-                        mqtt_status_hk.daemon.load(core::sync::atomic::Ordering::Relaxed);
+                    g.state.mqtt.status = mqtt_status_hk
+                        .state
+                        .load(core::sync::atomic::Ordering::Relaxed);
+                    g.state.mqtt.daemon = mqtt_status_hk
+                        .daemon
+                        .load(core::sync::atomic::Ordering::Relaxed);
                 }
                 std::thread::sleep(Duration::from_secs(1));
             }
@@ -893,6 +972,31 @@ fn main() -> anyhow::Result<()> {
         // push itself and NVS + logging happen outside it.
         if last_push.elapsed() >= Duration::from_millis(250) {
             last_push = Instant::now();
+            // OTA: hand explicit taps to the update thread and mirror
+            // its state into the settings screen (progress percent
+            // included). Lock order shared -> ota handle; the OTA
+            // thread never locks shared.
+            {
+                let mut g = shared.lock().unwrap();
+                if g.ota_host_changed {
+                    g.ota_host_changed = false;
+                    let host = g.state.ota.host.clone();
+                    ota_handle.reset(&host);
+                }
+                if g.ota_check {
+                    g.ota_check = false;
+                    let host = g.state.ota.host.clone();
+                    ota_handle.request_check(&host);
+                }
+                if g.ota_install {
+                    g.ota_install = false;
+                    let host = g.state.ota.host.clone();
+                    ota_handle.request_install(&host);
+                }
+                let (status, offered) = ota_handle.snapshot();
+                g.state.ota.status = status;
+                g.state.ota.available_version = offered;
+            }
             let (state, menu_open, save, gen_req, do_chirp) = {
                 let mut g = shared.lock().unwrap();
                 let state = g.state.clone();
