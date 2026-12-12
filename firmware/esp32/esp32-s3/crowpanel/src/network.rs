@@ -100,32 +100,34 @@ pub struct NetGeom {
 impl NetGeom {
     pub fn for_800x480() -> Self {
         Self {
+            // No bottom tab bar (Dec 12): fields/buttons stretch to
+            // the 12 px bottom margin instead of stopping at y=424.
             title: (12, 64),
             tabs: [
-                Rect::new(12, 98, 256, 42),
-                Rect::new(272, 98, 256, 42),
-                Rect::new(532, 98, 256, 42),
+                Rect::new(12, 100, 256, 50),
+                Rect::new(272, 100, 256, 50),
+                Rect::new(532, 100, 256, 50),
             ],
-            wifi_toggle: Rect::new(12, 152, 776, 48),
-            wifi_fields: [Rect::new(12, 208, 776, 60), Rect::new(12, 276, 776, 60)],
-            wifi_show: Rect::new(692, 288, 84, 36),
-            wifi_status_y: 348,
-            mqtt_toggle: Rect::new(12, 152, 776, 42),
+            wifi_toggle: Rect::new(12, 162, 776, 58),
+            wifi_fields: [Rect::new(12, 232, 776, 72), Rect::new(12, 316, 776, 72)],
+            wifi_show: Rect::new(692, 334, 84, 36),
+            wifi_status_y: 400,
+            mqtt_toggle: Rect::new(12, 162, 776, 50),
             mqtt_fields: [
-                Rect::new(12, 202, 382, 54),
-                Rect::new(406, 202, 382, 54),
-                Rect::new(12, 264, 382, 54),
-                Rect::new(406, 264, 382, 54),
-                Rect::new(12, 326, 382, 54),
-                Rect::new(406, 326, 382, 54),
+                Rect::new(12, 224, 382, 60),
+                Rect::new(406, 224, 382, 60),
+                Rect::new(12, 296, 382, 60),
+                Rect::new(406, 296, 382, 60),
+                Rect::new(12, 368, 382, 60),
+                Rect::new(406, 368, 382, 60),
             ],
-            mqtt_show: Rect::new(692, 273, 84, 36),
-            mqtt_status_y: 388,
-            ota_version_y: 152,
-            ota_host: Rect::new(12, 178, 776, 60),
-            ota_check: Rect::new(12, 250, 382, 54),
-            ota_install: Rect::new(406, 250, 382, 54),
-            ota_status_y: 316,
+            mqtt_show: Rect::new(692, 308, 84, 36),
+            mqtt_status_y: 440,
+            ota_version_y: 164,
+            ota_host: Rect::new(12, 194, 776, 72),
+            ota_check: Rect::new(12, 278, 382, 68),
+            ota_install: Rect::new(406, 278, 382, 68),
+            ota_status_y: 362,
             kb_area: Rect::new(0, 196, 800, 284),
             kb_header_h: 78,
             value_scale: 3,
@@ -721,8 +723,8 @@ fn field_row(
     }
     let label_c = pal.muted;
     let value_c = if dim { pal.muted } else { pal.ink };
-    fb.text(r.x + 10, r.y + 5, label, 2, label_c);
-    let vy = r.y + if g.value_scale == 3 { 26 } else { 22 };
+    fb.text(r.x + 10, r.y + 6, label, 2, label_c);
+    let vy = r.y + (r.h / 2) + if g.value_scale == 3 { 2 } else { 0 };
     let shown = fit_head(value, r.w - 20, g.value_scale);
     fb.text(r.x + 10, vy, &shown, g.value_scale, value_c);
 }
@@ -746,7 +748,7 @@ pub fn render_network(fb: &mut Fb, s: &m::SystemState, ui: &Ui, g: &NetGeom, pal
 }
 
 /// Keyboard overlay, drawn by the screens modules AFTER the status
-/// strip / tabbar / drawer so it covers them while editing.
+/// strip / drawer so it covers them while editing.
 pub fn render_keyboard_overlay(fb: &mut Fb, s: &m::SystemState, g: &NetGeom, pal: &Palette) {
     if editing_editor(s).is_some() {
         render_keyboard(fb, s, g, pal);

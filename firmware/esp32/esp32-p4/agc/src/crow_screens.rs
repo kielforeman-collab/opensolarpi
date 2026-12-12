@@ -3,8 +3,10 @@
 //! The S3 CrowPanel UI (`../../esp32-s3/crowpanel/src/screens.rs`) running on the
 //! 10.1-inch DSI panel: Flow-only home screen, Charging, Battery detail
 //! (10 packs, 5 per page), Battery history, Generator, a hamburger
-//! drawer, a persistent status strip, and four bottom tabs
-//! (FLOW / BATTERY / HISTORY / GENERATOR). Light is the default theme;
+//! drawer and a persistent status strip. Navigation is hamburger-only:
+//! NO bottom tab bar on embedded panels (Kiel, Dec 11/12 — the bottom
+//! bar is mobile-web-only), matching the native hi-res layout.
+//! Light is the default theme;
 //! Dark and E-ink are switchable from the menu.
 //!
 //! This is a SECOND UI option in the AGC crate, alongside the green
@@ -313,8 +315,8 @@ pub const W: i32 = 800;
 pub const H: i32 = 480;
 /// Status strip height (px).
 pub const STRIP_H: i32 = 56;
-/// Bottom tabbar height (px).
-pub const TAB_H: i32 = 56;
+/// Content bottom edge (px): 12 px margin, no bottom tab bar.
+pub const CONTENT_BOTTOM: i32 = H - 12;
 /// Side margin (px).
 pub const MARGIN: i32 = 12;
 
@@ -325,7 +327,7 @@ pub enum CrowScreen {
     Battery,
     History,
     Generator,
-    /// Ethernet/MQTT/UPDATE settings (drawer only, `network.rs`).
+    /// Ethernet/MQTT/UPDATE settings (drawer NETWORK row, `network.rs`).
     Network,
 }
 
@@ -338,17 +340,6 @@ impl CrowScreen {
         CrowScreen::Generator,
         CrowScreen::Network,
     ];
-
-    /// Bottom-tab index, or None for Charging/Network (drawer only).
-    pub fn tab_index(self) -> Option<usize> {
-        match self {
-            CrowScreen::Flow => Some(0),
-            CrowScreen::Battery => Some(1),
-            CrowScreen::History => Some(2),
-            CrowScreen::Generator => Some(3),
-            CrowScreen::Charging | CrowScreen::Network => None,
-        }
-    }
 }
 
 /// UI state owned by the main loop (not the model).
@@ -434,7 +425,6 @@ impl Rect {
 /// All hit-testable rectangles, computed once per panel size.
 pub struct Layout {
     pub hamburger: Rect,
-    pub tabs: [Rect; 4],
     pub flow_solar: Rect,
     pub flow_inv: Rect,
     pub flow_home: Rect,
@@ -457,40 +447,38 @@ impl Layout {
     pub fn for_800x480() -> Self {
         Self {
             hamburger: Rect::new(12, 6, 44, 44),
-            tabs: [
-                Rect::new(0, H - TAB_H, 200, TAB_H),
-                Rect::new(200, H - TAB_H, 200, TAB_H),
-                Rect::new(400, H - TAB_H, 200, TAB_H),
-                Rect::new(600, H - TAB_H, 200, TAB_H),
-            ],
-            flow_solar: Rect::new(12, 56, 216, 178),
-            flow_inv: Rect::new(244, 56, 312, 178),
-            flow_home: Rect::new(572, 56, 216, 178),
-            flow_gen: Rect::new(12, 246, 216, 178),
-            flow_batt: Rect::new(244, 246, 544, 178),
-            gen_button: Rect::new(24, 310, 180, 48),
-            // Large pill pager buttons (Kiel, Dec 11): 150x64 touch
+            // No bottom tab bar: flow cards fill strip..CONTENT_BOTTOM
+            // (56..468), two 200 px rows with a 12 px gap.
+            flow_solar: Rect::new(12, 56, 216, 200),
+            flow_inv: Rect::new(244, 56, 312, 200),
+            flow_home: Rect::new(572, 56, 216, 200),
+            flow_gen: Rect::new(12, 268, 216, 200),
+            flow_batt: Rect::new(244, 268, 544, 200),
+            gen_button: Rect::new(24, 354, 180, 56),
+            // Large pill pager buttons (Kiel, Dec 11): 150x72 touch
             // targets filling the row between the pack cards (end
-            // y=340) and the tabbar (y=424), PAGE pill same height.
-            pager_prev: Rect::new(170, 352, 150, 64),
-            pager_next: Rect::new(480, 352, 150, 64),
-            pager_pill: Rect::new(332, 352, 136, 64),
+            // y=372) and the bottom margin, PAGE pill same height.
+            pager_prev: Rect::new(170, 384, 150, 72),
+            pager_next: Rect::new(480, 384, 150, 72),
+            pager_pill: Rect::new(332, 384, 136, 72),
             drawer_close: Rect::new(240, 8, 44, 44),
-            // Seven rows (NETWORK joined Dec 12): 34 px pitch.
+            // Drawer rows stretch to fill the full drawer height:
+            // seven nav rows (NETWORK + AGC UI included), two brand
+            // rows, theme buttons — no dead space at the bottom.
             drawer_items: [
-                Rect::new(8, 56, 280, 30),
-                Rect::new(8, 90, 280, 30),
-                Rect::new(8, 124, 280, 30),
-                Rect::new(8, 158, 280, 30),
-                Rect::new(8, 192, 280, 30),
-                Rect::new(8, 226, 280, 30),
-                Rect::new(8, 260, 280, 30),
+                Rect::new(8, 54, 280, 36),
+                Rect::new(8, 94, 280, 36),
+                Rect::new(8, 134, 280, 36),
+                Rect::new(8, 174, 280, 36),
+                Rect::new(8, 214, 280, 36),
+                Rect::new(8, 254, 280, 36),
+                Rect::new(8, 294, 280, 36),
             ],
-            brand_inv_row: Rect::new(8, 322, 280, 32),
-            brand_batt_row: Rect::new(8, 358, 280, 32),
-            theme_light_btn: Rect::new(16, 414, 88, 36),
-            theme_dark_btn: Rect::new(112, 414, 88, 36),
-            theme_eink_btn: Rect::new(208, 414, 88, 36),
+            brand_inv_row: Rect::new(8, 338, 280, 38),
+            brand_batt_row: Rect::new(8, 382, 280, 38),
+            theme_light_btn: Rect::new(16, 428, 88, 42),
+            theme_dark_btn: Rect::new(112, 428, 88, 42),
+            theme_eink_btn: Rect::new(208, 428, 88, 42),
         }
     }
 }
@@ -633,11 +621,10 @@ fn render_inner(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui) {
         }
     }
     render_strip(fb, &s, ui, &pal);
-    render_tabbar(fb, ui, &pal);
     if ui.drawer_open {
         render_drawer(fb, &s, ui, &pal);
     }
-    // Keyboard overlay last: it covers the tabbar while editing.
+    // Keyboard overlay last: it covers the bottom while editing.
     if ui.screen == CrowScreen::Network {
         network::render_crow_keyboard(fb, &s, &ui.net, &NetGeom::crow_800x480(), &pal);
     }
@@ -766,33 +753,6 @@ fn render_strip(fb: &mut CrowFb, s: &m::SystemState, _ui: &Ui, pal: &Palette) {
 }
 
 // ---------------------------------------------------------------------------
-// Bottom tabbar
-// ---------------------------------------------------------------------------
-
-fn render_tabbar(fb: &mut CrowFb, ui: &Ui, pal: &Palette) {
-    let y0 = H - TAB_H;
-    fb.fill_rect(0, y0, W, TAB_H, pal.panel);
-    fb.hline(0, W - 1, y0, pal.line);
-    if pal.outline_w > 1 {
-        fb.hline(0, W - 1, y0 + 1, pal.line);
-        fb.hline(0, W - 1, y0 + 2, pal.line);
-    }
-    let labels = ["FLOW", "BATTERY", "HISTORY", "GENERATOR"];
-    for (i, label) in labels.iter().enumerate() {
-        let x = (i as i32) * 200;
-        let selected = ui.screen.tab_index() == Some(i);
-        let c = if selected { pal.accent } else { pal.muted };
-        fb.text_center(x + 100, y0 + 20, label, 2, c);
-        if selected {
-            fb.fill_rect(x + 40, H - 6, 120, 4, pal.accent);
-        }
-        if i > 0 {
-            fb.vline(x, y0 + 8, H - 8, pal.line);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Flow (home)
 // ---------------------------------------------------------------------------
 
@@ -808,24 +768,24 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     card_outline(fb, r, pal);
     top_rule(fb, r, pal.solar, pal);
     fb.text(r.x + 12, r.y + 16, "SOLAR", 2, pal.muted);
-    fb.text(r.x + 12, r.y + 48, &kw(s.solar_kw), 5, pal.ink);
+    fb.text(r.x + 12, r.y + 56, &kw(s.solar_kw), 5, pal.ink);
     fb.text(
         r.x + 12,
-        r.y + 100,
+        r.y + 118,
         &format!("{} TODAY", kwh(s.solar_today_kwh)),
         2,
         pal.muted,
     );
     fb.text(
         r.x + 12,
-        r.y + 122,
+        r.y + 142,
         &format!("PV1 {}", kw(mppt_kw(s, 1))),
         2,
         pal.muted,
     );
     fb.text(
         r.x + 12,
-        r.y + 142,
+        r.y + 166,
         &format!("PV2 {}", kw(mppt_kw(s, 2))),
         2,
         pal.muted,
@@ -849,10 +809,10 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     } else {
         "SOLAR / BATTERY"
     };
-    fb.text(r.x + 12, r.y + 48, dir, 3, pal.inv_ink);
+    fb.text(r.x + 12, r.y + 56, dir, 3, pal.inv_ink);
     fb.text(
         r.x + 12,
-        r.y + 100,
+        r.y + 118,
         "OUT 120/240 V - 60 HZ",
         2,
         pal.inv_label,
@@ -865,7 +825,7 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         Some(v) => format!("SELF-CONSUMED TODAY {:.0}%", v),
         None => "SELF-CONSUMED TODAY —%".to_string(),
     };
-    fb.text(r.x + 12, r.y + 122, &sc_line, 2, pal.inv_label);
+    fb.text(r.x + 12, r.y + 142, &sc_line, 2, pal.inv_label);
 
     // Home load (top-right).
     let r = lay.flow_home;
@@ -876,10 +836,10 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         fb.rect1(r.x + 5, r.y + 5, r.w - 10, r.h - 10, pal.line);
     }
     fb.text(r.x + 12, r.y + 16, "HOME LOAD", 2, pal.muted);
-    fb.text(r.x + 12, r.y + 48, &kw(s.load_kw), 5, pal.ink);
+    fb.text(r.x + 12, r.y + 56, &kw(s.load_kw), 5, pal.ink);
     fb.text(
         r.x + 12,
-        r.y + 100,
+        r.y + 118,
         &format!("{} TODAY", kwh(s.load_today_kwh)),
         2,
         pal.muted,
@@ -891,7 +851,7 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     };
     fb.text(
         r.x + 12,
-        r.y + 122,
+        r.y + 142,
         &match discharge {
             Some(d) => format!("BACKUP {:.1} KW", d),
             None => "BACKUP — KW".to_string(),
@@ -910,15 +870,15 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     }
     fb.text(r.x + 12, r.y + 16, "GENERATOR", 2, pal.muted);
     if demo::gen_running(s.gen_kw) {
-        fb.text(r.x + 12, r.y + 48, "RUNNING", 4, pal.ink);
-        fb.text(r.x + 12, r.y + 92, &kw(s.gen_kw), 3, pal.ink);
+        fb.text(r.x + 12, r.y + 56, "RUNNING", 4, pal.ink);
+        fb.text(r.x + 12, r.y + 104, &kw(s.gen_kw), 3, pal.ink);
     } else {
-        fb.text(r.x + 12, r.y + 48, "OFF", 5, pal.ink);
-        fb.text(r.x + 12, r.y + 92, &kw(s.gen_kw), 3, pal.ink);
+        fb.text(r.x + 12, r.y + 56, "OFF", 5, pal.ink);
+        fb.text(r.x + 12, r.y + 104, &kw(s.gen_kw), 3, pal.ink);
     }
     fb.text(
         r.x + 12,
-        r.y + 124,
+        r.y + 140,
         if demo::gen_running(s.gen_kw) {
             "CHARGING BATTERY"
         } else {
@@ -929,7 +889,7 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     );
     fb.text(
         r.x + 12,
-        r.y + 160,
+        r.y + 176,
         &format!("{} H RUN TOTAL", s.gen_runtime_h),
         2,
         pal.muted,
@@ -943,7 +903,7 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     fb.text(r.x + 12, r.y + 16, "BATTERY", 2, pal.muted);
     fb.text(
         r.x + 12,
-        r.y + 48,
+        r.y + 56,
         &match s.batt_soc {
             Some(v) => format!("{:.0}%", v),
             None => "—%".to_string(),
@@ -959,9 +919,9 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     } else {
         format!("▼ {} - {} KW", dir_word, fmt1(dir_kw.map(|k| k.abs())))
     };
-    fb.text(r.x + 166, r.y + 52, &dir_line, 3, pal.batt);
+    fb.text(r.x + 166, r.y + 60, &dir_line, 3, pal.batt);
     // Progress bar (SoC). No live SoC: the bar stays empty under "—%".
-    let bar = Rect::new(r.x + 166, r.y + 88, 340, 16);
+    let bar = Rect::new(r.x + 166, r.y + 102, 340, 16);
     fb.rect_thick(bar.x, bar.y, bar.w, bar.h, pal.line, pal.outline_w);
     let frac = s
         .batt_soc
@@ -977,10 +937,10 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
             pal.batt,
         );
     }
-    fb.text(r.x + 166, r.y + 118, "10 X RX-LFP48100", 2, pal.muted);
+    fb.text(r.x + 166, r.y + 138, "10 X RX-LFP48100", 2, pal.muted);
     fb.text(
         r.x + 166,
-        r.y + 138,
+        r.y + 158,
         &format!("{} OF 51.2 KWH STORED", fmt1(s.batt_kwh)),
         2,
         pal.muted,
@@ -990,7 +950,7 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         Some(h) => format!("ETA {:.1} H TO FULL - RESERVE 20%", h),
         None => "NOT CHARGING - RESERVE 20%".to_string(),
     };
-    fb.text(r.x + 166, r.y + 158, &eta_line, 2, pal.muted);
+    fb.text(r.x + 166, r.y + 178, &eta_line, 2, pal.muted);
 }
 
 /// Flow lines in the gaps between cards, with arrowheads. Colour themes
@@ -1007,10 +967,10 @@ fn draw_flow_lines(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) 
     let solar_live = s.solar_kw.is_some_and(|kw| kw > 0.0);
     let home_live = s.load_kw.is_some_and(|kw| kw > 0.0);
     let segs: [(i32, i32, i32, i32, u16, bool, &str); 4] = [
-        (228, 145, 242, 145, pal.solar, solar_live, "right"), // solar -> inverter
-        (556, 145, 570, 145, pal.home, home_live, "right"),   // inverter -> home
-        (400, 234, 400, 244, pal.batt, charging, "down"),     // inverter -> battery
-        (120, 246, 120, 234, pal.gen, running, "up"),         // generator -> inverter
+        (228, 156, 242, 156, pal.solar, solar_live, "right"), // solar -> inverter
+        (556, 156, 570, 156, pal.home, home_live, "right"),   // inverter -> home
+        (400, 256, 400, 268, pal.batt, charging, "down"),     // inverter -> battery
+        (120, 268, 120, 256, pal.gen, running, "up"),         // generator -> inverter
     ];
     for (x0, y0, x1, y1, c, active, dir) in segs {
         if active {
@@ -1057,16 +1017,16 @@ fn render_charging(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) 
         pal,
     );
     let cards = [
-        Rect::new(12, 140, 376, 124),
-        Rect::new(412, 140, 376, 124),
-        Rect::new(12, 276, 376, 124),
-        Rect::new(412, 276, 376, 124),
+        Rect::new(12, 140, 376, 158),
+        Rect::new(412, 140, 376, 158),
+        Rect::new(12, 310, 376, 158),
+        Rect::new(412, 310, 376, 158),
     ];
     // Card 1: charge rate.
     let r = cards[0];
     card_outline(fb, r, pal);
     fb.text(r.x + 12, r.y + 10, "CHARGE RATE", 2, pal.muted);
-    fb.text(r.x + 12, r.y + 34, &kw(s.batt_kw), 4, pal.ink);
+    fb.text(r.x + 12, r.y + 44, &kw(s.batt_kw), 4, pal.ink);
     for (i, line) in wrap(
         fb,
         "INTO THE BATTERY BANK RIGHT NOW - DIRECTION IS ALWAYS A WORD: CHARGING OR DISCHARGING",
@@ -1076,13 +1036,13 @@ fn render_charging(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) 
     .iter()
     .enumerate()
     {
-        fb.text(r.x + 12, r.y + 70 + i as i32 * 17, line, 2, pal.muted);
+        fb.text(r.x + 12, r.y + 94 + i as i32 * 18, line, 2, pal.muted);
     }
     // Card 2: source.
     let r = cards[1];
     card_outline(fb, r, pal);
     fb.text(r.x + 12, r.y + 10, "SOURCE", 2, pal.muted);
-    fb.text(r.x + 12, r.y + 34, "SOLAR FIRST", 4, pal.ink);
+    fb.text(r.x + 12, r.y + 44, "SOLAR FIRST", 4, pal.ink);
     for (i, line) in wrap(
         fb,
         "SOLAR SURPLUS CHARGES THE BANK; THE GENERATOR ONLY ADDS CHARGE WHILE IT IS RUNNING.",
@@ -1092,7 +1052,7 @@ fn render_charging(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) 
     .iter()
     .enumerate()
     {
-        fb.text(r.x + 12, r.y + 70 + i as i32 * 17, line, 2, pal.muted);
+        fb.text(r.x + 12, r.y + 94 + i as i32 * 18, line, 2, pal.muted);
     }
     // Card 3: time to full.
     let r = cards[2];
@@ -1101,7 +1061,7 @@ fn render_charging(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) 
     let eta = demo::hours_to_full(s.batt_kw, s.batt_kwh);
     fb.text(
         r.x + 12,
-        r.y + 34,
+        r.y + 44,
         &match eta {
             Some(h) => format!("{:.1} H", h),
             None => "— H".to_string(),
@@ -1118,7 +1078,7 @@ fn render_charging(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) 
     .iter()
     .enumerate()
     {
-        fb.text(r.x + 12, r.y + 70 + i as i32 * 17, line, 2, pal.muted);
+        fb.text(r.x + 12, r.y + 94 + i as i32 * 18, line, 2, pal.muted);
     }
     // Card 4: stored now.
     let r = cards[3];
@@ -1126,7 +1086,7 @@ fn render_charging(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) 
     fb.text(r.x + 12, r.y + 10, "STORED NOW", 2, pal.muted);
     fb.text(
         r.x + 12,
-        r.y + 34,
+        r.y + 44,
         &format!("{} KWH", fmt1(s.batt_kwh)),
         4,
         pal.ink,
@@ -1140,7 +1100,7 @@ fn render_charging(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) 
     .iter()
     .enumerate()
     {
-        fb.text(r.x + 12, r.y + 70 + i as i32 * 17, line, 2, pal.muted);
+        fb.text(r.x + 12, r.y + 94 + i as i32 * 18, line, 2, pal.muted);
     }
 }
 
@@ -1154,7 +1114,7 @@ fn pager_button(fb: &mut CrowFb, r: Rect, label: &str, enabled: bool, pal: &Pale
         fb.fill_rect(r.x + rad, r.y, r.w - 2 * rad, r.h, pal.accent);
         fb.disc(r.x + rad, cy, rad, pal.accent);
         fb.disc(r.x + r.w - rad, cy, rad, pal.accent);
-        fb.text_center(r.cx(), r.y + 20, label, 3, pal.bg);
+        fb.text_center(r.cx(), r.y + 24, label, 3, pal.bg);
     } else {
         fb.disc_outline(r.x + rad, cy, rad, pal.muted);
         fb.disc_outline(r.x + r.w - rad, cy, rad, pal.muted);
@@ -1163,7 +1123,7 @@ fn pager_button(fb: &mut CrowFb, r: Rect, label: &str, enabled: bool, pal: &Pale
         fb.fill_rect(r.x + rad, r.y + 1, r.w - 2 * rad, r.h - 2, pal.bg);
         fb.hline(r.x + rad, r.x + r.w - rad, r.y, pal.muted);
         fb.hline(r.x + rad, r.x + r.w - rad, r.y + r.h - 1, pal.muted);
-        fb.text_center(r.cx(), r.y + 20, label, 3, pal.muted);
+        fb.text_center(r.cx(), r.y + 24, label, 3, pal.muted);
     }
 }
 
@@ -1186,7 +1146,7 @@ fn render_battery(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     for i in 0..5 {
         let idx = page * 5 + i;
         let x = 12 + (i as i32) * 157;
-        let r = Rect::new(x, 140, 145, 200);
+        let r = Rect::new(x, 140, 145, 232);
         card_outline(fb, r, pal);
         fb.text(r.x + 8, r.y + 12, &format!("PACK {}", idx + 1), 2, pal.ink);
         fb.text(r.x + 6, r.y + 34, "RX-LFP48100", 2, pal.muted);
@@ -1195,9 +1155,9 @@ fn render_battery(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
             Some(p) => format!("{:.0}%", p.soc),
             None => "—%".to_string(),
         };
-        fb.text(r.x + 8, r.y + 62, &soc_txt, 5, pal.batt);
+        fb.text(r.x + 8, r.y + 84, &soc_txt, 5, pal.batt);
         // Mini SoC bar. No live pack: the bar stays empty under "—%".
-        let bar = Rect::new(r.x + 8, r.y + 112, 129, 10);
+        let bar = Rect::new(r.x + 8, r.y + 150, 129, 10);
         fb.rect_thick(bar.x, bar.y, bar.w, bar.h, pal.line, 1);
         let fill_w = match pack {
             Some(p) => ((bar.w - 2) as f32 * (p.soc.clamp(0.0, 100.0) / 100.0)) as i32,
@@ -1210,7 +1170,7 @@ fn render_battery(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
             Some(p) => format!("{:.1}V {}C", p.volts, p.temp_c as i32),
             None => "— V — C".to_string(),
         };
-        fb.text(r.x + 8, r.y + 134, &volts, 2, pal.muted);
+        fb.text(r.x + 8, r.y + 178, &volts, 2, pal.muted);
         // Pack health from the model's deviation rule (nominal within
         // 0.1 V of the 53.0 V mini-track centre).
         let health_word = match pack {
@@ -1218,7 +1178,7 @@ fn render_battery(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
             Some(p) if demo::pack_healthy(&p) => "HEALTHY",
             Some(_) => "CHECK",
         };
-        fb.text(r.x + 8, r.y + 154, health_word, 2, pal.muted);
+        fb.text(r.x + 8, r.y + 202, health_word, 2, pal.muted);
     }
 
     // Pager: large pill buttons flanking the dark "PAGE n OF 2"
@@ -1230,7 +1190,7 @@ fn render_battery(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     fb.fill_rect(pill.x, pill.y, pill.w, pill.h, pal.ink);
     fb.text_center(
         pill.cx(),
-        pill.y + 22,
+        pill.y + 28,
         &format!("PAGE {} OF 2", page + 1),
         2,
         pal.bg,
@@ -1249,14 +1209,14 @@ fn render_history(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         &["KW IS THE RATE NOW - KWH IS THE TOTAL OVER TIME"],
         pal,
     );
-    let card = Rect::new(12, 126, 776, 228);
+    let card = Rect::new(12, 126, 776, 300);
     card_outline(fb, card, pal);
 
-    // Plot area: x 64..776, y 150..310 (0..6 kW).
+    // Plot area: x 64..776, y 150..378 (0..6 kW).
     let px0 = 64i32;
     let px1 = 776i32;
     let py_top = 150i32;
-    let py_bot = 310i32;
+    let py_bot = 378i32;
     let y_of = |kw: f32| -> i32 {
         py_bot - ((kw.clamp(0.0, 6.0) / 6.0) * (py_bot - py_top) as f32) as i32
     };
@@ -1301,11 +1261,11 @@ fn render_history(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     }
     // X labels.
     for (h, x) in [(6, 64), (10, 241), (14, 419), (18, 597)] {
-        fb.text(x - 18, 318, &format!("{:02}:00", h), 2, pal.muted);
+        fb.text(x - 18, 386, &format!("{:02}:00", h), 2, pal.muted);
     }
     // Last label right-aligned to the plot edge (centring it would run
     // off the frame).
-    fb.text_right(px1, 318, "22:00", 2, pal.muted);
+    fb.text_right(px1, 386, "22:00", 2, pal.muted);
     if have_history {
         // Home: solid blue.
         let home_pts: Vec<(i32, i32)> = (0..17).map(|i| (x_of(i), y_of(home[i]))).collect();
@@ -1318,7 +1278,7 @@ fn render_history(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     } else {
         fb.text_center(
             (px0 + px1) / 2,
-            220,
+            256,
             "NO HISTORY RECORDED YET",
             2,
             pal.muted,
@@ -1330,7 +1290,7 @@ fn render_history(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     // (the mockup's "dashed in E-ink" note); in E-ink, solar is dashed
     // and battery is thick.
     let eink = pal.outline_w > 1;
-    let ly = 368;
+    let ly = 440;
     let mut lx = 12;
     let entries: [(&str, u16, &str); 3] = [
         ("SOLAR", pal.solar, if eink { "dashed" } else { "solid" }),
@@ -1383,10 +1343,10 @@ fn render_generator(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette)
         pal,
     );
     let cards = [
-        Rect::new(12, 140, 376, 124),
-        Rect::new(412, 140, 376, 124),
-        Rect::new(12, 276, 376, 124),
-        Rect::new(412, 276, 376, 124),
+        Rect::new(12, 140, 376, 158),
+        Rect::new(412, 140, 376, 158),
+        Rect::new(12, 310, 376, 158),
+        Rect::new(412, 310, 376, 158),
     ];
     let running = demo::gen_running(s.gen_kw);
 
@@ -1395,20 +1355,20 @@ fn render_generator(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette)
     card_outline(fb, r, pal);
     fb.text(r.x + 12, r.y + 10, "STATE", 2, pal.muted);
     if running {
-        fb.text(r.x + 12, r.y + 36, "RUNNING", 4, pal.ink);
+        fb.text(r.x + 12, r.y + 44, "RUNNING", 4, pal.ink);
         for (i, line) in wrap(fb, &format!("{} - CHARGING BATTERY", kw(s.gen_kw)), 352, 2)
             .iter()
             .enumerate()
         {
-            fb.text(r.x + 12, r.y + 76 + i as i32 * 18, line, 2, pal.muted);
+            fb.text(r.x + 12, r.y + 96 + i as i32 * 18, line, 2, pal.muted);
         }
     } else {
-        fb.text(r.x + 12, r.y + 36, "OFF", 5, pal.ink);
+        fb.text(r.x + 12, r.y + 44, "OFF", 5, pal.ink);
         for (i, line) in wrap(fb, &format!("{} - STANDBY", kw(s.gen_kw)), 352, 2)
             .iter()
             .enumerate()
         {
-            fb.text(r.x + 12, r.y + 76 + i as i32 * 18, line, 2, pal.muted);
+            fb.text(r.x + 12, r.y + 96 + i as i32 * 18, line, 2, pal.muted);
         }
     }
 
@@ -1418,7 +1378,7 @@ fn render_generator(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette)
     fb.text(r.x + 12, r.y + 10, "RUN TIME", 2, pal.muted);
     fb.text(
         r.x + 12,
-        r.y + 36,
+        r.y + 44,
         &format!("{} H", s.gen_runtime_h),
         5,
         pal.ink,
@@ -1427,14 +1387,14 @@ fn render_generator(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette)
     // AGO - LAST RUN 1 H 24 MIN" orphaned "MIN" on a third line).
     fb.text(
         r.x + 12,
-        r.y + 76,
+        r.y + 96,
         &format!("LAST RUN {}", s.gen_last_run.to_uppercase()),
         2,
         pal.muted,
     );
     fb.text(
         r.x + 12,
-        r.y + 94,
+        r.y + 114,
         &format!("DURATION {}", s.gen_last_run_h_text().to_uppercase()),
         2,
         pal.muted,
@@ -1450,26 +1410,26 @@ fn render_generator(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette)
     let btn_c = if locked { pal.muted } else { pal.accent };
     fb.rect_thick(btn.x, btn.y, btn.w, btn.h, btn_c, 2);
     let btn_label = if running { "GEN STOP" } else { "GEN START" };
-    fb.text_center(btn.cx(), btn.y + 14, btn_label, 3, btn_c);
+    fb.text_center(btn.cx(), btn.y + 18, btn_label, 3, btn_c);
     if locked {
-        fb.text(btn.x + btn.w + 12, btn.y + 8, "LOCKED", 2, pal.warn);
-        fb.text(btn.x + btn.w + 12, btn.y + 26, "NO LIVE LINK", 2, pal.warn);
+        fb.text(btn.x + btn.w + 12, btn.y + 12, "LOCKED", 2, pal.warn);
+        fb.text(btn.x + btn.w + 12, btn.y + 32, "NO LIVE LINK", 2, pal.warn);
     }
     fb.text(
         r.x + 12,
-        r.y + 88,
-        "LARGE CONTROL, 44 PX TARGET -",
+        r.y + 116,
+        "LARGE CONTROL, 56 PX TARGET -",
         2,
         pal.muted,
     );
-    fb.text(r.x + 12, r.y + 106, "ON THIS SCREEN ONLY", 2, pal.muted);
+    fb.text(r.x + 12, r.y + 134, "ON THIS SCREEN ONLY", 2, pal.muted);
 
     // Card 4: quick charge.
     let r = cards[3];
     card_outline(fb, r, pal);
     fb.text(r.x + 12, r.y + 10, "QUICK CHARGE", 2, pal.muted);
-    fb.text(r.x + 12, r.y + 32, "1 H", 5, pal.ink);
-    fb.text(r.x + 12, r.y + 72, "AVAILABLE WHEN RUNNING", 2, pal.muted);
+    fb.text(r.x + 12, r.y + 40, "1 H", 5, pal.ink);
+    fb.text(r.x + 12, r.y + 90, "AVAILABLE WHEN RUNNING", 2, pal.muted);
     for (i, line) in wrap(
         fb,
         "DIVERTS GENERATOR OUTPUT TO THE BATTERY BANK FOR 1 HOUR.",
@@ -1479,7 +1439,7 @@ fn render_generator(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette)
     .iter()
     .enumerate()
     {
-        fb.text(r.x + 12, r.y + 90 + i as i32 * 18, line, 2, pal.muted);
+        fb.text(r.x + 12, r.y + 112 + i as i32 * 18, line, 2, pal.muted);
     }
 }
 
@@ -1521,12 +1481,11 @@ fn render_drawer(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         };
         // Scale 2: "BATTERY HISTORY" at scale 3 (270 px) would run into
         // the ">" arrow in a 296 px drawer; scale 2 (180 px) clears it.
-        fb.text(r.x + 12, r.y + 8, label, 2, c);
-        fb.text(r.x + r.w - 30, r.y + 8, ">", 2, pal.muted);
+        fb.text(r.x + 12, r.y + 11, label, 2, c);
+        fb.text(r.x + r.w - 30, r.y + 11, ">", 2, pal.muted);
     }
 
-    fb.hline(16, 280, 298, pal.line);
-    fb.text(16, 304, "DEVICES (TAP TO CHANGE)", 2, pal.muted);
+    fb.hline(16, 280, 334, pal.line);
     let sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
     for (r, kind, value) in [
         (
@@ -1541,11 +1500,10 @@ fn render_drawer(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         ),
     ] {
         fb.fill_rect(r.x, r.y, r.w, r.h, pal.soft);
-        fb.text(r.x + 12, r.y + 1, &kind, 2, pal.muted);
-        fb.text(r.x + 12, r.y + 16, &value.to_uppercase(), 2, pal.ink);
-        fb.text(r.x + r.w - 30, r.y + 9, ">", 2, pal.muted);
+        fb.text(r.x + 12, r.y + 3, &kind, 2, pal.muted);
+        fb.text(r.x + 12, r.y + 20, &value.to_uppercase(), 2, pal.ink);
+        fb.text(r.x + r.w - 30, r.y + 12, ">", 2, pal.muted);
     }
-    fb.text(16, 396, "SETTINGS - DISPLAY THEME", 2, pal.muted);
 
     // Light / Dark / E-ink buttons. P4 difference from S3: there is no
     // outside theme switch on this panel, so all three buttons stay
@@ -1556,17 +1514,15 @@ fn render_drawer(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     let draw_theme_btn = |fb: &mut CrowFb, r: Rect, label: &str, pressed: bool| {
         if pressed {
             fb.fill_rect(r.x, r.y, r.w, r.h, pal.ink);
-            fb.text_center(r.cx(), r.y + 11, label, 2, pal.bg);
+            fb.text_center(r.cx(), r.y + 14, label, 2, pal.bg);
         } else {
             fb.rect_thick(r.x, r.y, r.w, r.h, pal.line, 1);
-            fb.text_center(r.cx(), r.y + 11, label, 2, pal.ink);
+            fb.text_center(r.cx(), r.y + 14, label, 2, pal.ink);
         }
     };
     draw_theme_btn(fb, light_btn, "LIGHT", ui.theme == Theme::Light);
     draw_theme_btn(fb, dark_btn, "DARK", ui.theme == Theme::Dark);
     draw_theme_btn(fb, eink_btn, "E-INK", ui.theme == Theme::EInk);
-
-    fb.text(16, 456, "THEME SWITCHES HERE.", 2, pal.muted);
 }
 
 // ---------------------------------------------------------------------------
@@ -1620,8 +1576,8 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Opti
         return None;
     }
 
-    // Keyboard overlay first (it covers the tabbar while editing);
-    // taps above it still reach the hamburger/tabs, and leaving the
+    // Keyboard overlay first (it covers the bottom while editing);
+    // taps above it still reach the hamburger, and leaving the
     // screen cancels the editor in the main loop.
     if ui.screen == CrowScreen::Network {
         let g = NetGeom::crow_800x480();
@@ -1634,18 +1590,7 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Opti
         return Some(Action::OpenDrawer);
     }
 
-    // Bottom tabs.
-    let tab_screens = [
-        CrowScreen::Flow,
-        CrowScreen::Battery,
-        CrowScreen::History,
-        CrowScreen::Generator,
-    ];
-    for (i, r) in lay.tabs.iter().enumerate() {
-        if r.contains(x, y) {
-            return Some(Action::Goto(tab_screens[i]));
-        }
-    }
+    // No bottom tab bar: navigation is hamburger-drawer only.
 
     // Screen-specific targets.
     match ui.screen {
@@ -1837,10 +1782,35 @@ mod tests {
     }
 
     #[test]
-    fn eink_history_and_generator_clear_the_tabbar() {
-        // The mockup audit's E-ink overlap fix: History and Generator
-        // content must end clear above the four bottom buttons.
+    fn no_bottom_tab_bar_at_either_size() {
+        // Kiel (Dec 11/12): bottom bar is mobile-web-only. Both the
+        // 800x480 backport and the native 1280x800 layout navigate by
+        // hamburger drawer only and use the reclaimed height.
         let s = state();
+        let lay = Layout::for_800x480();
+        assert_eq!(lay.flow_batt.y + lay.flow_batt.h, CONTENT_BOTTOM);
+        for sc in [CrowScreen::History, CrowScreen::Charging] {
+            let ui = Ui {
+                screen: sc,
+                ..Default::default()
+            };
+            for x in [100, 300, 500, 700] {
+                assert_eq!(hit_at(x, 452, &s, &ui, &lay), None, "{sc:?} x={x}");
+            }
+        }
+        let ui = Ui {
+            drawer_open: true,
+            ..Default::default()
+        };
+        for (i, sc) in CrowScreen::ALL.iter().enumerate() {
+            let r = lay.drawer_items[i];
+            assert!(r.h >= 36, "drawer row {i} too short: {}", r.h);
+            assert_eq!(
+                hit_at(r.cx(), r.cy(), &s, &ui, &lay),
+                Some(Action::Goto(*sc)),
+                "drawer row {i}"
+            );
+        }
         for (w, h) in SIZES {
             for sc in [CrowScreen::History, CrowScreen::Generator] {
                 let ui = Ui {
@@ -1851,28 +1821,17 @@ mod tests {
                 let mut fb = Fb::new_sized(w as usize, h as usize);
                 render(&mut fb, &s, &ui);
                 assert!(!fb.clipped);
-                // No non-background pixel in the strip just above the
-                // tabbar. 800x480 backport: logical y 404..424, content
-                // ends by y 404. 1280x800 renders the native hi-res
-                // layout, which has NO bottom tabbar (hamburger-only
-                // navigation): content runs to the 16 px bottom
-                // margin, so the clear strip is physical y 786..800.
                 let bg = Theme::EInk.palette().bg;
-                let (y0, y1) = if w == 1280 { (786, 800) } else { (404, 424) };
+                let (y0, y1) = if w == 1280 { (700, 786) } else { (424, 468) };
+                let mut ink = false;
                 for y in y0..y1 {
                     for x in 0..w as usize {
-                        assert_eq!(
-                            fb.buf[y as usize * w as usize + x],
-                            bg,
-                            "content at ({}, {}) in E-ink {:?} {}x{}",
-                            x,
-                            y,
-                            sc,
-                            w,
-                            h
-                        );
+                        if fb.buf[y as usize * w as usize + x] != bg {
+                            ink = true;
+                        }
                     }
                 }
+                assert!(ink, "{sc:?} {w}x{h} should use reclaimed height");
             }
         }
     }
@@ -1883,22 +1842,22 @@ mod tests {
         let lay = Layout::for_800x480();
         let ui = Ui::default();
         assert_eq!(hit_at(34, 28, &s, &ui, &lay), Some(Action::OpenDrawer));
+        // No bottom tabs: taps at the old tab bar on Flow land on the
+        // cards that now fill that space.
         assert_eq!(
             hit_at(100, 452, &s, &ui, &lay),
-            Some(Action::Goto(CrowScreen::Flow))
-        );
-        assert_eq!(
-            hit_at(300, 452, &s, &ui, &lay),
-            Some(Action::Goto(CrowScreen::Battery))
-        );
-        // Flow generator card -> Generator screen.
-        assert_eq!(
-            hit_at(100, 300, &s, &ui, &lay),
             Some(Action::Goto(CrowScreen::Generator))
         );
-        // Flow battery card -> Battery detail.
         assert_eq!(
-            hit_at(400, 300, &s, &ui, &lay),
+            hit_at(500, 452, &s, &ui, &lay),
+            Some(Action::Goto(CrowScreen::Battery))
+        );
+        assert_eq!(
+            hit_at(100, 320, &s, &ui, &lay),
+            Some(Action::Goto(CrowScreen::Generator))
+        );
+        assert_eq!(
+            hit_at(400, 320, &s, &ui, &lay),
             Some(Action::Goto(CrowScreen::Battery))
         );
         // Generator button is locked in the sample state.
@@ -1906,34 +1865,34 @@ mod tests {
             screen: CrowScreen::Generator,
             ..Default::default()
         };
-        assert_eq!(hit_at(100, 334, &s, &ui_gen, &lay), Some(Action::GenLocked));
+        assert_eq!(hit_at(100, 382, &s, &ui_gen, &lay), Some(Action::GenLocked));
         // Pager buttons.
         let ui_batt = Ui {
             screen: CrowScreen::Battery,
             ..Default::default()
         };
         assert_eq!(
-            hit_at(491, 382, &s, &ui_batt, &lay),
+            hit_at(491, 420, &s, &ui_batt, &lay),
             Some(Action::BatteryPageNext)
         );
         assert_eq!(
-            hit_at(309, 382, &s, &ui_batt, &lay),
+            hit_at(309, 420, &s, &ui_batt, &lay),
             Some(Action::BatteryPagePrev)
         );
         // Whole pill rect is the target, corners included; the PAGE
         // pill between them and the gaps hit nothing.
-        assert_eq!((lay.pager_prev.w, lay.pager_prev.h), (150, 64));
-        assert_eq!((lay.pager_next.w, lay.pager_next.h), (150, 64));
+        assert_eq!((lay.pager_prev.w, lay.pager_prev.h), (150, 72));
+        assert_eq!((lay.pager_next.w, lay.pager_next.h), (150, 72));
         assert_eq!(
-            hit_at(175, 357, &s, &ui_batt, &lay),
+            hit_at(175, 389, &s, &ui_batt, &lay),
             Some(Action::BatteryPagePrev)
         );
         assert_eq!(
-            hit_at(625, 411, &s, &ui_batt, &lay),
+            hit_at(625, 451, &s, &ui_batt, &lay),
             Some(Action::BatteryPageNext)
         );
-        assert_eq!(hit_at(400, 384, &s, &ui_batt, &lay), None);
-        assert_eq!(hit_at(326, 384, &s, &ui_batt, &lay), None);
+        assert_eq!(hit_at(400, 420, &s, &ui_batt, &lay), None);
+        assert_eq!(hit_at(326, 420, &s, &ui_batt, &lay), None);
         // Drawer: item -> Goto, outside tap -> CloseDrawer, sixth row
         // leaves the clean-room UI, theme buttons work in every theme
         // on P4 (no outside switch), E-ink included.
@@ -1942,15 +1901,15 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            hit_at(100, 78, &s, &ui_drawer, &lay),
+            hit_at(100, 72, &s, &ui_drawer, &lay),
             Some(Action::Goto(CrowScreen::Flow))
         );
         assert_eq!(
-            hit_at(100, 118, &s, &ui_drawer, &lay),
+            hit_at(100, 112, &s, &ui_drawer, &lay),
             Some(Action::Goto(CrowScreen::Charging))
         );
         assert_eq!(
-            hit_at(100, 278, &s, &ui_drawer, &lay),
+            hit_at(100, 312, &s, &ui_drawer, &lay),
             Some(Action::SwitchToAgc)
         );
         assert_eq!(
@@ -1958,11 +1917,11 @@ mod tests {
             Some(Action::CloseDrawer)
         );
         assert_eq!(
-            hit_at(80, 442, &s, &ui_drawer, &lay),
+            hit_at(80, 449, &s, &ui_drawer, &lay),
             Some(Action::ThemeLight)
         );
         assert_eq!(
-            hit_at(252, 442, &s, &ui_drawer, &lay),
+            hit_at(252, 449, &s, &ui_drawer, &lay),
             Some(Action::ThemeEink)
         );
         let ui_eink = Ui {
@@ -1971,16 +1930,16 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            hit_at(80, 442, &s, &ui_eink, &lay),
+            hit_at(80, 449, &s, &ui_eink, &lay),
             Some(Action::ThemeLight)
         );
         // Brand rows cycle the installed brands.
         assert_eq!(
-            hit_at(100, 345, &s, &ui_drawer, &lay),
+            hit_at(100, 357, &s, &ui_drawer, &lay),
             Some(Action::CycleInverter)
         );
         assert_eq!(
-            hit_at(100, 383, &s, &ui_drawer, &lay),
+            hit_at(100, 401, &s, &ui_drawer, &lay),
             Some(Action::CycleBattery)
         );
         // Physical hit-testing at 1280x800 uses the native hi-res

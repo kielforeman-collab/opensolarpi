@@ -37,9 +37,10 @@ crate as a second UI option (`src/crow_screens.rs`, theme in
 stays intact and is still the boot default.
 
 - **Style:** Light theme by default (dark ink on a pale panel); Dark
-  and E-ink switchable from the drawer. Flow-only home screen, four
-  bottom tabs (FLOW / BATTERY / HISTORY / GENERATOR), hamburger drawer,
-  Battery detail with 10 packs on 2 pages of 5.
+  and E-ink switchable from the drawer. Flow-only home screen,
+  hamburger-drawer navigation only (no bottom tab bar on embedded
+  panels — that bar is mobile-web-only), Battery detail with 10 packs
+  on 2 pages of 5.
 - **Switching:** the AGC menu's ninth row ("CLEAN-ROOM UI") switches
   into it; the Crow drawer's seventh row ("AGC UI") switches back.
 - **Networking (Dec 12):** Ethernet only (P4 has no Wi-Fi radio) +
