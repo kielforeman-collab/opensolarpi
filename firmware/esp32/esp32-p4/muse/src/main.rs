@@ -33,6 +33,7 @@ use open_solar_esp32_common::cpu::CpuMeter;
 use open_solar_esp32_common::dsi::{Display, DsiConfig};
 use open_solar_esp32_common::gateway::{Gateway, PollPlan};
 use open_solar_esp32_common::inverters::ruixu;
+use open_solar_esp32_common::mqtt::{self, MqttSettings, MqttStatus, Telemetry};
 use open_solar_esp32_common::scanner::{self, ScanConfig, ScanTarget};
 use open_solar_esp32_common::selection::{self, BrandSelection};
 use open_solar_esp32_common::touch::Touch;
@@ -352,6 +353,42 @@ fn save_settings(nvs: &EspDefaultNvs, s: &m::SystemState) {
     let _ = nvs.set_str(selection::NVS_KEY_BATTERY, &s.battery_brand);
 }
 
+/// MQTT broker settings from NVS. No settings-screen UI yet (flagged in
+/// the PR for Kiel's visual check before inventing one) — provisioned by
+/// writing these keys: `mqtt_en` (u8), `mqtt_host`, `mqtt_port` (u16),
+/// `mqtt_user`, `mqtt_pass`, `mqtt_id` (panel id), `mqtt_pfx` (prefix).
+/// Defaults are disabled with no broker, so an unconfigured panel makes
+/// no connection attempts.
+fn load_mqtt_settings(nvs: &EspDefaultNvs) -> MqttSettings {
+    let mut s = MqttSettings::default();
+    if let Ok(Some(v)) = nvs.get_u8("mqtt_en") {
+        s.enabled = v != 0;
+    }
+    if let Ok(Some(v)) = nvs.get_u16("mqtt_port") {
+        s.port = v;
+    }
+    let mut buf = [0u8; 64];
+    let mut get = |key: &str| {
+        nvs.get_str(key, &mut buf)
+            .ok()
+            .flatten()
+            .map(|v| v.to_string())
+            .filter(|v| !v.is_empty())
+    };
+    if let Some(v) = get("mqtt_host") {
+        s.broker = v;
+    }
+    s.username = get("mqtt_user");
+    s.password = get("mqtt_pass");
+    if let Some(v) = get("mqtt_id") {
+        s.panel_id = v;
+    }
+    if let Some(v) = get("mqtt_pfx") {
+        s.topic_prefix = v;
+    }
+    s
+}
+
 fn main() -> anyhow::Result<()> {
     link_patches();
     EspLogger::initialize_default();
@@ -427,6 +464,26 @@ fn main() -> anyhow::Result<()> {
         }
     };
     let network = Arc::new(Mutex::new(network));
+
+    // --- MQTT client (common::mqtt): publishes fresh telemetry to the
+    // Pi's Mosquitto under {prefix}/panel/{id}/…, retained status + LWT,
+    // subscribes only to the daemon's {prefix}/status. No control path.
+    // Disabled unless provisioned in NVS (see load_mqtt_settings); the
+    // thread retries with backoff, so a down broker or a not-yet-up
+    // Ethernet link is a wait, not a failure. UNVERIFIED on hardware.
+    let mqtt_status = Arc::new(MqttStatus::default());
+    {
+        let settings = load_mqtt_settings(&nvs);
+        let shared_mqtt = shared.clone();
+        if mqtt::spawn(settings, mqtt_status.clone(), move || {
+            shared_mqtt
+                .lock()
+                .map(|g| Telemetry::from_state(&g.state))
+                .unwrap_or_default()
+        }) {
+            log::info!("mqtt: client thread started");
+        }
+    }
 
     // --- Modbus channels + gateway poll thread (Phase 4, live mode).
     // --- UART1 = inverter bus, UART2 = pack bus (PLAN.md §5). Pins

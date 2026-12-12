@@ -31,6 +31,10 @@
 //! - Brand selection (`selection`): the installed inverter/battery
 //!   registry keys the settings picker cycles through, persisted by
 //!   the variants in NVS; default ruixu/ruixu (the reference install).
+//! - MQTT client (`mqtt`): client only, broker is Mosquitto on the Pi.
+//!   Publishes fresh telemetry under `{prefix}/panel/{id}/…`, retained
+//!   status with LWT, subscribes only to the daemon's `{prefix}/status`.
+//!   No control path — nothing here can start the generator.
 //!
 //! ESP-only modules (`dsi`, `touch`, the UART half of `modbus`) are
 //! `cfg(target_os = "espidf")`-gated so the host test builds — which
@@ -49,6 +53,7 @@ pub mod font;
 pub mod gateway;
 pub mod inverters;
 pub mod modbus;
+pub mod mqtt;
 pub mod scanner;
 pub mod selection;
 #[cfg(target_os = "espidf")]
