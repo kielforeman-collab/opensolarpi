@@ -58,6 +58,13 @@ pub trait UiActions: Send + Sync {
     /// Clean-room drawer -> classic MQTT settings tab (same screen,
     /// no duplicated settings UI).
     fn crow_open_mqtt(&self);
+    // Settings -> UPDATE (OTA): host editor + explicit CHECK/INSTALL.
+    fn ota_select_host(&self);
+    fn ota_key(&self, key: SharedString);
+    fn ota_done(&self);
+    fn ota_cancel(&self);
+    fn ota_check(&self);
+    fn ota_install(&self);
 }
 
 pub fn wire_callbacks(ui: &crate::MainWindow, actions: Arc<dyn UiActions>) {
@@ -124,6 +131,18 @@ pub fn wire_callbacks(ui: &crate::MainWindow, actions: Arc<dyn UiActions>) {
     model.on_mqtt_toggle_symbols(move || a.mqtt_toggle_symbols());
     let a = actions.clone();
     model.on_crow_open_mqtt(move || a.crow_open_mqtt());
+    let a = actions.clone();
+    model.on_ota_select_host(move || a.ota_select_host());
+    let a = actions.clone();
+    model.on_ota_key(move |k| a.ota_key(k));
+    let a = actions.clone();
+    model.on_ota_done(move || a.ota_done());
+    let a = actions.clone();
+    model.on_ota_cancel(move || a.ota_cancel());
+    let a = actions.clone();
+    model.on_ota_check(move || a.ota_check());
+    let a = actions.clone();
+    model.on_ota_install(move || a.ota_install());
 }
 
 /// Push a whole system state into the UI. Stale readings (never polled,
@@ -467,6 +486,24 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     model.set_mqtt_shift(s.mqtt.shift);
     model.set_mqtt_symbols(s.mqtt.symbols);
     model.set_mqtt_error(SharedString::from(&s.mqtt.error));
+
+    // --- settings / OTA update ---
+    model.set_ota_version(SharedString::from(format!(
+        "FIRMWARE {} \u{b7} {}",
+        open_solar_esp32_common::ota::FIRMWARE_VERSION,
+        open_solar_esp32_model::ota::VARIANT_MUSE_P4
+    )));
+    model.set_ota_host(SharedString::from(&s.ota.host));
+    model.set_ota_editing(s.ota.editing);
+    model.set_ota_edit_value(SharedString::from(&s.ota.edit));
+    model.set_ota_error(SharedString::from(&s.ota.error));
+    model.set_ota_status(SharedString::from(s.ota.status.status_text(
+        open_solar_esp32_common::ota::running_version(),
+        s.ota.available_version,
+    )));
+    model.set_ota_can_install(s.ota.status.can_install());
+    model.set_ota_busy(s.ota.status.is_busy());
+    model.set_ota_percent(s.ota.status.percent().map(|p| p as i32).unwrap_or(-1));
 
     // --- clean-room UI strings (uppercase, 1 decimal, AGC wording) ---
     model.set_crow_solar_kw(SharedString::from(crow_kw(solar_kw)));

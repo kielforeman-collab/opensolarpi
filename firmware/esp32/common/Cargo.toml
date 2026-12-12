@@ -11,6 +11,12 @@ license = "GPL-3.0-only"
 open-solar-esp32-model = { path = "model" }
 # Generated register tables (from edge/profiles/*.yaml; see profiles crate).
 open-solar-esp32-profiles = { path = "../profiles" }
+# OTA manifest signature verification (src/ota.rs): RSA-3072 PKCS#1 v1.5
+# with SHA-256, verify-only. no_std + alloc config (the ESP target is a
+# std app, but nothing here needs std); `sha2` feature on rsa pulls the
+# Digest OID prefix for Pkcs1v15Sign::new::<Sha256>().
+rsa = { version = "0.9", default-features = false, features = ["sha2"] }
+sha2 = { version = "0.10", default-features = false }
 
 [target.'cfg(target_os = "espidf")'.dependencies]
 # log is only used by the ESP-gated modules (touch, dsi); keeping it

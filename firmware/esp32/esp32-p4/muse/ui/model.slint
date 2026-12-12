@@ -147,7 +147,7 @@ export global Model {
     in-out property <string> battery_brand: "—";
 
     // --- settings / MQTT ---
-    in-out property <int> settings_tab: 0; // 0 devices, 1 network, 2 mqtt
+    in-out property <int> settings_tab: 0; // 0 devices, 1 network, 2 mqtt, 3 update
     in-out property <bool> mqtt_enabled: false;
     in-out property <string> mqtt_status: "Off";
     in-out property <int> mqtt_status_code: 0; // 0 off, 1 connecting, 2 connected
@@ -165,6 +165,17 @@ export global Model {
     in-out property <bool> mqtt_shift: false;
     in-out property <bool> mqtt_symbols: false;
     in-out property <string> mqtt_error: "";
+
+    // --- settings / OTA update ---
+    in-out property <string> ota_version: ""; // "FIRMWARE 0.1.0 · muse-p4"
+    in-out property <string> ota_host: "";
+    in-out property <bool> ota_editing: false;
+    in-out property <string> ota_edit_value: "";
+    in-out property <string> ota_error: "";
+    in-out property <string> ota_status: "";
+    in-out property <bool> ota_can_install: false;
+    in-out property <bool> ota_busy: false;
+    in-out property <int> ota_percent: -1; // -1 = not downloading
 
     // --- settings / network ---
     in-out property <bool> dhcp: true;
@@ -208,4 +219,10 @@ export global Model {
     callback mqtt_toggle_shift();
     callback mqtt_toggle_symbols();
     callback crow_open_mqtt();
+    callback ota_select_host();
+    callback ota_key(string);
+    callback ota_done();
+    callback ota_cancel();
+    callback ota_check();
+    callback ota_install();
 }

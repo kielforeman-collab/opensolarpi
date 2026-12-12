@@ -1743,6 +1743,18 @@ pub fn is_public_route(method: &Method, path: &str) -> bool {
         );
     }
     if *method == Method::GET || *method == Method::HEAD {
+        // Panel firmware OTA files are public on the LAN: panels hold
+        // no credentials, the manifest has no secrets, and the panel
+        // verifies the RSA-3072 signature before flashing (OTA.md).
+        if let Some(rest) = path.strip_prefix("/api/v1/firmware/") {
+            if let Some((variant, file)) = rest.split_once('/') {
+                return matches!(
+                    variant,
+                    "muse-p4" | "agc-p4" | "crowpanel-s3" | "crowpanel-s3-small"
+                ) && matches!(file, "manifest.json" | "firmware.bin");
+            }
+            return false;
+        }
         return matches!(
             path,
             "/api/v1/health"
@@ -2587,6 +2599,27 @@ mod tests {
         assert!(!is_public_route(&Method::GET, "/api/v1/config"));
         assert!(!is_public_route(&Method::POST, "/api/v1/settings/write"));
         assert!(!is_public_route(&Method::POST, "/api/v1/sys/ota/apply"));
+        // Panel firmware files: public GET for known variants only.
+        assert!(is_public_route(
+            &Method::GET,
+            "/api/v1/firmware/muse-p4/manifest.json"
+        ));
+        assert!(is_public_route(
+            &Method::GET,
+            "/api/v1/firmware/crowpanel-s3/firmware.bin"
+        ));
+        assert!(!is_public_route(
+            &Method::POST,
+            "/api/v1/firmware/muse-p4/firmware.bin"
+        ));
+        assert!(!is_public_route(
+            &Method::GET,
+            "/api/v1/firmware/unknown/firmware.bin"
+        ));
+        assert!(!is_public_route(
+            &Method::GET,
+            "/api/v1/firmware/muse-p4/other.txt"
+        ));
         assert!(!is_public_route(&Method::GET, "/api/v1/sys/ota/check"));
         assert!(!is_public_route(
             &Method::GET,

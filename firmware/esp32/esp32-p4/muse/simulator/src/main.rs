@@ -211,7 +211,7 @@ impl UiActions for Sim {
     }
     fn settings_tab_select(&self, tab: i32) {
         self.with_state(|s| {
-            s.settings_tab = tab.clamp(0, 2) as u8;
+            s.settings_tab = tab.clamp(0, 3) as u8;
             s.mqtt.cancel_edit();
         });
     }
@@ -265,6 +265,43 @@ impl UiActions for Sim {
             s.crow_drawer_open = false;
             s.screen = m::Screen::Settings;
             s.settings_tab = 2;
+        });
+    }
+    fn ota_select_host(&self) {
+        self.with_state(|s| s.ota.begin_edit());
+    }
+    fn ota_key(&self, key: slint::SharedString) {
+        self.with_state(|s| s.ota.key_press(key.as_str()));
+    }
+    fn ota_done(&self) {
+        self.with_state(|s| {
+            s.ota.commit_edit();
+        });
+    }
+    fn ota_cancel(&self) {
+        self.with_state(|s| s.ota.cancel_edit());
+    }
+    fn ota_check(&self) {
+        // Simulator stub: no daemon to ask. Mirror the firmware's
+        // honest states — no host is NoHostConfigured, a set host
+        // fails plainly instead of faking an available update.
+        self.with_state(|s| {
+            s.ota.cancel_edit();
+            s.ota.status = match m::ota::on_check_requested(&s.ota.status, &s.ota.host) {
+                Some(m::ota::OtaState::Checking) => m::ota::OtaState::Failed {
+                    reason: "Simulator: no daemon connection — CHECK runs on the panel."
+                        .to_string(),
+                },
+                Some(next) => next,
+                None => s.ota.status.clone(),
+            };
+        });
+    }
+    fn ota_install(&self) {
+        self.with_state(|s| {
+            s.ota.status = m::ota::OtaState::Failed {
+                reason: "Simulator: INSTALL runs on the panel, not here.".to_string(),
+            };
         });
     }
 }
@@ -661,15 +698,35 @@ fn main() {
         render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
     }
 
-
     // --- MQTT settings: list + edit at 1280x800, list + edit at the
     // --- 800x600 compact tier, list at 640x480 small. Sample values
     // --- come from sample_state (the approved preview).
     for (w, h, compact, small, editing, name) in [
-        (1280usize, 800usize, false, false, false, "mqtt-settings-1280x800.png"),
-        (1280, 800, false, false, true, "mqtt-settings-edit-1280x800.png"),
+        (
+            1280usize,
+            800usize,
+            false,
+            false,
+            false,
+            "mqtt-settings-1280x800.png",
+        ),
+        (
+            1280,
+            800,
+            false,
+            false,
+            true,
+            "mqtt-settings-edit-1280x800.png",
+        ),
         (800, 600, true, false, false, "mqtt-settings-800x600.png"),
-        (800, 600, true, false, true, "mqtt-settings-edit-800x600.png"),
+        (
+            800,
+            600,
+            true,
+            false,
+            true,
+            "mqtt-settings-edit-800x600.png",
+        ),
         (640, 480, false, true, false, "mqtt-settings-640x480.png"),
     ] {
         sim.with_state(|s| {
@@ -685,7 +742,88 @@ fn main() {
             }
         });
         let state = sim.state.lock().unwrap().clone();
-        render(&ui, &window, &state, w, h, out_dir.join(name).to_str().unwrap());
+        render(
+            &ui,
+            &window,
+            &state,
+            w,
+            h,
+            out_dir.join(name).to_str().unwrap(),
+        );
+    }
+    // --- OTA UPDATE settings: list + host editor at 1280x800, list at
+    // --- the 800x600 compact tier and 640x480 small tier. Sample host
+    // --- comes from sample_state.
+    for (w, h, compact, small, editing, name) in [
+        (
+            1280usize,
+            800usize,
+            false,
+            false,
+            false,
+            "update-settings-1280x800.png",
+        ),
+        (
+            1280,
+            800,
+            false,
+            false,
+            true,
+            "update-settings-edit-1280x800.png",
+        ),
+        (800, 600, true, false, false, "update-settings-800x600.png"),
+        (640, 480, false, true, false, "update-settings-640x480.png"),
+    ] {
+        sim.with_state(|s| {
+            *s = m::sample_state();
+            s.crow_mode = false;
+            s.screen = m::Screen::Settings;
+            s.settings_tab = 3;
+            s.small_layout = small;
+            s.compact_layout = compact;
+            s.light_theme = false;
+            if editing {
+                s.ota.begin_edit();
+            }
+        });
+        let state = sim.state.lock().unwrap().clone();
+        render(
+            &ui,
+            &window,
+            &state,
+            w,
+            h,
+            out_dir.join(name).to_str().unwrap(),
+        );
+    }
+    // OTA host editor callback pass: clear, type a new host, commit;
+    // CHECK in the simulator fails honestly (no daemon).
+    sim.with_state(|s| {
+        *s = m::sample_state();
+        s.crow_mode = false;
+        s.screen = m::Screen::Settings;
+        s.settings_tab = 3;
+        s.small_layout = false;
+        s.compact_layout = false;
+        s.light_theme = false;
+    });
+    ui.global::<Model>().invoke_ota_select_host();
+    for _ in 0..12 {
+        ui.global::<Model>().invoke_ota_key("\u{232b}".into());
+    }
+    for k in ["p", "i", ".", "l", "o", "c", "a", "l"] {
+        ui.global::<Model>().invoke_ota_key(k.into());
+    }
+    ui.global::<Model>().invoke_ota_done();
+    ui.global::<Model>().invoke_ota_check();
+    {
+        let state = sim.state.lock().unwrap().clone();
+        assert_eq!(state.ota.host, "pi.local", "ota host edit commits");
+        assert!(!state.ota.editing, "DONE leaves the editor");
+        assert!(
+            matches!(state.ota.status, m::ota::OtaState::Failed { .. }),
+            "simulator CHECK is an honest failure, not a fake update"
+        );
     }
     // MQTT editor callback pass: type a new host, walk fields, commit.
     sim.with_state(|s| {
@@ -724,7 +862,10 @@ fn main() {
     ui.global::<Model>().invoke_crow_open_mqtt();
     {
         let state = sim.state.lock().unwrap().clone();
-        assert!(!state.crow_mode && state.settings_tab == 2, "drawer opens MQTT tab");
+        assert!(
+            !state.crow_mode && state.settings_tab == 2,
+            "drawer opens MQTT tab"
+        );
         assert_eq!(state.screen, m::Screen::Settings);
     }
 
@@ -840,17 +981,57 @@ mod tests {
         fn crow_set_mode(&self, crow: bool) {
             self.inner.crow_set_mode(crow);
         }
-        fn settings_tab_select(&self, tab: i32) { self.inner.settings_tab_select(tab); }
-        fn mqtt_toggle(&self) { self.inner.mqtt_toggle(); }
-        fn mqtt_select_field(&self, field: i32) { self.inner.mqtt_select_field(field); }
-        fn mqtt_key(&self, key: slint::SharedString) { self.inner.mqtt_key(key); }
-        fn mqtt_next_field(&self) { self.inner.mqtt_next_field(); }
-        fn mqtt_done(&self) { self.inner.mqtt_done(); }
-        fn mqtt_cancel(&self) { self.inner.mqtt_cancel(); }
-        fn mqtt_toggle_show_pass(&self) { self.inner.mqtt_toggle_show_pass(); }
-        fn mqtt_toggle_shift(&self) { self.inner.mqtt_toggle_shift(); }
-        fn mqtt_toggle_symbols(&self) { self.inner.mqtt_toggle_symbols(); }
-        fn crow_open_mqtt(&self) { self.inner.crow_open_mqtt(); }
+        fn settings_tab_select(&self, tab: i32) {
+            self.inner.settings_tab_select(tab);
+        }
+        fn mqtt_toggle(&self) {
+            self.inner.mqtt_toggle();
+        }
+        fn mqtt_select_field(&self, field: i32) {
+            self.inner.mqtt_select_field(field);
+        }
+        fn mqtt_key(&self, key: slint::SharedString) {
+            self.inner.mqtt_key(key);
+        }
+        fn mqtt_next_field(&self) {
+            self.inner.mqtt_next_field();
+        }
+        fn mqtt_done(&self) {
+            self.inner.mqtt_done();
+        }
+        fn mqtt_cancel(&self) {
+            self.inner.mqtt_cancel();
+        }
+        fn mqtt_toggle_show_pass(&self) {
+            self.inner.mqtt_toggle_show_pass();
+        }
+        fn mqtt_toggle_shift(&self) {
+            self.inner.mqtt_toggle_shift();
+        }
+        fn mqtt_toggle_symbols(&self) {
+            self.inner.mqtt_toggle_symbols();
+        }
+        fn crow_open_mqtt(&self) {
+            self.inner.crow_open_mqtt();
+        }
+        fn ota_select_host(&self) {
+            self.inner.ota_select_host();
+        }
+        fn ota_key(&self, key: slint::SharedString) {
+            self.inner.ota_key(key);
+        }
+        fn ota_done(&self) {
+            self.inner.ota_done();
+        }
+        fn ota_cancel(&self) {
+            self.inner.ota_cancel();
+        }
+        fn ota_check(&self) {
+            self.inner.ota_check();
+        }
+        fn ota_install(&self) {
+            self.inner.ota_install();
+        }
     }
 
     /// Regression test for the touch deadlock (Dec 8, 2026).

@@ -1223,14 +1223,19 @@ fn render_drawer(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     draw_theme_btn(fb, light_btn, "LIGHT", ui.theme == Theme::Light);
     draw_theme_btn(fb, dark_btn, "DARK", ui.theme == Theme::Dark);
 
+    // Running version + honest OTA state. The OTA transport is staged
+    // (no Wi-Fi stack yet — OTA.md), so the drawer says USB-only
+    // instead of offering a check that cannot run. Three short lines:
+    // the drawer is 296 px and scale-2 text fits ~24 chars.
+    let version = open_solar_esp32_common::ota::FIRMWARE_VERSION;
     let note = if eink {
-        "E-INK - THEME FIXED BY OUTSIDE SWITCH."
+        format!("FW {version} - E-INK FIXED")
     } else {
-        "THEME SWITCHES HERE, IN THE MENU."
+        format!("FW {version}")
     };
-    for (i, line) in wrap(note, 264, 2).iter().enumerate() {
-        fb.text(16, 428 + i as i32 * 18, line, 2, pal.muted);
-    }
+    fb.text(16, 424, &note, 2, pal.muted);
+    fb.text(16, 442, "UPDATE: USB ONLY", 2, pal.muted);
+    fb.text(16, 460, "(NO WI-FI YET)", 2, pal.muted);
 }
 
 // ---------------------------------------------------------------------------

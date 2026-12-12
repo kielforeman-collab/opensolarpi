@@ -1,4 +1,4 @@
-// Settings — DEVICES / NETWORK / MQTT section pills, one card each.
+// Settings — DEVICES / NETWORK / MQTT / UPDATE section pills, one card each.
 // Network: DHCP on by default; static fields + on-screen keypad appear
 // when DHCP is off. MQTT: broker settings for the panel's MQTT client
 // (client only — Mosquitto runs on the Pi; telemetry only, no controls).
@@ -260,6 +260,8 @@ component MqttField inherits VerticalLayout {
 component KbBtn inherits Rectangle {
     in property <string> text: "";
     in property <bool> compact: false;
+    // OTA host editor reuses this keyboard (host charset only).
+    in property <bool> ota: false;
     height: Palette.small ? 36px : (compact ? 42px : 54px);
     background: Palette.panel2;
     border-width: 2px;
@@ -275,7 +277,13 @@ component KbBtn inherits Rectangle {
         vertical-alignment: center;
     }
     TouchArea {
-        clicked => { Model.mqtt_key(text); }
+        clicked => {
+            if (root.ota) {
+                Model.ota_key(text);
+            } else {
+                Model.mqtt_key(text);
+            }
+        }
     }
 }
 
@@ -522,6 +530,181 @@ component MqttSettings inherits SettingsCard {
     }
 }
 
+
+// ================= OTA update settings =================
+// Explicit taps only: CHECK asks the Pi daemon for a signed manifest,
+// INSTALL (offered only for a verified newer version) downloads it.
+// Nothing checks or installs on its own (PLAN.md section 9, OTA.md).
+
+component UpdateSettings inherits SettingsCard {
+    property <bool> compact: Palette.compact || Palette.small;
+    Text {
+        text: compact ? "Update" : "Update — firmware from the Pi daemon";
+        font-size: Palette.small ? 20px : (compact ? 23px : 32px);
+        font-weight: 800;
+        color: Palette.ink;
+    }
+    Text {
+        text: Model.ota_version;
+        font-size: compact ? 17px : 21px;
+        font-weight: 700;
+        color: Palette.dim;
+    }
+
+    // ---- list state ----
+    if !Model.ota_editing: VerticalLayout {
+        spacing: compact ? 6px : 10px;
+        alignment: start;
+        VerticalLayout {
+            spacing: compact ? 3px : 6px;
+            Text {
+                text: "DAEMON HOST";
+                font-size: compact ? 13px : 15px;
+                font-weight: 700;
+                color: Palette.faint;
+            }
+            Rectangle {
+                height: Palette.small ? 38px : (compact ? 44px : 56px);
+                background: Palette.panel2;
+                border-width: 2px;
+                border-color: Palette.line;
+                border-radius: 12px;
+                Text {
+                    text: Model.ota_host == "" ? "Not set — tap to enter the Pi address" : Model.ota_host;
+                    font-size: Palette.small ? 17px : (compact ? 20px : 25px);
+                    font-weight: 600;
+                    color: Model.ota_host == "" ? Palette.faint : Palette.ink;
+                    x: 16px;
+                    height: 100%;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    enabled: !Model.ota_busy;
+                    clicked => { Model.ota_select_host(); }
+                }
+            }
+        }
+        Text {
+            text: Model.ota_status;
+            font-size: compact ? 16px : 19px;
+            font-weight: 600;
+            color: Palette.dim;
+            wrap: word-wrap;
+        }
+        if Model.ota_percent >= 0: Rectangle {
+            height: 14px;
+            background: Palette.panel2;
+            border-radius: 7px;
+            Rectangle {
+                x: 0; y: 0;
+                width: parent.width * Model.ota_percent / 100;
+                height: 100%;
+                background: Palette.batt;
+                border-radius: 7px;
+            }
+        }
+        HorizontalLayout {
+            spacing: 14px;
+            PillBtn {
+                text: "CHECK FOR UPDATE";
+                bg: Model.ota_busy ? Palette.btnbg : Palette.inv;
+                fg: Model.ota_busy ? Palette.faint : #0b0b18;
+                clicked => { Model.ota_check(); }
+            }
+            if Model.ota_can_install: PillBtn {
+                text: "INSTALL";
+                bg: Palette.batt;
+                fg: #0b0b18;
+                clicked => { Model.ota_install(); }
+            }
+        }
+        if !compact: Text {
+            text: "Updates come from the Pi daemon on your network and are verified against the signing key in this firmware. Nothing updates on its own; the panel restarts once after INSTALL.";
+            font-size: 18px;
+            color: Palette.dim;
+            wrap: word-wrap;
+        }
+    }
+
+    // ---- host editor ----
+    if Model.ota_editing: VerticalLayout {
+        spacing: compact ? 7px : 10px;
+        alignment: start;
+        VerticalLayout {
+            spacing: 4px;
+            Text { text: "DAEMON HOST"; font-size: 15px; font-weight: 700; color: Palette.faint; }
+            Rectangle {
+                height: Palette.small ? 46px : (compact ? 52px : 64px);
+                background: Palette.panel2;
+                border-width: 2px;
+                border-color: Model.ota_error != "" ? Palette.bad : Palette.inv;
+                border-radius: 12px;
+                Text {
+                    text: Model.ota_edit_value + "|";
+                    font-size: Palette.small ? 22px : (compact ? 26px : 32px);
+                    font-weight: 600;
+                    color: Palette.ink;
+                    x: 16px; height: 100%;
+                    vertical-alignment: center;
+                }
+            }
+            if Model.ota_error != "": Text {
+                text: Model.ota_error;
+                font-size: compact ? 15px : 17px;
+                font-weight: 600;
+                color: Palette.bad;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout { spacing: 8px;
+                KbBtn { text: "1"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "2"; compact: compact; ota: true; horizontal-stretch: 1; }
+                KbBtn { text: "3"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "4"; compact: compact; ota: true; horizontal-stretch: 1; }
+                KbBtn { text: "5"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "6"; compact: compact; ota: true; horizontal-stretch: 1; }
+                KbBtn { text: "7"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "8"; compact: compact; ota: true; horizontal-stretch: 1; }
+                KbBtn { text: "9"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "0"; compact: compact; ota: true; horizontal-stretch: 1; }
+            }
+            HorizontalLayout { spacing: 8px;
+                KbBtn { text: "q"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "w"; compact: compact; ota: true; horizontal-stretch: 1; }
+                KbBtn { text: "e"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "r"; compact: compact; ota: true; horizontal-stretch: 1; }
+                KbBtn { text: "t"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "y"; compact: compact; ota: true; horizontal-stretch: 1; }
+                KbBtn { text: "u"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "i"; compact: compact; ota: true; horizontal-stretch: 1; }
+                KbBtn { text: "o"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "p"; compact: compact; ota: true; horizontal-stretch: 1; }
+            }
+            HorizontalLayout { spacing: 8px;
+                KbBtn { text: "a"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "s"; compact: compact; ota: true; horizontal-stretch: 1; }
+                KbBtn { text: "d"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "f"; compact: compact; ota: true; horizontal-stretch: 1; }
+                KbBtn { text: "g"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "h"; compact: compact; ota: true; horizontal-stretch: 1; }
+                KbBtn { text: "j"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "k"; compact: compact; ota: true; horizontal-stretch: 1; }
+                KbBtn { text: "l"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "⌫"; compact: compact; ota: true; horizontal-stretch: 1; }
+            }
+            HorizontalLayout { spacing: 8px;
+                KbBtn { text: "z"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "x"; compact: compact; ota: true; horizontal-stretch: 1; }
+                KbBtn { text: "c"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "v"; compact: compact; ota: true; horizontal-stretch: 1; }
+                KbBtn { text: "b"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "n"; compact: compact; ota: true; horizontal-stretch: 1; }
+                KbBtn { text: "m"; compact: compact; ota: true; horizontal-stretch: 1; } KbBtn { text: "."; compact: compact; ota: true; horizontal-stretch: 1; }
+                KbBtn { text: "-"; compact: compact; ota: true; horizontal-stretch: 1; }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 14px;
+            PillBtn {
+                text: "CANCEL";
+                clicked => { Model.ota_cancel(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            PillBtn {
+                text: "DONE";
+                bg: Palette.inv;
+                fg: #0b0b18;
+                clicked => { Model.ota_done(); }
+            }
+        }
+    }
+}
+
 export component SettingsScreen inherits Rectangle {
     property <bool> compact: Palette.compact || Palette.small;
     VerticalLayout {
@@ -553,10 +736,17 @@ export component SettingsScreen inherits Rectangle {
                     fg: Model.settings_tab == 2 ? #0b0b18 : Palette.peach;
                     clicked => { Model.settings_tab_select(2); }
                 }
+                PillBtn {
+                    text: "UPDATE";
+                    bg: Model.settings_tab == 3 ? Palette.inv : Palette.btnbg;
+                    fg: Model.settings_tab == 3 ? #0b0b18 : Palette.peach;
+                    clicked => { Model.settings_tab_select(3); }
+                }
             }
             if Model.settings_tab == 0: DevicesSettings { vertical-stretch: 1; }
             if Model.settings_tab == 1: NetworkSettings { vertical-stretch: 1; }
             if Model.settings_tab == 2: MqttSettings { vertical-stretch: 1; }
+            if Model.settings_tab == 3: UpdateSettings { vertical-stretch: 1; }
         }
     }
 }

@@ -256,6 +256,18 @@ fn main() -> anyhow::Result<()> {
         }
     );
 
+    // OTA rollback confirm (OTA.md): display init was attempted and
+    // the framebuffer is up, so this boot demonstrably works — confirm
+    // the running image, cancelling bootloader rollback for a freshly
+    // OTA-installed image (harmless on a factory/USB image). The OTA
+    // transport itself is staged for this variant (no network stack
+    // yet); partitions + rollback land now so a later transport does
+    // not need another partition change.
+    match open_solar_esp32_common::ota::mark_running_valid() {
+        Ok(()) => log::info!("ota: running image confirmed (rollback cancelled)"),
+        Err(e) => log::warn!("{e}"),
+    }
+
     let mut state = m::SystemState::empty();
     let mut meter = CpuMeter::new();
     let mut temp = CpuTemp::new();

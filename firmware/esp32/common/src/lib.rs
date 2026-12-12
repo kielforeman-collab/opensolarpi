@@ -31,6 +31,10 @@
 //! - Brand selection (`selection`): the installed inverter/battery
 //!   registry keys the settings picker cycles through, persisted by
 //!   the variants in NVS; default ruixu/ruixu (the reference install).
+//! - OTA client (`ota`): panel-side firmware update from the Pi daemon —
+//!   signed manifest (RSA-3072, never ECDSA per AR2026-006), explicit
+//!   CHECK/INSTALL taps only, streaming download into the inactive slot
+//!   with SHA-256 verification and bootloader rollback. See OTA.md.
 //! - MQTT client (`mqtt`): client only, broker is Mosquitto on the Pi.
 //!   Publishes fresh telemetry under `{prefix}/panel/{id}/…`, retained
 //!   status with LWT, subscribes only to the daemon's `{prefix}/status`.
@@ -54,6 +58,7 @@ pub mod gateway;
 pub mod inverters;
 pub mod modbus;
 pub mod mqtt;
+pub mod ota;
 pub mod scanner;
 pub mod selection;
 #[cfg(target_os = "espidf")]

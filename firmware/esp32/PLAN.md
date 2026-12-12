@@ -516,26 +516,44 @@ Kiel (or Gemini, reviewing) can check.
   period (duration Kiel's call). Exit: no crashes, no frozen readings, no
   memory growth over the soak; issues logged and fixed or listed.
 
-## 9. OTA and updates (open design)
+## 9. OTA and updates (decided Dec 12, 2026)
 
-- ESP-IDF OTA (two app partitions, rollback on failed boot) is the planned
-  mechanism; signing with **RSA-3072** (see §3).
-- **Undecided — decision needed (§11):** where updates come from. Options:
-  (a) USB flash via `espflash` (simplest, no network dependency);
-  (b) network OTA served from the Pi daemon (consistent with the main app's
-  OTA flow, but couples the panel to the Pi);
-  (c) both, USB as fallback. Recommendation in this plan: (c), USB first,
-  network second — but it is Kiel's call.
-- The panel must never auto-update without an explicit action. An update is
-  started from the Settings screen or over USB, never silently.
-- **Status Dec 9, 2026 — correction:** no OTA download/apply code exists yet.
-  `common/model/src/ota.rs` is policy-only: it validates that an update is
-  RSA-3072 signed (ECDSA forbidden per advisory AR2026-006) and explicitly
-  triggered, and rejects silent background auto-updates — but it downloads
-  nothing and writes no flash. The working update path today is USB flash via
-  `espflash` with a prebuilt `.bin` (goal 6). Downloading updates over the
-  internet from Settings is not built; it stays a future option under the
-  undecided source question (Q9, §11).
+Full design: `OTA.md`. Summary:
+
+- **Decided (Kiel, Dec 12, 2026): network OTA served from the Pi
+  daemon**, USB `espflash` as fallback. The panel GETs
+  `http://{daemon_host}:8080/api/v1/firmware/{variant}/manifest.json`
+  then `.../firmware.bin` (variants `muse-p4`, `agc-p4`,
+  `crowpanel-s3`, `crowpanel-s3-small`). The daemon host is a panel
+  setting (NVS `ota_host`, separate from the MQTT broker host);
+  default empty = check unavailable, an honest state.
+- **Signing: RSA-3072** PKCS#1 v1.5 SHA-256 over a canonical payload
+  (variant, version, size, image SHA-256). ECDSA is forbidden
+  (AR2026-006). Secure-boot eFuse enabling remains Kiel's explicit
+  yes and is not enabled; verification is application-level. The
+  embedded public key is an empty placeholder until Kiel generates
+  the release keypair and embeds the DER — until then CHECK reports
+  the offered version but INSTALL is refused.
+- **Never silent:** explicit CHECK and INSTALL taps in
+  Settings → UPDATE; INSTALL only for a signature-verified, strictly
+  newer version (no downgrade). Any failure aborts the inactive slot
+  and leaves the running firmware untouched.
+- **Partitions:** dual OTA slots in every variant (muse/agc 8 MB
+  slots on 32 MB flash; crowpanel 1.5 MB slots on 4 MB), custom
+  partition table + `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`. The
+  new image confirms itself after a successful boot or the
+  bootloader rolls back. NVS is separate and survives OTA.
+  **The partition change requires one USB reflash**; OTA works from
+  then on.
+- **Staging:** muse transport is wired (Settings → UPDATE, OTA
+  thread in `common::ota`). agc and crowpanel get partitions +
+  rollback + mark-valid only — agc has no network stack and
+  crowpanel Wi-Fi is not built yet, so their transport is staged;
+  the crowpanel drawer says `UPDATE: USB ONLY (NO WI-FI YET)`.
+- **Status:** panel half implemented and host-tested (including a
+  real openssl RSA-3072 sign/verify vector); daemon serving is a
+  separate job. Nothing has run on hardware — see the
+  hardware-gated checklist in `OTA.md`.
 
 ## 10. Risks & open questions
 
@@ -552,7 +570,7 @@ an owner.
 | Q6 | Isolated RS485 transceiver parts + wiring (physical schematic predates this board and is on hold) | Kiel's go-ahead on the schematic redraw, then hardware choice | RS485 bring-up (§8 P2/P3) |
 | Q7 | Speaker fitted for the tap chirp? | Check board on arrival (§2) | Chirp (§6) |
 | Q8 | Slint licence: GPLv3 obligations acceptable, or commercial licence? | Kiel (§11) | Shipping, not building |
-| Q9 | OTA source: USB only, Pi-served, or both? | Kiel (§11) | Phase 2+ (§9) |
+| Q9 | OTA source — **DECIDED Dec 12, 2026:** Pi-daemon-served network OTA, USB fallback (§9, OTA.md). Panel half implemented; daemon serving + hardware verification open. | Kiel (decided); daemon job + hardware | First OTA release |
 | Q10 | Confirm step on generator Start/Stop? | Kiel (§11) | Phase 5 |
 | Q11 | Minimum run: whole hours 1–4 (decided) vs the "15 minute increments" remark (conflicts, possibly stale render) | Kiel (§11) | Generator screen |
 | Q12 | Does the panel command auto-start, or only display the inverter's own thresholds? Depends on Q4/Q5. | Scan results (§8 P3) | §7 fail-safe wording |
@@ -581,7 +599,7 @@ approval for the items marked **needs explicit yes**.
    whichever it is.
 4. **Secure boot / OTA signing:** RSA-3072 (not ECDSA — broken in ROM,
    AR2026-006). **Needs explicit yes.**
-5. **OTA source:** USB only / Pi-served / both (§9).
+5. **OTA source:** Pi-served network OTA + USB fallback — decided Dec 12, 2026 (§9, OTA.md).
 6. **Generator confirm step:** second-tap confirm on Start (and Stop)?
    Proposed, not decided.
 7. **Minimum run time:** whole hours 1–4, default 1 — and the "15 minute

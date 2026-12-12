@@ -1,0 +1,12 @@
+# ESP32-P4 (32 MB flash) partition table: dual OTA slots (OTA.md).
+# The running image updates the inactive slot; bootloader rollback
+# covers a bad first boot. No factory partition. 8 MB slots leave
+# ample room over the ~2 MB image target (PLAN.md section 5).
+# NOTE: changing the partition table requires ONE USB reflash; OTA
+# works from then on. NVS is its own partition and survives OTA.
+# Name,     Type, SubType, Offset,   Size,     Flags
+nvs,        data, nvs,     0x9000,   0x6000,
+phy_init,   data, phy,     0xf000,   0x1000,
+otadata,    data, ota,     0x10000,  0x2000,
+ota_0,      app,  ota_0,   0x20000,  0x800000,
+ota_1,      app,  ota_1,   0x820000, 0x800000,

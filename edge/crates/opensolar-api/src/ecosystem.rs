@@ -1,5 +1,5 @@
 use crate::poller::SharedState;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -411,6 +411,107 @@ pub async fn post_sys_ota_apply(
     }
 }
 
+/// Panel firmware variants the daemon will serve OTA images for.
+/// Allowlist, not a path join of user input: anything else is a 404,
+/// which makes traversal structurally impossible.
+pub const FIRMWARE_VARIANTS: [&str; 4] =
+    ["muse-p4", "agc-p4", "crowpanel-s3", "crowpanel-s3-small"];
+
+/// Largest panel firmware file served (P4 OTA slot is 8 MiB; margin
+/// for the manifest and future slots, refuse anything absurd).
+const MAX_FIRMWARE_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Resolve a firmware file under `{data_dir}/firmware/{variant}/`.
+/// `file` is a fixed literal from the route handler, never user input.
+fn firmware_file_path(
+    data_dir: &std::path::Path,
+    variant: &str,
+    file: &str,
+) -> Option<std::path::PathBuf> {
+    if !FIRMWARE_VARIANTS.contains(&variant) {
+        return None;
+    }
+    Some(data_dir.join("firmware").join(variant).join(file))
+}
+
+/// GET /api/v1/firmware/{variant}/manifest.json and .../firmware.bin
+///
+/// Serves the signed ESP32 panel firmware placed by the release
+/// process under `{data_dir}/firmware/{variant}/` (see
+/// firmware/esp32/OTA.md). Public on the LAN by design: panels hold
+/// no credentials, the manifest carries no secrets, and the panel
+/// verifies the RSA-3072 signature + SHA-256 before writing flash —
+/// a tampered or substituted image is refused on-device. The daemon
+/// itself never signs or modifies these files.
+async fn serve_firmware_file(
+    state: &SharedState,
+    variant: &str,
+    file: &str,
+    content_type: &str,
+) -> Response {
+    let Some(path) = firmware_file_path(&state.data_dir, variant, file) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "unknown firmware variant" })),
+        )
+            .into_response();
+    };
+    let meta = match tokio::fs::metadata(&path).await {
+        Ok(m) if m.is_file() => m,
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "error": "no firmware published for variant",
+                    "variant": variant,
+                })),
+            )
+                .into_response();
+        }
+    };
+    if meta.len() > MAX_FIRMWARE_FILE_BYTES {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "firmware file too large" })),
+        )
+            .into_response();
+    }
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, content_type.to_string()),
+                (header::CONTENT_LENGTH, bytes.len().to_string()),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": "no firmware published for variant",
+                "variant": variant,
+            })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn get_firmware_manifest(
+    State(state): State<Arc<SharedState>>,
+    Path(variant): Path<String>,
+) -> Response {
+    serve_firmware_file(&state, &variant, "manifest.json", "application/json").await
+}
+
+pub async fn get_firmware_image(
+    State(state): State<Arc<SharedState>>,
+    Path(variant): Path<String>,
+) -> Response {
+    serve_firmware_file(&state, &variant, "firmware.bin", "application/octet-stream").await
+}
+
 pub async fn post_sys_ota_rollback(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
     // F3: same serialization as apply — see `post_sys_ota_apply`.
     let _ota_guard = state.ota_lock.lock().await;
@@ -772,5 +873,25 @@ mod tests {
         assert!(validate_ota_mldsa87_public_key_hex(&"ab".repeat(2593)).is_err());
         // Old 64-char Ed25519 length is not a key anymore
         assert!(validate_ota_mldsa87_public_key_hex(&"ab".repeat(32)).is_err());
+    }
+    #[test]
+    fn firmware_path_allowlist_rejects_traversal_and_unknown_variants() {
+        let dir = std::path::Path::new("/data");
+        for v in FIRMWARE_VARIANTS {
+            assert_eq!(
+                firmware_file_path(dir, v, "manifest.json"),
+                Some(dir.join("firmware").join(v).join("manifest.json"))
+            );
+        }
+        for bad in [
+            "../etc",
+            "..",
+            "muse-p4/../agc-p4",
+            "unknown",
+            "",
+            "MUSE-P4",
+        ] {
+            assert_eq!(firmware_file_path(dir, bad, "firmware.bin"), None, "{bad}");
+        }
     }
 }
