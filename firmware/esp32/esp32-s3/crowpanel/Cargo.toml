@@ -15,6 +15,13 @@ path = "src/main.rs"
 # `cargo test --target x86_64-unknown-linux-gnu`; the ESP target is never
 # test-built, so the built-in harness costs nothing there.
 
+[features]
+# 480x320 small panel (ESP32-S3, SPI ILI9488-class, UNVERIFIED board):
+# swaps the 800x480 RGB CrowPanel UI/driver for the purpose-built
+# essentials layout in src/screens_small.rs + src/display_small.rs.
+# build.sh builds both images; see PLAN.md.
+panel-480x320 = []
+
 [profile.release]
 opt-level = "s"
 

@@ -8,7 +8,7 @@
 # Variants (separate target dirs, so parallel builds are safe):
 #   muse       ESP32-P4, Slint GUI, 10.1" DSI 1280x800
 #   agc        ESP32-P4, green wireframe, 1280x800 + 800x480
-#   crowpanel  ESP32-S3, clean-room UI, 7" RGB 800x480
+#   crowpanel  ESP32-S3, clean-room UI, 7" RGB 800x480 + 480x320 small panel
 #
 # Usage:
 #   firmware/esp32/build.sh [--timings] [--dry-run] [--help]
