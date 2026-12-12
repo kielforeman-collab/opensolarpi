@@ -41,7 +41,13 @@ stays intact and is still the boot default.
   bottom tabs (FLOW / BATTERY / HISTORY / GENERATOR), hamburger drawer,
   Battery detail with 10 packs on 2 pages of 5.
 - **Switching:** the AGC menu's ninth row ("CLEAN-ROOM UI") switches
-  into it; the Crow drawer's sixth row ("AGC UI") switches back.
+  into it; the Crow drawer's seventh row ("AGC UI") switches back.
+- **Networking (Dec 12):** Ethernet only (P4 has no Wi-Fi radio) +
+  MQTT publishing + OTA check/install, configured on the NETWORK
+  screen (ETHERNET | MQTT | UPDATE tabs + keyboard, `src/network.rs`)
+  reachable from both UIs — wireframe menu/Settings NETWORK row,
+  Crow drawer NETWORK row with link state. DHCP/static edits apply
+  on reboot; MQTT/OTA apply live. UNVERIFIED on hardware.
 - **Scaling:** the Crow layout is hardcoded 800x480. It draws in
   800x480 *logical* coordinates through a `CrowFb` scaling wrapper —
   identity at 800x480, uniform 1.6x (vertically centred) at 1280x800,
@@ -84,7 +90,10 @@ both sizes, all three Crow themes).
   policy as muse. Menu/card taps work once `Touch::new` is wired with
   confirmed pins (SDA/SCL, 0x5D vs 0x14).
 - Sound toggle is in-memory only (no NVS persistence yet).
-- Network screen shows config from the model; no live link detection yet.
+- Networking wired (above) but UNVERIFIED on hardware; RMII pins/PHY
+  are placeholders (PLAN.md Q1), so the link may never come up until
+  they are set from the board schematic — the panel runs offline
+  meanwhile.
 - Generator Start/Stop stays LOCKED until a live Modbus scan verifies
   the link (same rule as muse).
 - Panel timing is UNVERIFIED (PLAN.md Q1) — same placeholders as muse.

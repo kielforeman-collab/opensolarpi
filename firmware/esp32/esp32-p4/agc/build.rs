@@ -34,8 +34,11 @@
 // - Host builds (the renderer draws both sizes in one binary):
 //   the union, 2, 3, 4, 5, 6, 8, 9, 13, 14.
 // Weight: scale 2 renders Regular, scale >= 3 renders SemiBold.
-// Charset: scales 2-6, 8 and 9 get the full UI set (A-Z, 0-9, space
-// and the punctuation/markers the screens use); scales 13 and 14 only
+// Charset: scales 2-5 additionally bake lowercase + the keyboard
+// symbol layer (the Network screen edits case-sensitive MQTT
+// credentials — same change the S3 CrowPanel made Dec 12); scales
+// 6, 8 and 9 get the full UI set (A-Z, 0-9, space and the
+// punctuation/markers the screens use); scales 13 and 14 only
 // ever render a percentage, so they alone get digits + '%'. Scale 8
 // must be full: at 1280x800 it is the 1.6x image of logical scale 5
 // (hero values like "6.53 KW"), which are full strings. Scale 9 is
@@ -60,6 +63,12 @@ use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont};
 /// scale 13 (the 1.6x image of logical scale 8, the battery SoC) is
 /// percentage-only.
 const CHARSET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:%/-+()<>=°·!▲▼✓—,;";
+/// Scales 2-5 additionally bake lowercase + the keyboard symbol
+/// layer: the Network screen's MQTT editor is case-sensitive, so
+/// its labels, values and edit buffer must render truthfully.
+/// (Scale 5 is the 1.6x image of logical scale 3, which the
+/// scaled-backport host renders use for Network values/keys.)
+const CHARSET_TEXT: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .:%/-+()<>=°·!▲▼✓—,;@#$^&*_[]{}'\"?\\`~|";
 /// Scales 13/14 only ever render a percentage ("82%") — or "—%" when
 /// no live SoC has been polled yet (live mode boots empty).
 const CHARSET_BIG: &str = "0123456789%—";
@@ -78,10 +87,10 @@ fn em_px(scale: u8) -> f32 {
 }
 
 fn charset_for(scale: u8) -> &'static str {
-    if scale == 13 || scale == 14 {
-        CHARSET_BIG
-    } else {
-        CHARSET
+    match scale {
+        13 | 14 => CHARSET_BIG,
+        2..=5 => CHARSET_TEXT,
+        _ => CHARSET,
     }
 }
 

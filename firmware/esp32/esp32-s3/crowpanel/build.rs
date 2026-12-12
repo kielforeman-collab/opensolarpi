@@ -23,8 +23,11 @@
 // so Inter's cap height matches the old 5x7 glyph height):
 // 2 -> 19 px, 3 -> 29 px, 4 -> 38 px, 5 -> 48 px, 8 -> 77 px.
 // Weight: scale 2 renders Regular, scale >= 3 renders SemiBold.
-// Charset: scales 2-5 get the full UI set (A-Z, 0-9, space and the
-// punctuation/markers the screens use); scale 8 only ever renders a
+// Charset: scales 2-3 get printable ASCII + markers (the Network
+// screen's keyboard and field values are mixed-case — SSIDs and
+// passwords are case-sensitive, so lowercase and the symbol layer
+// must render as typed); scales 4-5 keep the all-caps UI set (hero
+// values never show typed text); scale 8 only ever renders a
 // percentage, so it gets digits + '%'.
 //
 // Reproducibility: the subsets in `assets/` were made from Inter
@@ -37,10 +40,14 @@ use std::path::PathBuf;
 
 use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont};
 
-/// UI charset for scales 2-5: A-Z, 0-9, space, punctuation/markers.
+/// UI charset for scales 4-5: A-Z, 0-9, space, punctuation/markers.
 /// (`,` and `;` are in there because the Flow and Charging cards
 /// actually use them — the old 5x7 font silently dropped both.)
 const CHARSET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .:%/-+()<>=°·!▲▼✓—,;";
+/// Scales 2-3 additionally bake lowercase + the keyboard symbol
+/// layer (printable ASCII; the subset TTFs already carry it — see
+/// assets/README.md). Typed values render exactly as entered.
+const CHARSET_TEXT: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .:%/-+()<>=°·!▲▼✓—,;@#$^&*_[]{}'\"?\\`~|";
 /// Scale 8 only ever renders a percentage ("82%") — or "—%" when
 /// no live SoC has been polled yet (live mode boots empty).
 const CHARSET_BIG: &str = "0123456789%—";
@@ -54,10 +61,10 @@ fn em_px(scale: u8) -> f32 {
 }
 
 fn charset_for(scale: u8) -> &'static str {
-    if scale == 8 {
-        CHARSET_BIG
-    } else {
-        CHARSET
+    match scale {
+        8 => CHARSET_BIG,
+        2 | 3 => CHARSET_TEXT,
+        _ => CHARSET,
     }
 }
 

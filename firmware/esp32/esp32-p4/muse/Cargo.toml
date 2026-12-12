@@ -22,8 +22,8 @@ opt-level = "z"
 
 [dependencies]
 # Shared code for all ESP32 variants (cpu, DSI display, GT911 touch,
-# Modbus frame layer) — see ../../common/src/lib.rs. Variant-specific
-# bits (Slint UI + glue, network, chirp, platform) stay here.
+# Ethernet, Modbus frame layer) — see ../../common/src/lib.rs.
+# Variant-specific bits (Slint UI + glue, chirp, platform) stay here.
 open-solar-esp32-common = { path = "../../common" }
 open-solar-esp32-model = { path = "../../common/model" }
 log = "0.4"
@@ -43,12 +43,10 @@ slint = { version = "1.19", default-features = false, features = ["compat-1-2", 
 # crates are gated to the ESP target. The firmware bin still gets them
 # all — its code is ESP-only and never host-built.
 esp-idf-svc = { version = "0.54", features = ["critical-section", "embassy-time-driver", "embassy-sync"] }
-# Direct dep: the firmware uses `esp_idf_hal::` paths (chirp/modbus/touch)
-# and `embedded_svc::` paths (network) directly, so both crates must be
-# listed here — relying on them as transitive deps of esp-idf-svc does
-# not make their names resolvable.
+# Direct dep: the firmware uses `esp_idf_hal::` paths (chirp/modbus)
+# directly, so the crate must be listed here — relying on it as a
+# transitive dep of esp-idf-svc does not make its name resolvable.
 esp-idf-hal = "0.48"
-embedded-svc = "0.29"
 # Remove `generic-queue-8` if you plan to use `embassy-time` WITH `embassy-executor`
 embassy-time = { version = "0.5", features = ["generic-queue-8"] }
 

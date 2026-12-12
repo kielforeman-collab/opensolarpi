@@ -25,6 +25,8 @@ log = "0.4"
 esp-idf-svc = { version = "0.54", features = ["critical-section", "embassy-time-driver", "embassy-sync"] }
 # Direct dep: touch/dsi/modbus use `esp_idf_hal::` paths directly.
 esp-idf-hal = "0.48"
+# Direct dep: eth uses `embedded_svc::ipv4::` paths directly.
+embedded-svc = "0.29"
 
 [workspace]
 # Standalone crate (like agc/crowpanel): keeps cargo from walking up to

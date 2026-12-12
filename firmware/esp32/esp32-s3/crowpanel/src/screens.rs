@@ -23,7 +23,10 @@
 //!   the firmware's demo values are equally simulated and clearly
 //!   labelled DEMO on screen.
 //! - There is NO dedicated Settings screen in the mockup — only the
-//!   Settings section inside the drawer. This crate matches that.
+//!   Settings section inside the drawer. This crate matches that,
+//!   plus the Network screen (Dec 12, Kiel): the drawer's NETWORK
+//!   row opens WIFI | MQTT | UPDATE tabs with a keyboard overlay
+//!   (`network.rs`, shared with the 480x320 layout).
 //! - Generator Start/Stop lives ONLY on the Generator screen and stays
 //!   LOCKED (disabled, with a locked note) until a live Modbus link is
 //!   verified — it is never wired to real hardware control here.
@@ -42,6 +45,7 @@ use open_solar_esp32_common::selection::BrandSelection;
 
 use crate::fb::Fb;
 use crate::font::AtlasFont;
+use crate::network::{self, NetGeom};
 use crate::theme::{Palette, Theme};
 use open_solar_esp32_model as m;
 
@@ -63,15 +67,18 @@ pub enum CrowScreen {
     Battery,
     History,
     Generator,
+    /// Wi-Fi / MQTT / OTA settings (drawer NETWORK row; no bottom tab).
+    Network,
 }
 
 impl CrowScreen {
-    pub const ALL: [CrowScreen; 5] = [
+    pub const ALL: [CrowScreen; 6] = [
         CrowScreen::Flow,
         CrowScreen::Charging,
         CrowScreen::Battery,
         CrowScreen::History,
         CrowScreen::Generator,
+        CrowScreen::Network,
     ];
 
     /// Bottom-tab index, or None for Charging (drawer only).
@@ -81,7 +88,7 @@ impl CrowScreen {
             CrowScreen::Battery => Some(1),
             CrowScreen::History => Some(2),
             CrowScreen::Generator => Some(3),
-            CrowScreen::Charging => None,
+            CrowScreen::Charging | CrowScreen::Network => None,
         }
     }
 }
@@ -96,6 +103,8 @@ pub struct Ui {
     pub battery_page: u8,
     /// Milliseconds since boot, for the flow-dot crawl (colour themes).
     pub anim_ms: u64,
+    /// Network screen tab: 0 WIFI, 1 MQTT, 2 UPDATE.
+    pub net_tab: u8,
 }
 
 impl Default for Ui {
@@ -106,6 +115,7 @@ impl Default for Ui {
             drawer_open: false,
             battery_page: 0,
             anim_ms: 0,
+            net_tab: 0,
         }
     }
 }
@@ -127,6 +137,25 @@ pub enum Action {
     CycleInverter,
     /// Drawer BATTERY row: cycle the installed battery brand.
     CycleBattery,
+    /// Network screen tab pill: 0 WIFI, 1 MQTT, 2 UPDATE.
+    NetTab(u8),
+    WifiToggle,
+    /// Wi-Fi field row: 0 SSID, 1 password.
+    WifiField(u8),
+    MqttToggle,
+    /// MQTT field row: 0 host, 1 port, 2 user, 3 pass, 4 id, 5 prefix.
+    MqttField(u8),
+    OtaHostField,
+    OtaCheck,
+    OtaInstall,
+    /// One keyboard key ("\u{232b}" = backspace, " " = space).
+    Key(&'static str),
+    KeyShift,
+    KeySymbols,
+    KeyDone,
+    KeyCancel,
+    KeyNext,
+    ToggleShowPass,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,6 +203,10 @@ pub struct Layout {
     pub brand_batt_row: Rect,
     pub theme_light_btn: Rect,
     pub theme_dark_btn: Rect,
+    /// Drawer NETWORK row (link state -> Network screen).
+    pub drawer_network: Rect,
+    /// Network screen + keyboard geometry (shared with 480x320).
+    pub net: NetGeom,
 }
 
 impl Layout {
@@ -210,6 +243,8 @@ impl Layout {
             brand_batt_row: Rect::new(8, 326, 280, 34),
             theme_light_btn: Rect::new(16, 384, 128, 36),
             theme_dark_btn: Rect::new(152, 384, 128, 36),
+            drawer_network: Rect::new(8, 440, 280, 36),
+            net: NetGeom::for_800x480(),
         }
     }
 }
@@ -304,12 +339,16 @@ pub fn render(fb: &mut Fb, s: &m::SystemState, ui: &Ui) {
         CrowScreen::Battery => render_battery(fb, &s, ui, &pal),
         CrowScreen::History => render_history(fb, &s, ui, &pal),
         CrowScreen::Generator => render_generator(fb, &s, ui, &pal),
+        CrowScreen::Network => {
+            network::render_network(fb, &s, ui, &Layout::for_800x480().net, &pal)
+        }
     }
     render_strip(fb, &s, ui, &pal);
     render_tabbar(fb, ui, &pal);
     if ui.drawer_open {
         render_drawer(fb, &s, ui, &pal);
     }
+    network::render_keyboard_overlay(fb, &s, &Layout::for_800x480().net, &pal);
 }
 
 /// Card outline in the theme's weight, with the node colour on top in
@@ -1223,10 +1262,9 @@ fn render_drawer(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     draw_theme_btn(fb, light_btn, "LIGHT", ui.theme == Theme::Light);
     draw_theme_btn(fb, dark_btn, "DARK", ui.theme == Theme::Dark);
 
-    // Running version + honest OTA state. The OTA transport is staged
-    // (no Wi-Fi stack yet — OTA.md), so the drawer says USB-only
-    // instead of offering a check that cannot run. Three short lines:
-    // the drawer is 296 px and scale-2 text fits ~24 chars.
+    // Running version + the NETWORK row (Wi-Fi station / MQTT / OTA
+    // settings, with live link state). The drawer is 296 px and
+    // scale-2 text fits ~24 chars.
     let version = open_solar_esp32_common::ota::FIRMWARE_VERSION;
     let note = if eink {
         format!("FW {version} - E-INK FIXED")
@@ -1234,8 +1272,27 @@ fn render_drawer(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         format!("FW {version}")
     };
     fb.text(16, 424, &note, 2, pal.muted);
-    fb.text(16, 442, "UPDATE: USB ONLY", 2, pal.muted);
-    fb.text(16, 460, "(NO WI-FI YET)", 2, pal.muted);
+    let net_row = lay.drawer_network;
+    fb.fill_rect(net_row.x, net_row.y, net_row.w, net_row.h, pal.soft);
+    let c = if ui.screen == CrowScreen::Network {
+        pal.accent
+    } else {
+        pal.ink
+    };
+    fb.text(
+        net_row.x + 12,
+        net_row.y + 11,
+        &network::drawer_network_label(s),
+        2,
+        c,
+    );
+    fb.text(
+        net_row.x + net_row.w - 30,
+        net_row.y + 11,
+        ">",
+        2,
+        pal.muted,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1243,7 +1300,12 @@ fn render_drawer(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
 // ---------------------------------------------------------------------------
 
 pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Option<Action> {
-    // Drawer first (it covers the left 37% of the screen).
+    // Keyboard overlay first: it covers the bottom of the panel
+    // (tabbar included) while an editor is open.
+    if let Some(a) = network::keyboard_hit(s, &lay.net, x, y) {
+        return Some(a);
+    }
+    // Drawer next (it covers the left 37% of the screen).
     if ui.drawer_open {
         if lay.drawer_close.contains(x, y) {
             return Some(Action::CloseDrawer);
@@ -1265,6 +1327,9 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Opti
         }
         if lay.brand_batt_row.contains(x, y) {
             return Some(Action::CycleBattery);
+        }
+        if lay.drawer_network.contains(x, y) {
+            return Some(Action::Goto(CrowScreen::Network));
         }
         // Theme buttons do nothing in E-ink (fixed by the outside switch).
         if ui.theme != Theme::EInk {
@@ -1319,6 +1384,7 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Opti
             }
             None
         }
+        CrowScreen::Network => network::network_hit(s, ui, &lay.net, x, y),
         CrowScreen::Generator => {
             if lay.gen_button.contains(x, y) {
                 if s.gen_locked {
@@ -1547,6 +1613,75 @@ mod tests {
         assert_eq!(
             hit_at(100, 343, &s, &ui_drawer, &lay),
             Some(Action::CycleBattery)
+        );
+    }
+
+    #[test]
+    fn network_tabs_and_keyboard_render_without_clipping() {
+        let mut s = state();
+        s.wifi.enabled = true;
+        s.wifi.ssid = "HomeNet".into();
+        s.wifi.password = "correct horse".into();
+        s.wifi.sync_edit();
+        s.wifi.status = 2;
+        s.current_ip = Some([192, 168, 1, 142]);
+        s.mqtt.enabled = true;
+        s.mqtt.host = "192.168.1.10".into();
+        s.mqtt.password = "secret".into();
+        s.mqtt.sync_edit();
+        s.ota.host = "192.168.1.10".into();
+        s.ota.status = m::ota::OtaState::Available {
+            version: m::ota::Version::new(0, 2, 0),
+        };
+        for tab in 0..3u8 {
+            for theme in [Theme::Light, Theme::Dark, Theme::EInk] {
+                let ui = Ui {
+                    screen: CrowScreen::Network,
+                    theme,
+                    net_tab: tab,
+                    ..Default::default()
+                };
+                let mut fb = Fb::new_sized(800, 480);
+                render(&mut fb, &s, &ui);
+                assert!(!fb.clipped, "network tab {tab} theme {theme:?} clipped");
+            }
+        }
+        // Keyboard overlay (Wi-Fi password, symbols layer) + drawer row.
+        s.wifi.begin_edit(1);
+        s.wifi.symbols = true;
+        for theme in [Theme::Light, Theme::Dark, Theme::EInk] {
+            let ui = Ui {
+                screen: CrowScreen::Network,
+                theme,
+                ..Default::default()
+            };
+            let mut fb = Fb::new_sized(800, 480);
+            render(&mut fb, &s, &ui);
+            assert!(!fb.clipped, "keyboard theme {theme:?} clipped");
+        }
+        s.wifi.cancel_edit();
+        let lay = Layout::for_800x480();
+        let ui = Ui {
+            drawer_open: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            hit_at(
+                lay.drawer_network.cx(),
+                lay.drawer_network.cy(),
+                &s,
+                &ui,
+                &lay
+            ),
+            Some(Action::Goto(CrowScreen::Network))
+        );
+        let ui = Ui {
+            screen: CrowScreen::Network,
+            ..Default::default()
+        };
+        assert_eq!(
+            hit_at(lay.net.tabs[2].cx(), lay.net.tabs[2].cy(), &s, &ui, &lay),
+            Some(Action::NetTab(2))
         );
     }
 
