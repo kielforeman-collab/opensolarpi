@@ -235,12 +235,11 @@ pub async fn call_tool(daemon: &Daemon, name: &str, args: &Value) -> Result<Stri
                 ));
             }
             // No daemon call, no state change: a navigation instruction
-            // for the client. The web UI honours ?view= (App.svelte);
-            // ?layout=1 selects the LCARS layout screens.
+            // for the client. The web UI honours ?view= (App.svelte).
             Ok(serde_json::to_string_pretty(&json!({
                 "view": view,
                 "layout": stem_for_view(view),
-                "deep_link": format!("/?layout=1&view={view}"),
+                "deep_link": format!("/?view={view}"),
                 "message": format!("Showing {view}."),
             }))?)
         }
@@ -294,7 +293,7 @@ mod tests {
             .await
             .unwrap();
         assert!(ok.contains("opensolarpi-energy"));
-        assert!(ok.contains("/?layout=1&view=energy"));
+        assert!(ok.contains("/?view=energy"));
     }
 
     #[tokio::test]

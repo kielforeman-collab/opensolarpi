@@ -15,7 +15,7 @@ system. No write tool exists in this server at all.
 | `get_settings` | `GET /api/v1/settings` (read-only copy) |
 | `get_alerts` | `GET /api/v1/alerts/events` (up to 50) |
 | `get_sys_status` | `GET /api/v1/sys/status` |
-| `switch_view` | no daemon call — validates the view and returns a `/?layout=1&view=<name>` deep link for the client to open |
+| `switch_view` | no daemon call — validates the view and returns a `/?view=<name>` deep link for the client to open |
 
 ## Read-only by construction
 

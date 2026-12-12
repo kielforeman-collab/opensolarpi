@@ -6,12 +6,11 @@ use std::time::Duration;
 /// Staleness threshold for live telemetry: a snapshot older than this is
 /// stale and must be served as unknown, never as the last good value.
 ///
-/// Grounded in the GUI convention, not invented: both the native and web
-/// layout renderers treat a snapshot older than 5 s as stale
+/// Grounded in the GUI convention, not invented: the native layout
+/// renderer treats a snapshot older than 5 s as stale
 /// (`pi-native-egui/src/layout_render.rs` schema §5.1, "at most 5 s old";
-/// `pi-native-egui/src/main.rs` `elapsed() <= Duration::from_secs(5)`;
-/// `web/src/lib/components/LayoutRenderer.svelte`
-/// `now - snapshotAt <= 5000`). It also matches the daemon's own cadence:
+/// `pi-native-egui/src/main.rs` `elapsed() <= Duration::from_secs(5)`).
+/// It also matches the daemon's own cadence:
 /// the default poll interval is 2 s (`AppConfig::default`
 /// `poll_interval_ms: 2000`), so 5 s is ~2 missed polls plus margin, and
 /// the off-grid supervisor and automation loops both tick every 5 s, so a

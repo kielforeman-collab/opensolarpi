@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Stamp the shared LCARS navigation widget into every layout screen.
 //
-// The 20 screens exist twice — pi-native-egui/layouts/ (embedded in the
-// Pi GUI) and web/src/lib/layouts/ (web preview) — byte-identical,
-// enforced by the egui guard test `web_layout_copies_match_embedded`.
-// Each screen used to carry a hand-copied nav button-group; the single
-// source of truth is now layouts/shared-nav.json.
+// The 20 screens live in pi-native-egui/layouts/ (embedded in the
+// Pi GUI). Each screen used to carry a hand-copied nav button-group;
+// the single source of truth is now layouts/shared-nav.json. (The web
+// app carried a second copy for its dev-only layout preview until
+// Dec 12, 2026, when the web layout renderer was deleted.)
 //
 // Usage:
 //   node layouts/generate-nav.mjs           regenerate (writes changes)
@@ -33,7 +33,7 @@ const root =
     ? path.resolve(args[rootIdx + 1])
     : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-const HOMES = ['pi-native-egui/layouts', 'web/src/lib/layouts'];
+const HOMES = ['pi-native-egui/layouts'];
 
 const def = JSON.parse(
   fs.readFileSync(path.join(root, 'layouts/shared-nav.json'), 'utf8')

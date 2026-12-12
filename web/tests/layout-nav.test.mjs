@@ -1,5 +1,5 @@
 // Shared LCARS nav: layouts/shared-nav.json is the single source of
-// truth, stamped into all 20 screens in both homes by
+// truth, stamped into all 20 egui screens by
 // layouts/generate-nav.mjs. These tests fail loudly if a stamped copy
 // goes stale, and prove regeneration is idempotent and propagates.
 import { test } from 'node:test';
@@ -23,8 +23,7 @@ function sandbox() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'osp-nav-'));
   for (const rel of [
     'layouts',
-    'pi-native-egui/layouts',
-    'web/src/lib/layouts'
+    'pi-native-egui/layouts'
   ]) {
     fs.mkdirSync(path.join(root, rel), { recursive: true });
     for (const f of fs.readdirSync(path.join(repoRoot, rel))) {
@@ -35,7 +34,7 @@ function sandbox() {
 }
 
 function layoutFiles(root) {
-  return ['pi-native-egui/layouts', 'web/src/lib/layouts'].flatMap((home) =>
+  return ['pi-native-egui/layouts'].flatMap((home) =>
     fs
       .readdirSync(path.join(root, home))
       .filter((f) => f.endsWith('.lcars.json'))
@@ -43,7 +42,7 @@ function layoutFiles(root) {
   );
 }
 
-test('stamped nav in both homes matches layouts/shared-nav.json', () => {
+test('stamped nav matches layouts/shared-nav.json', () => {
   const res = run(repoRoot, '--check');
   assert.equal(res.status, 0, res.stderr);
 });
@@ -60,7 +59,7 @@ test('regeneration is idempotent and propagates a shared-definition change', () 
     );
 
     // Rename a label in the shared definition (and its active map):
-    // every one of the 40 stamped copies must follow.
+    // every one of the 20 stamped copies must follow.
     const defPath = path.join(root, 'layouts/shared-nav.json');
     const def = JSON.parse(fs.readFileSync(defPath, 'utf8'));
     def.items[1].label = 'ENERGY USE';
@@ -84,7 +83,7 @@ test('hand-editing a stamped nav copy fails the check', () => {
   try {
     const file = path.join(
       root,
-      'web/src/lib/layouts/opensolarpi-energy.lcars.json'
+      'pi-native-egui/layouts/opensolarpi-energy.lcars.json'
     );
     fs.writeFileSync(
       file,

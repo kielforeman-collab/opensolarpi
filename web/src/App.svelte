@@ -101,20 +101,6 @@
 
   let activeView = $state<View>(initialView);
   let settingsSection = $state<SettingsSection>('settings');
-  // Layout mode is dev-only (?layout=1): the LCARdS Studio screens are
-  // a designer preview surface, not a user surface, so there is no
-  // sidebar toggle (web cleanup P0). LayoutView — and with it the
-  // layout renderer + 20 layout JSONs — is dynamically imported only
-  // in this mode, keeping ~177 KB of JSON out of the initial bundle.
-  const layoutMode =
-    typeof window !== 'undefined' &&
-    new URLSearchParams(window.location.search).get('layout') === '1';
-  let LayoutView = $state<any>(null);
-  if (layoutMode) {
-    import('./lib/components/LayoutView.svelte').then((m) => (LayoutView = m.default));
-  }
-  // Epoch ms of the last snapshot (stale > 5 s → layout bindings show `—`).
-  let snapshotAt = $state<number | null>(null);
   let activeConn = $state<ActiveConnectionInfo>(getActiveConnection());
   // Active display theme (a theme plugin from web/src/lib/themes).
   // Applied to <html> + persisted in localStorage by applyTheme().
@@ -466,7 +452,6 @@
     stopStream = connectLiveStream(
       (s) => {
         snap = s;
-        snapshotAt = Date.now();
       },
       (c) => {
         wsConnected = c;
@@ -939,7 +924,7 @@
       </header>
     {/if}
 
-    <main class="main" class:alerts-main={activeView === 'alerts' && !layoutMode}>
+    <main class="main" class:alerts-main={activeView === 'alerts'}>
       {#if activeConn.transport === 'lan' && edgeAuth && !edgeAuth.authenticated && showAuthPanel}
         <section class="panel" style="margin-bottom:6px; border-color:var(--solar);">
           <div class="panel-header">
@@ -1038,10 +1023,10 @@
         </section>
       {/if}
 
-      {#if isMockupLayout && snap && !layoutMode}
+      {#if isMockupLayout && snap}
         <!-- Status strip (mockup layout): one status word + worst alarm
              only, always visible, with freshness so stale data is never
-             silent. The layout screens have their own strip widget. -->
+             silent. -->
         <div class="status-strip" role="status" aria-label="System status">
           <span class="ss-state">
             <span class="live-dot" class:off={!wsConnected}></span>
@@ -1066,24 +1051,7 @@
         </div>
       {/if}
 
-      {#if layoutMode}
-        <!-- LCARdS Studio layout screens (same JSONs as the native apps).
-             Works with or without a live snapshot: unbound/stale values
-             render as `—`. The layout's own nav switches views; the
-             sidebar stays in sync through activeView. -->
-        {#if LayoutView}
-        <LayoutView
-          view={activeView}
-          {snap}
-          {snapshotAt}
-          history={historyPoints}
-          {alertEvents}
-          onViewChange={(v) => goView(v)}
-        />
-        {:else}
-          <section class="panel"><p class="panel-sub" style="margin:0;">Loading layout preview…</p></section>
-        {/if}
-      {:else if activeView === 'energy'}
+      {#if activeView === 'energy'}
         <EnergyView
           {snap}
           {totals}
