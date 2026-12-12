@@ -192,6 +192,74 @@ fn rtu_conflicts(a: BusConfig, b: BusConfig) -> bool {
     false
 }
 
+/// Baud a bus runs at when the selected brand publishes no RTU
+/// settings (stub / TCP-only / unknown). Matches the boot default
+/// every variant has always used.
+pub const DEFAULT_BAUD: u32 = 9600;
+
+impl PollPlan {
+    /// Baud the inverter bus must run at for this plan.
+    pub fn inverter_baud(&self) -> u32 {
+        self.inverter_rtu.map(|c| c.baud).unwrap_or(DEFAULT_BAUD)
+    }
+
+    /// Baud the pack bus must run at for this plan.
+    pub fn packs_baud(&self) -> u32 {
+        self.packs_rtu.map(|c| c.baud).unwrap_or(DEFAULT_BAUD)
+    }
+
+    /// Baud a single shared bus must run at for this plan, or `None`
+    /// when the two devices' RTU settings conflict — no single baud
+    /// satisfies both, so the bus stays where it is (the conflict is
+    /// logged and the second-bus fallback applies; see module docs).
+    /// When only one side publishes settings, that side's baud wins;
+    /// when neither does, the default.
+    pub fn shared_baud(&self) -> Option<u32> {
+        if self.shared_bus_conflict {
+            return None;
+        }
+        Some(
+            self.inverter_rtu
+                .map(|c| c.baud)
+                .or_else(|| self.packs_rtu.map(|c| c.baud))
+                .unwrap_or(DEFAULT_BAUD),
+        )
+    }
+}
+
+/// Live baud reconfiguration a brand change needs on a two-UART
+/// variant: `Some(baud)` per bus whose target differs from what the
+/// UART currently runs at, `None` where it already matches. Pure
+/// decision — the variant crates apply it to their channels between
+/// polls (never mid-transaction) and re-probe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BaudSwitch {
+    pub inverter: Option<u32>,
+    pub packs: Option<u32>,
+}
+
+impl BaudSwitch {
+    pub fn any(&self) -> bool {
+        self.inverter.is_some() || self.packs.is_some()
+    }
+}
+
+/// Decide the live baud switch for a new plan on separate buses.
+pub fn baud_switch(current_inverter: u32, current_packs: u32, plan: &PollPlan) -> BaudSwitch {
+    BaudSwitch {
+        inverter: (plan.inverter_baud() != current_inverter).then(|| plan.inverter_baud()),
+        packs: (plan.packs_baud() != current_packs).then(|| plan.packs_baud()),
+    }
+}
+
+/// Decide the live baud switch for a new plan on one shared bus:
+/// `Some(baud)` when the agreed baud differs from current, `None`
+/// when it already matches or the plan's RTU settings conflict (no
+/// baud satisfies both devices — stay put, conflict already logged).
+pub fn shared_baud_switch(current: u32, plan: &PollPlan) -> Option<u32> {
+    plan.shared_baud().filter(|&baud| baud != current)
+}
+
 /// Maximum registers in one slot read (Modbus allows 125; 64 keeps
 /// the response inside the 256-byte buffer in `modbus::read_registers`).
 pub const MAX_SLOT_REGS: u16 = 64;
@@ -1069,6 +1137,69 @@ mod tests {
         // Unknown RTU on either side: no conflict claimed.
         let plan = PollPlan::for_system("ruixu", "ruixu", 1, 2);
         assert!(!plan.shared_bus_conflict);
+    }
+
+    #[test]
+    fn baud_switch_only_flags_buses_that_change() {
+        // SolarEdge inverter RTU is 115200, SOK packs 9600.
+        let plan = PollPlan::for_system("solaredge", "sok", 1, 2);
+        assert_eq!(plan.inverter_baud(), 115200);
+        assert_eq!(plan.packs_baud(), 9600);
+        // From the 9600/9600 boot state only the inverter bus moves.
+        let sw = baud_switch(9600, 9600, &plan);
+        assert_eq!(
+            sw,
+            BaudSwitch {
+                inverter: Some(115200),
+                packs: None
+            }
+        );
+        assert!(sw.any());
+        // Already there: nothing to do (same-baud change is a no-op).
+        assert_eq!(baud_switch(115200, 9600, &plan), BaudSwitch::default());
+        // Switching back to a 9600 inverter moves it back down live.
+        let back = PollPlan::for_system("sigenergy", "sok", 247, 2);
+        assert_eq!(baud_switch(115200, 9600, &back).inverter, Some(9600));
+    }
+
+    #[test]
+    fn baud_switch_defaults_when_brand_publishes_no_rtu() {
+        // RUiXU/RUiXU publish no panel RTU settings: both buses fall
+        // back to the default, so a bus left at another brand's baud
+        // is switched back rather than stranded there.
+        let plan = PollPlan::for_system("ruixu", "ruixu", 1, 2);
+        assert_eq!(plan.inverter_baud(), DEFAULT_BAUD);
+        assert_eq!(plan.packs_baud(), DEFAULT_BAUD);
+        assert_eq!(
+            baud_switch(115200, 19200, &plan),
+            BaudSwitch {
+                inverter: Some(DEFAULT_BAUD),
+                packs: Some(DEFAULT_BAUD)
+            }
+        );
+        assert!(!baud_switch(DEFAULT_BAUD, DEFAULT_BAUD, &plan).any());
+    }
+
+    #[test]
+    fn shared_baud_switch_agrees_or_stays_put() {
+        // Agreeing pair at a non-default baud: switch to it.
+        let plan = PollPlan::for_system("solaredge", "solaredge", 1, 2);
+        if !plan.shared_bus_conflict {
+            assert_eq!(plan.shared_baud(), Some(115200));
+            assert_eq!(shared_baud_switch(9600, &plan), Some(115200));
+            assert_eq!(shared_baud_switch(115200, &plan), None);
+        }
+        // Conflicting pair (115200 vs 9600): no baud satisfies both,
+        // stay where we are.
+        let conflict = PollPlan::for_system("solaredge", "sok", 1, 2);
+        assert!(conflict.shared_bus_conflict);
+        assert_eq!(conflict.shared_baud(), None);
+        assert_eq!(shared_baud_switch(9600, &conflict), None);
+        // Neither side publishes: default, and a stranded bus returns.
+        let plain = PollPlan::for_system("ruixu", "ruixu", 1, 2);
+        assert_eq!(plain.shared_baud(), Some(DEFAULT_BAUD));
+        assert_eq!(shared_baud_switch(115200, &plain), Some(DEFAULT_BAUD));
+        assert_eq!(shared_baud_switch(DEFAULT_BAUD, &plain), None);
     }
 
     #[test]

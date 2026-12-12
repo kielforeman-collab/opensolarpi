@@ -60,6 +60,9 @@ pub struct Rs485Channel<'d> {
     /// Instant of the last successful read on this channel. Drives
     /// `Modbus::link_live` and the fail-safe generator re-lock (PLAN.md §7).
     pub last_ok: Option<Instant>,
+    /// Baud the UART currently runs at. Tracked so a brand change can
+    /// reconfigure live (`set_baud`) instead of waiting for reboot.
+    pub baud: u32,
 }
 
 impl<'d> Rs485Channel<'d> {
@@ -80,7 +83,30 @@ impl<'d> Rs485Channel<'d> {
             verified: false,
             slave_id: 1,
             last_ok: None,
+            baud: baud.0,
         })
+    }
+
+    /// Reconfigure the UART to a new baud live (brand change to a
+    /// different-baud device — no reboot). Call only between
+    /// transactions, never mid-poll: the poll thread owns this
+    /// channel, so calling from its brand-change path quiesces
+    /// polling by construction. DE drops to receive, any partial
+    /// frame clocked in at the old baud is discarded, and `last_ok`
+    /// clears so the link reads honestly dead until the new device
+    /// answers. On error the tracked baud is left unchanged.
+    pub fn set_baud(&mut self, baud: u32) -> Result<(), ModbusError> {
+        if baud == self.baud {
+            return Ok(());
+        }
+        self.de_re.set_low()?;
+        self.uart
+            .change_baudrate(Hertz(baud))
+            .map_err(|_| ModbusError::Uart)?;
+        let _ = self.uart.clear_rx();
+        self.baud = baud;
+        self.last_ok = None;
+        Ok(())
     }
 
     /// Read `count` input/holding registers starting at `addr`.

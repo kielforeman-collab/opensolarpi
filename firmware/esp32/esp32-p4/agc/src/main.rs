@@ -43,7 +43,7 @@ use open_solar_esp32_common::demo;
 use open_solar_esp32_common::dsi::{Display, DsiConfig};
 use open_solar_esp32_common::fb::Fb;
 #[cfg(target_os = "espidf")]
-use open_solar_esp32_common::gateway::{Gateway, PollPlan, StepOutcome};
+use open_solar_esp32_common::gateway::{baud_switch, Gateway, PollPlan, StepOutcome};
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::inverters::ruixu;
 #[cfg(target_os = "espidf")]
@@ -320,8 +320,8 @@ fn main() -> anyhow::Result<()> {
     if plan.shared_bus_conflict {
         log::warn!("modbus: inverter/pack RTU settings conflict — separate UARTs in use");
     }
-    let baud_inv = plan.inverter_rtu.map(|c| c.baud).unwrap_or(9600);
-    let baud_packs = plan.packs_rtu.map(|c| c.baud).unwrap_or(9600);
+    let mut baud_inv = plan.inverter_baud();
+    let mut baud_packs = plan.packs_baud();
     log::info!(
         "modbus: UART1 TX/RX/DE GPIO {}/{}/{} @ {} baud; UART2 TX/RX/DE GPIO {}/{}/{} @ {} baud",
         modbus::UART1_TX_GPIO,
@@ -407,8 +407,9 @@ fn main() -> anyhow::Result<()> {
 
         // Brand picker changed the selection: persist, rebuild the
         // plan, clear readings (old-brand values must not show as
-        // live), and re-probe. UART baud is set at channel creation,
-        // so a different-baud brand applies fully on reboot.
+        // live), reconfigure any UART whose baud the new brands
+        // change (live, no reboot — this loop owns polling, so no
+        // poll is in flight), and re-probe.
         let want =
             BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
         if want.inverter != gateway.brands().0 || want.battery != gateway.brands().1 {
@@ -419,12 +420,36 @@ fn main() -> anyhow::Result<()> {
             );
             save_selection(&nvs, &want);
             let plan = PollPlan::for_selection(&want, ruixu::SLAVE_ID, modbus::SLAVE_PACK_MASTER);
-            if plan.inverter_rtu.map(|c| c.baud).unwrap_or(9600) != baud_inv
-                || plan.packs_rtu.map(|c| c.baud).unwrap_or(9600) != baud_packs
-            {
-                log::warn!(
-                    "modbus: selected brands need a different UART baud — applies on reboot"
-                );
+            let switch = baud_switch(baud_inv, baud_packs, &plan);
+            if let Some(baud) = switch.inverter {
+                match modbus.inverter.as_mut().map(|ch| ch.set_baud(baud)) {
+                    Some(Ok(())) => {
+                        log::info!("modbus: UART1 baud {} -> {} (live)", baud_inv, baud);
+                        baud_inv = baud;
+                    }
+                    Some(Err(e)) => log::error!(
+                        "modbus: UART1 baud switch to {} failed ({:?}) — staying at {}",
+                        baud,
+                        e,
+                        baud_inv
+                    ),
+                    None => baud_inv = baud,
+                }
+            }
+            if let Some(baud) = switch.packs {
+                match modbus.packs.as_mut().map(|ch| ch.set_baud(baud)) {
+                    Some(Ok(())) => {
+                        log::info!("modbus: UART2 baud {} -> {} (live)", baud_packs, baud);
+                        baud_packs = baud;
+                    }
+                    Some(Err(e)) => log::error!(
+                        "modbus: UART2 baud switch to {} failed ({:?}) — staying at {}",
+                        baud,
+                        e,
+                        baud_packs
+                    ),
+                    None => baud_packs = baud,
+                }
             }
             gateway.reselect(plan, &want);
             gateway.apply_to_state(&mut state);
