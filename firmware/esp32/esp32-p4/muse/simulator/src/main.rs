@@ -209,6 +209,64 @@ impl UiActions for Sim {
             s.crow_drawer_open = false;
         });
     }
+    fn settings_tab_select(&self, tab: i32) {
+        self.with_state(|s| {
+            s.settings_tab = tab.clamp(0, 2) as u8;
+            s.mqtt.cancel_edit();
+        });
+    }
+    fn mqtt_toggle(&self) {
+        self.with_state(|s| {
+            s.mqtt.enabled = !s.mqtt.enabled;
+            if !s.mqtt.enabled {
+                s.mqtt.cancel_edit();
+            }
+        });
+    }
+    fn mqtt_select_field(&self, field: i32) {
+        self.with_state(|s| s.mqtt.begin_edit(field.clamp(0, 5) as u8));
+    }
+    fn mqtt_key(&self, key: slint::SharedString) {
+        self.with_state(|s| s.mqtt.key_press(key.as_str()));
+    }
+    fn mqtt_next_field(&self) {
+        self.with_state(|s| s.mqtt.next_field());
+    }
+    fn mqtt_done(&self) {
+        self.with_state(|s| {
+            s.mqtt.commit_edit();
+        });
+    }
+    fn mqtt_cancel(&self) {
+        self.with_state(|s| s.mqtt.cancel_edit());
+    }
+    fn mqtt_toggle_show_pass(&self) {
+        self.with_state(|s| s.mqtt.show_password = !s.mqtt.show_password);
+    }
+    fn mqtt_toggle_shift(&self) {
+        self.with_state(|s| {
+            s.mqtt.shift = !s.mqtt.shift;
+            if s.mqtt.shift {
+                s.mqtt.symbols = false;
+            }
+        });
+    }
+    fn mqtt_toggle_symbols(&self) {
+        self.with_state(|s| {
+            s.mqtt.symbols = !s.mqtt.symbols;
+            if s.mqtt.symbols {
+                s.mqtt.shift = false;
+            }
+        });
+    }
+    fn crow_open_mqtt(&self) {
+        self.with_state(|s| {
+            s.crow_mode = false;
+            s.crow_drawer_open = false;
+            s.screen = m::Screen::Settings;
+            s.settings_tab = 2;
+        });
+    }
 }
 
 fn rgb565_to_rgb8(px: Rgb565Pixel) -> [u8; 3] {
@@ -603,6 +661,73 @@ fn main() {
         render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
     }
 
+
+    // --- MQTT settings: list + edit at 1280x800, list + edit at the
+    // --- 800x600 compact tier, list at 640x480 small. Sample values
+    // --- come from sample_state (the approved preview).
+    for (w, h, compact, small, editing, name) in [
+        (1280usize, 800usize, false, false, false, "mqtt-settings-1280x800.png"),
+        (1280, 800, false, false, true, "mqtt-settings-edit-1280x800.png"),
+        (800, 600, true, false, false, "mqtt-settings-800x600.png"),
+        (800, 600, true, false, true, "mqtt-settings-edit-800x600.png"),
+        (640, 480, false, true, false, "mqtt-settings-640x480.png"),
+    ] {
+        sim.with_state(|s| {
+            *s = m::sample_state();
+            s.crow_mode = false;
+            s.screen = m::Screen::Settings;
+            s.settings_tab = 2;
+            s.small_layout = small;
+            s.compact_layout = compact;
+            s.light_theme = false;
+            if editing {
+                s.mqtt.begin_edit(0);
+            }
+        });
+        let state = sim.state.lock().unwrap().clone();
+        render(&ui, &window, &state, w, h, out_dir.join(name).to_str().unwrap());
+    }
+    // MQTT editor callback pass: type a new host, walk fields, commit.
+    sim.with_state(|s| {
+        *s = m::sample_state();
+        s.crow_mode = false;
+        s.screen = m::Screen::Settings;
+        s.settings_tab = 2;
+        s.small_layout = false;
+        s.compact_layout = false;
+        s.light_theme = false;
+    });
+    ui.global::<Model>().invoke_mqtt_select_field(0);
+    for k in ["\u{232b}"; 12] {
+        ui.global::<Model>().invoke_mqtt_key(k.into());
+    }
+    for k in ["p", "i", ".", "l", "o", "c", "a", "l"] {
+        ui.global::<Model>().invoke_mqtt_key(k.into());
+    }
+    ui.global::<Model>().invoke_mqtt_next_field(); // -> port
+    ui.global::<Model>().invoke_mqtt_next_field(); // -> user
+    ui.global::<Model>().invoke_mqtt_next_field(); // -> pass
+    ui.global::<Model>().invoke_mqtt_toggle_symbols();
+    ui.global::<Model>().invoke_mqtt_key("!".into());
+    ui.global::<Model>().invoke_mqtt_done();
+    {
+        let state = sim.state.lock().unwrap().clone();
+        assert_eq!(state.mqtt.host, "pi.local", "mqtt host edit commits");
+        assert_eq!(state.mqtt.password, "panelpass!", "symbols layer types");
+        assert!(!state.mqtt.editing, "DONE leaves the editor");
+    }
+    // Crow drawer MQTT entry lands on the classic MQTT tab.
+    sim.with_state(|s| {
+        s.crow_mode = true;
+        s.crow_drawer_open = true;
+    });
+    ui.global::<Model>().invoke_crow_open_mqtt();
+    {
+        let state = sim.state.lock().unwrap().clone();
+        assert!(!state.crow_mode && state.settings_tab == 2, "drawer opens MQTT tab");
+        assert_eq!(state.screen, m::Screen::Settings);
+    }
+
     println!("done — screenshots in {}", out_dir.display());
 }
 
@@ -715,6 +840,17 @@ mod tests {
         fn crow_set_mode(&self, crow: bool) {
             self.inner.crow_set_mode(crow);
         }
+        fn settings_tab_select(&self, tab: i32) { self.inner.settings_tab_select(tab); }
+        fn mqtt_toggle(&self) { self.inner.mqtt_toggle(); }
+        fn mqtt_select_field(&self, field: i32) { self.inner.mqtt_select_field(field); }
+        fn mqtt_key(&self, key: slint::SharedString) { self.inner.mqtt_key(key); }
+        fn mqtt_next_field(&self) { self.inner.mqtt_next_field(); }
+        fn mqtt_done(&self) { self.inner.mqtt_done(); }
+        fn mqtt_cancel(&self) { self.inner.mqtt_cancel(); }
+        fn mqtt_toggle_show_pass(&self) { self.inner.mqtt_toggle_show_pass(); }
+        fn mqtt_toggle_shift(&self) { self.inner.mqtt_toggle_shift(); }
+        fn mqtt_toggle_symbols(&self) { self.inner.mqtt_toggle_symbols(); }
+        fn crow_open_mqtt(&self) { self.inner.crow_open_mqtt(); }
     }
 
     /// Regression test for the touch deadlock (Dec 8, 2026).
@@ -750,6 +886,10 @@ mod tests {
             lock_free_during_callback: AtomicBool::new(false),
         });
         wire_callbacks(&ui, probe.clone());
+        // MainWindow only declares a preferred size now (800x600 tier);
+        // give the test window the panel size before tapping.
+        window.set_size(slint::PhysicalSize::new(1280, 800));
+        push_state(&ui, &sim.state.lock().unwrap().clone());
 
         // --- phase 1: fixed pattern — snapshot, drop, dispatch, re-lock.
         // Crow hamburger: x 19..90, y 10..80 in the 1280x800 window (the

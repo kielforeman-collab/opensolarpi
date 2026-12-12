@@ -44,6 +44,20 @@ pub trait UiActions: Send + Sync {
     fn crow_set_theme(&self, theme: i32);
     fn crow_battery_page(&self, page: i32);
     fn crow_set_mode(&self, crow: bool);
+    // Settings tabs + MQTT editor.
+    fn settings_tab_select(&self, tab: i32);
+    fn mqtt_toggle(&self);
+    fn mqtt_select_field(&self, field: i32);
+    fn mqtt_key(&self, key: SharedString);
+    fn mqtt_next_field(&self);
+    fn mqtt_done(&self);
+    fn mqtt_cancel(&self);
+    fn mqtt_toggle_show_pass(&self);
+    fn mqtt_toggle_shift(&self);
+    fn mqtt_toggle_symbols(&self);
+    /// Clean-room drawer -> classic MQTT settings tab (same screen,
+    /// no duplicated settings UI).
+    fn crow_open_mqtt(&self);
 }
 
 pub fn wire_callbacks(ui: &crate::MainWindow, actions: Arc<dyn UiActions>) {
@@ -88,6 +102,28 @@ pub fn wire_callbacks(ui: &crate::MainWindow, actions: Arc<dyn UiActions>) {
     model.on_crow_set_battery_page(move |p| a.crow_battery_page(p));
     let a = actions.clone();
     model.on_crow_set_mode(move |c| a.crow_set_mode(c));
+    let a = actions.clone();
+    model.on_settings_tab_select(move |t| a.settings_tab_select(t));
+    let a = actions.clone();
+    model.on_mqtt_toggle(move || a.mqtt_toggle());
+    let a = actions.clone();
+    model.on_mqtt_select_field(move |f| a.mqtt_select_field(f));
+    let a = actions.clone();
+    model.on_mqtt_key(move |k| a.mqtt_key(k));
+    let a = actions.clone();
+    model.on_mqtt_next_field(move || a.mqtt_next_field());
+    let a = actions.clone();
+    model.on_mqtt_done(move || a.mqtt_done());
+    let a = actions.clone();
+    model.on_mqtt_cancel(move || a.mqtt_cancel());
+    let a = actions.clone();
+    model.on_mqtt_toggle_show_pass(move || a.mqtt_toggle_show_pass());
+    let a = actions.clone();
+    model.on_mqtt_toggle_shift(move || a.mqtt_toggle_shift());
+    let a = actions.clone();
+    model.on_mqtt_toggle_symbols(move || a.mqtt_toggle_symbols());
+    let a = actions.clone();
+    model.on_crow_open_mqtt(move || a.crow_open_mqtt());
 }
 
 /// Push a whole system state into the UI. Stale readings (never polled,
@@ -98,6 +134,7 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     let model = ui.global::<Model>();
     let palette = ui.global::<Palette>();
     palette.set_small(s.small_layout);
+    palette.set_compact(s.compact_layout);
     palette.set_light(s.light_theme);
     palette.set_crow_eink(s.eink_theme);
 
@@ -398,6 +435,38 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     model.set_gateway(SharedString::from(&s.net_edit[2]));
     model.set_dns(SharedString::from(&s.net_edit[3]));
     model.set_keypad_field(s.keypad_field as i32);
+
+    // --- settings / MQTT ---
+    model.set_settings_tab(s.settings_tab as i32);
+    model.set_mqtt_enabled(s.mqtt.enabled);
+    model.set_mqtt_status(SharedString::from(s.mqtt.status_text()));
+    model.set_mqtt_status_code(if s.mqtt.enabled {
+        s.mqtt.status as i32
+    } else {
+        0
+    });
+    model.set_mqtt_host(SharedString::from(&s.mqtt.host));
+    model.set_mqtt_port(SharedString::from(s.mqtt.port.to_string()));
+    model.set_mqtt_user(SharedString::from(&s.mqtt.username));
+    model.set_mqtt_pass(SharedString::from(s.mqtt.password_display()));
+    model.set_mqtt_show_pass(s.mqtt.show_password);
+    model.set_mqtt_id(SharedString::from(&s.mqtt.panel_id));
+    model.set_mqtt_pfx(SharedString::from(&s.mqtt.prefix));
+    model.set_mqtt_editing(s.mqtt.editing);
+    model.set_mqtt_field(s.mqtt.field as i32);
+    model.set_mqtt_edit_label(SharedString::from(
+        m::MqttPanelSettings::FIELD_LABELS[s.mqtt.field as usize],
+    ));
+    model.set_mqtt_edit_value(SharedString::from(
+        if s.mqtt.field == 3 && !s.mqtt.show_password {
+            "*".repeat(s.mqtt.edit[3].len())
+        } else {
+            s.mqtt.edit[s.mqtt.field as usize].clone()
+        },
+    ));
+    model.set_mqtt_shift(s.mqtt.shift);
+    model.set_mqtt_symbols(s.mqtt.symbols);
+    model.set_mqtt_error(SharedString::from(&s.mqtt.error));
 
     // --- clean-room UI strings (uppercase, 1 decimal, AGC wording) ---
     model.set_crow_solar_kw(SharedString::from(crow_kw(solar_kw)));

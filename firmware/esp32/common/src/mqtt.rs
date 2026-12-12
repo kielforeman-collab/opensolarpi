@@ -45,7 +45,7 @@
 //! UNVERIFIED on hardware: no broker or panel was available when this
 //! landed. Host tests + ESP-target builds are the bar so far.
 
-use open_solar_esp32_model::SystemState;
+use open_solar_esp32_model::{valid_mqtt_segment, SystemState};
 
 /// Default topic prefix — matches the daemon's `MqttConfig` default.
 pub const DEFAULT_PREFIX: &str = "opensolar";
@@ -92,15 +92,6 @@ impl Default for MqttSettings {
     }
 }
 
-/// Topic-safe segment: lowercase letters, digits, `-`, `_`. Anything else
-/// (wildcards `+`/`#`, `/`, spaces) would corrupt the namespace.
-fn valid_segment(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 32
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-}
-
 impl MqttSettings {
     /// Why these settings cannot connect, or `None` if they can. Checked
     /// before any thread is spawned so a bad NVS value fails safe and
@@ -115,10 +106,10 @@ impl MqttSettings {
         if self.port == 0 {
             return Some("port is 0");
         }
-        if !valid_segment(&self.panel_id) {
+        if !valid_mqtt_segment(&self.panel_id) {
             return Some("panel_id must be [a-z0-9_-], 1-32 chars");
         }
-        if !valid_segment(&self.topic_prefix) {
+        if !valid_mqtt_segment(&self.topic_prefix) {
             return Some("topic_prefix must be [a-z0-9_-], 1-32 chars");
         }
         None
@@ -259,23 +250,26 @@ mod transport {
     use std::sync::Arc;
     use std::time::Duration;
 
-    /// Spawn the MQTT thread. `snapshot` is called once per publish cycle
-    /// and must be cheap and non-blocking (lock, copy, unlock) — it runs
-    /// on this thread, never the UI thread. Returns `false` without
-    /// spawning when the settings don't validate.
+    /// Spawn the MQTT thread. `settings` is re-read on every reconnect
+    /// attempt and once per publish cycle, so settings-screen changes
+    /// apply on reconnect (a changed config drops the client and
+    /// reconnects with the new values; disabling stops publishing).
+    /// `snapshot` is called once per publish cycle. Both must be cheap
+    /// and non-blocking (lock, copy, unlock) — they run on this thread,
+    /// never the UI thread. The thread always spawns; while the
+    /// settings are disabled/invalid it idles and re-checks, so
+    /// enabling MQTT in the UI needs no reboot. Returns `false` only
+    /// when the thread itself cannot spawn.
     ///
     /// The thread owns the whole connection lifecycle: connect, publish
     /// retained "online", subscribe to the daemon status topic, publish
     /// telemetry every [`PUBLISH_INTERVAL_MS`], and on disconnect drop
     /// the client and retry after [`backoff_ms`]. It never returns.
-    pub fn spawn<F>(settings: MqttSettings, status: Arc<MqttStatus>, snapshot: F) -> bool
+    pub fn spawn<S, F>(settings: S, status: Arc<MqttStatus>, snapshot: F) -> bool
     where
+        S: Fn() -> MqttSettings + Send + 'static,
         F: Fn() -> Telemetry + Send + 'static,
     {
-        if let Some(why) = settings.validate() {
-            log::info!("mqtt: not starting ({why})");
-            return false;
-        }
         let spawned = std::thread::Builder::new()
             .name("mqtt".into())
             .stack_size(8192)
@@ -289,17 +283,28 @@ mod transport {
         }
     }
 
-    fn run<F>(settings: MqttSettings, status: Arc<MqttStatus>, snapshot: F) -> !
+    fn run<S, F>(settings_fn: S, status: Arc<MqttStatus>, snapshot: F) -> !
     where
+        S: Fn() -> MqttSettings,
         F: Fn() -> Telemetry,
     {
-        let url = settings.broker_url();
-        let client_id = settings.client_id();
-        let status_topic = settings.status_topic();
-        let daemon_topic = settings.daemon_status_topic();
         let mut attempt: u32 = 0;
 
         loop {
+            // Fresh settings per attempt: UI changes apply on reconnect.
+            let settings = settings_fn();
+            if let Some(why) = settings.validate() {
+                status.state.store(0, Ordering::Relaxed);
+                status.daemon.store(0, Ordering::Relaxed);
+                log::debug!("mqtt: idle ({why})");
+                attempt = 0;
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+            let url = settings.broker_url();
+            let client_id = settings.client_id();
+            let status_topic = settings.status_topic();
+            let daemon_topic = settings.daemon_status_topic();
             status.state.store(1, Ordering::Relaxed);
             let conf = MqttClientConfiguration {
                 client_id: Some(&client_id),
@@ -380,6 +385,14 @@ mod transport {
                                     && last_publish.elapsed()
                                         >= Duration::from_millis(PUBLISH_INTERVAL_MS)
                                 {
+                                    // Settings changed in the UI: drop
+                                    // and reconnect with the new values
+                                    // (apply on reconnect, no backoff).
+                                    if settings_fn() != settings {
+                                        log::info!("mqtt: settings changed — reconnecting");
+                                        attempt = 0;
+                                        break;
+                                    }
                                     last_publish = std::time::Instant::now();
                                     let telemetry = snapshot();
                                     for (field, payload) in telemetry.fields() {
