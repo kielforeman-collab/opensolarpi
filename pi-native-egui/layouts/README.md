@@ -4,6 +4,12 @@ The six OpenSolarPi screens + 14 settings subpages, as authored in
 LCARdS Studio (desktop `~/workspace/lcars-layouts/`, the source of
 truth — re-copy from there when the Studio changes them).
 
+The chrome shared by every screen (grid config, title bar, elbows,
+nav, settings sections, SAVE, STATUS strip, footer bar) is generated
+from `layouts/shared-chrome.json` at the repo root — edit that, run
+`node layouts/generate-chrome.mjs`, never hand-edit a stamped chrome
+widget here. The egui and web suites fail on stale copies.
+
 These copies are **embedded** in the egui binary at build time
 (`layout.rs` `SCREENS` / `SETTING_SUBPAGES`). A `layouts/` folder
 next to the running binary overrides them file by file — drop a new

@@ -1,7 +1,9 @@
-// Shared LCARS nav: layouts/shared-nav.json is the single source of
-// truth, stamped into all 20 egui screens by
-// layouts/generate-nav.mjs. These tests fail loudly if a stamped copy
-// goes stale, and prove regeneration is idempotent and propagates.
+// Shared LCARS chrome: layouts/shared-chrome.json is the single
+// source of truth for the chrome (config, title bar, elbows, nav,
+// settings sections, SAVE, STATUS strip, footer bar) stamped into
+// all 20 egui screens by layouts/generate-chrome.mjs. These tests
+// fail loudly if a stamped copy goes stale, and prove regeneration
+// is idempotent and propagates.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -11,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const generator = path.join(repoRoot, 'layouts/generate-nav.mjs');
+const generator = path.join(repoRoot, 'layouts/generate-chrome.mjs');
 
 function run(root, ...extra) {
   return spawnSync('node', [generator, '--root', root, ...extra], {
@@ -20,7 +22,7 @@ function run(root, ...extra) {
 }
 
 function sandbox() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'osp-nav-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'osp-chrome-'));
   for (const rel of [
     'layouts',
     'pi-native-egui/layouts'
@@ -42,7 +44,7 @@ function layoutFiles(root) {
   );
 }
 
-test('stamped nav matches layouts/shared-nav.json', () => {
+test('stamped chrome matches layouts/shared-chrome.json', () => {
   const res = run(repoRoot, '--check');
   assert.equal(res.status, 0, res.stderr);
 });
@@ -58,12 +60,13 @@ test('regeneration is idempotent and propagates a shared-definition change', () 
       once
     );
 
-    // Rename a label in the shared definition (and its active map):
-    // every one of the 20 stamped copies must follow.
-    const defPath = path.join(root, 'layouts/shared-nav.json');
+    // Rename a nav label and the footer text in the shared
+    // definition: every one of the 20 stamped copies must follow.
+    const defPath = path.join(root, 'layouts/shared-chrome.json');
     const def = JSON.parse(fs.readFileSync(defPath, 'utf8'));
-    def.items[1].label = 'ENERGY USE';
-    def.activeByScreen['opensolarpi-energy'] = 'ENERGY USE';
+    def.nav.items[1].label = 'ENERGY USE';
+    def.nav.activeByScreen['opensolarpi-energy'] = 'ENERGY USE';
+    def.footerBar.widget.label = 'FOOTER CHANGED';
     fs.writeFileSync(defPath, JSON.stringify(def, null, 2) + '\n');
     assert.equal(run(root, '--check').status, 1, 'stale copies must fail check');
     assert.equal(run(root).status, 0);
@@ -71,6 +74,10 @@ test('regeneration is idempotent and propagates a shared-definition change', () 
       const doc = JSON.parse(fs.readFileSync(f, 'utf8'));
       const nav = doc.widgets.find((w) => w.label === 'NAVIGATION');
       assert.equal(nav.items[1].label, 'ENERGY USE', f);
+      assert.ok(
+        doc.widgets.some((w) => w.label === 'FOOTER CHANGED'),
+        `${f}: footer bar did not follow shared-chrome.json`
+      );
     }
     assert.equal(run(root, '--check').status, 0);
   } finally {
@@ -78,7 +85,7 @@ test('regeneration is idempotent and propagates a shared-definition change', () 
   }
 });
 
-test('hand-editing a stamped nav copy fails the check', () => {
+test('hand-editing a stamped chrome copy fails the check', () => {
   const root = sandbox();
   try {
     const file = path.join(
@@ -89,9 +96,18 @@ test('hand-editing a stamped nav copy fails the check', () => {
       file,
       fs.readFileSync(file, 'utf8').replace('"ENERGY"', '"POWER"')
     );
+    const elbowFile = path.join(
+      root,
+      'pi-native-egui/layouts/opensolarpi-settings-mqtt.lcars.json'
+    );
+    fs.writeFileSync(
+      elbowFile,
+      fs.readFileSync(elbowFile, 'utf8').replace('"OPENSOLARPI"', '"HAND EDITED"')
+    );
     const res = run(root, '--check');
     assert.equal(res.status, 1);
     assert.match(res.stderr, /opensolarpi-energy/);
+    assert.match(res.stderr, /opensolarpi-settings-mqtt/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
