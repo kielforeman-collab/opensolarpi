@@ -22,6 +22,9 @@ pub const SCREEN_W_LARGE: u16 = 1280;
 pub const SCREEN_H_LARGE: u16 = 800;
 pub const SCREEN_W_SMALL: u16 = 640;
 pub const SCREEN_H_SMALL: u16 = 480;
+/// Mid tier (800x600): compact title bar + compact settings card.
+pub const SCREEN_W_MID: u16 = 800;
+pub const SCREEN_H_MID: u16 = 600;
 
 pub const PACK_COUNT: usize = 10;
 pub const STRING_COUNT: usize = 4;
@@ -217,6 +220,253 @@ impl GeneratorSettings {
     }
 }
 
+/// Topic-safe MQTT segment: lowercase letters, digits, `-`, `_`, 1-32
+/// chars. Shared by the settings UI validation here and the client
+/// validation in `common::mqtt` (wildcards/`/` would corrupt topics).
+pub fn valid_mqtt_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// MQTT settings as the settings screen edits them (firmware persists
+/// these to NVS: mqtt_en/host/port/user/pass/id/pfx). Saved values and
+/// the on-screen edit buffers are separate, like `net`/`net_edit`:
+/// typing changes `edit`, DONE validates and commits, CANCEL restores.
+/// `status`/`daemon` mirror the client thread's atomics (0 off/unknown,
+/// 1 connecting/online, 2 connected/offline — see common::mqtt).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MqttPanelSettings {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+    pub panel_id: String,
+    pub prefix: String,
+    /// Edit buffers: 0 host, 1 port, 2 user, 3 pass, 4 id, 5 prefix.
+    pub edit: [String; 6],
+    pub editing: bool,
+    pub field: u8,
+    pub show_password: bool,
+    /// Keyboard layers for user/pass: shift = uppercase, symbols =
+    /// punctuation. Other fields stay on their restricted charset.
+    pub shift: bool,
+    pub symbols: bool,
+    /// Validation message shown in the edit card; empty = none.
+    pub error: String,
+    pub status: u8,
+    pub daemon: u8,
+}
+
+impl Default for MqttPanelSettings {
+    fn default() -> Self {
+        let mut m = Self {
+            enabled: false,
+            host: String::new(),
+            port: 1883,
+            username: String::new(),
+            password: String::new(),
+            panel_id: "panel".to_string(),
+            prefix: "opensolar".to_string(),
+            edit: Default::default(),
+            editing: false,
+            field: 0,
+            show_password: false,
+            shift: false,
+            symbols: false,
+            error: String::new(),
+            status: 0,
+            daemon: 0,
+        };
+        m.sync_edit();
+        m
+    }
+}
+
+impl MqttPanelSettings {
+    pub const FIELD_LABELS: [&'static str; 6] = [
+        "BROKER HOST",
+        "PORT",
+        "USERNAME",
+        "PASSWORD",
+        "PANEL ID",
+        "TOPIC PREFIX",
+    ];
+
+    /// Edit buffers mirror the saved values.
+    pub fn sync_edit(&mut self) {
+        self.edit = [
+            self.host.clone(),
+            self.port.to_string(),
+            self.username.clone(),
+            self.password.clone(),
+            self.panel_id.clone(),
+            self.prefix.clone(),
+        ];
+    }
+
+    pub fn begin_edit(&mut self, field: u8) {
+        if !self.enabled {
+            return;
+        }
+        self.sync_edit();
+        self.field = field.min(5);
+        self.editing = true;
+        self.shift = false;
+        self.symbols = false;
+        self.error.clear();
+    }
+
+    pub fn cancel_edit(&mut self) {
+        self.sync_edit();
+        self.editing = false;
+        self.show_password = false;
+        self.error.clear();
+    }
+
+    /// One keyboard tap. Charset is per-field: host lowercase/digits/
+    /// `.-`, port digits, id/prefix `[a-z0-9_-]`, user/pass any
+    /// printable ASCII the layers offer. Length caps match the NVS
+    /// read buffers (63) and the topic-segment limit (32).
+    pub fn key_press(&mut self, key: &str) {
+        if !self.editing {
+            return;
+        }
+        let field = self.field as usize;
+        if key == "\u{232b}" {
+            self.edit[field].pop();
+            return;
+        }
+        let mut chars = key.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            return;
+        };
+        let cap = match field {
+            1 => 5,
+            4 | 5 => 32,
+            _ => 63,
+        };
+        if self.edit[field].len() >= cap {
+            return;
+        }
+        let ok = match field {
+            0 => c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-',
+            1 => c.is_ascii_digit(),
+            4 | 5 => c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_',
+            _ => c.is_ascii_graphic(),
+        };
+        if ok {
+            self.edit[field].push(c);
+            self.error.clear();
+        }
+    }
+
+    /// Validate the edit buffers as a whole. On success returns the
+    /// port (empty port = the 1883 default). Host is required only
+    /// while publishing is on, so a half-configured panel can still
+    /// save with the toggle off.
+    fn validate_edit(&self) -> Result<u16, (u8, &'static str)> {
+        let host = self.edit[0].trim();
+        if self.enabled && host.is_empty() {
+            return Err((0, "Broker host is required while publishing is on."));
+        }
+        if host.len() > 63
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            || host.starts_with(['.', '-'])
+            || host.ends_with(['.', '-'])
+            || host.contains("..")
+        {
+            return Err((0, "Host must be an IP address or hostname."));
+        }
+        let port = if self.edit[1].is_empty() {
+            1883
+        } else {
+            match self.edit[1].parse::<u32>() {
+                Ok(p) if (1..=65535).contains(&p) => p as u16,
+                _ => return Err((1, "Port must be 1-65535 (1883 is the default).")),
+            }
+        };
+        if !valid_mqtt_segment(&self.edit[4]) {
+            return Err((4, "Panel ID must be lowercase letters, digits, - or _."));
+        }
+        if !valid_mqtt_segment(&self.edit[5]) {
+            return Err((5, "Topic prefix must be lowercase letters, digits, - or _."));
+        }
+        Ok(port)
+    }
+
+    /// DONE: validate everything, commit, leave the editor. Invalid
+    /// input stays in the editor on the offending field with `error`
+    /// set — nothing is saved.
+    pub fn commit_edit(&mut self) -> bool {
+        match self.validate_edit() {
+            Ok(port) => {
+                self.host = self.edit[0].trim().to_string();
+                self.port = port;
+                self.username = self.edit[2].clone();
+                self.password = self.edit[3].clone();
+                self.panel_id = self.edit[4].clone();
+                self.prefix = self.edit[5].clone();
+                self.sync_edit();
+                self.editing = false;
+                self.show_password = false;
+                self.error.clear();
+                true
+            }
+            Err((field, msg)) => {
+                self.field = field;
+                self.error = msg.to_string();
+                false
+            }
+        }
+    }
+
+    /// NEXT FIELD: advance, wrapping past the last field into DONE.
+    pub fn next_field(&mut self) {
+        if self.field >= 5 {
+            self.commit_edit();
+        } else {
+            self.field += 1;
+            self.shift = false;
+            self.symbols = false;
+            self.error.clear();
+        }
+    }
+
+    /// Masked password for display: fixed width, never leaks length.
+    pub fn password_display(&self) -> String {
+        if self.password.is_empty() {
+            String::new()
+        } else if self.show_password {
+            self.password.clone()
+        } else {
+            "********".to_string()
+        }
+    }
+
+    /// Status-pill text: connection state, plus daemon availability
+    /// when known.
+    pub fn status_text(&self) -> String {
+        if !self.enabled {
+            return "Off".to_string();
+        }
+        let base = match self.status {
+            2 => "Connected",
+            1 => "Connecting",
+            _ => "Not started",
+        };
+        match self.daemon {
+            1 => format!("{base} \u{b7} daemon online"),
+            2 => format!("{base} \u{b7} daemon offline"),
+            _ => base.to_string(),
+        }
+    }
+}
+
 /// The whole system, as the UI sees it.
 /// `PartialEq` lets the firmware push to the UI only when something
 /// visible changed (change-driven `push_state` in `main.rs`); all fields
@@ -239,6 +489,12 @@ pub struct SystemState {
     pub eink_theme: bool,
     /// true at 640x480 (essentials-only layout, charts dropped).
     pub small_layout: bool,
+    /// true at 800x600 (mid tier: compact title bar + settings).
+    pub compact_layout: bool,
+    /// Settings section tab: 0 devices, 1 network, 2 MQTT.
+    pub settings_tab: u8,
+    /// MQTT broker settings + editor state (settings screen).
+    pub mqtt: MqttPanelSettings,
     /// Sample data on screen, labelled "SAMPLE DATA". True in the simulator
     /// and on first flash (Phase 2); false once live Modbus data flows.
     pub demo_mode: bool,
@@ -427,6 +683,9 @@ impl SystemState {
             crow_battery_page: 0,
             eink_theme: false,
             small_layout: false,
+            compact_layout: false,
+            settings_tab: 0,
+            mqtt: MqttPanelSettings::default(),
             demo_mode: false,
             light_theme: false,
             sound_on: true,
@@ -545,6 +804,14 @@ pub fn sample_state() -> SystemState {
     s.gen_locked = true;
     s.current_ip = Some([192, 168, 1, 142]);
     s.link_up = true;
+    // MQTT settings sample (the approved preview values).
+    s.mqtt.enabled = true;
+    s.mqtt.host = "192.168.1.10".to_string();
+    s.mqtt.username = "panel".to_string();
+    s.mqtt.password = "panelpass".to_string();
+    s.mqtt.status = 2;
+    s.mqtt.daemon = 1;
+    s.mqtt.sync_edit();
     // Sample data is "fresh" at boot; the simulator and the firmware demo
     // keep it fresh via mark_all_live() so it never goes stale on screen.
     s.now_ms = 0;
@@ -1033,5 +1300,75 @@ mod tests {
             touch_transition(false, Some((0.0, 0.0, false))),
             (None, false)
         );
+    }
+
+    #[test]
+    fn mqtt_editor_commit_cancel_and_validation() {
+        let mut m = MqttPanelSettings::default();
+        assert!(!m.enabled);
+        m.begin_edit(0);
+        assert!(!m.editing, "fields stay locked while publishing is off");
+        m.enabled = true;
+        m.begin_edit(0);
+        for k in ["1", "9", "2", ".", "1", "6", "8", ".", "1", ".", "1", "0"] {
+            m.key_press(k);
+        }
+        m.key_press("A"); // host charset is lowercase/digits/.- only
+        assert_eq!(m.edit[0], "192.168.1.10");
+        m.next_field();
+        assert_eq!(m.field, 1);
+        m.edit[1] = "99999".to_string();
+        assert!(!m.commit_edit(), "port out of range must not save");
+        assert_eq!(m.field, 1);
+        assert!(!m.error.is_empty());
+        assert_eq!(m.port, 1883, "saved values untouched on invalid DONE");
+        m.edit[1].clear(); // empty port = default
+        assert!(m.commit_edit());
+        assert_eq!(m.host, "192.168.1.10");
+        assert_eq!(m.port, 1883);
+        assert!(!m.editing);
+        // Cancel restores the saved values.
+        m.begin_edit(4);
+        m.key_press("x");
+        m.cancel_edit();
+        assert_eq!(m.panel_id, "panel");
+        assert_eq!(m.edit[4], "panel");
+    }
+
+    #[test]
+    fn mqtt_editor_password_charset_and_mask() {
+        let mut m = MqttPanelSettings::default();
+        m.enabled = true;
+        m.host = "pi.local".to_string();
+        m.sync_edit();
+        m.begin_edit(3);
+        for k in ["P", "a", "!", "#", "9"] {
+            m.key_press(k);
+        }
+        assert!(m.commit_edit());
+        assert_eq!(m.password, "Pa!#9");
+        assert_eq!(m.password_display(), "********");
+        m.show_password = true;
+        assert_eq!(m.password_display(), "Pa!#9");
+        // Panel id rejects uppercase/symbols at the keyboard.
+        m.begin_edit(4);
+        m.key_press("A");
+        m.key_press("/");
+        assert_eq!(m.edit[4], "panel");
+    }
+
+    #[test]
+    fn mqtt_status_text_states() {
+        let mut m = MqttPanelSettings::default();
+        assert_eq!(m.status_text(), "Off");
+        m.enabled = true;
+        assert_eq!(m.status_text(), "Not started");
+        m.status = 1;
+        assert_eq!(m.status_text(), "Connecting");
+        m.status = 2;
+        m.daemon = 1;
+        assert_eq!(m.status_text(), "Connected \u{b7} daemon online");
+        m.daemon = 2;
+        assert_eq!(m.status_text(), "Connected \u{b7} daemon offline");
     }
 }

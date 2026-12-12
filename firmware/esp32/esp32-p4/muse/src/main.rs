@@ -241,6 +241,75 @@ impl UiActions for Actions {
         g.state.crow_mode = crow;
         g.state.crow_drawer_open = false;
     }
+    fn settings_tab_select(&self, tab: i32) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.state.settings_tab = tab.clamp(0, 2) as u8;
+        g.state.mqtt.cancel_edit();
+    }
+    fn mqtt_toggle(&self) {
+        self.tap();
+        self.with_state(|s| {
+            s.mqtt.enabled = !s.mqtt.enabled;
+            if !s.mqtt.enabled {
+                s.mqtt.cancel_edit();
+            }
+        });
+    }
+    fn mqtt_select_field(&self, field: i32) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.state.mqtt.begin_edit(field.clamp(0, 5) as u8);
+    }
+    fn mqtt_key(&self, key: slint::SharedString) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.state.mqtt.key_press(key.as_str());
+    }
+    fn mqtt_next_field(&self) {
+        self.tap();
+        self.with_state(|s| s.mqtt.next_field());
+    }
+    fn mqtt_done(&self) {
+        self.tap();
+        self.with_state(|s| {
+            s.mqtt.commit_edit();
+        });
+    }
+    fn mqtt_cancel(&self) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.state.mqtt.cancel_edit();
+    }
+    fn mqtt_toggle_show_pass(&self) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.state.mqtt.show_password = !g.state.mqtt.show_password;
+    }
+    fn mqtt_toggle_shift(&self) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.state.mqtt.shift = !g.state.mqtt.shift;
+        if g.state.mqtt.shift {
+            g.state.mqtt.symbols = false;
+        }
+    }
+    fn mqtt_toggle_symbols(&self) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.state.mqtt.symbols = !g.state.mqtt.symbols;
+        if g.state.mqtt.symbols {
+            g.state.mqtt.shift = false;
+        }
+    }
+    fn crow_open_mqtt(&self) {
+        self.tap();
+        let mut g = self.shared.lock().unwrap();
+        g.state.crow_mode = false;
+        g.state.crow_drawer_open = false;
+        g.state.screen = m::Screen::Settings;
+        g.state.settings_tab = 2;
+    }
 }
 
 impl Actions {
@@ -334,6 +403,15 @@ fn load_settings(nvs: &EspDefaultNvs, state: &mut m::SystemState) {
         m::fmt_ip(state.net.gateway),
         m::fmt_ip(state.net.dns),
     ];
+    let mqtt = load_mqtt_settings(nvs);
+    state.mqtt.enabled = mqtt.enabled;
+    state.mqtt.host = mqtt.broker;
+    state.mqtt.port = mqtt.port;
+    state.mqtt.username = mqtt.username.unwrap_or_default();
+    state.mqtt.password = mqtt.password.unwrap_or_default();
+    state.mqtt.panel_id = mqtt.panel_id;
+    state.mqtt.prefix = mqtt.topic_prefix;
+    state.mqtt.sync_edit();
 }
 
 /// Write the settings that changed back to NVS.
@@ -351,12 +429,18 @@ fn save_settings(nvs: &EspDefaultNvs, s: &m::SystemState) {
     let _ = nvs.set_str("dns", &m::fmt_ip(s.net.dns));
     let _ = nvs.set_str(selection::NVS_KEY_INVERTER, &s.inverter_brand);
     let _ = nvs.set_str(selection::NVS_KEY_BATTERY, &s.battery_brand);
+    let _ = nvs.set_u8("mqtt_en", s.mqtt.enabled as u8);
+    let _ = nvs.set_str("mqtt_host", &s.mqtt.host);
+    let _ = nvs.set_u16("mqtt_port", s.mqtt.port);
+    let _ = nvs.set_str("mqtt_user", &s.mqtt.username);
+    let _ = nvs.set_str("mqtt_pass", &s.mqtt.password);
+    let _ = nvs.set_str("mqtt_id", &s.mqtt.panel_id);
+    let _ = nvs.set_str("mqtt_pfx", &s.mqtt.prefix);
 }
 
-/// MQTT broker settings from NVS. No settings-screen UI yet (flagged in
-/// the PR for Kiel's visual check before inventing one) — provisioned by
-/// writing these keys: `mqtt_en` (u8), `mqtt_host`, `mqtt_port` (u16),
-/// `mqtt_user`, `mqtt_pass`, `mqtt_id` (panel id), `mqtt_pfx` (prefix).
+/// MQTT broker settings from NVS (edited on the Settings -> MQTT
+/// screen; keys `mqtt_en` (u8), `mqtt_host`, `mqtt_port` (u16),
+/// `mqtt_user`, `mqtt_pass`, `mqtt_id` (panel id), `mqtt_pfx` (prefix)).
 /// Defaults are disabled with no broker, so an unconfigured panel makes
 /// no connection attempts.
 fn load_mqtt_settings(nvs: &EspDefaultNvs) -> MqttSettings {
@@ -387,6 +471,19 @@ fn load_mqtt_settings(nvs: &EspDefaultNvs) -> MqttSettings {
         s.topic_prefix = v;
     }
     s
+}
+
+/// Saved MQTT settings from the shared state, for the client thread.
+fn mqtt_settings_from_state(s: &m::SystemState) -> MqttSettings {
+    MqttSettings {
+        enabled: s.mqtt.enabled,
+        broker: s.mqtt.host.clone(),
+        port: s.mqtt.port,
+        username: (!s.mqtt.username.is_empty()).then(|| s.mqtt.username.clone()),
+        password: (!s.mqtt.password.is_empty()).then(|| s.mqtt.password.clone()),
+        panel_id: s.mqtt.panel_id.clone(),
+        topic_prefix: s.mqtt.prefix.clone(),
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -468,19 +565,30 @@ fn main() -> anyhow::Result<()> {
     // --- MQTT client (common::mqtt): publishes fresh telemetry to the
     // Pi's Mosquitto under {prefix}/panel/{id}/…, retained status + LWT,
     // subscribes only to the daemon's {prefix}/status. No control path.
-    // Disabled unless provisioned in NVS (see load_mqtt_settings); the
-    // thread retries with backoff, so a down broker or a not-yet-up
-    // Ethernet link is a wait, not a failure. UNVERIFIED on hardware.
+    // Settings come from the Settings -> MQTT screen via the shared
+    // state; the client re-reads them on reconnect, so edits apply
+    // without a reboot. Disabled by default; the thread retries with
+    // backoff, so a down broker or a not-yet-up Ethernet link is a
+    // wait, not a failure. UNVERIFIED on hardware.
     let mqtt_status = Arc::new(MqttStatus::default());
     {
-        let settings = load_mqtt_settings(&nvs);
+        let shared_settings = shared.clone();
         let shared_mqtt = shared.clone();
-        if mqtt::spawn(settings, mqtt_status.clone(), move || {
-            shared_mqtt
-                .lock()
-                .map(|g| Telemetry::from_state(&g.state))
-                .unwrap_or_default()
-        }) {
+        if mqtt::spawn(
+            move || {
+                shared_settings
+                    .lock()
+                    .map(|g| mqtt_settings_from_state(&g.state))
+                    .unwrap_or_default()
+            },
+            mqtt_status.clone(),
+            move || {
+                shared_mqtt
+                    .lock()
+                    .map(|g| Telemetry::from_state(&g.state))
+                    .unwrap_or_default()
+            },
+        ) {
             log::info!("mqtt: client thread started");
         }
     }
@@ -640,6 +748,7 @@ fn main() -> anyhow::Result<()> {
     let shared_hk = shared.clone();
     let network_hk = network.clone();
     let modbus_hk = modbus.clone();
+    let mqtt_status_hk = mqtt_status.clone();
     std::thread::Builder::new()
         .name("housekeeping".into())
         .stack_size(4096)
@@ -689,6 +798,11 @@ fn main() -> anyhow::Result<()> {
                         g.state.link_up = link_now;
                         g.state.current_ip = ip_now;
                     }
+                    // MQTT status pill (client thread atomics).
+                    g.state.mqtt.status =
+                        mqtt_status_hk.state.load(core::sync::atomic::Ordering::Relaxed);
+                    g.state.mqtt.daemon =
+                        mqtt_status_hk.daemon.load(core::sync::atomic::Ordering::Relaxed);
                 }
                 std::thread::sleep(Duration::from_secs(1));
             }

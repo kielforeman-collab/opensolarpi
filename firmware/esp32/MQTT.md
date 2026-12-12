@@ -56,12 +56,26 @@ the LAN for now; TLS is future work.
   recreating the client per attempt — ESP-IDF only offers a fixed
   reconnect interval.
 - Disabled by default: an unconfigured panel makes no connection
-  attempts.
+  attempts. The thread still spawns and idles, re-checking settings
+  every 2 s, so enabling MQTT in the UI starts it live.
 
-## Provisioning (NVS, muse variant)
+## Provisioning (Settings → MQTT, muse variant)
 
-No settings-screen UI yet — that needs Kiel's visual check before a
-new design is invented. Keys in the `osp32` NVS namespace:
+Edited on the panel: Settings gets DEVICES / NETWORK / MQTT section
+pills, and the clean-room drawer's MQTT SETTINGS row opens the same
+MQTT tab. PUBLISH TELEMETRY toggle (off by default; fields dim and
+lock while off), broker host + port, username + password (masked,
+SHOW/HIDE), panel ID + topic prefix, and a status pill (connection
+state + daemon availability). Tap a field to edit — QWERTY keyboard
+with shift/symbols layers for username/password, numeric keypad for
+the port. DONE validates before saving (host required while
+publishing is on, port 1–65535 with empty = 1883, panel ID/prefix
+`[a-z0-9_-]`); invalid input stays in the editor with the reason
+shown. Changes save to NVS and apply on reconnect: the client
+re-reads its settings each attempt and once per publish cycle, so
+enabling, disabling or repointing the broker needs no reboot. There
+is deliberately no test-connection button — the status pill is the
+feedback. Keys in the `osp32` NVS namespace:
 
 | Key | Type | Default |
 |---|---|---|

@@ -21,6 +21,9 @@ export global Palette {
     // E-ink theme for the Crow UI (third theme, alongside light/dark).
     in property <bool> crow_eink: false;
     in-out property <bool> small: false;
+    // Mid tier (800x600): compact title bar + compact settings card.
+    // Set by Rust from the display resolution, like `small`.
+    in-out property <bool> compact: false;
 
     // --- colours ---
     out property <color> bg: light ? #ddd7c9 : #07070b;
@@ -46,7 +49,7 @@ export global Palette {
     out property <color> knob: #ffffff;
 
     // --- sizes (large / small) ---
-    out property <length> pad_x: small ? 14px : 22px;
+    out property <length> pad_x: small ? 14px : (compact ? 16px : 22px);
     out property <length> gap: small ? 10px : 16px;
     out property <length> card_pad: small ? 10px : 16px;
     out property <length> card_radius: small ? 16px : 22px;
@@ -56,7 +59,7 @@ export global Palette {
     out property <length> label: small ? 19px : 28px;
     out property <length> sub: small ? 13px : 20px;
     out property <length> foot: small ? 13px : 21px;
-    out property <length> title_h: small ? 46px : 56px;
+    out property <length> title_h: small ? 46px : (compact ? 48px : 56px);
     // Battery pack-row height, fixed per target size. The pack cards'
     // preferred height is measured far taller than their content (the
     // wrapped meta line is measured at minimum width), which pushes the
@@ -66,10 +69,10 @@ export global Palette {
     // Small: content 416 - head 56 - bank (16 + 76) = 268, same padding:
     // (268 - 46) / 2 = 111.
     out property <length> pack_row_h: small ? 111px : 243px;
-    out property <length> brand: small ? 20px : 34px;
-    out property <length> clock: small ? 22px : 32px;
-    out property <length> pill_font: small ? 14px : 21px;
-    out property <length> detail_title: small ? 24px : 36px;
+    out property <length> brand: small ? 20px : (compact ? 26px : 34px);
+    out property <length> clock: small ? 22px : (compact ? 26px : 32px);
+    out property <length> pill_font: small ? 14px : (compact ? 18px : 21px);
+    out property <length> detail_title: small ? 24px : (compact ? 28px : 36px);
     out property <length> stat_v: small ? 28px : 46px;
     out property <length> stat_k: small ? 13px : 17px;
 }
@@ -325,10 +328,10 @@ export component DetailHead inherits Rectangle {
     in property <string> subtitle: "";
     in property <string> runtime: "";
     background: Palette.panel;
-    height: Palette.small ? 56px : 76px;
+    height: Palette.small ? 56px : (Palette.compact ? 64px : 76px);
     back := PillBtn {
         text: "← BACK";
-        font_size: Palette.small ? 16px : 24px;
+        font_size: Palette.small ? 16px : (Palette.compact ? 20px : 24px);
         x: Palette.pad_x;
         y: (parent.height - self.height) / 2;
         clicked => { Model.navigate(0); }

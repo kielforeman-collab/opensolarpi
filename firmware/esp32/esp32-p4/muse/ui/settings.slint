@@ -1,6 +1,9 @@
-// Settings — network inline (no submenu). DHCP on by default; static
-// fields + on-screen keypad appear when DHCP is off. No scrolling: when
-// the keypad is open the intro/note hide and rows compress.
+// Settings — DEVICES / NETWORK / MQTT section pills, one card each.
+// Network: DHCP on by default; static fields + on-screen keypad appear
+// when DHCP is off. MQTT: broker settings for the panel's MQTT client
+// (client only — Mosquitto runs on the Pi; telemetry only, no controls).
+// No scrolling anywhere: cards compress at the 800x600 compact tier and
+// the 640x480 small tier, and the MQTT editor swaps the card contents.
 import { DetailHead, Switch, PillBtn, Palette } from "theme.slint";
 import { Model } from "model.slint";
 
@@ -63,138 +66,497 @@ export component KeyBtn inherits Rectangle {
     }
 }
 
-export component SettingsScreen inherits Rectangle {
+// One settings card shell: accent bar + padded column, same as the
+// original combined card.
+component SettingsCard inherits Rectangle {
+    background: Palette.panel;
+    border-width: 2px;
+    border-color: Palette.line;
+    border-radius: 20px;
+    clip: true;
+    Rectangle { x: 0; y: 0; width: 16px; height: 100%; background: Palette.inv; }
     VerticalLayout {
-        DetailHead {
-            title: "Settings";
-            subtitle: "";
+        padding-left: 16px + 22px;
+        padding-right: 22px;
+        padding-top: Palette.compact || Palette.small ? 12px : 18px;
+        padding-bottom: Palette.compact || Palette.small ? 12px : 18px;
+        spacing: Palette.compact || Palette.small ? 6px : 8px;
+        alignment: start;
+        @children
+    }
+}
+
+component BrandRow inherits Rectangle {
+    in property <string> label: "";
+    in property <string> value: "";
+    callback tapped();
+    height: Palette.small ? 30px : 40px;
+    Text { text: label; font-size: Palette.small ? 18px : 25px; font-weight: 700; color: Palette.ink; x: 0; width: 40%; horizontal-alignment: left; vertical-alignment: center; height: 100%; }
+    Text { text: value + "  ›"; font-size: Palette.small ? 18px : 25px; font-weight: 600; color: Palette.dim; horizontal-alignment: right; vertical-alignment: center; width: 100%; height: 100%; }
+    TouchArea { clicked => { root.tapped(); } }
+}
+
+component DevicesSettings inherits SettingsCard {
+    Text {
+        text: "Devices — tap to change brand";
+        font-size: Palette.small ? 22px : (Palette.compact ? 26px : 32px);
+        font-weight: 800;
+        color: Palette.ink;
+    }
+    BrandRow { label: "INVERTER"; value: Model.inverter_brand; tapped => { Model.cycle_inverter_brand(); } }
+    BrandRow { label: "BATTERY"; value: Model.battery_brand; tapped => { Model.cycle_battery_brand(); } }
+    Text {
+        text: "The installed inverter and battery brands drive the Modbus register maps. Changing a brand re-probes the buses; a brand that needs a different UART baud applies fully on reboot.";
+        font-size: Palette.small ? 14px : 18px;
+        color: Palette.dim;
+        wrap: word-wrap;
+    }
+}
+
+component NetworkSettings inherits SettingsCard {
+    Text {
+        text: "Network — Ethernet";
+        font-size: Palette.small ? 22px : (Palette.compact ? 26px : 32px);
+        font-weight: 800;
+        color: Palette.ink;
+    }
+    Text {
+        visible: Model.dhcp && !Palette.compact;
+        text: "The monitor gets its address by DHCP by default — plug in the cable and it comes up on your network. Turn DHCP off to set a fixed address on this screen.";
+        font-size: Palette.small ? 15px : 19px;
+        color: Palette.dim;
+        wrap: word-wrap;
+    }
+    HorizontalLayout { // DHCP row
+        spacing: 16px;
+        alignment: space-between;
+        Text { text: "DHCP"; font-size: Palette.small ? 18px : 25px; font-weight: 700; color: Palette.ink; }
+        Switch { on: Model.dhcp; toggled(v) => { Model.toggle_dhcp(); } }
+    }
+    HorizontalLayout { // current IP row
+        spacing: 16px;
+        alignment: space-between;
+        Text { text: "CURRENT IP"; font-size: Palette.small ? 18px : 25px; font-weight: 700; color: Palette.ink; }
+        Text { text: Model.current_ip; font-size: Palette.small ? 18px : 25px; font-weight: 600; color: Palette.dim; }
+    }
+    HorizontalLayout { // link row
+        spacing: 16px;
+        alignment: space-between;
+        Text { text: "LINK"; font-size: Palette.small ? 18px : 25px; font-weight: 700; color: Palette.ink; }
+        Text { text: Model.link; font-size: Palette.small ? 18px : 25px; font-weight: 600; color: Palette.dim; }
+    }
+    HorizontalLayout { // fields, row 1
+        spacing: 14px;
+        NetField { idx: 0; label: "IP ADDRESS"; value: Model.ip; horizontal-stretch: 1; }
+        NetField { idx: 1; label: "SUBNET MASK"; value: Model.mask; horizontal-stretch: 1; }
+    }
+    HorizontalLayout { // fields, row 2
+        spacing: 14px;
+        NetField { idx: 2; label: "GATEWAY"; value: Model.gateway; horizontal-stretch: 1; }
+        NetField { idx: 3; label: "DNS"; value: Model.dns; horizontal-stretch: 1; }
+    }
+    Text {
+        visible: Model.dhcp;
+        text: "Static fields unlock when DHCP is off — tap a field, then type with the keypad. Changes are saved to the monitor and apply on the next reconnect.";
+        font-size: Palette.small ? 14px : 18px;
+        color: Palette.dim;
+        wrap: word-wrap;
+    }
+    VerticalLayout { // keypad
+        visible: !Model.dhcp;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 10px;
+            KeyBtn { text: "1"; horizontal-stretch: 1; }
+            KeyBtn { text: "2"; horizontal-stretch: 1; }
+            KeyBtn { text: "3"; horizontal-stretch: 1; }
         }
+        HorizontalLayout {
+            spacing: 10px;
+            KeyBtn { text: "4"; horizontal-stretch: 1; }
+            KeyBtn { text: "5"; horizontal-stretch: 1; }
+            KeyBtn { text: "6"; horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            KeyBtn { text: "7"; horizontal-stretch: 1; }
+            KeyBtn { text: "8"; horizontal-stretch: 1; }
+            KeyBtn { text: "9"; horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            KeyBtn { text: "."; horizontal-stretch: 1; }
+            KeyBtn { text: "0"; horizontal-stretch: 1; }
+            KeyBtn { text: "⌫"; horizontal-stretch: 1; }
+        }
+        PillBtn {
+            text: "NEXT FIELD →";
+            width: 100%;
+            clicked => { Model.next_field(); }
+        }
+    }
+}
+
+// ================= MQTT settings =================
+// compact = 800x600-and-under heights: small sizes, footer note drops
+// out. Fields dim to 38% while publishing is off, like the static-IP
+// fields under DHCP, and taps are disabled then too.
+
+component MqttField inherits VerticalLayout {
+    in property <int> idx: 0;
+    in property <string> label: "";
+    in property <string> value: "";
+    in property <bool> compact: false;
+    spacing: compact ? 3px : 6px;
+    Text {
+        text: label;
+        font-size: compact ? 13px : 15px;
+        font-weight: 700;
+        color: Palette.faint;
+    }
+    Rectangle {
+        height: Palette.small ? 38px : (compact ? 44px : 56px);
+        background: Palette.panel2;
+        border-width: 2px;
+        border-color: Palette.line;
+        border-radius: 12px;
+        opacity: Model.mqtt_enabled ? 1.0 : 0.38;
+        Text {
+            text: value;
+            font-size: Palette.small ? 19px : (compact ? 22px : 27px);
+            font-weight: 600;
+            color: Palette.ink;
+            x: 16px;
+            height: 100%;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            enabled: Model.mqtt_enabled;
+            clicked => { Model.mqtt_select_field(idx); }
+        }
+        // Password SHOW/HIDE pill, inside the field's right edge.
+        if idx == 3 && value != "": Rectangle {
+            x: parent.width - self.width - 8px;
+            y: (parent.height - self.height) / 2;
+            width: show_text.width + 28px;
+            height: Palette.small ? 30px : 38px;
+            background: Palette.btnbg;
+            border-radius: self.height / 2;
+            show_text := Text {
+                text: Model.mqtt_show_pass ? "HIDE" : "SHOW";
+                font-size: Palette.small ? 14px : 17px;
+                font-weight: 700;
+                color: Palette.peach;
+                x: 14px; height: 100%;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                clicked => { Model.mqtt_toggle_show_pass(); }
+            }
+        }
+    }
+}
+
+component KbBtn inherits Rectangle {
+    in property <string> text: "";
+    in property <bool> compact: false;
+    height: Palette.small ? 36px : (compact ? 42px : 54px);
+    background: Palette.panel2;
+    border-width: 2px;
+    border-color: Palette.line;
+    border-radius: 14px;
+    Text {
+        text: text;
+        font-size: Palette.small ? 18px : (compact ? 21px : 26px);
+        font-weight: 700;
+        color: Palette.ink;
+        width: 100%; height: 100%;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        clicked => { Model.mqtt_key(text); }
+    }
+}
+
+component MqttSettings inherits SettingsCard {
+    property <bool> compact: Palette.compact || Palette.small;
+    // heading + status pill
+    HorizontalLayout {
+        spacing: 16px;
+        alignment: space-between;
+        Text {
+            text: Model.mqtt_editing ? "MQTT — " + Model.mqtt_edit_label.to-lowercase() : (compact ? "MQTT" : "MQTT — Mosquitto on the Pi");
+            font-size: Palette.small ? 20px : (compact ? 23px : 32px);
+            font-weight: 800;
+            color: Palette.ink;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            height: Palette.small ? 34px : (compact ? 38px : 48px);
+            width: status_row.preferred-width + 56px;
+            background: Palette.btnbg;
+            border-radius: self.height / 2;
+            status_row := HorizontalLayout {
+                x: 18px; height: 100%;
+                spacing: 9px;
+                alignment: center;
+                Rectangle {
+                    width: 13px; height: 13px;
+                    y: (parent.height - self.height) / 2;
+                    background: Model.mqtt_status_code == 2 ? Palette.batt : (Model.mqtt_status_code == 1 ? Palette.warn : Palette.faint);
+                    border-radius: 7px;
+                }
+                Text {
+                    text: Model.mqtt_status;
+                    font-size: Palette.small ? 15px : (compact ? 17px : 21px);
+                    font-weight: 700;
+                    color: Palette.peach;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    // ---- list state ----
+    if !Model.mqtt_editing: VerticalLayout {
+        spacing: compact ? 6px : 10px;
+        alignment: start;
+        HorizontalLayout { // enable row
+            spacing: 16px;
+            alignment: space-between;
+            Text { text: "PUBLISH TELEMETRY"; font-size: compact ? 18px : 25px; font-weight: 700; color: Palette.ink; vertical-alignment: center; }
+            Switch { on: Model.mqtt_enabled; toggled(v) => { Model.mqtt_toggle(); } }
+        }
+        HorizontalLayout {
+            spacing: 14px;
+            MqttField { idx: 0; label: "BROKER HOST"; value: Model.mqtt_host; compact: compact; horizontal-stretch: 2; }
+            MqttField { idx: 1; label: "PORT"; value: Model.mqtt_port; compact: compact; horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: 14px;
+            MqttField { idx: 2; label: "USERNAME"; value: Model.mqtt_user; compact: compact; horizontal-stretch: 1; }
+            MqttField { idx: 3; label: "PASSWORD"; value: Model.mqtt_pass; compact: compact; horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: 14px;
+            MqttField { idx: 4; label: "PANEL ID"; value: Model.mqtt_id; compact: compact; horizontal-stretch: 1; }
+            MqttField { idx: 5; label: "TOPIC PREFIX"; value: Model.mqtt_pfx; compact: compact; horizontal-stretch: 1; }
+        }
+        if !compact: Text {
+            text: "Publishes to " + Model.mqtt_pfx + "/panel/" + Model.mqtt_id + "/... every 5 s. Telemetry only — no controls. Tap a field to edit; changes save to the monitor and apply on reconnect.";
+            font-size: 18px;
+            color: Palette.dim;
+            wrap: word-wrap;
+        }
+    }
+
+    // ---- text-entry state ----
+    if Model.mqtt_editing: VerticalLayout {
+        spacing: compact ? 7px : 10px;
+        alignment: start;
+        VerticalLayout {
+            spacing: 4px;
+            Text { text: Model.mqtt_edit_label; font-size: 15px; font-weight: 700; color: Palette.faint; }
+            Rectangle {
+                height: Palette.small ? 46px : (compact ? 52px : 64px);
+                background: Palette.panel2;
+                border-width: 2px;
+                border-color: Model.mqtt_error != "" ? Palette.bad : Palette.inv;
+                border-radius: 12px;
+                Text {
+                    text: Model.mqtt_edit_value + "|";
+                    font-size: Palette.small ? 22px : (compact ? 26px : 32px);
+                    font-weight: 600;
+                    color: Palette.ink;
+                    x: 16px; height: 100%;
+                    vertical-alignment: center;
+                }
+                if Model.mqtt_field == 3: Rectangle {
+                    x: parent.width - self.width - 8px;
+                    y: (parent.height - self.height) / 2;
+                    width: edit_show_text.width + 28px;
+                    height: Palette.small ? 30px : 38px;
+                    background: Palette.btnbg;
+                    border-radius: self.height / 2;
+                    edit_show_text := Text {
+                        text: Model.mqtt_show_pass ? "HIDE" : "SHOW";
+                        font-size: Palette.small ? 14px : 17px;
+                        font-weight: 700;
+                        color: Palette.peach;
+                        x: 14px; height: 100%;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        clicked => { Model.mqtt_toggle_show_pass(); }
+                    }
+                }
+            }
+            if Model.mqtt_error != "": Text {
+                text: Model.mqtt_error;
+                font-size: compact ? 15px : 17px;
+                font-weight: 600;
+                color: Palette.bad;
+                wrap: word-wrap;
+            }
+        }
+        // Port: the existing numeric keypad shape.
+        if Model.mqtt_field == 1: VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout { spacing: 8px;
+                KbBtn { text: "1"; compact: compact; horizontal-stretch: 1; }
+                KbBtn { text: "2"; compact: compact; horizontal-stretch: 1; }
+                KbBtn { text: "3"; compact: compact; horizontal-stretch: 1; }
+            }
+            HorizontalLayout { spacing: 8px;
+                KbBtn { text: "4"; compact: compact; horizontal-stretch: 1; }
+                KbBtn { text: "5"; compact: compact; horizontal-stretch: 1; }
+                KbBtn { text: "6"; compact: compact; horizontal-stretch: 1; }
+            }
+            HorizontalLayout { spacing: 8px;
+                KbBtn { text: "7"; compact: compact; horizontal-stretch: 1; }
+                KbBtn { text: "8"; compact: compact; horizontal-stretch: 1; }
+                KbBtn { text: "9"; compact: compact; horizontal-stretch: 1; }
+            }
+            HorizontalLayout { spacing: 8px;
+                Rectangle { horizontal-stretch: 1; }
+                KbBtn { text: "0"; compact: compact; horizontal-stretch: 1; }
+                KbBtn { text: "⌫"; compact: compact; horizontal-stretch: 1; }
+            }
+        }
+        // Text fields: QWERTY + digits. Shift/symbols layers only where
+        // the charset needs them (username/password).
+        if Model.mqtt_field != 1: VerticalLayout {
+            spacing: 8px;
+            if !Model.mqtt_symbols: VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout { spacing: 8px;
+                    KbBtn { text: "1"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "2"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: "3"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "4"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: "5"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "6"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: "7"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "8"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: "9"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "0"; compact: compact; horizontal-stretch: 1; }
+                }
+                HorizontalLayout { spacing: 8px;
+                    KbBtn { text: Model.mqtt_shift ? "Q" : "q"; compact: compact; horizontal-stretch: 1; } KbBtn { text: Model.mqtt_shift ? "W" : "w"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: Model.mqtt_shift ? "E" : "e"; compact: compact; horizontal-stretch: 1; } KbBtn { text: Model.mqtt_shift ? "R" : "r"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: Model.mqtt_shift ? "T" : "t"; compact: compact; horizontal-stretch: 1; } KbBtn { text: Model.mqtt_shift ? "Y" : "y"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: Model.mqtt_shift ? "U" : "u"; compact: compact; horizontal-stretch: 1; } KbBtn { text: Model.mqtt_shift ? "I" : "i"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: Model.mqtt_shift ? "O" : "o"; compact: compact; horizontal-stretch: 1; } KbBtn { text: Model.mqtt_shift ? "P" : "p"; compact: compact; horizontal-stretch: 1; }
+                }
+                HorizontalLayout { spacing: 8px;
+                    KbBtn { text: Model.mqtt_shift ? "A" : "a"; compact: compact; horizontal-stretch: 1; } KbBtn { text: Model.mqtt_shift ? "S" : "s"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: Model.mqtt_shift ? "D" : "d"; compact: compact; horizontal-stretch: 1; } KbBtn { text: Model.mqtt_shift ? "F" : "f"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: Model.mqtt_shift ? "G" : "g"; compact: compact; horizontal-stretch: 1; } KbBtn { text: Model.mqtt_shift ? "H" : "h"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: Model.mqtt_shift ? "J" : "j"; compact: compact; horizontal-stretch: 1; } KbBtn { text: Model.mqtt_shift ? "K" : "k"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: Model.mqtt_shift ? "L" : "l"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "⌫"; compact: compact; horizontal-stretch: 1; }
+                }
+                HorizontalLayout { spacing: 8px;
+                    KbBtn { text: Model.mqtt_shift ? "Z" : "z"; compact: compact; horizontal-stretch: 1; } KbBtn { text: Model.mqtt_shift ? "X" : "x"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: Model.mqtt_shift ? "C" : "c"; compact: compact; horizontal-stretch: 1; } KbBtn { text: Model.mqtt_shift ? "V" : "v"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: Model.mqtt_shift ? "B" : "b"; compact: compact; horizontal-stretch: 1; } KbBtn { text: Model.mqtt_shift ? "N" : "n"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: Model.mqtt_shift ? "M" : "m"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "."; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: "-"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "_"; compact: compact; horizontal-stretch: 1; }
+                }
+            }
+            if Model.mqtt_symbols: VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout { spacing: 8px;
+                    KbBtn { text: "!"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "@"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: "#"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "$"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: "%"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "^"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: "&"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "*"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: "("; compact: compact; horizontal-stretch: 1; } KbBtn { text: ")"; compact: compact; horizontal-stretch: 1; }
+                }
+                HorizontalLayout { spacing: 8px;
+                    KbBtn { text: "-"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "="; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: "_"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "+"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: "["; compact: compact; horizontal-stretch: 1; } KbBtn { text: "]"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: "{"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "}"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: ";"; compact: compact; horizontal-stretch: 1; } KbBtn { text: ":"; compact: compact; horizontal-stretch: 1; }
+                }
+                HorizontalLayout { spacing: 8px;
+                    KbBtn { text: "'"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "\""; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: "<"; compact: compact; horizontal-stretch: 1; } KbBtn { text: ">"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: ","; compact: compact; horizontal-stretch: 1; } KbBtn { text: "."; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: "?"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "/"; compact: compact; horizontal-stretch: 1; }
+                    KbBtn { text: "\\"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "|"; compact: compact; horizontal-stretch: 1; }
+                }
+                HorizontalLayout { spacing: 8px;
+                    KbBtn { text: "`"; compact: compact; horizontal-stretch: 1; } KbBtn { text: "~"; compact: compact; horizontal-stretch: 1; }
+                    Rectangle { horizontal-stretch: 7; }
+                    KbBtn { text: "⌫"; compact: compact; horizontal-stretch: 1; }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 14px;
+            PillBtn {
+                text: "CANCEL";
+                clicked => { Model.mqtt_cancel(); }
+            }
+            if Model.mqtt_field == 2 || Model.mqtt_field == 3: PillBtn {
+                text: Model.mqtt_shift ? "SHIFT ON" : "SHIFT";
+                bg: Model.mqtt_shift ? Palette.inv : Palette.btnbg;
+                fg: Model.mqtt_shift ? #0b0b18 : Palette.peach;
+                clicked => { Model.mqtt_toggle_shift(); }
+            }
+            if Model.mqtt_field == 2 || Model.mqtt_field == 3: PillBtn {
+                text: Model.mqtt_symbols ? "ABC" : "SYMBOLS";
+                bg: Model.mqtt_symbols ? Palette.inv : Palette.btnbg;
+                fg: Model.mqtt_symbols ? #0b0b18 : Palette.peach;
+                clicked => { Model.mqtt_toggle_symbols(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            PillBtn {
+                text: "NEXT FIELD →";
+                clicked => { Model.mqtt_next_field(); }
+            }
+            PillBtn {
+                text: "DONE";
+                bg: Palette.inv;
+                fg: #0b0b18;
+                clicked => { Model.mqtt_done(); }
+            }
+        }
+    }
+}
+
+export component SettingsScreen inherits Rectangle {
+    property <bool> compact: Palette.compact || Palette.small;
+    VerticalLayout {
+        DetailHead { title: "Settings"; subtitle: ""; }
         VerticalLayout {
             vertical-stretch: 1;
             padding-left: Palette.pad_x;
             padding-right: Palette.pad_x;
-            padding-top: 16px;
-            padding-bottom: 16px;
-            Rectangle { // network card
-                background: Palette.panel;
-                border-width: 2px;
-                border-color: Palette.line;
-                border-radius: 20px;
-                clip: true;
-                Rectangle { x: 0; y: 0; width: 16px; height: 100%; background: Palette.inv; }
-                VerticalLayout {
-                    padding-left: 16px + 22px;
-                    padding-right: 22px;
-                    padding-top: 18px;
-                    padding-bottom: 18px;
-                    spacing: 8px;
-                    // Devices: brand picker rows (tap cycles the
-                    // installed brand; hidden while the keypad is
-                    // open, like the intro text below).
-                    Text {
-                        visible: Model.dhcp;
-                        text: "Devices — tap to change brand";
-                        font-size: Palette.small ? 22px : 32px;
-                        font-weight: 800;
-                        color: Palette.ink;
-                    }
-                    Rectangle {
-                        visible: Model.dhcp;
-                        height: Palette.small ? 30px : 40px;
-                        Text { text: "INVERTER"; font-size: Palette.small ? 18px : 25px; font-weight: 700; color: Palette.ink; vertical-alignment: center; height: 100%; }
-                        Text { text: Model.inverter_brand + "  ›"; font-size: Palette.small ? 18px : 25px; font-weight: 600; color: Palette.dim; horizontal-alignment: right; vertical-alignment: center; width: 100%; height: 100%; }
-                        TouchArea { clicked => { Model.cycle_inverter_brand(); } }
-                    }
-                    Rectangle {
-                        visible: Model.dhcp;
-                        height: Palette.small ? 30px : 40px;
-                        Text { text: "BATTERY"; font-size: Palette.small ? 18px : 25px; font-weight: 700; color: Palette.ink; vertical-alignment: center; height: 100%; }
-                        Text { text: Model.battery_brand + "  ›"; font-size: Palette.small ? 18px : 25px; font-weight: 600; color: Palette.dim; horizontal-alignment: right; vertical-alignment: center; width: 100%; height: 100%; }
-                        TouchArea { clicked => { Model.cycle_battery_brand(); } }
-                    }
-                    Text {
-                        text: "Network — Ethernet";
-                        font-size: Palette.small ? 22px : 32px;
-                        font-weight: 800;
-                        color: Palette.ink;
-                    }
-                    Text {
-                        visible: Model.dhcp;
-                        text: "The monitor gets its address by DHCP by default — plug in the cable and it comes up on your network. Turn DHCP off to set a fixed address on this screen.";
-                        font-size: Palette.small ? 15px : 19px;
-                        color: Palette.dim;
-                        wrap: word-wrap;
-                    }
-                    HorizontalLayout { // DHCP row
-                        spacing: 16px;
-                        alignment: space-between;
-                        Text { text: "DHCP"; font-size: Palette.small ? 18px : 25px; font-weight: 700; color: Palette.ink; }
-                        Switch { on: Model.dhcp; toggled(v) => { Model.toggle_dhcp(); } }
-                    }
-                    HorizontalLayout { // current IP row
-                        spacing: 16px;
-                        alignment: space-between;
-                        Text { text: "CURRENT IP"; font-size: Palette.small ? 18px : 25px; font-weight: 700; color: Palette.ink; }
-                        Text { text: Model.current_ip; font-size: Palette.small ? 18px : 25px; font-weight: 600; color: Palette.dim; }
-                    }
-                    HorizontalLayout { // link row
-                        spacing: 16px;
-                        alignment: space-between;
-                        Text { text: "LINK"; font-size: Palette.small ? 18px : 25px; font-weight: 700; color: Palette.ink; }
-                        Text { text: Model.link; font-size: Palette.small ? 18px : 25px; font-weight: 600; color: Palette.dim; }
-                    }
-                    HorizontalLayout { // fields, row 1
-                        spacing: 14px;
-                        NetField { idx: 0; label: "IP ADDRESS"; value: Model.ip; horizontal-stretch: 1; }
-                        NetField { idx: 1; label: "SUBNET MASK"; value: Model.mask; horizontal-stretch: 1; }
-                    }
-                    HorizontalLayout { // fields, row 2
-                        spacing: 14px;
-                        NetField { idx: 2; label: "GATEWAY"; value: Model.gateway; horizontal-stretch: 1; }
-                        NetField { idx: 3; label: "DNS"; value: Model.dns; horizontal-stretch: 1; }
-                    }
-                    Text {
-                        visible: Model.dhcp;
-                        text: "Static fields unlock when DHCP is off — tap a field, then type with the keypad. Changes are saved to the monitor and apply on the next reconnect.";
-                        font-size: Palette.small ? 14px : 18px;
-                        color: Palette.dim;
-                        wrap: word-wrap;
-                    }
-                    VerticalLayout { // keypad
-                        visible: !Model.dhcp;
-                        spacing: 10px;
-                        HorizontalLayout {
-                            spacing: 10px;
-                            KeyBtn { text: "1"; horizontal-stretch: 1; }
-                            KeyBtn { text: "2"; horizontal-stretch: 1; }
-                            KeyBtn { text: "3"; horizontal-stretch: 1; }
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            KeyBtn { text: "4"; horizontal-stretch: 1; }
-                            KeyBtn { text: "5"; horizontal-stretch: 1; }
-                            KeyBtn { text: "6"; horizontal-stretch: 1; }
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            KeyBtn { text: "7"; horizontal-stretch: 1; }
-                            KeyBtn { text: "8"; horizontal-stretch: 1; }
-                            KeyBtn { text: "9"; horizontal-stretch: 1; }
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            KeyBtn { text: "."; horizontal-stretch: 1; }
-                            KeyBtn { text: "0"; horizontal-stretch: 1; }
-                            KeyBtn { text: "⌫"; horizontal-stretch: 1; }
-                        }
-                        PillBtn {
-                            text: "NEXT FIELD →";
-                            width: 100%;
-                            clicked => { Model.next_field(); }
-                        }
-                    }
+            padding-top: compact ? 10px : 16px;
+            padding-bottom: compact ? 10px : 16px;
+            spacing: compact ? 8px : 12px;
+            HorizontalLayout { // section pills
+                spacing: 12px;
+                PillBtn {
+                    text: "DEVICES";
+                    bg: Model.settings_tab == 0 ? Palette.inv : Palette.btnbg;
+                    fg: Model.settings_tab == 0 ? #0b0b18 : Palette.peach;
+                    clicked => { Model.settings_tab_select(0); }
+                }
+                PillBtn {
+                    text: "NETWORK";
+                    bg: Model.settings_tab == 1 ? Palette.inv : Palette.btnbg;
+                    fg: Model.settings_tab == 1 ? #0b0b18 : Palette.peach;
+                    clicked => { Model.settings_tab_select(1); }
+                }
+                PillBtn {
+                    text: "MQTT";
+                    bg: Model.settings_tab == 2 ? Palette.inv : Palette.btnbg;
+                    fg: Model.settings_tab == 2 ? #0b0b18 : Palette.peach;
+                    clicked => { Model.settings_tab_select(2); }
                 }
             }
+            if Model.settings_tab == 0: DevicesSettings { vertical-stretch: 1; }
+            if Model.settings_tab == 1: NetworkSettings { vertical-stretch: 1; }
+            if Model.settings_tab == 2: MqttSettings { vertical-stretch: 1; }
         }
     }
 }

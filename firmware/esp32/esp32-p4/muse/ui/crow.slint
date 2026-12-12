@@ -284,7 +284,7 @@ component CrowFlow inherits Rectangle {
         background: CrowTheme.batt;
     }
     Text {
-        x: 392px * CrowScale.f; y: 180px * CrowScale.f;
+        x: 392px * CrowScale.f; y: 172px * CrowScale.f;
         text: "⌄"; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.batt;
     }
     Rectangle { // generator -> battery
@@ -304,7 +304,7 @@ component CrowFlow inherits Rectangle {
         top-color: CrowTheme.solar;
         Text { x: 12px * CrowScale.f; y: 16px * CrowScale.f; text: "SOLAR"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
         Text { x: 12px * CrowScale.f; y: 48px * CrowScale.f; text: Model.crow_solar_kw; font-size: CrowScale.fs5; font-weight: 800; color: CrowTheme.ink; }
-        Text { x: 12px * CrowScale.f; y: 100px * CrowScale.f; text: Model.crow_solar_today; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
+        Text { x: 12px * CrowScale.f; y: 96px * CrowScale.f; text: Model.crow_solar_today; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
         Text { x: 12px * CrowScale.f; y: 122px * CrowScale.f; text: Model.crow_mppt1; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
         Text { x: 12px * CrowScale.f; y: 142px * CrowScale.f; text: Model.crow_mppt2; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
     }
@@ -316,7 +316,7 @@ component CrowFlow inherits Rectangle {
         border-width: CrowTheme.outline-w; border-color: CrowTheme.line; border-radius: 0px;
         Text { x: 12px * CrowScale.f; y: 16px * CrowScale.f; text: "INVERTER - RX-12K"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.inv-label; }
         Text { x: 12px * CrowScale.f; y: 48px * CrowScale.f; text: Model.crow_flow_dir; font-size: CrowScale.fs3; font-weight: 800; color: CrowTheme.inv-ink; }
-        Text { x: 12px * CrowScale.f; y: 100px * CrowScale.f; text: "OUT 120/240 V - 60 HZ"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.inv-label; }
+        Text { x: 12px * CrowScale.f; y: 96px * CrowScale.f; text: "OUT 120/240 V - 60 HZ"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.inv-label; }
         Text { x: 12px * CrowScale.f; y: 122px * CrowScale.f; text: Model.crow_self_consumed; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.inv-label; }
     }
     // Home load (top-right).
@@ -326,7 +326,7 @@ component CrowFlow inherits Rectangle {
         top-color: CrowTheme.home;
         Text { x: 12px * CrowScale.f; y: 16px * CrowScale.f; text: "HOME LOAD"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
         Text { x: 12px * CrowScale.f; y: 48px * CrowScale.f; text: Model.crow_load_kw; font-size: CrowScale.fs5; font-weight: 800; color: CrowTheme.ink; }
-        Text { x: 12px * CrowScale.f; y: 100px * CrowScale.f; text: Model.crow_load_today; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
+        Text { x: 12px * CrowScale.f; y: 96px * CrowScale.f; text: Model.crow_load_today; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
         Text { x: 12px * CrowScale.f; y: 122px * CrowScale.f; text: Model.crow_backup; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
     }
     // Generator (bottom-left).
@@ -398,7 +398,7 @@ component CrowCharging inherits Rectangle {
         Text { x: 12px * CrowScale.f; y: 106px * CrowScale.f; text: "WHILE IT IS RUNNING."; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
     }
     CrowCard {
-        x: 12px * CrowScale.f; y: 220px * CrowScale.f;
+        x: 12px * CrowScale.f; y: 210px * CrowScale.f;
         width: 376px * CrowScale.f; height: 124px * CrowScale.f;
         Text { x: 12px * CrowScale.f; y: 10px * CrowScale.f; text: "TIME TO FULL"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
         Text { x: 12px * CrowScale.f; y: 34px * CrowScale.f; text: Model.crow_charge_eta; font-size: CrowScale.fs4; font-weight: 800; color: CrowTheme.ink; }
@@ -406,7 +406,7 @@ component CrowCharging inherits Rectangle {
         Text { x: 12px * CrowScale.f; y: 88px * CrowScale.f; text: "RESERVE FLOOR STAYS AT 20%"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
     }
     CrowCard {
-        x: 412px * CrowScale.f; y: 220px * CrowScale.f;
+        x: 412px * CrowScale.f; y: 210px * CrowScale.f;
         width: 376px * CrowScale.f; height: 124px * CrowScale.f;
         Text { x: 12px * CrowScale.f; y: 10px * CrowScale.f; text: "STORED NOW"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
         Text { x: 12px * CrowScale.f; y: 34px * CrowScale.f; text: Model.crow_batt_kwh; font-size: CrowScale.fs4; font-weight: 800; color: CrowTheme.ink; }
@@ -441,7 +441,7 @@ component CrowGenerator inherits Rectangle {
         Text { x: 12px * CrowScale.f; y: 94px * CrowScale.f; text: Model.crow_gen_last_dur; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
     }
     CrowCard {
-        x: 12px * CrowScale.f; y: 220px * CrowScale.f;
+        x: 12px * CrowScale.f; y: 210px * CrowScale.f;
         width: 376px * CrowScale.f; height: 124px * CrowScale.f;
         Text { x: 12px * CrowScale.f; y: 10px * CrowScale.f; text: "START / STOP"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
         TouchArea {
@@ -470,14 +470,14 @@ component CrowGenerator inherits Rectangle {
         }
         Text {
             visible: Model.gen_locked;
-            x: 204px * CrowScale.f; y: 60px * CrowScale.f;
+            x: 204px * CrowScale.f; y: 58px * CrowScale.f;
             text: "NO LIVE LINK"; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.warn;
         }
         Text { x: 12px * CrowScale.f; y: 88px * CrowScale.f; text: "LARGE CONTROL, 44 PX TARGET -"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
         Text { x: 12px * CrowScale.f; y: 106px * CrowScale.f; text: "ON THIS SCREEN ONLY"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
     }
     CrowCard {
-        x: 412px * CrowScale.f; y: 220px * CrowScale.f;
+        x: 412px * CrowScale.f; y: 210px * CrowScale.f;
         width: 376px * CrowScale.f; height: 124px * CrowScale.f;
         Text { x: 12px * CrowScale.f; y: 10px * CrowScale.f; text: "QUICK CHARGE"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
         Text { x: 12px * CrowScale.f; y: 32px * CrowScale.f; text: "1 H"; font-size: CrowScale.fs5; font-weight: 800; color: CrowTheme.ink; }
@@ -672,7 +672,7 @@ component CrowDrawer inherits Rectangle {
     }
     // Nav rows. The active screen's row is the accent colour.
     TouchArea {
-        x: 8px * CrowScale.f; y: 60px * CrowScale.f;
+        x: 8px * CrowScale.f; y: 58px * CrowScale.f;
         width: 280px * CrowScale.f; height: 36px * CrowScale.f;
         clicked => { Model.crow_navigate(0); }
         Rectangle {
@@ -682,7 +682,7 @@ component CrowDrawer inherits Rectangle {
         }
     }
     TouchArea {
-        x: 8px * CrowScale.f; y: 100px * CrowScale.f;
+        x: 8px * CrowScale.f; y: 96px * CrowScale.f;
         width: 280px * CrowScale.f; height: 36px * CrowScale.f;
         clicked => { Model.crow_navigate(1); }
         Rectangle {
@@ -692,7 +692,7 @@ component CrowDrawer inherits Rectangle {
         }
     }
     TouchArea {
-        x: 8px * CrowScale.f; y: 140px * CrowScale.f;
+        x: 8px * CrowScale.f; y: 134px * CrowScale.f;
         width: 280px * CrowScale.f; height: 36px * CrowScale.f;
         clicked => { Model.crow_navigate(2); }
         Rectangle {
@@ -702,7 +702,7 @@ component CrowDrawer inherits Rectangle {
         }
     }
     TouchArea {
-        x: 8px * CrowScale.f; y: 180px * CrowScale.f;
+        x: 8px * CrowScale.f; y: 172px * CrowScale.f;
         width: 280px * CrowScale.f; height: 36px * CrowScale.f;
         clicked => { Model.crow_navigate(3); }
         Rectangle {
@@ -712,7 +712,7 @@ component CrowDrawer inherits Rectangle {
         }
     }
     TouchArea {
-        x: 8px * CrowScale.f; y: 220px * CrowScale.f;
+        x: 8px * CrowScale.f; y: 210px * CrowScale.f;
         width: 280px * CrowScale.f; height: 36px * CrowScale.f;
         clicked => { Model.crow_navigate(4); }
         Rectangle {
@@ -722,7 +722,7 @@ component CrowDrawer inherits Rectangle {
         }
     }
     TouchArea {
-        x: 8px * CrowScale.f; y: 260px * CrowScale.f;
+        x: 8px * CrowScale.f; y: 248px * CrowScale.f;
         width: 280px * CrowScale.f; height: 36px * CrowScale.f;
         clicked => { Model.crow_set_mode(false); }
         Rectangle {
@@ -731,18 +731,28 @@ component CrowDrawer inherits Rectangle {
             Text { x: parent.width - 30px * CrowScale.f; text: ">"; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.muted; vertical-alignment: center; height: parent.height; }
         }
     }
+    TouchArea {
+        x: 8px * CrowScale.f; y: 286px * CrowScale.f;
+        width: 280px * CrowScale.f; height: 36px * CrowScale.f;
+        clicked => { Model.crow_open_mqtt(); }
+        Rectangle {
+            width: parent.width; height: parent.height; background: CrowTheme.soft; border-radius: 0px;
+            Text { x: 12px * CrowScale.f; text: "MQTT SETTINGS"; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.ink; vertical-alignment: center; height: parent.height; }
+            Text { x: parent.width - 30px * CrowScale.f; text: ">"; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.muted; vertical-alignment: center; height: parent.height; }
+        }
+    }
     Rectangle {
-        x: 16px * CrowScale.f; y: 304px * CrowScale.f;
+        x: 16px * CrowScale.f; y: 330px * CrowScale.f;
         width: 264px * CrowScale.f; height: 1px; background: CrowTheme.line;
     }
     Text {
-        x: 16px * CrowScale.f; y: 310px * CrowScale.f;
+        x: 16px * CrowScale.f; y: 336px * CrowScale.f;
         text: "SETTINGS - DEVICES (TAP TO CHANGE)"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted;
     }
     // Brand picker rows: tap cycles the installed brand. The value
     // carries the honest support tag (STUB / VIA INVERTER / ...).
     TouchArea {
-        x: 8px * CrowScale.f; y: 328px * CrowScale.f;
+        x: 8px * CrowScale.f; y: 352px * CrowScale.f;
         width: 280px * CrowScale.f; height: 34px * CrowScale.f;
         clicked => { Model.cycle_inverter_brand(); }
         Rectangle {
@@ -753,7 +763,7 @@ component CrowDrawer inherits Rectangle {
         }
     }
     TouchArea {
-        x: 8px * CrowScale.f; y: 366px * CrowScale.f;
+        x: 8px * CrowScale.f; y: 388px * CrowScale.f;
         width: 280px * CrowScale.f; height: 34px * CrowScale.f;
         clicked => { Model.cycle_battery_brand(); }
         Rectangle {
@@ -764,12 +774,12 @@ component CrowDrawer inherits Rectangle {
         }
     }
     Text {
-        x: 16px * CrowScale.f; y: 406px * CrowScale.f;
+        x: 16px * CrowScale.f; y: 428px * CrowScale.f;
         text: "SETTINGS - DISPLAY THEME"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted;
     }
     // Theme buttons: LIGHT / DARK / E-INK.
     TouchArea {
-        x: 16px * CrowScale.f; y: 424px * CrowScale.f;
+        x: 16px * CrowScale.f; y: 444px * CrowScale.f;
         width: 88px * CrowScale.f; height: 36px * CrowScale.f;
         clicked => { Model.crow_set_theme(0); }
         Rectangle {
@@ -785,7 +795,7 @@ component CrowDrawer inherits Rectangle {
         }
     }
     TouchArea {
-        x: 112px * CrowScale.f; y: 424px * CrowScale.f;
+        x: 112px * CrowScale.f; y: 444px * CrowScale.f;
         width: 88px * CrowScale.f; height: 36px * CrowScale.f;
         clicked => { Model.crow_set_theme(1); }
         Rectangle {
@@ -801,7 +811,7 @@ component CrowDrawer inherits Rectangle {
         }
     }
     TouchArea {
-        x: 208px * CrowScale.f; y: 424px * CrowScale.f;
+        x: 208px * CrowScale.f; y: 444px * CrowScale.f;
         width: 88px * CrowScale.f; height: 36px * CrowScale.f;
         clicked => { Model.crow_set_theme(2); }
         Rectangle {
@@ -815,10 +825,6 @@ component CrowDrawer inherits Rectangle {
                 width: parent.width; height: parent.height;
             }
         }
-    }
-    Text {
-        x: 16px * CrowScale.f; y: 464px * CrowScale.f;
-        text: "THEME SWITCHES HERE."; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted;
     }
 }
 

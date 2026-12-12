@@ -146,6 +146,26 @@ export global Model {
     in-out property <string> inverter_brand: "—";
     in-out property <string> battery_brand: "—";
 
+    // --- settings / MQTT ---
+    in-out property <int> settings_tab: 0; // 0 devices, 1 network, 2 mqtt
+    in-out property <bool> mqtt_enabled: false;
+    in-out property <string> mqtt_status: "Off";
+    in-out property <int> mqtt_status_code: 0; // 0 off, 1 connecting, 2 connected
+    in-out property <string> mqtt_host: "";
+    in-out property <string> mqtt_port: "1883";
+    in-out property <string> mqtt_user: "";
+    in-out property <string> mqtt_pass: ""; // masked unless shown
+    in-out property <bool> mqtt_show_pass: false;
+    in-out property <string> mqtt_id: "panel";
+    in-out property <string> mqtt_pfx: "opensolar";
+    in-out property <bool> mqtt_editing: false;
+    in-out property <int> mqtt_field: 0; // 0 host 1 port 2 user 3 pass 4 id 5 pfx
+    in-out property <string> mqtt_edit_label: "";
+    in-out property <string> mqtt_edit_value: "";
+    in-out property <bool> mqtt_shift: false;
+    in-out property <bool> mqtt_symbols: false;
+    in-out property <string> mqtt_error: "";
+
     // --- settings / network ---
     in-out property <bool> dhcp: true;
     in-out property <string> current_ip: "—";
@@ -177,4 +197,15 @@ export global Model {
     callback set_min_run(int);
     callback gen_start();
     callback gen_stop();
+    callback settings_tab_select(int);
+    callback mqtt_toggle();
+    callback mqtt_select_field(int);
+    callback mqtt_key(string);
+    callback mqtt_next_field();
+    callback mqtt_done();
+    callback mqtt_cancel();
+    callback mqtt_toggle_show_pass();
+    callback mqtt_toggle_shift();
+    callback mqtt_toggle_symbols();
+    callback crow_open_mqtt();
 }
