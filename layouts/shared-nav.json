@@ -1,5 +1,5 @@
 {
-  "comment": "Single source of truth for the LCARS navigation button-group stamped into every layout screen. Edit this file, then run: node layouts/generate-nav.mjs (regenerates all 20 screens in pi-native-egui/layouts/ and web/src/lib/layouts/). Do not hand-edit the nav widget in a layout file — the web and egui test suites fail if a stamped copy drifts from this definition. Per-screen widget/item ids are preserved by the generator; only the fields below are owned here. Nav labels are also routing keys: web LayoutRenderer.svelte and egui layout_render.rs map label -> view, so renaming a label means updating those maps too.",
+  "comment": "Single source of truth for the LCARS navigation button-group stamped into every layout screen. Edit this file, then run: node layouts/generate-nav.mjs (regenerates all 20 screens in pi-native-egui/layouts/). Do not hand-edit the nav widget in a layout file — the web and egui test suites fail if a stamped copy drifts from this definition. Per-screen widget/item ids are preserved by the generator; only the fields below are owned here. Nav labels are also routing keys: egui layout_render.rs maps label -> view, so renaming a label means updating those maps too.",
   "widget": {
     "col": 1,
     "colSpan": 2,

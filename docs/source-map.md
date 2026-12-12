@@ -112,29 +112,25 @@ display driver, font, and UI. The P4 variants talk to two RS485 buses
 
 | Path | What it is |
 |---|---|
-| `web/src/` | Svelte 5 PWA. `App.svelte`, `lib/` — `api.ts`, `connection.ts`, `detection.ts`, `onboarding.ts`, `voice.ts`, `themes/` (Default light / Dark + LCARS family; switcher in Settings only), 28 components, **20 LCARS layout JSONs** in `lib/layouts/` — dev-only preview behind `?layout=1` (no sidebar toggle; renderer + JSONs dynamically imported, out of the initial bundle). Served by the daemon on :8080. Settings is 8 groups in setup order (System, Devices, Power, Safety, Alerts, Connections, Display & Voice, Security — `lib/settingsGroups.ts`); grid-tied time-of-use editing is `TariffEditor.svelte` under Power → Grid-Tied, US 1:1 net metering dropped (backend field retained). First boot (`lib/firstBoot.ts` step logic, `FirstBootShell.svelte` clean-room shell with Picard LCARS toggle): `/setup` QR pair screen (no admin-password or Tailscale panels) → wizard Pair → Secure (OS/hotspot defaults, device-token authorised) → Wi-Fi only when SoftAP/no network → Install app → Tailscale (skippable, honest account copy) → inverter/battery detection → generator yes/no only → confirm → live; claim code/QR rotate every 10 minutes while unclaimed (daemon `setup.rs`). Mobile (≤900px, `lib/mobileNav.ts`): bottom bar with Overview/Energy/Devices/Controls + hamburger drawer holding the full menu and the lock/notifications/admin rows, one-row title bar with no chat/voice icon, Overview as Flow/Battery/System/Log swipe pages; desktop keeps the sidebar, embedded screens have no bottom bar. |
+| `web/src/` | Svelte 5 PWA. `App.svelte`, `lib/` — `api.ts`, `connection.ts`, `detection.ts`, `onboarding.ts`, `voice.ts`, `themes/` (Default light / Dark + LCARS family; switcher in Settings only), 26 components. Served by the daemon on :8080. Settings is 8 groups in setup order (System, Devices, Power, Safety, Alerts, Connections, Display & Voice, Security — `lib/settingsGroups.ts`); grid-tied time-of-use editing is `TariffEditor.svelte` under Power → Grid-Tied, US 1:1 net metering dropped (backend field retained). First boot (`lib/firstBoot.ts` step logic, `FirstBootShell.svelte` clean-room shell with Picard LCARS toggle): `/setup` QR pair screen (no admin-password or Tailscale panels) → wizard Pair → Secure (OS/hotspot defaults, device-token authorised) → Wi-Fi only when SoftAP/no network → Install app → Tailscale (skippable, honest account copy) → inverter/battery detection → generator yes/no only → confirm → live; claim code/QR rotate every 10 minutes while unclaimed (daemon `setup.rs`). Mobile (≤900px, `lib/mobileNav.ts`): bottom bar with Overview/Energy/Devices/Controls + hamburger drawer holding the full menu and the lock/notifications/admin rows, one-row title bar with no chat/voice icon, Overview as Flow/Battery/System/Log swipe pages; desktop keeps the sidebar, embedded screens have no bottom bar. |
 | `mobile/` | Capacitor app: `src/native-bridge.ts`, `src/onboarding/`, `widgets/` (android/ios). |
 | `pi-native/` | Slint native app: `src/` (main, api, settings, sound), `ui/appwindow.slint`. Excluded from the root workspace. |
 | `pi-native-egui/` | egui native app: `src/` (main, api, app_core, auth, chat, daemon, first_run, layout*, lcars, lcars_widgets, mockup, sample, settings, settings_view, sound, views, warp), `layouts/` — **20 LCARS JSONs**, `assets/` (fonts, Starfleet emblem). |
 
-⚠️ **Layout duplication:** `web/src/lib/layouts/` and
-`pi-native-egui/layouts/` hold the same 20 filenames as two copies of the
-same screens. All 20 are byte-identical (reconciled Dec 11, 2026 — 15
-settings files differed only by a formatting artifact in the web copy, and
-the web devices screen was missing the CPU USE row the egui copy had). A
-test in `pi-native-egui/src/layout.rs`
-(`web_layout_copies_match_embedded`) fails if they drift apart again. Edit
-both copies, or neither. No single source of truth for whole layouts
-exists yet — but the nav button-group inside every screen does have one:
-`layouts/shared-nav.json`, stamped into all 40 files by
-`layouts/generate-nav.mjs` (Dec 11, 2026). To change nav: edit
-`layouts/shared-nav.json`, run `node layouts/generate-nav.mjs`, commit
-the result. Never hand-edit a stamped nav copy — the egui
-(`nav_matches_shared_definition`) and web (`layout-nav.test.mjs`) suites
-fail on stale copies. Nav labels are routing keys (web
-`LayoutRenderer.svelte`, egui `layout_render.rs` map label → view), so a
-rename updates those maps too. ESP firmware does not consume these
-layouts; its drawer/nav is independent direct-draw Rust.
+**Layouts:** the 20 LCARS screens live only in
+`pi-native-egui/layouts/` (embedded in the Pi GUI). The web app carried
+a second copy for its dev-only layout preview until Dec 12, 2026, when
+the web layout renderer and its JSON copies were deleted — the shipped
+web app never used them. The nav button-group inside each screen has a
+single source of truth: `layouts/shared-nav.json`, stamped into all 20
+files by `layouts/generate-nav.mjs` (Dec 11, 2026). To change nav:
+edit `layouts/shared-nav.json`, run `node layouts/generate-nav.mjs`,
+commit the result. Never hand-edit a stamped nav copy — the egui
+(`nav_matches_shared_definition`) and web (`layout-nav.test.mjs`)
+suites fail on stale copies. Nav labels are routing keys (egui
+`layout_render.rs` maps label → view), so a rename updates that map
+too. ESP firmware does not consume these layouts; its drawer/nav is
+independent direct-draw Rust.
 
 ## 4. How it maps together — data flow
 
@@ -198,15 +194,11 @@ Key boundaries:
    are `via_inverter` for the daemon but `documented` SunSpec on the
    panel. The `panel_*` firmware fields carry both statements — check
    them before assuming `support:` is what the panel compiles.
-2. **Layout duplication.** `web/src/lib/layouts/` vs
-   `pi-native-egui/layouts/`: same 20 filenames, all 20 byte-identical
-   since the Dec 11, 2026 reconciliation, guarded by the
-   `web_layout_copies_match_embedded` test. Two copies of the same screens
-   are still being maintained separately — a single source of truth for
-   whole layouts does not exist yet. The nav button-group inside each
-   screen is the exception: generated from `layouts/shared-nav.json` by
-   `layouts/generate-nav.mjs`, with stale-copy checks in both test
-   suites.
+2. **Layouts have one home.** `pi-native-egui/layouts/` holds the 20
+   LCARS screens; the web copy and renderer were deleted Dec 12, 2026.
+   The nav button-group inside each screen is generated from
+   `layouts/shared-nav.json` by `layouts/generate-nav.mjs`, with
+   stale-copy checks in both test suites.
 3. **Build-artifact directories live in the tree** (`target/` at root and
    inside `common/`, `common/model/`, `muse/`, `agc/`, `crowpanel/`,
    `pi-native/`, `pi-native-egui/`) — regenerable, but they bulk up the

@@ -214,7 +214,7 @@ async fn mcp_lists_eight_tools_and_calls_each() {
             .await,
     );
     assert!(view.contains("opensolarpi-devices"), "{view}");
-    assert!(view.contains("/?layout=1&view=devices"), "{view}");
+    assert!(view.contains("/?view=devices"), "{view}");
 
     // unknown tool / unknown view are protocol errors, not calls
     let bad_tool = client
