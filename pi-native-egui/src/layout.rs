@@ -1829,46 +1829,187 @@ mod tests {
         }
     }
 
-    /// The nav button-group in every screen is stamped from the single
-    /// shared definition `layouts/shared-nav.json` by
-    /// `layouts/generate-nav.mjs`. Hand-editing a stamped copy (or
-    /// editing the definition without regenerating) fails here and in
-    /// the web suite; regenerate instead of editing layout files.
+    /// The chrome in every screen (grid config, title bar, elbows,
+    /// nav, settings sections, SAVE, STATUS strip, footer bar) is
+    /// stamped from the single shared definition
+    /// `layouts/shared-chrome.json` by `layouts/generate-chrome.mjs`.
+    /// Hand-editing a stamped copy (or editing the definition
+    /// without regenerating) fails here and in the web suite;
+    /// regenerate instead of editing layout files.
     #[test]
-    fn nav_matches_shared_definition() {
+    fn chrome_matches_shared_definition() {
         let def_path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../layouts/shared-nav.json");
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../layouts/shared-chrome.json");
         let def: Value = serde_json::from_str(
             &std::fs::read_to_string(&def_path)
                 .unwrap_or_else(|e| panic!("{}: {e}", def_path.display())),
         )
         .unwrap();
+        let regen = "run node layouts/generate-chrome.mjs";
+
+        // The hand-coded section routing table must name the same
+        // sections, in the same order, as the shared definition.
+        let def_sections: Vec<&str> = def["sections"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let routed: Vec<&str> = SETTING_SECTIONS.iter().map(|(label, _)| *label).collect();
+        assert_eq!(
+            routed, def_sections,
+            "SETTING_SECTIONS vs shared-chrome.json"
+        );
+
+        // Widget equality ignoring ids (per-screen, preserved by the
+        // generator), recursively for item lists.
+        fn sans_ids(v: &Value) -> Value {
+            match v {
+                Value::Object(map) => Value::Object(
+                    map.iter()
+                        .filter(|(k, _)| *k != "id")
+                        .map(|(k, v)| (k.clone(), sans_ids(v)))
+                        .collect(),
+                ),
+                Value::Array(items) => Value::Array(items.iter().map(sans_ids).collect()),
+                other => other.clone(),
+            }
+        }
+        fn merged(base: &Value, extra: Value) -> Value {
+            let mut out = base.as_object().unwrap().clone();
+            for (k, v) in extra.as_object().unwrap() {
+                out.insert(k.clone(), v.clone());
+            }
+            Value::Object(out)
+        }
+
         for (stem, json) in SCREENS.iter().chain(SETTING_SUBPAGES.iter()) {
             let doc: Value = serde_json::from_str(json).unwrap();
-            let navs: Vec<&Value> = doc["widgets"]
+            let class = def["screenClass"][stem].as_str().unwrap_or_else(|| {
+                panic!("{stem}: not in shared-chrome.json screenClass — {regen}")
+            });
+            let title = &def["titleBar"]["titleByScreen"][stem];
+
+            let mut want_config = def["config"].clone();
+            want_config["title"] = title["configTitle"].clone();
+            assert_eq!(doc["config"], want_config, "{stem}: config — {regen}");
+
+            let widgets = doc["widgets"].as_array().unwrap();
+            let find = |name: &str, pred: &dyn Fn(&Value) -> bool| -> &Value {
+                let found: Vec<&Value> = widgets.iter().filter(|w| pred(w)).collect();
+                assert_eq!(found.len(), 1, "{stem}: expected one {name}");
+                found[0]
+            };
+            let check = |name: &str, got: &Value, want: Value| {
+                assert_eq!(sans_ids(got), sans_ids(&want), "{stem}: {name} — {regen}");
+            };
+
+            check(
+                "title bar",
+                find("title bar", &|w| {
+                    w["row"] == 1 && w["col"] == 3 && w["type"] == "bar"
+                }),
+                merged(
+                    &def["titleBar"]["widget"],
+                    serde_json::json!({
+                        "label": format!(
+                            "{} // {}",
+                            title["barTitle"].as_str().unwrap(),
+                            def["titleBar"]["headline"].as_str().unwrap()
+                        )
+                    }),
+                ),
+            );
+            check(
+                "top elbow",
+                find("top elbow", &|w| {
+                    w["type"] == "elbow" && w["corner"] == "top-left"
+                }),
+                def["topElbow"].clone(),
+            );
+            check(
+                "bottom elbow",
+                find("bottom elbow", &|w| {
+                    w["type"] == "elbow" && w["corner"] == "bottom-left"
+                }),
+                def["bottomElbow"].clone(),
+            );
+
+            let nav_items: Vec<Value> = def["nav"]["items"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|w| w["type"] == "button-group" && w["label"] == def["widget"]["label"])
+                .map(|item| {
+                    let mut item = item.clone();
+                    if item["label"] == def["nav"]["activeByScreen"][stem] {
+                        item["active"] = Value::Bool(true);
+                    }
+                    item
+                })
                 .collect();
-            assert_eq!(navs.len(), 1, "{stem}: expected one nav button-group");
-            let nav = navs[0];
-            for (key, want) in def["widget"].as_object().unwrap() {
-                assert_eq!(&nav[key], want, "{stem}: nav {key} differs from shared-nav.json — run node layouts/generate-nav.mjs");
+            check(
+                "nav",
+                find("nav", &|w| {
+                    w["type"] == "button-group" && w["label"] == def["nav"]["widget"]["label"]
+                }),
+                merged(
+                    &def["nav"]["widget"],
+                    serde_json::json!({ "items": nav_items }),
+                ),
+            );
+
+            let mut footer = def["footerBar"]["widget"].clone();
+            if class == "settings" {
+                footer["binding"] = def["footerBar"]["settingsBinding"].clone();
             }
-            let items = nav["items"].as_array().unwrap();
-            let want_items = def["items"].as_array().unwrap();
-            assert_eq!(items.len(), want_items.len(), "{stem}: nav item count");
-            for (item, want) in items.iter().zip(want_items) {
-                for key in ["label", "code", "color"] {
-                    assert_eq!(&item[key], &want[key], "{stem}: nav item {key} differs from shared-nav.json — run node layouts/generate-nav.mjs");
-                }
-                let active = item["label"] == def["activeByScreen"][stem];
-                assert_eq!(
-                    item.get("active").and_then(Value::as_bool).unwrap_or(false),
-                    active,
-                    "{stem}: nav active flag for {}",
-                    item["label"]
+            check(
+                "footer bar",
+                find("footer bar", &|w| {
+                    w["label"] == def["footerBar"]["widget"]["label"]
+                }),
+                footer,
+            );
+
+            if class == "settings" {
+                let open = &def["sections"]["openByScreen"][stem];
+                let status_items: Vec<Value> = def["sections"]["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|label| {
+                        let is_open = label == open;
+                        serde_json::json!({
+                            "label": label,
+                            "value": if is_open { "OPEN ›" } else { "›" },
+                            "status": "nominal",
+                            "color": if is_open { "accent" } else { "ice" },
+                        })
+                    })
+                    .collect();
+                check(
+                    "settings sections",
+                    find("settings sections", &|w| {
+                        w["label"] == def["sections"]["widget"]["label"]
+                    }),
+                    merged(
+                        &def["sections"]["widget"],
+                        serde_json::json!({ "statusItems": status_items }),
+                    ),
+                );
+                check(
+                    "SAVE button",
+                    find("SAVE button", &|w| {
+                        w["label"] == def["save"]["label"] && w["action"] == def["save"]["action"]
+                    }),
+                    def["save"].clone(),
+                );
+            } else {
+                check(
+                    "STATUS strip",
+                    find("STATUS strip", &|w| {
+                        w["type"] == "status-strip" && w["label"] == def["statusStrip"]["label"]
+                    }),
+                    def["statusStrip"].clone(),
                 );
             }
         }

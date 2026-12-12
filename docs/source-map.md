@@ -41,7 +41,7 @@
 | `os-image/` | pi-gen image stages (`01-install-appliance`). |
 | `docs/` | `WIRING.md` (hardware wiring), `auth.md` (passwordless owner auth, CNSA 2.0), `backend-setup-ease-plan.md`, `voice-ai-plan.md`, `source-map.md` (this file). |
 | `tools/` | Screenshot helpers (`egui-*.sh`, `web-shots`), `fake-metrics.py`. |
-| `layouts/` | `shared-nav.json` — single source of truth for the LCARS nav button-group in all 20 layout screens; `generate-nav.mjs` stamps it into both layout homes (`--check` fails on stale copies). |
+| `layouts/` | `shared-chrome.json` — single source of truth for the LCARS chrome (config, title bar, elbows, nav, settings sections, SAVE, STATUS strip, footer bar) in all 20 layout screens; `generate-chrome.mjs` stamps it into every screen (`--check` fails on stale copies). |
 | `.github/workflows/` | Single workflow: `ci-and-release.yml`. |
 | `dist/` | Build output (**gitignored**, regenerable) — Fedora RPMs, Pi image tarballs, `.deb` trees. |
 | `target/` (+ per-crate `target/` dirs) | Cargo build artifacts, regenerable. |
@@ -121,15 +121,17 @@ display driver, font, and UI. The P4 variants talk to two RS485 buses
 `pi-native-egui/layouts/` (embedded in the Pi GUI). The web app carried
 a second copy for its dev-only layout preview until Dec 12, 2026, when
 the web layout renderer and its JSON copies were deleted — the shipped
-web app never used them. The nav button-group inside each screen has a
-single source of truth: `layouts/shared-nav.json`, stamped into all 20
-files by `layouts/generate-nav.mjs` (Dec 11, 2026). To change nav:
-edit `layouts/shared-nav.json`, run `node layouts/generate-nav.mjs`,
-commit the result. Never hand-edit a stamped nav copy — the egui
-(`nav_matches_shared_definition`) and web (`layout-nav.test.mjs`)
-suites fail on stale copies. Nav labels are routing keys (egui
-`layout_render.rs` maps label → view), so a rename updates that map
-too. ESP firmware does not consume these layouts; its drawer/nav is
+web app never used them. The chrome inside each screen — grid config,
+title bar, elbows, nav button-group, settings sections list, SAVE
+button, STATUS strip, hardware footer bar — has a single source of
+truth: `layouts/shared-chrome.json`, stamped into all 20 files by
+`layouts/generate-chrome.mjs` (nav Dec 11, 2026; all chrome Dec 12).
+To change chrome: edit `layouts/shared-chrome.json`, run
+`node layouts/generate-chrome.mjs`, commit the result. Never hand-edit
+a stamped chrome copy — the egui (`chrome_matches_shared_definition`)
+and web (`layout-chrome.test.mjs`) suites fail on stale copies. Nav
+and section labels are routing keys (egui `layout_render.rs` maps
+label → view), so a rename updates that map too. ESP firmware does not consume these layouts; its drawer/nav is
 independent direct-draw Rust.
 
 ## 4. How it maps together — data flow
@@ -196,8 +198,8 @@ Key boundaries:
    them before assuming `support:` is what the panel compiles.
 2. **Layouts have one home.** `pi-native-egui/layouts/` holds the 20
    LCARS screens; the web copy and renderer were deleted Dec 12, 2026.
-   The nav button-group inside each screen is generated from
-   `layouts/shared-nav.json` by `layouts/generate-nav.mjs`, with
+   The chrome inside each screen is generated from
+   `layouts/shared-chrome.json` by `layouts/generate-chrome.mjs`, with
    stale-copy checks in both test suites.
 3. **Build-artifact directories live in the tree** (`target/` at root and
    inside `common/`, `common/model/`, `muse/`, `agc/`, `crowpanel/`,

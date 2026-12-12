@@ -8,8 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node tests/run-tests.mjs",
-    "layouts:nav": "node ../layouts/generate-nav.mjs",
-    "layouts:nav:check": "node ../layouts/generate-nav.mjs --check"
+    "layouts:chrome": "node ../layouts/generate-chrome.mjs",
+    "layouts:chrome:check": "node ../layouts/generate-chrome.mjs --check"
   },
   "dependencies": {
     "html5-qrcode": "^2.3.8",
