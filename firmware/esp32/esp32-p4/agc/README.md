@@ -1,7 +1,7 @@
 # OpenSolarPi ESP32 — AGC variant
 
 Static phosphor-green wireframe UI on black. A separate binary from the
-muse build (`open-solar-esp32`): own crate, own `.bin`, code kept tight.
+slint build (`open-solar-esp32-slint`): own crate, own `.bin`, code kept tight.
 
 ## What it is
 
@@ -19,15 +19,15 @@ muse build (`open-solar-esp32`): own crate, own `.bin`, code kept tight.
 - **Renderer:** no Slint. The UI draws straight into a PSRAM RGB565
   framebuffer (`src/fb.rs`, `src/screens.rs`) with a hand-built 5x7 font
   (`src/font.rs`). The main loop is single-threaded and owns all state —
-  no shared mutex, so the muse tap deadlock cannot occur here.
+  no shared mutex, so the slint tap deadlock cannot occur here.
 
-## What it shares with muse
+## What it shares with slint
 
-Only the model crate (`../muse/model`): `SystemState`, sample data,
-Modbus CRC, touch transitions. No muse UI code, no Slint, no muse
+Only the model crate (`../slint/model`): `SystemState`, sample data,
+Modbus CRC, touch transitions. No slint UI code, no Slint, no slint
 hardware modules — the DSI driver (`src/display.rs`), CPU meter/temp
 (`src/cpu.rs`) and touch driver (`src/touch.rs`) are small local modules
-adapted from the muse equivalents.
+adapted from the slint equivalents.
 
 ## Second UI: clean-room CrowPanel UI
 
@@ -88,7 +88,7 @@ both sizes, all three Crow themes).
   the render path does not care where the numbers came from. No SAMPLE
   DATA badge is ever drawn.
 - Touch is DISABLED by default (pins unverified, PLAN.md Q1) — same
-  policy as muse. Menu/card taps work once `Touch::new` is wired with
+  policy as slint. Menu/card taps work once `Touch::new` is wired with
   confirmed pins (SDA/SCL, 0x5D vs 0x14).
 - Sound toggle is in-memory only (no NVS persistence yet).
 - Networking wired (above) but UNVERIFIED on hardware; RMII pins/PHY
@@ -96,5 +96,5 @@ both sizes, all three Crow themes).
   they are set from the board schematic — the panel runs offline
   meanwhile.
 - Generator Start/Stop stays LOCKED until a live Modbus scan verifies
-  the link (same rule as muse).
-- Panel timing is UNVERIFIED (PLAN.md Q1) — same placeholders as muse.
+  the link (same rule as slint).
+- Panel timing is UNVERIFIED (PLAN.md Q1) — same placeholders as slint.

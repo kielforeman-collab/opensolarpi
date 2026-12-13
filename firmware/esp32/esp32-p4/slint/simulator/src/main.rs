@@ -22,8 +22,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use open_solar_esp32::ui_glue::{push_state, tick_ui, wire_callbacks, UiActions};
-use open_solar_esp32::{MainWindow, Model};
+use open_solar_esp32_slint::ui_glue::{push_state, tick_ui, wire_callbacks, UiActions};
+use open_solar_esp32_slint::{MainWindow, Model};
 use open_solar_esp32_model as m;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
 use slint::platform::{Platform, WindowAdapter};

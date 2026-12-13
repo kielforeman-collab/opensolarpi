@@ -2,7 +2,7 @@
 //!
 //! Clean-room best-practices UI for the Elecrow CrowPanel 7.0
 //! (ESP32-S3, 800x480 RGB) — direct framebuffer drawing, no Slint, no
-//! LVGL, no Python. Separate binary from the muse/agc builds (`crowpanel`):
+//! LVGL, no Python. Separate binary from the slint/agc builds (`crowpanel`):
 //! own crate, own `Cargo.toml`, own `.bin`. The only shared code is the
 //! model crate (state, sample data, CRC, touch transitions).
 //!
@@ -18,7 +18,7 @@
 //! hardware-unverified against the real unit's strapping). If the probe
 //! finds no device at either address, touch falls back to disabled and
 //! the UI renders with taps doing nothing. The single-threaded loop owns
-//! all state, so there is no shared mutex and the muse tap deadlock
+//! all state, so there is no shared mutex and the slint tap deadlock
 //! cannot occur here by construction.
 //!
 //! Generator Start/Stop lives ONLY on the Generator screen and stays
@@ -251,7 +251,7 @@ fn apply_action(
 }
 
 /// Load the persisted brand selection (NVS namespace "osp32", the
-/// same one muse uses; default ruixu/ruixu). Returns the selection
+/// same one slint uses; default ruixu/ruixu). Returns the selection
 /// and the open NVS handle for saving changes, if NVS came up.
 #[cfg(target_os = "espidf")]
 fn load_selection() -> (BrandSelection, Option<esp_idf_svc::nvs::EspDefaultNvs>) {
@@ -531,7 +531,7 @@ fn main() -> anyhow::Result<()> {
 
     loop {
         // Touch -> tap action. No shared mutex anywhere in this loop, so
-        // dispatch cannot deadlock (cf. muse's Dec 8 tap deadlock).
+        // dispatch cannot deadlock (cf. slint's Dec 8 tap deadlock).
         if let Some(poll) = touch.poll() {
             let (ev, now_pressed) = m::touch_transition(touch_pressed, Some(poll));
             touch_pressed = now_pressed;
@@ -697,7 +697,7 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        // Idle-friendly sleep: the old muse loop rendered every 5 ms and
+        // Idle-friendly sleep: the old slint loop rendered every 5 ms and
         // starved IDLE0, tripping the task watchdog. This loop sleeps
         // 20 ms per pass and only renders on change, the 1 s tick, or
         // the 200 ms flow-dot step.

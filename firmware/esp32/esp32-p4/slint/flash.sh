@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-BIN="${BIN:-dist/open-solar-esp32.bin}"
+BIN="${BIN:-dist/open-solar-esp32-slint.bin}"
 if [ ! -f "$BIN" ]; then
     echo "error: $BIN not found — run ./build.sh first" >&2
     exit 1

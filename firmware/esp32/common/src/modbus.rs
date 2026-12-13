@@ -5,7 +5,7 @@
 //! transaction core (`transact` / `read_registers`) over a `UartIo`
 //! transport. What stays in the variant crates is the channel shape:
 //!
-//! - muse: two channels (UART1 inverter, UART2 packs), each with its
+//! - slint: two channels (UART1 inverter, UART2 packs), each with its
 //!   own DE/RE pin and slave id, plus the guarded `write_register`.
 //! - crowpanel: one shared bus (UART1, two slaves, optional DE pin).
 //!
@@ -13,7 +13,7 @@
 //! isolated A/B signals cross the barrier. Nothing here writes to the
 //! inverter or packs until a live scan has proven the register mapping
 //! safe (§4) — the crowpanel crate has no write function at all, and
-//! muse's `write_register` refuses while its channel is unverified.
+//! slint's `write_register` refuses while its channel is unverified.
 
 use open_solar_esp32_model as m;
 
@@ -21,7 +21,7 @@ use open_solar_esp32_model as m;
 use std::time::Duration;
 
 /// Modbus function codes we use (read-only, except FC_WRITE_SINGLE
-/// in muse, which is refused while the mapping is unverified).
+/// in slint, which is refused while the mapping is unverified).
 pub const FC_READ_HOLDING: u8 = 0x03;
 pub const FC_READ_INPUT: u8 = 0x04;
 pub const FC_WRITE_SINGLE: u8 = 0x06;

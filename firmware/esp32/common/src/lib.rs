@@ -1,13 +1,13 @@
 //! Shared code for the OpenSolarPi ESP32 light-monitor variants.
 //!
 //! One crate, one copy of each piece of genuinely shared logic — a fix
-//! here lands in every variant (P4 muse/agc, S3 crowpanel). What stays
+//! here lands in every variant (P4 slint/agc, S3 crowpanel). What stays
 //! out, on purpose:
 //!
 //! - Panel timings, touch/UART pins, display drivers that differ by
 //!   hardware (the RGB driver lives in `esp32-s3/crowpanel`, the DSI
 //!   driver here is P4-only and takes its panel size as a parameter).
-//! - The UIs themselves: muse's Slint screens, agc's wireframe screens
+//! - The UIs themselves: slint's Slint screens, agc's wireframe screens
 //!   and crowpanel's clean-room screens are different products.
 //! - Fonts: the 5x7 bitmap font lives here (`font::BitmapFont`); the
 //!   pre-rasterized Inter atlas stays in crowpanel with its build.rs

@@ -267,7 +267,7 @@ pub fn apply_net_action(action: Action, s: &mut m::SystemState, ui: &mut Ui) -> 
             None => {}
         },
         Action::KeyShift => {
-            // Shift/symbols are mutually exclusive layers (muse rule).
+            // Shift/symbols are mutually exclusive layers (slint rule).
             if s.wifi.editing {
                 s.wifi.shift = !s.wifi.shift;
                 if s.wifi.shift {
@@ -894,7 +894,7 @@ fn render_update(fb: &mut Fb, s: &m::SystemState, g: &NetGeom, pal: &Palette) {
         pal,
     );
     // CHECK runs whenever the OTA thread is idle; INSTALL only for a
-    // verified newer version (model rule, mirrors muse).
+    // verified newer version (model rule, mirrors slint).
     let busy = s.ota.status.is_busy();
     pill(fb, g.ota_check, "CHECK FOR UPDATE", false, !busy, pal);
     pill(

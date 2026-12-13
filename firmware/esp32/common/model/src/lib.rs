@@ -689,7 +689,7 @@ pub struct SystemState {
     pub clock_hhmm: String,
     pub cpu_pct: u8,
     /// ESP32-P4 die temperature, °C (internal temp sensor). Used by the
-    /// AGC title-bar readout; muse does not display it (Dec 8, 2026).
+    /// AGC title-bar readout; slint does not display it (Dec 8, 2026).
     pub cpu_temp_c: Option<f32>,
     /// Grid pylon status only (never a toggle): true = grid voltage present.
     pub grid_on: bool,

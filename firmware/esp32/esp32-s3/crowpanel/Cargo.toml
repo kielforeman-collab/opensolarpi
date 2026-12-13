@@ -5,13 +5,13 @@ edition = "2021"
 resolver = "2"
 rust-version = "1.82"
 description = "OpenSolarPi ESP32 light monitor — CrowPanel variant: clean-room best-practices UI (Light/Dark/E-ink) for the Elecrow CrowPanel 7-inch ESP32-S3 RGB display, direct framebuffer drawing, no Slint, no LVGL"
-# GPL-3.0-only, matching the muse/agc firmware (same repo, same UI lineage).
+# GPL-3.0-only, matching the slint/agc firmware (same repo, same UI lineage).
 license = "GPL-3.0-only"
 
 [[bin]]
 name = "open-solar-esp32-crowpanel"
 path = "src/main.rs"
-# NOTE: no `harness = false` here (unlike muse). Host unit tests run with
+# NOTE: no `harness = false` here (unlike slint). Host unit tests run with
 # `cargo test --target x86_64-unknown-linux-gnu`; the ESP target is never
 # test-built, so the built-in harness costs nothing there.
 
@@ -55,13 +55,13 @@ embedded-svc = "0.29"
 embassy-time = { version = "0.5", features = ["generic-queue-8"] }
 
 [workspace]
-# Standalone crate with its own lockfile, like muse/agc (the firmware
+# Standalone crate with its own lockfile, like slint/agc (the firmware
 # target settings must never leak into a host build).
 exclude = []
 
 [build-dependencies]
 # The `espidf` feature is required explicitly: the `embuild::espidf`
-# module is cfg'd out without it. (muse gets it implicitly through
+# module is cfg'd out without it. (slint gets it implicitly through
 # feature unification from esp-idf-sys; this crate's host build does
 # not pull in the ESP deps, so it must be named here.)
 embuild = { version = "0.33.7", features = ["espidf"] }

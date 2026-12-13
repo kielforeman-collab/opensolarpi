@@ -3,9 +3,9 @@
 Clean-room best-practices UI for the **Elecrow CrowPanel 7.0 Basic
 (DIS08070H)** — ESP32-S3, 800×480 RGB TFT, GT911 touch. Direct
 framebuffer drawing in Rust, no Slint, no LVGL, no Python, no C
-firmware. Separate binary from the `muse/` and `agc/` builds: own
+firmware. Separate binary from the `slint/` and `agc/` builds: own
 crate, own `Cargo.toml`, own `.bin`. The only shared code is the model
-crate (`../muse/model`: state, sample data, Modbus CRC, touch
+crate (`../slint/model`: state, sample data, Modbus CRC, touch
 transitions).
 
 Implements the `crowpanel-clean-room-display-mockup` web artifact

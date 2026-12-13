@@ -6,7 +6,7 @@
 > *unverified* was not checked.
 >
 > **Rename landed:** the firmware folder was renamed from
-> `firmware/open-solar-esp32/` to `firmware/esp32/` in PR #75 (main
+> `firmware/open-solar-esp32-slint/` to `firmware/esp32/` in PR #75 (main
 > `2d5f4b8`). All paths below use the new name. Crate/package names
 > (`open-solar-esp32-*`) were not renamed and still carry the old prefix.
 
@@ -99,7 +99,7 @@ updated Dec 10, 2026) — the firmware below is built and running.
 | `common/` | Shared library crate used by all three variants: `gateway.rs` (1,252 lines — Modbus gateway + `GatewayView`, decodes solar / per-string PV / load / AC / inverter temp since PR #81), `scanner.rs` (627 — read-only Modbus scanner), `modbus.rs` (frame helpers + `UartIo` trait), `fb.rs` (framebuffer), `font.rs`, `dsi.rs` (DSI driver), `touch.rs` (GT911), `cpu.rs`, `demo.rs`, `selection.rs` (brand picker: installed inverter/battery registry keys, NVS-persisted, default ruixu/ruixu), `batteries/` (20 brand modules — models/quirks/docs only; tables generated, see `profiles/`), `inverters/` (5 brand modules: deye, eg4, ruixu, schneider, victron). |
 | `common/model/` | Standalone `open-solar-esp32-model` crate — the shared telemetry model (`SystemState`, staleness gating). |
 | `profiles/` | ✅ **Generated profile crate.** `build.rs` generates the panel register tables, profiles, support levels, charge tables and the battery + inverter picker registries (`panel_battery_order` / `panel_inverter_order`) from `edge/profiles/*.yaml` (the `panel_*` firmware fields declare where the panel view differs from the daemon's). `common` re-exports them; no hand-maintained tables remain. |
-| `esp32-p4/muse/` | Main Slint GUI (ESP32-P4, 10.1" DSI 1280×800). `src/` (main, lib, modbus, network, platform, ui_glue, chirp), `simulator/` (host simulator subcrate, `--live` flag), `ui/`, `assets/`, `build.sh`, `flash.sh`, `sdkconfig.defaults`. |
+| `esp32-p4/slint/` | Main Slint GUI (ESP32-P4, 10.1" DSI 1280×800). `src/` (main, lib, modbus, network, platform, ui_glue, chirp), `simulator/` (host simulator subcrate, `--live` flag), `ui/`, `assets/`, `build.sh`, `flash.sh`, `sdkconfig.defaults`. |
 | `esp32-p4/agc/` | Green wireframe / AGC variant (no Slint, direct-draw). `src/` (main, screens, crow_screens, crow_theme, font, modbus). |
 | `esp32-s3/crowpanel/` | Elecrow CrowPanel ESP32-S3 clean-room UI (800×480 RGB). `src/` (main, display, fb, font, screens, theme, modbus), `partitions.csv`. Also the 480×320 small-panel target (`--features panel-480x320`): `screens_small.rs` essentials layout + `display_small.rs` SPI ILI9488-class driver, board SKU/pinout UNVERIFIED; `build.sh` builds both S3 images. |
 | `reference/` | `gui-preview.html` only. |
@@ -157,7 +157,7 @@ Solar hardware (RX-12K inverter, 10× RX-LFP48100 packs, generator)
 └─────────────────────────────────────────────────────────────────
 ESP32 firmware (separate path, no Pi needed for live readings):
   hardware ──► common/gateway.rs + scanner.rs ──► common/model SystemState
-        ──► muse / agc / crowpanel UI on the panel itself
+        ──► slint / agc / crowpanel UI on the panel itself
   Firmware tables are generated from the same YAML profiles by
   firmware/esp32/profiles/build.rs — see §5.
 ```
@@ -184,7 +184,7 @@ Key boundaries:
 | `edge/profiles/*.yaml` is canonical for the **daemon** | ✅ Landed, in use by `opensolar-drivers`. |
 | Firmware `.rs` tables generated from YAML | ✅ **Landed.** `firmware/esp32/profiles/build.rs` generates the panel tables/profiles/charge tables from `edge/profiles/`; `common` brand modules keep only models/quirks/docs. Parity with the hand-maintained tables was proven by a byte-identical canonical dump (6,399 lines) before the switch. Panel-vs-daemon differences are declared in the YAML `panel_*` firmware fields. |
 | Phase 2 shared-profiles work | ✅ **Landed (PR #77, main `a4a56b4`; codegen completed after).** YAML is canonical for daemon and firmware: 39 files (23 batteries, 15 inverters, 1 meter), all tracked. |
-| Folder rename `open-solar-esp32` → `esp32` | ✅ Landed (PR #75, main `2d5f4b8`). |
+| Folder rename `open-solar-esp32-slint` → `esp32` | ✅ Landed (PR #75, main `2d5f4b8`). |
 | Gateway wiring (PR #73, main `cfb9451`) | ✅ Landed. |
 | Battery profiles / scanner / gateway (PR #72) | ✅ Landed. |
 
@@ -202,7 +202,7 @@ Key boundaries:
    `layouts/shared-chrome.json` by `layouts/generate-chrome.mjs`, with
    stale-copy checks in both test suites.
 3. **Build-artifact directories live in the tree** (`target/` at root and
-   inside `common/`, `common/model/`, `muse/`, `agc/`, `crowpanel/`,
+   inside `common/`, `common/model/`, `slint/`, `agc/`, `crowpanel/`,
    `pi-native/`, `pi-native-egui/`) — regenerable, but they bulk up the
    checkout.
 4. **`firmware/reference/` holds a single file** (`gui-preview.html`) —

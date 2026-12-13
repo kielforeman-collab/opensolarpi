@@ -26,12 +26,12 @@ use core::cmp::Ordering;
 /// Firmware variants the daemon serves images for. The variant string is
 /// part of the signed canonical payload, so an image built for one panel
 /// can never verify on another.
-pub const VARIANT_MUSE_P4: &str = "muse-p4";
+pub const VARIANT_SLINT_P4: &str = "slint-p4";
 pub const VARIANT_AGC_P4: &str = "agc-p4";
 pub const VARIANT_CROWPANEL_S3: &str = "crowpanel-s3";
 pub const VARIANT_CROWPANEL_S3_SMALL: &str = "crowpanel-s3-small";
 pub const OTA_VARIANTS: [&str; 4] = [
-    VARIANT_MUSE_P4,
+    VARIANT_SLINT_P4,
     VARIANT_AGC_P4,
     VARIANT_CROWPANEL_S3,
     VARIANT_CROWPANEL_S3_SMALL,
@@ -47,7 +47,7 @@ pub fn is_known_variant(variant: &str) -> bool {
 pub fn max_image_size(variant: &str) -> u64 {
     match variant {
         VARIANT_CROWPANEL_S3 | VARIANT_CROWPANEL_S3_SMALL => 0x18_0000, // 1.5 MB slots, 4 MB flash
-        _ => 0x80_0000, // 8 MB slots, 32 MB flash (muse / agc)
+        _ => 0x80_0000, // 8 MB slots, 32 MB flash (slint / agc)
     }
 }
 
@@ -174,7 +174,7 @@ impl core::fmt::Display for Version {
 // ---------------------------------------------------------------------------
 
 /// The manifest fields, as parsed from the daemon's `manifest.json`:
-/// `{"variant":"muse-p4","version":"0.2.0","size":123456,
+/// `{"variant":"slint-p4","version":"0.2.0","size":123456,
 ///   "sha256":"<64 lowercase hex>","signature":"<base64 RSA-3072 sig>"}`
 /// Parsing the JSON is `common::ota`'s job; validating the fields is
 /// here, so every variant applies exactly the same rules.
@@ -458,7 +458,7 @@ pub enum RollbackAction {
 
 /// Rollback decision. A pending image is confirmed only once the boot
 /// has demonstrably succeeded (`boot_ok`: UI up and the first
-/// render/poll cycle done — muse passes network+UI init). Confirming
+/// render/poll cycle done — slint passes network+UI init). Confirming
 /// earlier would defeat rollback; never confirming would roll back a
 /// good update on the next power cut, so the call site matters as much
 /// as this helper.
@@ -649,8 +649,8 @@ mod tests {
         // Newer, well-formed: available.
         assert_eq!(
             validate_manifest(
-                &fields("muse-p4", "0.2.0", 123_456, SHA),
-                "muse-p4",
+                &fields("slint-p4", "0.2.0", 123_456, SHA),
+                "slint-p4",
                 running
             ),
             Ok(ManifestDecision::Available(Version::new(0, 2, 0)))
@@ -658,43 +658,43 @@ mod tests {
         // Same or older: up to date, never a downgrade.
         assert_eq!(
             validate_manifest(
-                &fields("muse-p4", "0.1.0", 123_456, SHA),
-                "muse-p4",
+                &fields("slint-p4", "0.1.0", 123_456, SHA),
+                "slint-p4",
                 running
             ),
             Ok(ManifestDecision::UpToDate(Version::new(0, 1, 0)))
         );
         assert_eq!(
             validate_manifest(
-                &fields("muse-p4", "0.0.9", 123_456, SHA),
-                "muse-p4",
+                &fields("slint-p4", "0.0.9", 123_456, SHA),
+                "slint-p4",
                 running
             ),
             Ok(ManifestDecision::UpToDate(Version::new(0, 0, 9)))
         );
         // Wrong variant wins over every other defect.
         assert_eq!(
-            validate_manifest(&fields("agc-p4", "junk", 0, "junk"), "muse-p4", running),
+            validate_manifest(&fields("agc-p4", "junk", 0, "junk"), "slint-p4", running),
             Err(ManifestError::WrongVariant)
         );
         assert_eq!(
-            validate_manifest(&fields("muse-p5", "0.2.0", 1, SHA), "muse-p5", running),
+            validate_manifest(&fields("slint-p5", "0.2.0", 1, SHA), "slint-p5", running),
             Err(ManifestError::WrongVariant),
             "unknown variants are refused even if expected"
         );
         assert_eq!(
-            validate_manifest(&fields("muse-p4", "0.2", 1, SHA), "muse-p4", running),
+            validate_manifest(&fields("slint-p4", "0.2", 1, SHA), "slint-p4", running),
             Err(ManifestError::BadVersion)
         );
         assert_eq!(
-            validate_manifest(&fields("muse-p4", "0.2.0", 0, SHA), "muse-p4", running),
+            validate_manifest(&fields("slint-p4", "0.2.0", 0, SHA), "slint-p4", running),
             Err(ManifestError::BadSize)
         );
-        // Slot bounds are per variant: 2 MB fits muse (8 MB slot), not
+        // Slot bounds are per variant: 2 MB fits slint (8 MB slot), not
         // crowpanel (1.5 MB slot).
         assert!(validate_manifest(
-            &fields("muse-p4", "0.2.0", 0x20_0000, SHA),
-            "muse-p4",
+            &fields("slint-p4", "0.2.0", 0x20_0000, SHA),
+            "slint-p4",
             running
         )
         .is_ok());
@@ -722,7 +722,11 @@ mod tests {
             "za75cbb1862a9c652e5d3ebebad019f88d96373dbdb29a59480150119217a46b",
         ] {
             assert_eq!(
-                validate_manifest(&fields("muse-p4", "0.2.0", 1, bad_sha), "muse-p4", running),
+                validate_manifest(
+                    &fields("slint-p4", "0.2.0", 1, bad_sha),
+                    "slint-p4",
+                    running
+                ),
                 Err(ManifestError::BadSha256),
                 "{bad_sha:?}"
             );
@@ -734,18 +738,18 @@ mod tests {
         // The exact signed bytes. Changing this string breaks every
         // signature the signing script has ever produced.
         assert_eq!(
-            canonical_payload("muse-p4", "0.2.0", 123_456, SHA),
-            format!("opensolarpi-firmware\nmuse-p4\n0.2.0\n123456\n{SHA}")
+            canonical_payload("slint-p4", "0.2.0", 123_456, SHA),
+            format!("opensolarpi-firmware\nslint-p4\n0.2.0\n123456\n{SHA}")
         );
         assert_eq!(
-            manifest_url("192.168.1.10", "muse-p4"),
-            "http://192.168.1.10:8080/api/v1/firmware/muse-p4/manifest.json"
+            manifest_url("192.168.1.10", "slint-p4"),
+            "http://192.168.1.10:8080/api/v1/firmware/slint-p4/manifest.json"
         );
         assert_eq!(
             image_url("pi.local", "crowpanel-s3-small"),
             "http://pi.local:8080/api/v1/firmware/crowpanel-s3-small/firmware.bin"
         );
-        assert_eq!(max_image_size("muse-p4"), 0x80_0000);
+        assert_eq!(max_image_size("slint-p4"), 0x80_0000);
         assert_eq!(max_image_size("agc-p4"), 0x80_0000);
         assert_eq!(max_image_size("crowpanel-s3"), 0x18_0000);
         assert_eq!(max_image_size("crowpanel-s3-small"), 0x18_0000);

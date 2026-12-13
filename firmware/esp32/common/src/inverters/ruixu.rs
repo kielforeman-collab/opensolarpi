@@ -48,7 +48,7 @@
 //!   pinout. Read it off the physical comm PCB.
 //!
 //! Poll identity: the RX-12K is the inverter channel — Channel A
-//! (UART1) on the P4 muse port, and slave `SLAVE_ID` on the single
+//! (UART1) on the P4 slint port, and slave `SLAVE_ID` on the single
 //! shared RS485 bus on the S3 CrowPanel. The slave id is a
 //! placeholder from the build schematic, not a scanned fact: the
 //! Phase 3 scan confirms it (the S3 probe tries 1 first, then falls
@@ -80,7 +80,7 @@ pub const NOMINAL_V: f32 = 48.0;
 
 /// Slave id of the RX-12K on the shared RS485 bus (S3 CrowPanel).
 /// PLACEHOLDER from the build schematic — the Phase 3 scan confirms
-/// it. (The P4 muse port polls the inverter on its own Channel A and
+/// it. (The P4 slint port polls the inverter on its own Channel A and
 /// does not hardcode a slave id yet.)
 pub const SLAVE_ID: u8 = 1;
 

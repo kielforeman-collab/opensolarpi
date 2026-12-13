@@ -3,7 +3,7 @@ name = "open-solar-esp32-common"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.82"
-description = "Shared code for the OpenSolarPi ESP32 light-monitor variants (P4 muse/agc, S3 crowpanel): CPU meter, demo ticker, RGB565 framebuffer + fonts, GT911 touch, DSI display, Modbus RTU. Variant-specific bits (panel timings, pins, UI flavour) stay in their own subfolder."
+description = "Shared code for the OpenSolarPi ESP32 light-monitor variants (P4 slint/agc, S3 crowpanel): CPU meter, demo ticker, RGB565 framebuffer + fonts, GT911 touch, DSI display, Modbus RTU. Variant-specific bits (panel timings, pins, UI flavour) stay in their own subfolder."
 license = "GPL-3.0-only"
 
 [dependencies]
@@ -31,6 +31,6 @@ embedded-svc = "0.29"
 [workspace]
 # Standalone crate (like agc/crowpanel): keeps cargo from walking up to
 # the repo-root workspace when run from inside this directory. `model/`
-# is a path dependency, not a workspace member (same shape as muse had);
+# is a path dependency, not a workspace member (same shape as slint had);
 # exclude it so its own [workspace] root does not collide with this one.
 exclude = ["model"]

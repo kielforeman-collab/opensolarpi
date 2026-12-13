@@ -42,8 +42,8 @@ use open_solar_esp32_common::touch::Touch;
 
 use crate::chirp::Chirp;
 use crate::platform::EspPlatform;
-use open_solar_esp32::ui_glue::{push_state, tick_ui, wire_callbacks, UiActions};
-use open_solar_esp32::{MainWindow, Model};
+use open_solar_esp32_slint::ui_glue::{push_state, tick_ui, wire_callbacks, UiActions};
+use open_solar_esp32_slint::{MainWindow, Model};
 
 /// Shared app state. The UI thread (this one) owns the Slint window; the
 /// Modbus tasks only ever touch `state` through this mutex.
@@ -520,11 +520,11 @@ fn main() -> anyhow::Result<()> {
         let host = shared.lock().unwrap().state.ota.host.clone();
         ota_handle.reset(&host);
     }
-    if ota::spawn(m::ota::VARIANT_MUSE_P4, ota_handle.clone()) {
+    if ota::spawn(m::ota::VARIANT_SLINT_P4, ota_handle.clone()) {
         log::info!(
             "ota: update thread started (firmware {}, variant {})",
             ota::FIRMWARE_VERSION,
-            m::ota::VARIANT_MUSE_P4
+            m::ota::VARIANT_SLINT_P4
         );
     }
 

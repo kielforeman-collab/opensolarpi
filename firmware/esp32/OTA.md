@@ -9,7 +9,7 @@ design; the daemon half (serving the files from
   everywhere, including by the signing script.
 - **Explicit user trigger, never silent.** No background check, no
   auto-apply. CHECK and INSTALL are separate taps in
-  Settings → UPDATE (muse), and INSTALL is offered only for a verified
+  Settings → UPDATE (slint), and INSTALL is offered only for a verified
   newer version.
 - **Secure-boot eFuse enabling remains Kiel's explicit yes** and is
   not enabled by anything here. The signature check below is
@@ -19,7 +19,7 @@ design; the daemon half (serving the files from
 ## Update source and flow
 
 The Pi daemon on the LAN serves, per variant
-(`muse-p4`, `agc-p4`, `crowpanel-s3`, `crowpanel-s3-small`):
+(`slint-p4`, `agc-p4`, `crowpanel-s3`, `crowpanel-s3-small`):
 
 ```
 GET http://{daemon_host}:8080/api/v1/firmware/{variant}/manifest.json
@@ -62,7 +62,7 @@ Verify order (any failure aborts, running firmware untouched):
 ## Manifest and canonical payload
 
 ```json
-{"variant":"muse-p4","version":"0.2.0","size":123456,
+{"variant":"slint-p4","version":"0.2.0","size":123456,
  "sha256":"<64 lowercase hex of firmware.bin>",
  "signature":"<base64 RSA-3072 signature, 384 bytes>"}
 ```
@@ -109,9 +109,9 @@ then sign each one:
 
 ```sh
 firmware/esp32/tools/sign-firmware.sh --key opensolarpi-ota-private.pem \
-    --variant muse-p4 --version 0.2.0 --image firmware.bin
+    --variant slint-p4 --version 0.2.0 --image firmware.bin
 # writes manifest.json; place manifest.json + firmware.bin where the
-# daemon serves /api/v1/firmware/muse-p4/
+# daemon serves /api/v1/firmware/slint-p4/
 ```
 
 The script refuses EC keys, non-3072 RSA keys, unknown variants, and
@@ -125,7 +125,7 @@ settings survive updates):
 
 | Variant | Flash | ota_0 | ota_1 |
 |---|---|---|---|
-| muse-p4, agc-p4 | 32 MB | 0x20000, 8 MB | 0x820000, 8 MB |
+| slint-p4, agc-p4 | 32 MB | 0x20000, 8 MB | 0x820000, 8 MB |
 | crowpanel-s3, crowpanel-s3-small | 4 MB | 0x20000, 1.5 MB | 0x1A0000, 1.5 MB |
 
 `nvs` 0x9000/0x6000, `phy_init` 0xf000/0x1000, `otadata`
@@ -140,7 +140,7 @@ was not referenced from `sdkconfig.defaults` — it is now.)
 Rollback: a freshly OTA-installed image boots in pending-verify
 state. The app confirms itself with
 `esp_ota_mark_app_valid_cancel_rollback` (`common::ota::mark_running_valid`)
-only after a successful boot — muse after network + UI init,
+only after a successful boot — slint after network + UI init,
 agc/crowpanel after display init + framebuffer allocation. A reset
 or crash before that confirmation makes the bootloader roll back to
 the previous image. Confirming earlier would defeat rollback; the
@@ -148,12 +148,12 @@ call sites are deliberate.
 
 ## Staging per variant
 
-- **muse-p4 — transport wired.** Settings → UPDATE (host editor,
+- **slint-p4 — transport wired.** Settings → UPDATE (host editor,
   CHECK, INSTALL, progress, honest states), OTA thread in
   `common::ota`, mark-valid after network + UI init.
 - **agc-p4 — transport wired** (Dec 12). Ethernet only (the P4 has
   no Wi-Fi radio; internal EMAC + RMII via `common::eth`, DHCP or
-  static from NVS, edits apply on reboot as on muse) + the shared
+  static from NVS, edits apply on reboot as on slint) + the shared
   OTA thread; the NETWORK screen (ETHERNET | MQTT | UPDATE tabs,
   reachable from both the wireframe and clean-room UIs) carries the
   daemon-host editor, CHECK, INSTALL and honest states. Mark-valid
@@ -186,7 +186,7 @@ signature above. Do not conflate the two keys.
   reboot. Host-tested including an openssl-generated RSA-3072
   sign/verify vector and tamper cases (test key only, never the
   production key).
-- `esp32-p4/muse/ui/settings.slint` + `model.slint` + `ui_glue.rs` +
+- `esp32-p4/slint/ui/settings.slint` + `model.slint` + `ui_glue.rs` +
   `main.rs` — UPDATE tab, NVS `ota_host`, tap plumbing, state mirror.
 - `esp32-p4/agc/src/network.rs` + `main.rs` — NETWORK screen
   (ETHERNET | MQTT | UPDATE) in both UIs, Ethernet bring-up, MQTT/OTA

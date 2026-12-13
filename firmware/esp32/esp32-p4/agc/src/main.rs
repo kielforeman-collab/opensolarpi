@@ -5,7 +5,7 @@
 //! it to the DSI panel. Values refresh on a 1 s tick; the screen only
 //! re-renders when something changed (or once a second for the clock).
 //!
-//! Separate binary from the muse build (`open-solar-esp32`): own crate,
+//! Separate binary from the slint build (`open-solar-esp32-slint`): own crate,
 //! own `Cargo.toml`, own `.bin`. The only shared code is the model crate
 //! (state, sample data, CRC, touch transitions).
 //!
@@ -21,13 +21,13 @@
 //! hardware-unverified against the real board, PLAN.md Q1). If the probe
 //! finds no device at either address, touch falls back to disabled and
 //! the UI renders with taps doing nothing. The single-threaded loop owns
-//! all state, so there is no shared mutex and the muse tap deadlock
+//! all state, so there is no shared mutex and the slint tap deadlock
 //! cannot occur here by construction.
 //!
 //! Networking (Dec 12, Kiel): Ethernet only — the P4 has no Wi-Fi
 //! radio, so this panel is hardwired (common::eth, internal EMAC +
 //! RMII, DHCP or static from NVS; edits apply on reboot, as on
-//! muse). MQTT telemetry publishing (common::mqtt) and OTA
+//! slint). MQTT telemetry publishing (common::mqtt) and OTA
 //! check/install (common::ota, variant `agc-p4`) are configured on
 //! the NETWORK screen (ETHERNET | MQTT | UPDATE tabs + keyboard,
 //! `network.rs`, reachable from both UIs) and persisted to NVS
@@ -87,7 +87,7 @@ use crate::screens::{render, AgcScreen};
 /// saves, and the telemetry mutex on the 1 s tick; the MQTT/OTA
 /// threads only ever lock-copy-unlock, so they cannot stall the UI.
 /// Ethernet itself is loop-owned (`EthNetwork` in `main`): bring-up
-/// happens once at boot from the saved settings, as on muse.
+/// happens once at boot from the saved settings, as on slint.
 #[cfg(target_os = "espidf")]
 struct NetIo {
     mqtt_cfg: Arc<Mutex<MqttSettings>>,
@@ -281,7 +281,7 @@ fn apply_crow_action(
 }
 
 /// Load the persisted brand selection (NVS namespace "osp32", the
-/// same one muse uses; default ruixu/ruixu). Returns the selection
+/// same one slint uses; default ruixu/ruixu). Returns the selection
 /// and the open NVS handle for saving changes, if NVS came up.
 #[cfg(target_os = "espidf")]
 fn load_selection() -> (BrandSelection, Option<esp_idf_svc::nvs::EspDefaultNvs>) {
@@ -404,7 +404,7 @@ fn main() -> anyhow::Result<()> {
     // --- placeholders in `modbus` — set them from the schematic; a
     // --- wrong pin fails safe (no link, stale readings).
     // --- Installed brands from settings (NVS, default ruixu/ruixu).
-    // --- Same UARTs as the muse variant — the two binaries never
+    // --- Same UARTs as the slint variant — the two binaries never
     // --- run at once.
     let (sel, nvs) = load_selection();
     state.inverter_brand = sel.inverter.to_string();
@@ -471,7 +471,7 @@ fn main() -> anyhow::Result<()> {
 
     // --- Networking (Ethernet / MQTT / OTA). Ethernet bring-up
     // --- happens once, here, from the saved settings — the same
-    // --- boot-only pattern as muse, so DHCP/static edits apply on
+    // --- boot-only pattern as slint, so DHCP/static edits apply on
     // --- reboot (the Network screen says so). Failure logs and the
     // --- panel continues fully usable offline. Settings/telemetry
     // --- cross to the MQTT/OTA threads as Arc<Mutex<..>> snapshots
@@ -540,7 +540,7 @@ fn main() -> anyhow::Result<()> {
 
     loop {
         // Touch -> tap action. No shared mutex anywhere in this loop, so
-        // dispatch cannot deadlock (cf. muse's Dec 8 tap deadlock).
+        // dispatch cannot deadlock (cf. slint's Dec 8 tap deadlock).
         if let Some(poll) = touch.poll() {
             let (ev, now_pressed) = m::touch_transition(touch_pressed, Some(poll));
             touch_pressed = now_pressed;
@@ -751,7 +751,7 @@ fn main() -> anyhow::Result<()> {
             dirty = true;
         }
 
-        // Idle-friendly sleep: the old muse loop rendered every 5 ms and
+        // Idle-friendly sleep: the old slint loop rendered every 5 ms and
         // starved IDLE0, tripping the task watchdog. This loop sleeps
         // 20 ms per pass and only renders on change or the 1 s tick.
         std::thread::sleep(Duration::from_millis(20));

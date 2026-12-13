@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the ESP32 light monitor firmware and merge a flashable .bin.
 #
-# Output: dist/open-solar-esp32.bin (bootloader + partition table + app,
+# Output: dist/open-solar-esp32-slint.bin (bootloader + partition table + app,
 #   one file, flashable over USB-C with ./flash.sh — no toolchain needed
 #   to install it).
 # Also prints the firmware image size so it can be checked against the
@@ -22,8 +22,8 @@ mkdir -p dist
 echo "== cargo build --release =="
 cargo build --release
 
-ELF="target/riscv32imafc-esp-espidf/release/open-solar-esp32"
-BIN="dist/open-solar-esp32.bin"
+ELF="target/riscv32imafc-esp-espidf/release/open-solar-esp32-slint"
+BIN="dist/open-solar-esp32-slint.bin"
 BOOTLOADER="target/riscv32imafc-esp-espidf/release/bootloader.bin"
 
 echo "== merge flash image =="

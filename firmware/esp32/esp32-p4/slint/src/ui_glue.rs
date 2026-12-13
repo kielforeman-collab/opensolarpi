@@ -491,7 +491,7 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
     model.set_ota_version(SharedString::from(format!(
         "FIRMWARE {} \u{b7} {}",
         open_solar_esp32_common::ota::FIRMWARE_VERSION,
-        open_solar_esp32_model::ota::VARIANT_MUSE_P4
+        open_solar_esp32_model::ota::VARIANT_SLINT_P4
     )));
     model.set_ota_host(SharedString::from(&s.ota.host));
     model.set_ota_editing(s.ota.editing);
