@@ -5,7 +5,7 @@
 //! Three tabs — ETHERNET | MQTT | UPDATE. The P4 has no Wi-Fi radio,
 //! so this panel is Ethernet-only (Kiel: hardwired only; the S3
 //! CrowPanel is the Wi-Fi variant). Ethernet settings are read at
-//! boot (`common::eth::EthNetwork::bring_up`, same as muse), so
+//! boot (`common::eth::EthNetwork::bring_up`, same as slint), so
 //! DHCP/static edits save to NVS and apply on reboot — the screen
 //! says so. MQTT and OTA settings apply live (the client threads
 //! re-read them), exactly as on CrowPanel.
@@ -287,7 +287,7 @@ pub fn apply_net_action(action: NetAction, s: &mut m::SystemState, ui: &mut NetU
             None => {}
         },
         NetAction::KeyShift => {
-            // Shift/symbols are mutually exclusive layers (muse rule).
+            // Shift/symbols are mutually exclusive layers (slint rule).
             if s.mqtt.editing {
                 s.mqtt.shift = !s.mqtt.shift;
                 if s.mqtt.shift {
@@ -1295,7 +1295,7 @@ fn render_update(cv: &mut dyn Canvas, s: &m::SystemState, g: &NetGeom) {
     };
     field_row(cv, g.ota_host, "DAEMON HOST (PI ADDRESS)", host, false, g);
     // CHECK runs whenever the OTA thread is idle; INSTALL only for a
-    // verified newer version (model rule, mirrors muse/CrowPanel).
+    // verified newer version (model rule, mirrors slint/CrowPanel).
     let busy = s.ota.status.is_busy();
     pill(
         cv,

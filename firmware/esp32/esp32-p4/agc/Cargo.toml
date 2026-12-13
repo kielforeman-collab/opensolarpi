@@ -4,14 +4,14 @@ version = "0.1.0"
 edition = "2021"
 resolver = "2"
 rust-version = "1.82"
-description = "OpenSolarPi ESP32 light monitor — AGC variant: static phosphor-green wireframe UI on black (no Slint, no animations), separate binary from the muse build"
-# GPL-3.0-only, matching the muse firmware (same repo, same UI lineage).
+description = "OpenSolarPi ESP32 light monitor — AGC variant: static phosphor-green wireframe UI on black (no Slint, no animations), separate binary from the slint build"
+# GPL-3.0-only, matching the slint firmware (same repo, same UI lineage).
 license = "GPL-3.0-only"
 
 [[bin]]
 name = "open-solar-esp32-agc"
 path = "src/main.rs"
-# NOTE: no `harness = false` here (unlike muse). Host unit tests run with
+# NOTE: no `harness = false` here (unlike slint). Host unit tests run with
 # `cargo test --target x86_64-unknown-linux-gnu`; the ESP target is never
 # test-built, so the built-in harness costs nothing there.
 
@@ -50,13 +50,13 @@ embedded-svc = "0.29"
 embassy-time = { version = "0.5", features = ["generic-queue-8"] }
 
 [workspace]
-# Standalone crate with its own lockfile, like muse/ (the firmware target
+# Standalone crate with its own lockfile, like slint/ (the firmware target
 # settings in .cargo/config.toml must never leak into a host build).
 exclude = []
 
 [build-dependencies]
 # The `espidf` feature is required explicitly: the `embuild::espidf`
-# module is cfg'd out without it. (muse gets it implicitly through
+# module is cfg'd out without it. (slint gets it implicitly through
 # feature unification from esp-idf-sys; this crate's host build does
 # not pull in the ESP deps, so it must be named here.)
 embuild = { version = "0.33.7", features = ["espidf"] }

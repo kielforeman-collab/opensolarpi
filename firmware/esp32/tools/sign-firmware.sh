@@ -22,11 +22,11 @@
 # until that build is running.
 #
 # Usage:
-#   sign-firmware.sh --key PRIVATE.pem --variant muse-p4 \
+#   sign-firmware.sh --key PRIVATE.pem --variant slint-p4 \
 #       --version 0.2.0 --image firmware.bin [--out manifest.json]
 #   sign-firmware.sh --key PRIVATE.pem --pubkey
 #
-# Variants: muse-p4, agc-p4, crowpanel-s3, crowpanel-s3-small.
+# Variants: slint-p4, agc-p4, crowpanel-s3, crowpanel-s3-small.
 # Version must be strict major.minor.patch (no leading zeros) and
 # strictly newer than the running firmware, or panels refuse it.
 #
@@ -75,8 +75,8 @@ if [ "$PUBKEY" = 1 ]; then
 fi
 
 case "$VARIANT" in
-    muse-p4|agc-p4|crowpanel-s3|crowpanel-s3-small) ;;
-    *) echo "--variant must be muse-p4, agc-p4, crowpanel-s3 or crowpanel-s3-small" >&2; exit 2 ;;
+    slint-p4|agc-p4|crowpanel-s3|crowpanel-s3-small) ;;
+    *) echo "--variant must be slint-p4, agc-p4, crowpanel-s3 or crowpanel-s3-small" >&2; exit 2 ;;
 esac
 if ! printf '%s' "$VERSION" | grep -qE '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
     echo "--version must be strict major.minor.patch (no leading zeros)" >&2

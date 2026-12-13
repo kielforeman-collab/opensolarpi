@@ -6,7 +6,7 @@
 //! - The **inverter bus**: targeted probes for the installed inverter
 //!   brand (its known slave id + first table register), then an
 //!   optional sweep of slave ids 1..=247 reading one input register
-//!   at address 0 — the same sweep `muse::modbus::scan_channel`
+//!   at address 0 — the same sweep `slint::modbus::scan_channel`
 //!   already does on its channel, lifted here so both variants share
 //!   it.
 //! - The **pack bus**: probed through the Pack 1 BMS master — the
@@ -31,7 +31,7 @@
 //!
 //! The scanner is transport-agnostic: it runs over any
 //! `ScanTransport` (one `read` per bus). The variant crates implement
-//! the trait over their channels — muse over its two UART channels
+//! the trait over their channels — slint over its two UART channels
 //! (UART1 inverter, UART2 packs), crowpanel over its single shared
 //! bus (slave id selects the device). Host tests run the whole scan
 //! against a fake transport.
@@ -42,9 +42,9 @@ use crate::modbus::{self, ModbusError, FC_READ_INPUT};
 /// Which physical bus a probe goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bus {
-    /// Inverter bus (muse UART1; crowpanel shared bus, inverter slave).
+    /// Inverter bus (slint UART1; crowpanel shared bus, inverter slave).
     Inverter,
-    /// Pack bus (muse UART2 via Pack 1 master; crowpanel shared bus,
+    /// Pack bus (slint UART2 via Pack 1 master; crowpanel shared bus,
     /// BMS-master slave).
     Packs,
 }

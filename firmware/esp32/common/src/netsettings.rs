@@ -1,7 +1,7 @@
 //! Shared network settings persistence for all panel variants.
 //!
 //! One NVS namespace (`osp32`), one set of keys, one loader/saver
-//! per settings group — so muse, agc and crowpanel cannot drift
+//! per settings group — so slint, agc and crowpanel cannot drift
 //! apart on key names or defaults:
 //!
 //! ```text
@@ -12,7 +12,7 @@
 //! OTA daemon host (all):   ota_host
 //! ```
 //!
-//! The key names and defaults are exactly what muse shipped with;
+//! The key names and defaults are exactly what slint shipped with;
 //! this module is that code moved, not redesigned. Variants still
 //! own their non-network settings (theme, sound, generator, brand
 //! selection) and the NVS handle itself — they open the namespace

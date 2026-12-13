@@ -1,5 +1,5 @@
 [package]
-name = "open-solar-esp32"
+name = "open-solar-esp32-slint"
 version = "0.1.0"
 edition = "2021"
 resolver = "2"
@@ -9,7 +9,7 @@ description = "OpenSolarPi ESP32 light monitor — touchscreen panel for the RX-
 license = "GPL-3.0-only"
 
 [[bin]]
-name = "open-solar-esp32"
+name = "open-solar-esp32-slint"
 path = "src/main.rs"
 harness = false # do not use the built-in cargo test harness
 

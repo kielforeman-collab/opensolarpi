@@ -1750,7 +1750,7 @@ pub fn is_public_route(method: &Method, path: &str) -> bool {
             if let Some((variant, file)) = rest.split_once('/') {
                 return matches!(
                     variant,
-                    "muse-p4" | "agc-p4" | "crowpanel-s3" | "crowpanel-s3-small"
+                    "slint-p4" | "agc-p4" | "crowpanel-s3" | "crowpanel-s3-small"
                 ) && matches!(file, "manifest.json" | "firmware.bin");
             }
             return false;
@@ -2602,7 +2602,7 @@ mod tests {
         // Panel firmware files: public GET for known variants only.
         assert!(is_public_route(
             &Method::GET,
-            "/api/v1/firmware/muse-p4/manifest.json"
+            "/api/v1/firmware/slint-p4/manifest.json"
         ));
         assert!(is_public_route(
             &Method::GET,
@@ -2610,7 +2610,7 @@ mod tests {
         ));
         assert!(!is_public_route(
             &Method::POST,
-            "/api/v1/firmware/muse-p4/firmware.bin"
+            "/api/v1/firmware/slint-p4/firmware.bin"
         ));
         assert!(!is_public_route(
             &Method::GET,
@@ -2618,7 +2618,7 @@ mod tests {
         ));
         assert!(!is_public_route(
             &Method::GET,
-            "/api/v1/firmware/muse-p4/other.txt"
+            "/api/v1/firmware/slint-p4/other.txt"
         ));
         assert!(!is_public_route(&Method::GET, "/api/v1/sys/ota/check"));
         assert!(!is_public_route(

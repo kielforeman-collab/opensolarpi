@@ -1,4 +1,8 @@
-# Muse — implementation folder
+# Slint — ESP32-P4 Slint GUI variant (formerly `muse`)
+
+Renamed from `muse` to `slint` on Dec 12, 2026 (Kiel): `muse` was the
+Dec 8 head-to-head codename; the variant is named for its framework.
+OTA variant id is now `slint-p4` (was `muse-p4`).
 
 This folder holds Wintermute's implementation of the OpenSolarPi ESP32 light
 monitor, built per `../PLAN.md`.

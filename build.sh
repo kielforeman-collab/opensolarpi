@@ -32,7 +32,7 @@
 #   daemon:   target/release-fast/opensolarpi | oscli | opensolar-sim
 #             (or target/release/* with --release)
 #   web:      web/build/ (served by the daemon on :8080)
-#   firmware: firmware/esp32/esp32-p4/muse/dist/*.bin
+#   firmware: firmware/esp32/esp32-p4/slint/dist/*.bin
 #             firmware/esp32/esp32-p4/agc/dist/*.bin (1280x800 + 800x480)
 #             firmware/esp32/esp32-s3/crowpanel/dist/*.bin
 #
@@ -183,7 +183,7 @@ echo "BUILD OK — outputs:"
 [ "$DO_DAEMON" -eq 1 ] && ls -l "$ROOT/target/$PROFILE/opensolarpi" "$ROOT/target/$PROFILE/oscli" "$ROOT/target/$PROFILE/opensolar-sim" 2>/dev/null
 [ "$DO_WEB" -eq 1 ]    && echo "  web:      $ROOT/web/build/"
 [ "$DO_FIRMWARE" -eq 1 ] && {
-    echo "  firmware: $ROOT/firmware/esp32/esp32-p4/muse/dist/"
+    echo "  firmware: $ROOT/firmware/esp32/esp32-p4/slint/dist/"
     echo "            $ROOT/firmware/esp32/esp32-p4/agc/dist/"
     echo "            $ROOT/firmware/esp32/esp32-s3/crowpanel/dist/"
 }

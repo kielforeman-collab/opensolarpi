@@ -3771,22 +3771,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "open-solar-esp32"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "embassy-time",
- "embuild",
- "esp-idf-hal",
- "esp-idf-svc",
- "log",
- "open-solar-esp32-common",
- "open-solar-esp32-model",
- "slint",
- "slint-build",
-]
-
-[[package]]
 name = "open-solar-esp32-common"
 version = "0.1.0"
 dependencies = [
@@ -3813,13 +3797,29 @@ dependencies = [
 ]
 
 [[package]]
-name = "open-solar-esp32-simulator"
+name = "open-solar-esp32-slint"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "embassy-time",
+ "embuild",
+ "esp-idf-hal",
+ "esp-idf-svc",
+ "log",
+ "open-solar-esp32-common",
+ "open-solar-esp32-model",
+ "slint",
+ "slint-build",
+]
+
+[[package]]
+name = "open-solar-esp32-slint-simulator"
 version = "0.1.0"
 dependencies = [
  "image",
- "open-solar-esp32",
  "open-solar-esp32-common",
  "open-solar-esp32-model",
+ "open-solar-esp32-slint",
  "slint",
 ]
 

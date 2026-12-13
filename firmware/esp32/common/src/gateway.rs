@@ -1,8 +1,8 @@
 //! Gateway — the layer between the two Modbus buses and the UI.
 //!
 //! One read-only view of a two-bus system. The panel has two buses
-//! with different devices on them — the inverter bus (muse UART1; on
-//! crowpanel the shared bus, inverter slave) and the pack bus (muse
+//! with different devices on them — the inverter bus (slint UART1; on
+//! crowpanel the shared bus, inverter slave) and the pack bus (slint
 //! UART2 via the Pack 1 BMS master; on crowpanel the shared bus, BMS
 //! slave) — and the UI wants one picture: inverter + bank + packs,
 //! each with a freshness timestamp. The gateway is that layer: it
@@ -17,7 +17,7 @@
 //! a device's registers over Modbus TCP; this gateway schedules polls
 //! over the panel's own two RS485 buses. There was no existing
 //! firmware-side gateway layer to build on — the variant crates poll
-//! their channels directly (`muse::modbus`, `crowpanel::modbus`) —
+//! their channels directly (`slint::modbus`, `crowpanel::modbus`) —
 //! so this module is new, and it reuses their shape: the same
 //! `ScanTransport` the scanner runs over, the same brand tables.
 //!
@@ -37,7 +37,7 @@
 //!   generator register.
 //!
 //! Wiring (variant crates own their channels; the trait is the seam):
-//! - muse: implement `ScanTransport` over the two `Rs485Channel`s,
+//! - slint: implement `ScanTransport` over the two `Rs485Channel`s,
 //!   dispatching on `Bus` (Inverter → UART1 channel, Packs → UART2).
 //! - crowpanel: implement it over the single `SharedBus`, setting the
 //!   slave id per call.

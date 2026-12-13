@@ -1,5 +1,5 @@
 //! Ethernet for the P4 panels (wired only — Kiel: "I like hardwired
-//! only"; the P4 has no Wi-Fi radio, so muse/agc are Ethernet-only
+//! only"; the P4 has no Wi-Fi radio, so slint/agc are Ethernet-only
 //! and the S3 CrowPanel is the Wi-Fi variant — see `wifi`).
 //!
 //! P4 internal EMAC + RMII PHY over `esp_idf_svc::eth`. DHCP by default;

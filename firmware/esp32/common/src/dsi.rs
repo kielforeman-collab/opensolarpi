@@ -2,12 +2,12 @@
 //!
 //! Uses the IDF `esp_lcd` DSI/DPI driver directly (no safe wrapper exists
 //! in esp-idf-hal). The caller owns the framebuffer (Slint's PSRAM buffer
-//! in muse, the direct-draw `Fb` in agc); this module pushes it to the
+//! in slint, the direct-draw `Fb` in agc); this module pushes it to the
 //! panel with `esp_lcd_panel_draw_bitmap`.
 //!
 //! The panel size is a parameter (`DsiConfig`), not a compile-time
 //! constant: 1280x800 is the 10.1-inch panel, 800x480 the 7-inch one.
-//! The pixel type is generic too — muse pushes Slint `Rgb565Pixel`,
+//! The pixel type is generic too — slint pushes Slint `Rgb565Pixel`,
 //! agc pushes plain `u16`; both are 2-byte RGB565.
 //!
 //! **Panel timing is UNVERIFIED (PLAN.md Q1).** The porch / clock values

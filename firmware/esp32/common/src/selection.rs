@@ -5,7 +5,7 @@
 //! `panel_*_order` fields) — designed-for brands first, then the
 //! honest stubs. A selection is just two registry keys; the variant
 //! crates persist them (NVS keys `inv_brand` / `batt_brand`, the same
-//! namespace muse already uses for its other settings) and hand them
+//! namespace slint already uses for its other settings) and hand them
 //! to the gateway/scanner. Default is the reference install,
 //! ruixu/ruixu, so an unconfigured panel behaves exactly as the
 //! hardcoded build did.

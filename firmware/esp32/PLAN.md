@@ -2,7 +2,7 @@
 
 **Status:** Draft for review, Dec 8, 2026 — **updated Dec 10, 2026:** the
 firmware this plan describes now exists and runs. Three variants build, pass
-host tests, and boot in the emulator: `muse` (P4 Slint), `agc` (P4 wireframe),
+host tests, and boot in the emulator: `slint` (P4 Slint), `agc` (P4 wireframe),
 and `crowpanel` (S3). No hardware is in hand yet, so nothing in this plan has
 been tested on the real board or display, and the live Modbus scan / register
 verification is still open.
@@ -72,7 +72,8 @@ code it will describe.
 - This plan is the **shared brief**. Both implementations build from this
   exact document — same hardware, same toolchain, same layout rules, same
   constraints.
-- Wintermute (Muse) implements it in `muse/`. Gemini takes this same plan
+- Wintermute (Muse) implements it in `slint/` (the folder was `muse/`
+  during the Dec 8 race; renamed to `slint` Dec 12, Kiel). Gemini takes this same plan
   and implements it in `gemini/`. Neither touches the other's folder, and
   neither touches anything outside `firmware/esp32/`.
 - **No cheating.** Neither implementation may look in the other's folder —
@@ -301,7 +302,7 @@ RX-LFP48100 bus ──RS485 #2──┘          ↓
   confirm in review (§11).
 
 ### Networking
-- Ethernet 100 Mbps, PoE-powered (P4 variants muse/agc). DHCP **on
+- Ethernet 100 Mbps, PoE-powered (P4 variants slint/agc). DHCP **on
   by default**; static IP/mask/gateway/DNS fields on the NETWORK
   screen; on-screen numeric keypad for entry; link status and
   current IP shown. Edits save to NVS and apply on reboot.
@@ -529,7 +530,7 @@ Full design: `OTA.md`. Summary:
 - **Decided (Kiel, Dec 12, 2026): network OTA served from the Pi
   daemon**, USB `espflash` as fallback. The panel GETs
   `http://{daemon_host}:8080/api/v1/firmware/{variant}/manifest.json`
-  then `.../firmware.bin` (variants `muse-p4`, `agc-p4`,
+  then `.../firmware.bin` (variants `slint-p4`, `agc-p4`,
   `crowpanel-s3`, `crowpanel-s3-small`). The daemon host is a panel
   setting (NVS `ota_host`, separate from the MQTT broker host);
   default empty = check unavailable, an honest state.
@@ -544,14 +545,14 @@ Full design: `OTA.md`. Summary:
   Settings → UPDATE; INSTALL only for a signature-verified, strictly
   newer version (no downgrade). Any failure aborts the inactive slot
   and leaves the running firmware untouched.
-- **Partitions:** dual OTA slots in every variant (muse/agc 8 MB
+- **Partitions:** dual OTA slots in every variant (slint/agc 8 MB
   slots on 32 MB flash; crowpanel 1.5 MB slots on 4 MB), custom
   partition table + `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`. The
   new image confirms itself after a successful boot or the
   bootloader rolls back. NVS is separate and survives OTA.
   **The partition change requires one USB reflash**; OTA works from
   then on.
-- **Staging:** all variants wired (Dec 12). muse: Settings →
+- **Staging:** all variants wired (Dec 12). slint: Settings →
   UPDATE. CrowPanel: Wi-Fi station + NETWORK screen
   WIFI | MQTT | UPDATE. agc: Ethernet (P4, no Wi-Fi radio) +
   NETWORK screen ETHERNET | MQTT | UPDATE in both UIs; DHCP/static

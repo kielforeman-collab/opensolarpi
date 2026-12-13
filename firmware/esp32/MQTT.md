@@ -4,11 +4,11 @@ Client only — the broker is Eclipse Mosquitto on the Pi
 (`deploy/docker-compose.yml`, os-image). No broker ever runs in ESP32
 firmware. Shared implementation: `common/src/mqtt.rs`
 (`open_solar_esp32_common::mqtt`), so every variant shares one client.
-Wired into every variant (Dec 12, Kiel): the P4 muse and agc
+Wired into every variant (Dec 12, Kiel): the P4 slint and agc
 variants over Ethernet (the P4 has no Wi-Fi radio — hardwired
 only), and the S3 CrowPanel variants over Wi-Fi station
 (`common::wifi` — station only, no AP mode). Settings live on each
-variant's NETWORK screen, MQTT tab (muse: Settings → MQTT; agc:
+variant's NETWORK screen, MQTT tab (slint: Settings → MQTT; agc:
 NETWORK screen in both UIs; CrowPanel: drawer NETWORK row).
 
 **UNVERIFIED on hardware.** No broker or panel was available when this
@@ -65,7 +65,7 @@ the LAN for now; TLS is future work.
 
 ## Provisioning (NETWORK screen → MQTT tab, every variant)
 
-Edited on the panel (muse: Settings section pills; agc: NETWORK
+Edited on the panel (slint: Settings section pills; agc: NETWORK
 screen ETHERNET | MQTT | UPDATE tabs in both the wireframe and
 clean-room UIs; CrowPanel: drawer NETWORK row, WIFI | MQTT |
 UPDATE tabs). PUBLISH TELEMETRY toggle (off by default; fields dim and

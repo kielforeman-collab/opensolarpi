@@ -1,6 +1,6 @@
 //! Modbus RTU master over the isolated RS485 channels (PLAN.md §5).
 //!
-//! Twin of the muse channel (`../../esp32-p4/muse/src/modbus.rs`):
+//! Twin of the slint channel (`../../esp32-p4/slint/src/modbus.rs`):
 //! two UARTs, one per channel, each with a DE/RE direction GPIO:
 //!   - Channel A (UART1): RX-12K inverter (brand facts in
 //!     `open_solar_esp32_common::inverters::ruixu`; registers TBD
@@ -9,7 +9,7 @@
 //!     TBD by the Phase 3 scan).
 //!
 //! The AGC binary never writes — there is no `write_register` here at
-//! all (muse keeps one behind its `verified` gate; this variant has no
+//! all (slint keeps one behind its `verified` gate; this variant has no
 //! write path). The generator Start/Stop stays locked until a live scan
 //! has proven the register mapping safe (PLAN.md §7).
 //!
@@ -18,7 +18,7 @@
 //! runs, every read returns `Err(LinkDown)` and the UI shows stale
 //! ("—") readings. That is the correct behaviour, not a bug.
 //!
-//! TODO (follow-up): the channel struct is a copy of muse's — move
+//! TODO (follow-up): the channel struct is a copy of slint's — move
 //! `Rs485Channel` into `open-solar-esp32-common` so both P4 variants
 //! share one implementation. Deferred because the move would touch
 //! ESP-only code that cannot be host-verified.
@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 /// from the board schematic once the isolated RS485 transceivers are
 /// wired. `main.rs` opens exactly these pins and logs them at boot, so
 /// a wrong pin fails safe (no link, stale readings), never a crash.
-/// Same pins as the muse variant — the two binaries never run at once.
+/// Same pins as the slint variant — the two binaries never run at once.
 #[cfg(target_os = "espidf")]
 pub const UART1_TX_GPIO: u8 = 4;
 #[cfg(target_os = "espidf")]

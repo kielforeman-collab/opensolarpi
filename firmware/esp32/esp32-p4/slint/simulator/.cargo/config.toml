@@ -1,4 +1,4 @@
-# The simulator is a HOST crate (x86_64) even though it lives under muse/,
+# The simulator is a HOST crate (x86_64) even though it lives under slint/,
 # whose ../.cargo/config.toml pins the ESP32 target, the ldproxy linker
 # and -Zbuild-std for the firmware. This file overrides all three back to
 # the host defaults — cargo's config hierarchy lets the closer file win.

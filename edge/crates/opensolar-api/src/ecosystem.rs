@@ -415,7 +415,7 @@ pub async fn post_sys_ota_apply(
 /// Allowlist, not a path join of user input: anything else is a 404,
 /// which makes traversal structurally impossible.
 pub const FIRMWARE_VARIANTS: [&str; 4] =
-    ["muse-p4", "agc-p4", "crowpanel-s3", "crowpanel-s3-small"];
+    ["slint-p4", "agc-p4", "crowpanel-s3", "crowpanel-s3-small"];
 
 /// Largest panel firmware file served (P4 OTA slot is 8 MiB; margin
 /// for the manifest and future slots, refuse anything absurd).
@@ -886,10 +886,10 @@ mod tests {
         for bad in [
             "../etc",
             "..",
-            "muse-p4/../agc-p4",
+            "slint-p4/../agc-p4",
             "unknown",
             "",
-            "MUSE-P4",
+            "SLINT-P4",
         ] {
             assert_eq!(firmware_file_path(dir, bad, "firmware.bin"), None, "{bad}");
         }

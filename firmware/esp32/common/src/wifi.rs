@@ -1,6 +1,6 @@
 //! Wi-Fi station for the S3 CrowPanel — client only, never an AP.
 //!
-//! The P4 variants (muse/agc) have no Wi-Fi radio and are
+//! The P4 variants (slint/agc) have no Wi-Fi radio and are
 //! Ethernet-only (see `eth`); the CrowPanel joins the house network
 //! as a station so MQTT/OTA can reach the Pi daemon. There is
 //! deliberately **no access-point mode** here: the configuration is
