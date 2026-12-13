@@ -677,12 +677,15 @@ fn mppt_totals(strings: &[Option<m::PvString>; m::STRING_COUNT]) -> (String, Str
         return ("PV1 — KW".to_string(), "PV2 — KW".to_string());
     }
     let sum = |mppt: u8| -> f32 {
+        // `+ 0.0` normalizes the -0.0 an empty f32 sum produces, so a
+        // dark tracker reads "0.0 KW", never "-0.0 KW".
         strings
             .iter()
             .flatten()
             .filter(|st| st.mppt == mppt)
             .map(|st| st.kw)
-            .sum()
+            .sum::<f32>()
+            + 0.0
     };
     (
         format!("PV1 {:.1} KW", sum(1)),
@@ -753,4 +756,113 @@ fn history_paths(s: &m::SystemState) -> (String, String, String, String, String,
         h_leg,
         b_leg,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pv(kw: f32, mppt: u8) -> Option<m::PvString> {
+        Some(m::PvString {
+            kw,
+            volts: 400.0,
+            amps: kw * 2.5,
+            mppt,
+        })
+    }
+
+    #[test]
+    fn stale_readings_gate_to_none() {
+        assert_eq!(live(Some(3.2f32), false), Some(3.2));
+        assert_eq!(live(Some(3.2f32), true), None);
+        assert_eq!(live(None::<f32>, false), None);
+        // The dash is what the UI shows for a gated reading.
+        assert_eq!(m::opt_or_dash(live(Some(3.2f32), true), m::fmt_kw), "—");
+    }
+
+    #[test]
+    fn crow_formatting_is_uppercase_one_decimal_or_dash() {
+        assert_eq!(crow_kw(Some(3.24)), "3.2 KW");
+        assert_eq!(crow_kw(None), "— KW");
+        assert_eq!(crow_kwh(Some(51.2)), "51.2 KWH");
+        assert_eq!(crow_kwh(None), "— KWH");
+        assert_eq!(crow_f1(Some(0.05)), "0.1");
+        assert_eq!(crow_f1(None), "—");
+    }
+
+    #[test]
+    fn mppt_totals_sum_per_tracker() {
+        let strings = [pv(1.0, 1), pv(2.0, 1), pv(0.5, 2), None];
+        assert_eq!(
+            mppt_totals(&strings),
+            ("PV1 3.0 KW".to_string(), "PV2 0.5 KW".to_string())
+        );
+        // No live string at all: honest dashes, not 0.0.
+        assert_eq!(
+            mppt_totals(&[None, None, None, None]),
+            ("PV1 — KW".to_string(), "PV2 — KW".to_string())
+        );
+        // One tracker dark while the other produces: 0.0 is a real
+        // reading for the dark tracker, not a dash.
+        let one = [pv(1.0, 1), None, None, None];
+        assert_eq!(mppt_totals(&one).1, "PV2 0.0 KW");
+    }
+
+    #[test]
+    fn flow_direction_follows_generator_then_battery() {
+        assert_eq!(flow_direction(Some(5.0), Some(2.0)), "GEN / BATTERY");
+        assert_eq!(flow_direction(Some(0.0), Some(-1.5)), "BATTERY / HOME");
+        assert_eq!(flow_direction(None, Some(1.5)), "SOLAR / BATTERY");
+        assert_eq!(flow_direction(None, None), "SOLAR / BATTERY");
+    }
+
+    #[test]
+    fn self_consumed_line_drops_today_at_100_percent() {
+        assert_eq!(
+            self_consumed_line(Some(10.0), Some(20.0)),
+            "SELF-CONSUMED TODAY 50%"
+        );
+        assert_eq!(
+            self_consumed_line(Some(20.0), Some(10.0)),
+            "SELF-CONSUMED 100%"
+        );
+        assert_eq!(
+            self_consumed_line(None, Some(10.0)),
+            "SELF-CONSUMED TODAY —%"
+        );
+        assert_eq!(
+            self_consumed_line(Some(10.0), None),
+            "SELF-CONSUMED TODAY —%"
+        );
+    }
+
+    #[test]
+    fn generator_state_lines_are_honest() {
+        assert_eq!(
+            gen_state_lines(true, Some(4.26)),
+            ("4.3 KW - CHARGING BATTERY".to_string(), String::new())
+        );
+        assert_eq!(
+            gen_state_lines(false, Some(0.0)),
+            ("0.0 KW - STANDBY".to_string(), String::new())
+        );
+        assert_eq!(
+            gen_state_lines(false, None),
+            ("— KW - STANDBY".to_string(), String::new())
+        );
+    }
+
+    #[test]
+    fn history_paths_have_legends_and_geometry() {
+        let s = m::sample_state();
+        let (solar, area, home, batt, s_leg, h_leg, b_leg) = history_paths(&s);
+        assert!(solar.starts_with('M'), "solar line path: {solar}");
+        assert!(area.contains('Z') || area.len() > solar.len());
+        assert!(home.starts_with('M'));
+        assert!(batt.starts_with('M'));
+        assert!(s_leg.starts_with("SOLAR "), "{s_leg}");
+        assert!(h_leg.starts_with("HOME "), "{h_leg}");
+        assert!(b_leg.starts_with("BATTERY "), "{b_leg}");
+        assert!(b_leg.contains("% TO "), "{b_leg}");
+    }
 }

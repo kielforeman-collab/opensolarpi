@@ -22,9 +22,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use open_solar_esp32_model as m;
+use open_solar_esp32_slint::actions::{self, PanelFlags};
 use open_solar_esp32_slint::ui_glue::{push_state, tick_ui, wire_callbacks, UiActions};
 use open_solar_esp32_slint::{MainWindow, Model};
-use open_solar_esp32_model as m;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
 use slint::platform::{Platform, WindowAdapter};
 use slint::ComponentHandle;
@@ -53,114 +54,90 @@ impl Platform for SimPlatform {
     }
 }
 
-/// Actions for the simulator — same behaviour as the firmware's, minus NVS.
+/// Actions for the simulator — the same shared transitions as the
+/// firmware (`actions` module), minus NVS/Modbus. The only
+/// simulator-specific behaviour is the generator gate logging and
+/// the OTA CHECK/INSTALL stubs (no daemon to ask).
 struct Sim {
-    state: Mutex<m::SystemState>,
-    menu_open: Mutex<bool>,
+    panel: Mutex<Panel>,
+}
+
+struct Panel {
+    state: m::SystemState,
+    flags: PanelFlags,
 }
 
 impl Sim {
+    fn new(state: m::SystemState) -> Self {
+        Self {
+            panel: Mutex::new(Panel {
+                state,
+                flags: PanelFlags::default(),
+            }),
+        }
+    }
     fn with_state(&self, f: impl FnOnce(&mut m::SystemState)) {
-        f(&mut self.state.lock().unwrap());
+        f(&mut self.panel.lock().unwrap().state);
+    }
+    fn snapshot(&self) -> m::SystemState {
+        self.panel.lock().unwrap().state.clone()
+    }
+    fn set_menu_open(&self, open: bool) {
+        self.panel.lock().unwrap().flags.menu_open = open;
+    }
+    fn act(&self, f: impl FnOnce(&mut m::SystemState, &mut PanelFlags)) {
+        let mut g = self.panel.lock().unwrap();
+        let Panel { state, flags } = &mut *g;
+        f(state, flags);
     }
 }
 
 impl UiActions for Sim {
     fn navigate(&self, screen: i32) {
-        self.with_state(|s| s.screen = m::Screen::from_index(screen));
-        *self.menu_open.lock().unwrap() = false;
+        self.act(|s, f| actions::navigate(s, f, screen));
     }
     fn toggle_theme(&self) {
-        self.with_state(|s| {
-            s.light_theme = !s.light_theme;
-            s.eink_theme = false;
-        });
+        self.act(actions::toggle_theme);
     }
     fn toggle_sound(&self) {
-        self.with_state(|s| s.sound_on = !s.sound_on);
+        self.act(actions::toggle_sound);
     }
     fn toggle_menu(&self) {
-        let mut m = self.menu_open.lock().unwrap();
-        *m = !*m;
+        self.act(actions::toggle_menu);
     }
     fn toggle_dhcp(&self) {
-        self.with_state(|s| {
-            s.net.dhcp = !s.net.dhcp;
-            s.net_edit = [
-                m::fmt_ip(s.net.ip),
-                m::fmt_ip(s.net.mask),
-                m::fmt_ip(s.net.gateway),
-                m::fmt_ip(s.net.dns),
-            ];
-        });
+        self.act(actions::toggle_dhcp);
     }
     fn cycle_inverter_brand(&self) {
-        self.with_state(|s| {
-            let mut sel = open_solar_esp32_common::selection::BrandSelection::from_keys(
-                Some(&s.inverter_brand),
-                Some(&s.battery_brand),
-            );
-            sel.cycle_inverter(1);
-            s.inverter_brand = sel.inverter.to_string();
-        });
+        self.act(actions::cycle_inverter_brand);
     }
     fn cycle_battery_brand(&self) {
-        self.with_state(|s| {
-            let mut sel = open_solar_esp32_common::selection::BrandSelection::from_keys(
-                Some(&s.inverter_brand),
-                Some(&s.battery_brand),
-            );
-            sel.cycle_battery(1);
-            s.battery_brand = sel.battery.to_string();
-        });
+        self.act(actions::cycle_battery_brand);
     }
     fn keypad_press(&self, key: slint::SharedString) {
-        self.with_state(|s| {
-            let field = s.keypad_field as usize;
-            let cur = &mut s.net_edit[field];
-            match key.as_str() {
-                "⌫" => {
-                    cur.pop();
-                }
-                "." => {
-                    if cur.len() < 15 && !cur.ends_with('.') && cur.matches('.').count() < 3 {
-                        cur.push('.');
-                    }
-                }
-                d if d.len() == 1 && d.chars().all(|c| c.is_ascii_digit()) && cur.len() < 15 => {
-                    cur.push_str(d);
-                }
-                _ => {}
-            }
-        });
+        self.act(|s, f| actions::keypad_press(s, f, key.as_str()));
     }
     fn next_field(&self) {
-        self.with_state(|s| s.keypad_field = (s.keypad_field + 1) % 4);
+        self.act(actions::next_field);
     }
     fn select_field(&self, field: i32) {
-        self.with_state(|s| s.keypad_field = field.clamp(0, 3) as u8);
+        self.act(|s, f| actions::select_field(s, f, field));
     }
     fn set_start_soc(&self, v: i32) {
-        self.with_state(|s| {
-            s.gen.start_soc = v.clamp(10, 50) as u8;
-            s.gen.clamp();
-        });
+        self.act(|s, f| actions::set_start_soc(s, f, v));
     }
     fn set_stop_soc(&self, v: i32) {
-        self.with_state(|s| {
-            s.gen.stop_soc = v.clamp(60, 100) as u8;
-            s.gen.clamp();
-        });
+        self.act(|s, f| actions::set_stop_soc(s, f, v));
     }
     fn set_min_run(&self, v: i32) {
-        self.with_state(|s| s.gen.min_run_h = v.clamp(1, 4) as u8);
+        self.act(|s, f| actions::set_min_run(s, f, v));
     }
     fn gen_start(&self) {
         // Locked while unverified (PLAN.md §7): refuse through the same
         // safety gate the firmware uses, and log the lock reason.
         let (link_live, inv_stale) = {
-            let s = self.state.lock().unwrap();
-            (s.modbus_link_live, s.inverter_is_stale())
+            let g = self.panel.lock().unwrap();
+            (g.state.modbus_link_live, g.state.inverter_is_stale())
         };
         match m::safety::authorize_gen_command(m::safety::GenCommand::Start, link_live, inv_stale) {
             Ok(_) => eprintln!("sim: generator start requested"),
@@ -169,8 +146,8 @@ impl UiActions for Sim {
     }
     fn gen_stop(&self) {
         let (link_live, inv_stale) = {
-            let s = self.state.lock().unwrap();
-            (s.modbus_link_live, s.inverter_is_stale())
+            let g = self.panel.lock().unwrap();
+            (g.state.modbus_link_live, g.state.inverter_is_stale())
         };
         match m::safety::authorize_gen_command(m::safety::GenCommand::Stop, link_live, inv_stale) {
             Ok(_) => eprintln!("sim: generator stop requested"),
@@ -178,108 +155,64 @@ impl UiActions for Sim {
         }
     }
     fn crow_navigate(&self, screen: i32) {
-        self.with_state(|s| {
-            s.crow_screen = m::CrowScreen::from_index(screen);
-            s.crow_drawer_open = false;
-        });
+        self.act(|s, f| actions::crow_navigate(s, f, screen));
     }
     fn crow_toggle_drawer(&self) {
-        self.with_state(|s| s.crow_drawer_open = !s.crow_drawer_open);
+        self.act(actions::crow_toggle_drawer);
     }
     fn crow_set_theme(&self, theme: i32) {
-        self.with_state(|s| match theme {
-            0 => {
-                s.light_theme = true;
-                s.eink_theme = false;
-            }
-            1 => {
-                s.light_theme = false;
-                s.eink_theme = false;
-            }
-            2 => s.eink_theme = true,
-            _ => {}
-        });
+        self.act(|s, f| actions::crow_set_theme(s, f, theme));
     }
     fn crow_battery_page(&self, page: i32) {
-        self.with_state(|s| s.crow_battery_page = page.clamp(0, 1) as u8);
+        self.act(|s, f| actions::crow_battery_page(s, f, page));
     }
     fn crow_set_mode(&self, crow: bool) {
-        self.with_state(|s| {
-            s.crow_mode = crow;
-            s.crow_drawer_open = false;
-        });
+        self.act(|s, f| actions::crow_set_mode(s, f, crow));
     }
     fn settings_tab_select(&self, tab: i32) {
-        self.with_state(|s| {
-            s.settings_tab = tab.clamp(0, 3) as u8;
-            s.mqtt.cancel_edit();
-        });
+        self.act(|s, f| actions::settings_tab_select(s, f, tab));
     }
     fn mqtt_toggle(&self) {
-        self.with_state(|s| {
-            s.mqtt.enabled = !s.mqtt.enabled;
-            if !s.mqtt.enabled {
-                s.mqtt.cancel_edit();
-            }
-        });
+        self.act(actions::mqtt_toggle);
     }
     fn mqtt_select_field(&self, field: i32) {
-        self.with_state(|s| s.mqtt.begin_edit(field.clamp(0, 5) as u8));
+        self.act(|s, f| actions::mqtt_select_field(s, f, field));
     }
     fn mqtt_key(&self, key: slint::SharedString) {
-        self.with_state(|s| s.mqtt.key_press(key.as_str()));
+        self.act(|s, f| actions::mqtt_key(s, f, key.as_str()));
     }
     fn mqtt_next_field(&self) {
-        self.with_state(|s| s.mqtt.next_field());
+        self.act(actions::mqtt_next_field);
     }
     fn mqtt_done(&self) {
-        self.with_state(|s| {
-            s.mqtt.commit_edit();
-        });
+        self.act(actions::mqtt_done);
     }
     fn mqtt_cancel(&self) {
-        self.with_state(|s| s.mqtt.cancel_edit());
+        self.act(actions::mqtt_cancel);
     }
     fn mqtt_toggle_show_pass(&self) {
-        self.with_state(|s| s.mqtt.show_password = !s.mqtt.show_password);
+        self.act(actions::mqtt_toggle_show_pass);
     }
     fn mqtt_toggle_shift(&self) {
-        self.with_state(|s| {
-            s.mqtt.shift = !s.mqtt.shift;
-            if s.mqtt.shift {
-                s.mqtt.symbols = false;
-            }
-        });
+        self.act(actions::mqtt_toggle_shift);
     }
     fn mqtt_toggle_symbols(&self) {
-        self.with_state(|s| {
-            s.mqtt.symbols = !s.mqtt.symbols;
-            if s.mqtt.symbols {
-                s.mqtt.shift = false;
-            }
-        });
+        self.act(actions::mqtt_toggle_symbols);
     }
     fn crow_open_mqtt(&self) {
-        self.with_state(|s| {
-            s.crow_mode = false;
-            s.crow_drawer_open = false;
-            s.screen = m::Screen::Settings;
-            s.settings_tab = 2;
-        });
+        self.act(actions::crow_open_mqtt);
     }
     fn ota_select_host(&self) {
-        self.with_state(|s| s.ota.begin_edit());
+        self.act(actions::ota_select_host);
     }
     fn ota_key(&self, key: slint::SharedString) {
-        self.with_state(|s| s.ota.key_press(key.as_str()));
+        self.act(|s, f| actions::ota_key(s, f, key.as_str()));
     }
     fn ota_done(&self) {
-        self.with_state(|s| {
-            s.ota.commit_edit();
-        });
+        self.act(actions::ota_done);
     }
     fn ota_cancel(&self) {
-        self.with_state(|s| s.ota.cancel_edit());
+        self.act(actions::ota_cancel);
     }
     fn ota_check(&self) {
         // Simulator stub: no daemon to ask. Mirror the firmware's
@@ -387,10 +320,7 @@ fn main() {
     let window = platform.window.clone();
     slint::platform::set_platform(Box::new(platform)).unwrap();
     let ui = MainWindow::new().unwrap();
-    let sim = Arc::new(Sim {
-        state: Mutex::new(m::sample_state()),
-        menu_open: Mutex::new(false),
-    });
+    let sim = Arc::new(Sim::new(m::sample_state()));
     wire_callbacks(&ui, sim.clone());
 
     if live {
@@ -433,7 +363,7 @@ fn main() {
                     s.small_layout = false;
                     s.light_theme = false;
                 });
-                let state = sim.state.lock().unwrap().clone();
+                let state = sim.snapshot();
                 let path = out_dir.join(format!(
                     "{}-{}-1280x800-dark.png",
                     prefix,
@@ -457,7 +387,7 @@ fn main() {
                     s.light_theme = true;
                     s.eink_theme = false;
                 });
-                let state = sim.state.lock().unwrap().clone();
+                let state = sim.snapshot();
                 let path = out_dir.join(format!("{}-{}-1280x800-light.png", prefix, name));
                 render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
             }
@@ -487,7 +417,7 @@ fn main() {
                 s.small_layout = false;
                 s.light_theme = false;
             });
-            let state = sim.state.lock().unwrap().clone();
+            let state = sim.snapshot();
             let path = out_dir.join(format!("{}-1280x800-dark.png", screen_name(screen)));
             render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
         }
@@ -502,7 +432,7 @@ fn main() {
                 s.small_layout = true;
                 s.light_theme = false;
             });
-            let state = sim.state.lock().unwrap().clone();
+            let state = sim.snapshot();
             let path = out_dir.join(format!("{}-640x480-dark.png", screen_name(screen)));
             render(&ui, &window, &state, 640, 480, path.to_str().unwrap());
         }
@@ -516,7 +446,7 @@ fn main() {
             s.small_layout = false;
             s.light_theme = true;
         });
-        let state = sim.state.lock().unwrap().clone();
+        let state = sim.snapshot();
         let path = out_dir.join("flow-1280x800-light.png");
         render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
     }
@@ -529,14 +459,14 @@ fn main() {
         s.small_layout = false;
         s.light_theme = false;
     });
-    *sim.menu_open.lock().unwrap() = true;
+    sim.set_menu_open(true);
     {
-        let state = sim.state.lock().unwrap().clone();
+        let state = sim.snapshot();
         ui.global::<Model>().set_menu_open(true);
         let path = out_dir.join("flow-menu-open-1280x800.png");
         render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
     }
-    *sim.menu_open.lock().unwrap() = false;
+    sim.set_menu_open(false);
     ui.global::<Model>().set_menu_open(false);
 
     // Settings with DHCP off and the keypad mid-edit (typed 192.168.1.6).
@@ -555,7 +485,7 @@ fn main() {
         s.keypad_field = 0;
     });
     {
-        let state = sim.state.lock().unwrap().clone();
+        let state = sim.snapshot();
         let path = out_dir.join("settings-dhcp-off-1280x800.png");
         render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
     }
@@ -572,7 +502,7 @@ fn main() {
     ui.global::<Model>().invoke_set_min_run(4);
     ui.global::<Model>().invoke_gen_start();
     {
-        let state = sim.state.lock().unwrap().clone();
+        let state = sim.snapshot();
         assert_eq!(state.gen.start_soc, 20, "start slider callback");
         assert_eq!(state.gen.stop_soc, 95, "stop slider callback");
         assert_eq!(state.gen.min_run_h, 4, "min-run slider callback");
@@ -594,7 +524,7 @@ fn main() {
         s.packs_ts_ms = None;
     });
     {
-        let state = sim.state.lock().unwrap().clone();
+        let state = sim.snapshot();
         assert!(state.any_stale(), "stale shot must actually be stale");
         let path = out_dir.join("flow-stale-1280x800.png");
         render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
@@ -623,7 +553,7 @@ fn main() {
             s.now_ms = 10_000;
             s.mark_all_live();
         });
-        let state = sim.state.lock().unwrap().clone();
+        let state = sim.snapshot();
         let path = out_dir.join(format!("{}-1280x800-light.png", name));
         render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
     }
@@ -640,7 +570,7 @@ fn main() {
             s.now_ms = 10_000;
             s.mark_all_live();
         });
-        let state = sim.state.lock().unwrap().clone();
+        let state = sim.snapshot();
         let path = out_dir.join(format!("crow-flow-1280x800-{}.png", theme));
         render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
     }
@@ -658,7 +588,7 @@ fn main() {
             s.now_ms = 10_000;
             s.mark_all_live();
         });
-        let state = sim.state.lock().unwrap().clone();
+        let state = sim.snapshot();
         let path = out_dir.join(format!("{}-640x480-light.png", name));
         render(&ui, &window, &state, 640, 480, path.to_str().unwrap());
     }
@@ -675,7 +605,7 @@ fn main() {
         s.mark_all_live();
     });
     {
-        let state = sim.state.lock().unwrap().clone();
+        let state = sim.snapshot();
         let path = out_dir.join("crow-drawer-open-1280x800.png");
         render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
     }
@@ -693,7 +623,7 @@ fn main() {
         s.mark_all_live();
     });
     {
-        let state = sim.state.lock().unwrap().clone();
+        let state = sim.snapshot();
         let path = out_dir.join("crow-battery-p2-1280x800.png");
         render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
     }
@@ -741,7 +671,7 @@ fn main() {
                 s.mqtt.begin_edit(0);
             }
         });
-        let state = sim.state.lock().unwrap().clone();
+        let state = sim.snapshot();
         render(
             &ui,
             &window,
@@ -786,7 +716,7 @@ fn main() {
                 s.ota.begin_edit();
             }
         });
-        let state = sim.state.lock().unwrap().clone();
+        let state = sim.snapshot();
         render(
             &ui,
             &window,
@@ -817,7 +747,7 @@ fn main() {
     ui.global::<Model>().invoke_ota_done();
     ui.global::<Model>().invoke_ota_check();
     {
-        let state = sim.state.lock().unwrap().clone();
+        let state = sim.snapshot();
         assert_eq!(state.ota.host, "pi.local", "ota host edit commits");
         assert!(!state.ota.editing, "DONE leaves the editor");
         assert!(
@@ -849,7 +779,7 @@ fn main() {
     ui.global::<Model>().invoke_mqtt_key("!".into());
     ui.global::<Model>().invoke_mqtt_done();
     {
-        let state = sim.state.lock().unwrap().clone();
+        let state = sim.snapshot();
         assert_eq!(state.mqtt.host, "pi.local", "mqtt host edit commits");
         assert_eq!(state.mqtt.password, "panelpass!", "symbols layer types");
         assert!(!state.mqtt.editing, "DONE leaves the editor");
@@ -861,7 +791,7 @@ fn main() {
     });
     ui.global::<Model>().invoke_crow_open_mqtt();
     {
-        let state = sim.state.lock().unwrap().clone();
+        let state = sim.snapshot();
         assert!(
             !state.crow_mode && state.settings_tab == 2,
             "drawer opens MQTT tab"
@@ -909,9 +839,9 @@ mod tests {
             self.inner.toggle_sound();
         }
         fn toggle_menu(&self) {
-            match self.inner.menu_open.try_lock() {
-                Ok(mut m) => {
-                    *m = !*m;
+            match self.inner.panel.try_lock() {
+                Ok(mut g) => {
+                    g.flags.menu_open = !g.flags.menu_open;
                     self.lock_free_during_callback.store(true, Ordering::SeqCst);
                 }
                 Err(_) => {
@@ -959,9 +889,9 @@ mod tests {
             self.inner.crow_navigate(screen);
         }
         fn crow_toggle_drawer(&self) {
-            match self.inner.state.try_lock() {
-                Ok(mut s) => {
-                    s.crow_drawer_open = !s.crow_drawer_open;
+            match self.inner.panel.try_lock() {
+                Ok(mut g) => {
+                    g.state.crow_drawer_open = !g.state.crow_drawer_open;
                     self.lock_free_during_callback.store(true, Ordering::SeqCst);
                 }
                 Err(_) => {
@@ -1058,10 +988,7 @@ mod tests {
         let window = platform.window.clone();
         slint::platform::set_platform(Box::new(platform)).unwrap();
         let ui = MainWindow::new().unwrap();
-        let sim = Arc::new(Sim {
-            state: Mutex::new(m::sample_state()),
-            menu_open: Mutex::new(false),
-        });
+        let sim = Arc::new(Sim::new(m::sample_state()));
         let probe = Arc::new(ProbeActions {
             inner: sim.clone(),
             lock_free_during_callback: AtomicBool::new(false),
@@ -1070,7 +997,7 @@ mod tests {
         // MainWindow only declares a preferred size now (800x600 tier);
         // give the test window the panel size before tapping.
         window.set_size(slint::PhysicalSize::new(1280, 800));
-        push_state(&ui, &sim.state.lock().unwrap().clone());
+        push_state(&ui, &sim.snapshot());
 
         // --- phase 1: fixed pattern — snapshot, drop, dispatch, re-lock.
         // Crow hamburger: x 19..90, y 10..80 in the 1280x800 window (the
@@ -1079,8 +1006,8 @@ mod tests {
         use slint::platform::{PointerEventButton, WindowEvent};
         let pos = slint::LogicalPosition::new(40.0, 34.0);
         {
-            let g = sim.state.lock().unwrap();
-            assert!(!g.crow_drawer_open, "drawer starts closed");
+            let g = sim.panel.lock().unwrap();
+            assert!(!g.state.crow_drawer_open, "drawer starts closed");
         } // guard dropped before dispatch — this is the fix.
         let _ = window.dispatch_event_with_result(WindowEvent::PointerPressed {
             position: pos,
@@ -1095,14 +1022,14 @@ mod tests {
             "callback must run with the shared lock free (guard dropped before dispatch)"
         );
         assert!(
-            sim.state.lock().unwrap().crow_drawer_open,
+            sim.panel.lock().unwrap().state.crow_drawer_open,
             "tap must toggle the drawer"
         );
 
         // --- phase 2: the old pattern deadlocks (mechanism proof).
         let (tx, rx) = mpsc::channel();
         let probe2 = probe.clone();
-        let guard = sim.menu_open.lock().unwrap(); // held across the call…
+        let guard = sim.panel.lock().unwrap(); // held across the call…
         let worker = std::thread::spawn(move || {
             probe2.toggle_menu_blocking(); // …blocks on the same lock…
             let _ = tx.send(());
