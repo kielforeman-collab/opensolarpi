@@ -42,6 +42,7 @@ use open_solar_esp32_common::touch::Touch;
 
 use crate::chirp::Chirp;
 use crate::platform::EspPlatform;
+use open_solar_esp32_slint::actions::{self, PanelFlags, StoredSettings};
 use open_solar_esp32_slint::ui_glue::{push_state, tick_ui, wire_callbacks, UiActions};
 use open_solar_esp32_slint::{MainWindow, Model};
 
@@ -49,20 +50,10 @@ use open_solar_esp32_slint::{MainWindow, Model};
 /// Modbus tasks only ever touch `state` through this mutex.
 struct Shared {
     state: m::SystemState,
-    /// A settings change needs an NVS write (done in the main loop).
-    settings_dirty: bool,
-    /// Generator start/stop requested from the UI (honoured only when unlocked).
-    gen_start: bool,
-    gen_stop: bool,
-    /// A tap happened — play the chirp once (if sound is on).
-    chirp: bool,
-    /// OTA taps for the main loop to hand to the OTA thread handle
-    /// (explicit CHECK / INSTALL only — nothing runs on its own).
-    ota_check: bool,
-    ota_install: bool,
-    /// Daemon host was edited: prior check results no longer apply.
-    ota_host_changed: bool,
-    menu_open: bool,
+    /// Side-effect requests from UI actions (chirp, NVS save,
+    /// generator request, OTA taps, menu overlay) — see
+    /// `actions::PanelFlags`.
+    flags: PanelFlags,
     touch_pressed: bool,
     boot: Instant,
 }
@@ -72,343 +63,157 @@ struct Actions {
 }
 
 impl Actions {
-    fn with_state(&self, f: impl FnOnce(&mut m::SystemState)) {
+    /// Run one shared action transition under the state lock. The
+    /// transitions themselves live in `actions` (host-tested, shared
+    /// with the simulator); this wrapper only locks.
+    fn act(&self, f: impl FnOnce(&mut m::SystemState, &mut PanelFlags)) {
         let mut g = self.shared.lock().unwrap();
-        f(&mut g.state);
-        g.settings_dirty = true;
-    }
-    fn tap(&self) {
-        let mut g = self.shared.lock().unwrap();
-        g.chirp = true;
+        let Shared { state, flags, .. } = &mut *g;
+        f(state, flags);
     }
 }
 
 impl UiActions for Actions {
     fn navigate(&self, screen: i32) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.screen = m::Screen::from_index(screen);
-        g.menu_open = false;
+        self.act(|s, f| actions::navigate(s, f, screen));
     }
     fn toggle_theme(&self) {
-        self.tap();
-        self.with_state(|s| {
-            s.light_theme = !s.light_theme;
-            s.eink_theme = false;
-        });
+        self.act(actions::toggle_theme);
     }
     fn toggle_sound(&self) {
-        self.tap();
-        self.with_state(|s| s.sound_on = !s.sound_on);
+        self.act(actions::toggle_sound);
     }
     fn toggle_menu(&self) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.menu_open = !g.menu_open;
+        self.act(actions::toggle_menu);
     }
     fn toggle_dhcp(&self) {
-        self.tap();
-        self.with_state(|s| {
-            s.net.dhcp = !s.net.dhcp;
-            if !s.net.dhcp {
-                // Start editing from the saved values.
-                s.net_edit = [
-                    m::fmt_ip(s.net.ip),
-                    m::fmt_ip(s.net.mask),
-                    m::fmt_ip(s.net.gateway),
-                    m::fmt_ip(s.net.dns),
-                ];
-            } else {
-                // Back to DHCP: discard the edit, re-apply on next connect.
-                s.net_edit = [
-                    m::fmt_ip(s.net.ip),
-                    m::fmt_ip(s.net.mask),
-                    m::fmt_ip(s.net.gateway),
-                    m::fmt_ip(s.net.dns),
-                ];
-            }
-        });
+        self.act(actions::toggle_dhcp);
     }
     fn cycle_inverter_brand(&self) {
-        self.tap();
-        self.with_state(|s| {
-            let mut sel =
-                BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
-            sel.cycle_inverter(1);
-            s.inverter_brand = sel.inverter.to_string();
-        });
+        self.act(actions::cycle_inverter_brand);
     }
     fn cycle_battery_brand(&self) {
-        self.tap();
-        self.with_state(|s| {
-            let mut sel =
-                BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
-            sel.cycle_battery(1);
-            s.battery_brand = sel.battery.to_string();
-        });
+        self.act(actions::cycle_battery_brand);
     }
     fn keypad_press(&self, key: slint::SharedString) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        let field = g.state.keypad_field as usize;
-        let cur = &mut g.state.net_edit[field];
-        match key.as_str() {
-            "⌫" => {
-                cur.pop();
-            }
-            "." => {
-                if cur.len() < 15 && !cur.ends_with('.') && cur.matches('.').count() < 3 {
-                    cur.push('.');
-                }
-            }
-            d if d.len() == 1 && d.chars().all(|c| c.is_ascii_digit()) => {
-                if cur.len() < 15 {
-                    cur.push_str(d);
-                }
-            }
-            _ => {}
-        }
-        g.settings_dirty = true;
+        self.act(|s, f| actions::keypad_press(s, f, key.as_str()));
     }
     fn next_field(&self) {
-        self.tap();
-        self.commit_field();
-        let mut g = self.shared.lock().unwrap();
-        g.state.keypad_field = (g.state.keypad_field + 1) % 4;
+        self.act(actions::next_field);
     }
     fn select_field(&self, field: i32) {
-        self.tap();
-        self.commit_field();
-        let mut g = self.shared.lock().unwrap();
-        g.state.keypad_field = field.clamp(0, 3) as u8;
+        self.act(|s, f| actions::select_field(s, f, field));
     }
     fn set_start_soc(&self, v: i32) {
-        self.with_state(|s| {
-            s.gen.start_soc = v.clamp(10, 50) as u8;
-            s.gen.clamp();
-        });
+        self.act(|s, f| actions::set_start_soc(s, f, v));
     }
     fn set_stop_soc(&self, v: i32) {
-        self.with_state(|s| {
-            s.gen.stop_soc = v.clamp(60, 100) as u8;
-            s.gen.clamp();
-        });
+        self.act(|s, f| actions::set_stop_soc(s, f, v));
     }
     fn set_min_run(&self, v: i32) {
-        self.with_state(|s| {
-            s.gen.min_run_h = v.clamp(1, 4) as u8;
-        });
+        self.act(|s, f| actions::set_min_run(s, f, v));
     }
     fn gen_start(&self) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.gen_start = true;
+        self.act(actions::gen_start);
     }
     fn gen_stop(&self) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.gen_stop = true;
+        self.act(actions::gen_stop);
     }
     fn crow_navigate(&self, screen: i32) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.crow_screen = m::CrowScreen::from_index(screen);
-        g.state.crow_drawer_open = false;
+        self.act(|s, f| actions::crow_navigate(s, f, screen));
     }
     fn crow_toggle_drawer(&self) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.crow_drawer_open = !g.state.crow_drawer_open;
+        self.act(actions::crow_toggle_drawer);
     }
     fn crow_set_theme(&self, theme: i32) {
-        self.tap();
-        self.with_state(|s| match theme {
-            0 => {
-                s.light_theme = true;
-                s.eink_theme = false;
-            }
-            1 => {
-                s.light_theme = false;
-                s.eink_theme = false;
-            }
-            2 => s.eink_theme = true,
-            _ => {}
-        });
+        self.act(|s, f| actions::crow_set_theme(s, f, theme));
     }
     fn crow_battery_page(&self, page: i32) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.crow_battery_page = page.clamp(0, 1) as u8;
+        self.act(|s, f| actions::crow_battery_page(s, f, page));
     }
     fn crow_set_mode(&self, crow: bool) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.crow_mode = crow;
-        g.state.crow_drawer_open = false;
+        self.act(|s, f| actions::crow_set_mode(s, f, crow));
     }
     fn settings_tab_select(&self, tab: i32) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.settings_tab = tab.clamp(0, 3) as u8;
-        g.state.mqtt.cancel_edit();
-        g.state.ota.cancel_edit();
+        self.act(|s, f| actions::settings_tab_select(s, f, tab));
     }
     fn mqtt_toggle(&self) {
-        self.tap();
-        self.with_state(|s| {
-            s.mqtt.enabled = !s.mqtt.enabled;
-            if !s.mqtt.enabled {
-                s.mqtt.cancel_edit();
-            }
-        });
+        self.act(actions::mqtt_toggle);
     }
     fn mqtt_select_field(&self, field: i32) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.mqtt.begin_edit(field.clamp(0, 5) as u8);
+        self.act(|s, f| actions::mqtt_select_field(s, f, field));
     }
     fn mqtt_key(&self, key: slint::SharedString) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.mqtt.key_press(key.as_str());
+        self.act(|s, f| actions::mqtt_key(s, f, key.as_str()));
     }
     fn mqtt_next_field(&self) {
-        self.tap();
-        self.with_state(|s| s.mqtt.next_field());
+        self.act(actions::mqtt_next_field);
     }
     fn mqtt_done(&self) {
-        self.tap();
-        self.with_state(|s| {
-            s.mqtt.commit_edit();
-        });
+        self.act(actions::mqtt_done);
     }
     fn mqtt_cancel(&self) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.mqtt.cancel_edit();
+        self.act(actions::mqtt_cancel);
     }
     fn mqtt_toggle_show_pass(&self) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.mqtt.show_password = !g.state.mqtt.show_password;
+        self.act(actions::mqtt_toggle_show_pass);
     }
     fn mqtt_toggle_shift(&self) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.mqtt.shift = !g.state.mqtt.shift;
-        if g.state.mqtt.shift {
-            g.state.mqtt.symbols = false;
-        }
+        self.act(actions::mqtt_toggle_shift);
     }
     fn mqtt_toggle_symbols(&self) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.mqtt.symbols = !g.state.mqtt.symbols;
-        if g.state.mqtt.symbols {
-            g.state.mqtt.shift = false;
-        }
+        self.act(actions::mqtt_toggle_symbols);
     }
     fn ota_select_host(&self) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.ota.begin_edit();
+        self.act(actions::ota_select_host);
     }
     fn ota_key(&self, key: slint::SharedString) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.ota.key_press(key.as_str());
+        self.act(|s, f| actions::ota_key(s, f, key.as_str()));
     }
     fn ota_done(&self) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        if g.state.ota.commit_edit() {
-            g.settings_dirty = true;
-            g.ota_host_changed = true;
-        }
+        self.act(actions::ota_done);
     }
     fn ota_cancel(&self) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.ota.cancel_edit();
+        self.act(actions::ota_cancel);
     }
     fn ota_check(&self) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.ota.cancel_edit();
-        g.ota_check = true;
+        self.act(actions::ota_check);
     }
     fn ota_install(&self) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.ota_install = true;
+        self.act(actions::ota_install);
     }
     fn crow_open_mqtt(&self) {
-        self.tap();
-        let mut g = self.shared.lock().unwrap();
-        g.state.crow_mode = false;
-        g.state.crow_drawer_open = false;
-        g.state.screen = m::Screen::Settings;
-        g.state.settings_tab = 2;
-    }
-}
-
-impl Actions {
-    /// Parse the active field's edit buffer back into the saved settings.
-    /// Invalid input is ignored (the edit buffer keeps showing it).
-    fn commit_field(&self) {
-        let mut g = self.shared.lock().unwrap();
-        let field = g.state.keypad_field as usize;
-        let text = g.state.net_edit[field].clone();
-        if let Some(ip) = netsettings::parse_ipv4(&text) {
-            match field {
-                0 => g.state.net.ip = ip,
-                1 => g.state.net.mask = ip,
-                2 => g.state.net.gateway = ip,
-                _ => g.state.net.dns = ip,
-            }
-            g.settings_dirty = true;
-        }
+        self.act(actions::crow_open_mqtt);
     }
 }
 
 /// Load settings from NVS into a state (defaults when nothing is stored).
 /// Network groups (Ethernet/MQTT/OTA host) load through the shared
 /// `netsettings` module — same namespace, keys and defaults as every
-/// variant. No Wi-Fi here: the P4 is Ethernet-only.
+/// variant. No Wi-Fi here: the P4 is Ethernet-only. Applying the
+/// panel-local keys (with corrupt-value clamping) is the host-tested
+/// `actions::apply_stored_settings`.
 fn load_settings(nvs: &EspDefaultNvs, state: &mut m::SystemState) {
-    if let Ok(Some(v)) = nvs.get_u8("light") {
-        state.light_theme = v != 0;
-    }
-    if let Ok(Some(v)) = nvs.get_u8("eink") {
-        state.eink_theme = v != 0;
-    }
-    if let Ok(Some(v)) = nvs.get_u8("sound") {
-        state.sound_on = v != 0;
-    }
-    if let Ok(Some(v)) = nvs.get_u8("start_soc") {
-        state.gen.start_soc = v;
-    }
-    if let Ok(Some(v)) = nvs.get_u8("stop_soc") {
-        state.gen.stop_soc = v;
-    }
-    if let Ok(Some(v)) = nvs.get_u8("min_run") {
-        state.gen.min_run_h = v;
-    }
-    state.gen.clamp();
     let mut brand_buf = [0u8; 32];
-    let inv = nvs
-        .get_str(selection::NVS_KEY_INVERTER, &mut brand_buf)
-        .ok()
-        .flatten()
-        .map(|v| v.to_string());
-    let batt = nvs
-        .get_str(selection::NVS_KEY_BATTERY, &mut brand_buf)
-        .ok()
-        .flatten()
-        .map(|v| v.to_string());
-    let sel = BrandSelection::from_keys(inv.as_deref(), batt.as_deref());
-    state.inverter_brand = sel.inverter.to_string();
-    state.battery_brand = sel.battery.to_string();
+    let stored = StoredSettings {
+        light: nvs.get_u8("light").ok().flatten(),
+        eink: nvs.get_u8("eink").ok().flatten(),
+        sound: nvs.get_u8("sound").ok().flatten(),
+        start_soc: nvs.get_u8("start_soc").ok().flatten(),
+        stop_soc: nvs.get_u8("stop_soc").ok().flatten(),
+        min_run: nvs.get_u8("min_run").ok().flatten(),
+        inverter_brand: nvs
+            .get_str(selection::NVS_KEY_INVERTER, &mut brand_buf)
+            .ok()
+            .flatten()
+            .map(|v| v.to_string()),
+        battery_brand: nvs
+            .get_str(selection::NVS_KEY_BATTERY, &mut brand_buf)
+            .ok()
+            .flatten()
+            .map(|v| v.to_string()),
+    };
+    actions::apply_stored_settings(state, &stored);
     netsettings::apply_eth_to_state(&netsettings::load_eth(nvs), state);
     netsettings::apply_mqtt_to_state(&netsettings::load_mqtt(nvs), state);
     // OTA daemon host (Settings -> UPDATE; empty = check unavailable).
@@ -448,14 +253,7 @@ fn main() -> anyhow::Result<()> {
     load_settings(&nvs, &mut state);
     let shared = Arc::new(Mutex::new(Shared {
         state,
-        settings_dirty: false,
-        gen_start: false,
-        gen_stop: false,
-        chirp: false,
-        ota_check: false,
-        ota_install: false,
-        ota_host_changed: false,
-        menu_open: false,
+        flags: PanelFlags::default(),
         touch_pressed: false,
         boot: Instant::now(),
     }));
@@ -865,7 +663,7 @@ fn main() -> anyhow::Result<()> {
                 let mut g = shared.lock().unwrap();
                 g.touch_pressed = now_pressed;
                 if matches!(ev, m::TouchEvent::Pressed { .. }) {
-                    g.chirp = true;
+                    g.flags.chirp = true;
                 }
             }
         }
@@ -892,18 +690,18 @@ fn main() -> anyhow::Result<()> {
             // thread never locks shared.
             {
                 let mut g = shared.lock().unwrap();
-                if g.ota_host_changed {
-                    g.ota_host_changed = false;
+                if g.flags.ota_host_changed {
+                    g.flags.ota_host_changed = false;
                     let host = g.state.ota.host.clone();
                     ota_handle.reset(&host);
                 }
-                if g.ota_check {
-                    g.ota_check = false;
+                if g.flags.ota_check {
+                    g.flags.ota_check = false;
                     let host = g.state.ota.host.clone();
                     ota_handle.request_check(&host);
                 }
-                if g.ota_install {
-                    g.ota_install = false;
+                if g.flags.ota_install {
+                    g.flags.ota_install = false;
                     let host = g.state.ota.host.clone();
                     ota_handle.request_install(&host);
                 }
@@ -914,23 +712,23 @@ fn main() -> anyhow::Result<()> {
             let (state, menu_open, save, gen_req, do_chirp) = {
                 let mut g = shared.lock().unwrap();
                 let state = g.state.clone();
-                let menu_open = g.menu_open;
-                let save = if g.settings_dirty {
-                    g.settings_dirty = false;
+                let menu_open = g.flags.menu_open;
+                let save = if g.flags.settings_dirty {
+                    g.flags.settings_dirty = false;
                     Some(state.clone())
                 } else {
                     None
                 };
-                let gen_req = if g.gen_start || g.gen_stop {
-                    let r = g.gen_start;
-                    g.gen_start = false;
-                    g.gen_stop = false;
+                let gen_req = if g.flags.gen_start || g.flags.gen_stop {
+                    let r = g.flags.gen_start;
+                    g.flags.gen_start = false;
+                    g.flags.gen_stop = false;
                     Some(r)
                 } else {
                     None
                 };
-                let do_chirp = g.chirp && state.sound_on;
-                g.chirp = false;
+                let do_chirp = g.flags.chirp && state.sound_on;
+                g.flags.chirp = false;
                 (state, menu_open, save, gen_req, do_chirp)
             };
             if state != last_pushed || menu_open != last_menu_open {

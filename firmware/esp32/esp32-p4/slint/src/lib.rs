@@ -15,4 +15,5 @@
 
 slint::include_modules!();
 
+pub mod actions;
 pub mod ui_glue;

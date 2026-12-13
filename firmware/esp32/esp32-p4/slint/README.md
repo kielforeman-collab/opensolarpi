@@ -32,3 +32,22 @@ slider clamps, lock refusal, CRC-16), and embedded subset fonts
 (DejaVu Sans subsets built for our exact glyph set, `assets/fonts/`).
 The Battery screen overflow at 1280x800 found in the same comparison
 was fixed in this branch too.
+
+## Host tests
+
+One command runs every firmware host suite (all variants + shared
+crates, no ESP toolchain needed):
+
+```sh
+bash firmware/esp32/build.sh --test
+```
+
+Slint's own suites: `cargo test --lib --target x86_64-unknown-linux-gnu`
+in this folder (action transitions in `src/actions.rs` — shared by
+firmware and simulator — plus `ui_glue` view mapping), and
+`cargo test` in `simulator/` (touch-deadlock regression, `push_state`
+honesty: stale dashes, generator lock, MQTT masking, OTA
+install-only-when-verified-newer, structural renders of every screen
+and theme, drawer-reachability / no-bottom-tab-bar guard). Renders
+are asserted structurally, not byte-compared — animation timing makes
+PNG bytes nondeterministic; run the simulator binary to eyeball them.

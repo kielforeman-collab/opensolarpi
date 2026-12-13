@@ -12,6 +12,7 @@
 #
 # Usage:
 #   firmware/esp32/build.sh [--timings] [--dry-run] [--help]
+#   firmware/esp32/build.sh --test   (host test suites, all variants)
 #   ./build.sh --firmware            (from the repo root, same thing)
 #
 # Needs the ESP toolchains on the build machine (ESP-IDF v5.5.5, espup
@@ -23,14 +24,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../../scripts/build-common.sh
 source "$SCRIPT_DIR/../../scripts/build-common.sh"
 
-TIMINGS=0 DRY_RUN=0
+TIMINGS=0 DRY_RUN=0 TEST=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --timings) TIMINGS=1 ;;
+        --test) TEST=1 ;;
         --dry-run) DRY_RUN=1 ;;
         --help|-h)
-            echo "Usage: firmware/esp32/build.sh [--timings] [--dry-run]"
+            echo "Usage: firmware/esp32/build.sh [--timings] [--dry-run] [--test]"
             echo "Builds slint + agc + crowpanel in parallel (see header)."
+            echo "--test runs every host test suite instead (no ESP toolchain)."
             exit 0 ;;
         *) echo "error: unknown option '$1'" >&2; exit 2 ;;
     esac
@@ -43,6 +46,44 @@ mkdir -p "$TMPDIR" "$LOG_DIR"
 SLINT_DIR="$ROOT/firmware/esp32/esp32-p4/slint"
 AGC_DIR="$ROOT/firmware/esp32/esp32-p4/agc"
 CROW_DIR="$ROOT/firmware/esp32/esp32-s3/crowpanel"
+
+if [ "$TEST" -eq 1 ]; then
+    # Host test suites for every variant + shared crates, one command.
+    # The firmware crates default to their ESP target (.cargo/config.toml),
+    # so the host target is explicit; slint tests its lib half (the bin
+    # is ESP-only, harness = false) plus the simulator crate.
+    HOST_TARGET="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')"
+    HOST_TARGET="${HOST_TARGET:-x86_64-unknown-linux-gnu}"
+    echo "ESP32 firmware host tests — target $HOST_TARGET"
+    FAILURES=0
+    run_suite() {
+        local name="$1" dir="$2"; shift 2
+        echo
+        echo "== $name: cargo test $* (in $dir)"
+        if (cd "$dir" && cargo test --target "$HOST_TARGET" "$@"); then
+            echo "== $name: OK"
+        else
+            echo "== $name: FAILED" >&2
+            FAILURES=$((FAILURES + 1))
+        fi
+    }
+    run_suite model     "$ROOT/firmware/esp32/common/model"
+    run_suite common    "$ROOT/firmware/esp32/common"
+    run_suite profiles  "$ROOT/firmware/esp32/profiles"
+    run_suite crowpanel "$CROW_DIR"
+    run_suite crowpanel-480x320 "$CROW_DIR" --features panel-480x320
+    run_suite agc       "$AGC_DIR"
+    run_suite agc-800x480 "$AGC_DIR" --features panel-800x480
+    run_suite slint     "$SLINT_DIR" --lib
+    run_suite slint-simulator "$SLINT_DIR/simulator"
+    echo
+    if [ "$FAILURES" -gt 0 ]; then
+        echo "HOST TESTS FAILED: $FAILURES suite(s) failed" >&2
+        exit 1
+    fi
+    echo "HOST TESTS OK — all suites passed"
+    exit 0
+fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
     echo "dry run — nothing will be built. Would run in parallel:"
