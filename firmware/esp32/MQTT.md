@@ -51,6 +51,33 @@ Stale or demo/sample readings are not published — a missing field
 means "no fresh reading", never a frozen number. Plain `mqtt://` on
 the LAN for now; TLS is future work.
 
+## Home Assistant topology
+
+Point the panel at the Pi's Mosquitto, the same broker the daemon
+uses — that is the supported topology. Home Assistant then either
+points its MQTT integration at the Pi broker, where the daemon's
+discovery configs create its entities automatically, or bridges to
+the Pi broker with topics unchanged using the bridge config the
+daemon already generates.
+
+A panel pointed at a separate Home Assistant broker still publishes
+telemetry, but two things break:
+
+- The panel's only subscription is `{prefix}/status`, the daemon's
+  availability. On a different broker that topic never arrives, so
+  the status pill never sees the daemon.
+- Discovery configs are published by the Pi daemon for its own
+  `{prefix}/total/…` topics only. Panel topics under
+  `{prefix}/panel/{panel_id}/…` have none, so Home Assistant creates
+  no entities for them automatically on any broker; manual MQTT
+  sensors are required either way.
+
+Define those manual sensors for the eight panel telemetry topics
+with availability wired to the panel's retained LWT status, so Home
+Assistant shows unavailable instead of frozen numbers. Nothing in
+such a definition can control the system or the generator — panel
+MQTT is telemetry-only, with no `/set` subscription.
+
 ## Behaviour
 
 - Dedicated thread; never blocks the UI/render or Modbus poll loops.
