@@ -140,6 +140,21 @@ fn push_state_maps_state_honestly_and_renders_every_screen() {
     );
     assert!(model.get_inverter_brand().chars().count() <= 28);
     assert!(model.get_battery_brand().chars().count() <= 28);
+    // Drawer rows: tag on the kind line, name fitted alone so it
+    // clears the chevron — even for a long brand name.
+    brands.battery_brand = "eg4".to_string();
+    push_state(&ui, &brands);
+    assert_eq!(
+        model.get_drawer_battery_kind().as_str(),
+        "BATTERY - VIA INVERTER"
+    );
+    assert!(
+        model.get_drawer_battery_name().chars().count() <= 23,
+        "drawer name fits: {}",
+        model.get_drawer_battery_name()
+    );
+    assert!(model.get_drawer_inverter_kind().starts_with("INVERTER - "));
+    assert!(model.get_drawer_inverter_name().chars().count() <= 23);
 
     // --- MQTT settings mirror, password masked by default ---
     let mut mqtt = m::sample_state();

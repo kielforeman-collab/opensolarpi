@@ -145,6 +145,15 @@ export global Model {
     // by Rust from the generated registries. Tap cycles the brand.
     in-out property <string> inverter_brand: "—";
     in-out property <string> battery_brand: "—";
+    // Crow drawer brand rows are narrow (296 logical px): the support
+    // tag rides on the kind line and the name is fitted alone, the
+    // same pattern as the AGC/CrowPanel drawers. The full
+    // name + tag label above overflowed the chevron and clipped at
+    // the drawer edge even for the default RUiXU brands.
+    in-out property <string> drawer_inverter_kind: "INVERTER";
+    in-out property <string> drawer_inverter_name: "—";
+    in-out property <string> drawer_battery_kind: "BATTERY";
+    in-out property <string> drawer_battery_name: "—";
 
     // --- settings / MQTT ---
     in-out property <int> settings_tab: 0; // 0 devices, 1 network, 2 mqtt, 3 update
