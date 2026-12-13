@@ -191,6 +191,19 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
         sel.inverter_label_fit(28).to_uppercase(),
     ));
     model.set_battery_brand(SharedString::from(sel.battery_label_fit(28).to_uppercase()));
+    // Crow drawer rows are narrow: tag on the kind line, name fitted
+    // alone (23 chars clears the chevron at fs2 in a 280px row) —
+    // same pattern as the AGC/CrowPanel drawers.
+    model.set_drawer_inverter_kind(SharedString::from(format!(
+        "INVERTER - {}",
+        sel.inverter_support_tag()
+    )));
+    model.set_drawer_inverter_name(SharedString::from(sel.inverter_name_fit(23).to_uppercase()));
+    model.set_drawer_battery_kind(SharedString::from(format!(
+        "BATTERY - {}",
+        sel.battery_support_tag()
+    )));
+    model.set_drawer_battery_name(SharedString::from(sel.battery_name_fit(23).to_uppercase()));
 
     // --- power flow ---
     let solar_kw = live(s.solar_kw, inv_stale);

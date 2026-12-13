@@ -609,6 +609,15 @@ fn main() {
         let path = out_dir.join("crow-drawer-open-1280x800.png");
         render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
     }
+    // Drawer open, small layout 640x480 light (brand rows included).
+    sim.with_state(|s| {
+        s.small_layout = true;
+    });
+    {
+        let state = sim.snapshot();
+        let path = out_dir.join("crow-drawer-open-640x480.png");
+        render(&ui, &window, &state, 640, 480, path.to_str().unwrap());
+    }
     // Battery detail page 2 (packs 6-10), 1280x800 light.
     sim.with_state(|s| {
         s.crow_mode = true;

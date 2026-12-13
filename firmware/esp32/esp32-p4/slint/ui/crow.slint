@@ -52,6 +52,7 @@ export global CrowScale {
     // scale 2 body 19, scale 3 sub 29, scale 4 value 38, scale 5 hero 48,
     // scale 8 battery SoC 77 — each chosen so Inter's cap height matches
     // the old bitmap glyph height at that scale.
+    out property <length> fs1: 15px * f;
     out property <length> fs2: 19px * f;
     out property <length> fs3: 29px * f;
     out property <length> fs4: 38px * f;
@@ -654,16 +655,19 @@ component CrowDrawer inherits Rectangle {
         x: 16px * CrowScale.f; y: 364px * CrowScale.f;
         width: 264px * CrowScale.f; height: 1px; background: CrowTheme.line;
     }
-    // Brand picker rows: tap cycles the installed brand. The value
-    // carries the honest support tag (STUB / VIA INVERTER / ...).
+    // Brand picker rows: tap cycles the installed brand. The honest
+    // support tag (STUB / VIA INVERTER / ...) rides on the kind line
+    // and the name is fitted alone — the full name + tag label is too
+    // wide for this drawer and ran under the chevron / off the edge.
+    // Kind line is fs1 so the two lines clear each other in the row.
     TouchArea {
         x: 8px * CrowScale.f; y: 368px * CrowScale.f;
         width: 280px * CrowScale.f; height: 38px * CrowScale.f;
         clicked => { Model.cycle_inverter_brand(); }
         Rectangle {
             width: parent.width; height: parent.height; background: CrowTheme.soft; border-radius: 0px;
-            Text { x: 12px * CrowScale.f; y: 2px * CrowScale.f; text: "INVERTER"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
-            Text { x: 12px * CrowScale.f; y: 18px * CrowScale.f; text: Model.inverter_brand; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.ink; }
+            Text { x: 12px * CrowScale.f; y: 1px * CrowScale.f; text: Model.drawer_inverter_kind; font-size: CrowScale.fs1; font-weight: 700; color: CrowTheme.muted; }
+            Text { x: 12px * CrowScale.f; y: 17px * CrowScale.f; text: Model.drawer_inverter_name; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.ink; }
             Text { x: parent.width - 30px * CrowScale.f; text: ">"; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.muted; vertical-alignment: center; height: parent.height; }
         }
     }
@@ -673,8 +677,8 @@ component CrowDrawer inherits Rectangle {
         clicked => { Model.cycle_battery_brand(); }
         Rectangle {
             width: parent.width; height: parent.height; background: CrowTheme.soft; border-radius: 0px;
-            Text { x: 12px * CrowScale.f; y: 2px * CrowScale.f; text: "BATTERY"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
-            Text { x: 12px * CrowScale.f; y: 18px * CrowScale.f; text: Model.battery_brand; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.ink; }
+            Text { x: 12px * CrowScale.f; y: 1px * CrowScale.f; text: Model.drawer_battery_kind; font-size: CrowScale.fs1; font-weight: 700; color: CrowTheme.muted; }
+            Text { x: 12px * CrowScale.f; y: 17px * CrowScale.f; text: Model.drawer_battery_name; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.ink; }
             Text { x: parent.width - 30px * CrowScale.f; text: ">"; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.muted; vertical-alignment: center; height: parent.height; }
         }
     }
