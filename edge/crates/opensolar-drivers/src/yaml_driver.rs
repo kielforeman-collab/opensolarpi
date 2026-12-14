@@ -120,6 +120,11 @@ pub async fn poll_inverter(dev: &DeviceConfig, profile: &DeviceProfile) -> Inver
                     .unwrap_or_else(|| format!("Mode {raw_u16}"));
             }
             "grid_voltage_l1" => metrics.grid_voltage_l1_v = val,
+            // Sumry (SUNON 12): single grid/output voltage registers,
+            // no per-leg split documented — carried in the L1 slot,
+            // L2 stays 0/unknown rather than invented.
+            "grid_voltage" => metrics.grid_voltage_l1_v = val,
+            "load_voltage" => metrics.load_voltage_l1_v = val,
             "grid_voltage_l2" => metrics.grid_voltage_l2_v = val,
             "grid_frequency" => metrics.grid_frequency_hz = val,
             "grid_power_l1" => metrics.grid_power_l1_w = val,
@@ -181,6 +186,25 @@ pub async fn poll_inverter(dev: &DeviceConfig, profile: &DeviceProfile) -> Inver
                     other => vec![format!("{other} Fault")],
                 };
             }
+            // Sumry fault/warning are bitmasks, NOT the SUNON HMI's
+            // numeric fault codes — never label them with HMI text.
+            "fault_bitmask" => {
+                let code = val.max(0.0) as u32;
+                metrics.fault_code = Some(code);
+                metrics.fault_codes = if code == 0 {
+                    Vec::new()
+                } else {
+                    vec![format!("Fault bitmask 0x{code:08X}")]
+                };
+            }
+            "warning_bitmask" => {
+                let code = val.max(0.0) as u32;
+                metrics.warning_codes = if code == 0 {
+                    Vec::new()
+                } else {
+                    vec![format!("Warning bitmask 0x{code:08X}")]
+                };
+            }
             "overall_state" => metrics.overall_state = Some(val.max(0.0) as u32),
             "grid_connected" => metrics.grid_connected = Some(val != 0.0),
             "battery_charge_limit_a" => metrics.battery_charge_limit_a = Some(val),
@@ -231,7 +255,7 @@ pub async fn poll_inverter(dev: &DeviceConfig, profile: &DeviceProfile) -> Inver
     let profile_reports_grid = profile.metrics.iter().any(|b| {
         matches!(
             b.field.as_str(),
-            "grid_voltage_l1" | "grid_voltage_l2" | "grid_connected"
+            "grid_voltage_l1" | "grid_voltage_l2" | "grid_voltage" | "grid_connected"
         )
     });
     metrics.grid_present = if let Some(connected) = metrics.grid_connected {

@@ -13,8 +13,9 @@
 //! - RUiXU RX-12K: the panel's designed-for inverter; its register map
 //!   is the SAJ H2 proxy from the community integration, unverified by
 //!   live scan.
-//! - Deye SUN-12K-SG01LP1 (RUiXU SUNON 12 proxy): Deye single-phase
-//!   proxy map from community sources, unverified by live scan.
+//! - RUiXU SUNON 12 (Sumry-family GES48120): Sumry map from open
+//!   sources, unverified by live scan. (The Dec 10 Deye SG01LP1
+//!   proxy was wrong hardware identity and is gone.)
 //! - Victron, Schneider: register map implemented from cited vendor
 //!   documentation, but no live scan has verified it on hardware.
 //! - EG4: a clearly-marked stub — no vendor register map could be
@@ -40,7 +41,7 @@
 //! The brand modules below carry only what the YAML does not: display
 //! strings, slave ids, transport quirks and provenance docs.
 
-pub mod deye;
+pub mod sunon12;
 pub mod eg4;
 pub mod ruixu;
 pub mod schneider;
@@ -74,7 +75,7 @@ mod tests {
     #[test]
     fn register_tables_are_well_formed() {
         assert_table_well_formed(ruixu::REGISTERS);
-        assert_table_well_formed(deye::REGISTERS);
+        assert_table_well_formed(sunon12::REGISTERS);
         assert_table_well_formed(victron::REGISTERS);
         assert_table_well_formed(eg4::REGISTERS);
         assert_table_well_formed(schneider::REGISTERS);
@@ -96,7 +97,7 @@ mod tests {
     #[test]
     fn support_levels_are_honest() {
         assert_eq!(ruixu::SUPPORT, Support::Documented);
-        assert_eq!(deye::SUPPORT, Support::Documented);
+        assert_eq!(sunon12::SUPPORT, Support::Documented);
         assert_eq!(victron::SUPPORT, Support::Documented);
         assert_eq!(eg4::SUPPORT, Support::Stub);
         assert_eq!(schneider::SUPPORT, Support::Documented);
@@ -104,7 +105,7 @@ mod tests {
         assert!(eg4::REGISTERS.is_empty());
         // The documented brands have a real map.
         assert!(!ruixu::REGISTERS.is_empty());
-        assert!(!deye::REGISTERS.is_empty());
+        assert!(!sunon12::REGISTERS.is_empty());
         assert!(!victron::REGISTERS.is_empty());
         assert!(!schneider::REGISTERS.is_empty());
     }
@@ -114,7 +115,7 @@ mod tests {
         // Every headline address an inverter profile claims must
         // actually be in its register table — same rule as the battery
         // registry (see batteries::tests::headline_addresses_are_in_the_table).
-        for p in [profile("ruixu").unwrap(), profile("deye").unwrap()] {
+        for p in [profile("ruixu").unwrap(), profile("sunon12").unwrap()] {
             for addr in [
                 p.soc_addr,
                 p.voltage_addr,
@@ -173,7 +174,7 @@ mod tests {
         assert_eq!(profile("solaredge").unwrap().brand, "solaredge");
         // The inverter registry wins for brands it owns.
         assert_eq!(profile("ruixu").unwrap().brand, "ruixu");
-        assert_eq!(profile("deye").unwrap().brand, "deye");
+        assert_eq!(profile("sunon12").unwrap().brand, "sunon12");
         assert!(profile("nope").is_none());
     }
 }

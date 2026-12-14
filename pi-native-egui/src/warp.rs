@@ -439,7 +439,7 @@ fn flow_pipe(
 fn short_model(inv_name: &str) -> String {
     if inv_name.contains("RX-12K") {
         "RX-12K".to_string()
-    } else if inv_name.contains("SUNON") || inv_name.contains("SG01LP1") {
+    } else if inv_name.contains("SUNON") {
         "SUNON 12".to_string()
     } else if inv_name.contains("12000XP") {
         "EG4 12000XP".to_string()
@@ -694,7 +694,7 @@ pub fn draw_shell_top_frame(
             pal.text_on_dark,
         ),
         (
-            if sample.inv_name.contains("SUNON") || sample.inv_name.contains("SG01LP1") {
+            if sample.inv_name.contains("SUNON") {
                 "SUNON 12 INVERTER"
             } else {
                 "RX-12K INVERTER"
@@ -1750,7 +1750,7 @@ pub fn draw_warp_core(
         (
             "D",
             pal.brick,
-            if sample.inv_name.contains("SUNON") || sample.inv_name.contains("SG01LP1") {
+            if sample.inv_name.contains("SUNON") {
                 "SUNON 12 INVERTER"
             } else {
                 "RX-12K INVERTER"

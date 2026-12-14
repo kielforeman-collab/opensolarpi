@@ -63,6 +63,13 @@ impl BrandSelection {
     /// removed from the registry, corrupt NVS) fall back to the
     /// reference brand for that bus — never to an unpollable state.
     pub fn from_keys(inverter: Option<&str>, battery: Option<&str>) -> Self {
+        // Migration: panels that stored the SUNON 12 under its old
+        // (wrong-identity) picker key "deye" keep their selection
+        // under the renamed "sunon12" key instead of falling back.
+        let inverter = match inverter {
+            Some("deye") => Some("sunon12"),
+            other => other,
+        };
         Self {
             inverter: valid_key(inverters::BRANDS, inverter, DEFAULT_INVERTER),
             battery: valid_key(batteries::BRANDS, battery, DEFAULT_BATTERY),
@@ -124,7 +131,7 @@ impl BrandSelection {
     /// a Sunon install never reads "RX-12K" (audit bug, Dec 13).
     pub fn inverter_model_short(&self) -> &'static str {
         match self.inverter {
-            "deye" => "SUNON 12",
+            "sunon12" => "SUNON 12",
             "eg4" => "12000XP",
             "victron" => "GX",
             "schneider" => "XW 6048",
@@ -209,22 +216,25 @@ mod tests {
     #[test]
     fn stored_keys_round_trip_and_fall_back() {
         // Persistence round-trip: keys out, same selection back in.
-        let s = BrandSelection::from_keys(Some("deye"), Some("sok"));
-        assert_eq!((s.inverter, s.battery), ("deye", "sok"));
+        let s = BrandSelection::from_keys(Some("sunon12"), Some("sok"));
+        assert_eq!((s.inverter, s.battery), ("sunon12", "sok"));
         let back = BrandSelection::from_keys(Some(s.inverter), Some(s.battery));
         assert_eq!(back, s);
+        // Migration: the SUNON 12's old picker key still resolves.
+        let s = BrandSelection::from_keys(Some("deye"), Some("ruixu"));
+        assert_eq!(s.inverter, "sunon12");
         // Unknown / removed brands fall back per-bus, not wholesale.
         let s = BrandSelection::from_keys(Some("nope"), Some("sok"));
         assert_eq!((s.inverter, s.battery), ("ruixu", "sok"));
-        let s = BrandSelection::from_keys(Some("deye"), Some("tesla"));
-        assert_eq!((s.inverter, s.battery), ("deye", "ruixu"));
+        let s = BrandSelection::from_keys(Some("sunon12"), Some("tesla"));
+        assert_eq!((s.inverter, s.battery), ("sunon12", "ruixu"));
     }
 
     #[test]
     fn cycling_wraps_the_registry() {
         let mut s = BrandSelection::default();
         s.cycle_inverter(1);
-        assert_eq!(s.inverter, "deye");
+        assert_eq!(s.inverter, "sunon12");
         s.cycle_inverter(-1);
         assert_eq!(s.inverter, "ruixu");
         s.cycle_inverter(-1);

@@ -697,7 +697,7 @@ fn main() -> eframe::Result<()> {
             }
             // Demo inverter selection (Dec 13 2026): profile id for
             // the bundled demo daemon's primary simulated inverter
-            // (e.g. sunon12_deye_sg01lp1). Passed to the daemon spawn
+            // (e.g. sunon12_sumry_ges48120). Passed to the daemon spawn
             // via the environment; only seeds a fresh demo database.
             "--demo-inverter" => {
                 if let Some(v) = args.next() {

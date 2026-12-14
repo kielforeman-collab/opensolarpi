@@ -56,7 +56,9 @@ Canonical YAML register maps. **39 YAML files total, counted:**
 - `inverters/` — RX-12K (SAJ H2), EG4 12000XP / 18KPV, Deye/SunSynk/Sol-Ark,
   Growatt, GoodWe, Solis, Victron Venus, Voltronic, epever, Midnite Classic,
   SRNE, + SunSpec common. Schneider Conext XW landed in PR #77; RUiXU
-  Sunon 12 (Deye SG01LP1 proxy, flagged inferred) landed in PR #81.
+  Sunon 12 landed in PR #81 as a Deye SG01LP1 proxy; identity corrected
+  Dec 13, 2026 — it is a Sumry-family GES48120 (`sunon12_sumry_ges48120.yaml`,
+  38 metrics, unverified), and the Deye proxy map is gone.
 - `batteries/` — RUiXU RX-LFP48100 / Lithi2-16, EG4 LL-S, Pylontech, JK/JBD,
   Seplos, + 15 brands landed in PR #77: BYD, Canadian Solar EP
   Cube, Canbat, Discover, Eguana, Enphase, Fortress, HubPower/HUBLiON,

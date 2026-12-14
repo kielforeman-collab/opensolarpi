@@ -3,8 +3,9 @@
 //!
 //! The demo day follows the brand selection: pick SUNON 12 in the
 //! settings/drawer picker and the demo shows SUNON 12 titles, its two
-//! PV strings, per-leg L1/L2 detail rows and a detail screen populated
-//! from the Deye register table; pick RX-12K and it shows the SAJ
+//! PV strings and a detail screen populated from the Sumry register
+//! table (per-leg/gen/counter slots stay honest dashes — no Sumry
+//! register documents them); pick RX-12K and it shows the SAJ
 //! four-string set. The shape comes from the selected profiles'
 //! generated register/headline tables — the same tables the gateway
 //! decodes live — never from hand-written per-brand screens:
@@ -143,7 +144,7 @@ fn string_shares(n: usize) -> &'static [f32] {
 /// sit ~365/344 V, RX-12K strings ~380 V.
 fn string_volts(brand: &str, i: usize) -> f32 {
     match brand {
-        "deye" => [365.0, 344.0, 352.0, 348.0][i.min(3)],
+        "sunon12" => [365.0, 344.0, 352.0, 348.0][i.min(3)],
         _ => [384.0, 381.0, 379.0, 376.0][i.min(3)],
     }
 }
@@ -173,7 +174,7 @@ fn shape(s: &mut m::SystemState, sel: &BrandSelection, day: &DemoDay) {
     }
     // AC voltage reads the headline register's own demo value, so the
     // headline and the detail row always agree (RX-12K off-grid R leg
-    // 120.4 V; SUNON 12 inverter voltage 240.1 V split-phase total).
+    // 120.4 V; SUNON 12 output voltage 240.1 V split-phase total).
     s.ac_v = addrs
         .and_then(|a| a.ac_voltage)
         .and_then(|addr| inv.registers.iter().find(|r| r.addr == addr))
@@ -278,7 +279,7 @@ fn demo_register_value(brand: &str, r: &crate::inverters::Register, day: &DemoDa
     for i in 0..4 {
         let tag = format!("pv{}", i + 1);
         if has(&tag) {
-            let shares = string_shares(if brand == "deye" { 2 } else { 4 });
+            let shares = string_shares(if brand == "sunon12" { 2 } else { 4 });
             let share = shares.get(i).copied().unwrap_or(0.0);
             if has("voltage") {
                 return string_volts(brand, i);
@@ -320,7 +321,7 @@ fn demo_register_value(brand: &str, r: &crate::inverters::Register, day: &DemoDa
     if has("load l2") {
         return load_w * 0.45;
     }
-    if has("fault") || has("error count") || has("gfci") || has("dvi") {
+    if has("fault") || has("warning code") || has("error count") || has("gfci") || has("dvi") {
         return 0.0;
     }
     if has("temperature") {
@@ -330,7 +331,7 @@ fn demo_register_value(brand: &str, r: &crate::inverters::Register, day: &DemoDa
         if has("battery") {
             return 24.5;
         }
-        if has("dc transformer") {
+        if has("dc transformer") || has("dcdc") {
             return 38.5;
         }
         return 41.0;
@@ -370,6 +371,9 @@ fn demo_register_value(brand: &str, r: &crate::inverters::Register, day: &DemoDa
         return today;
     }
     if r.unit == "%" {
+        if has("load rate") {
+            return load_w / 120.0; // % of the 12 kW rating
+        }
         if has("soc") || has("state of charge") || has("energy percent") {
             return day.soc;
         }
@@ -421,12 +425,21 @@ fn demo_register_value(brand: &str, r: &crate::inverters::Register, day: &DemoDa
         if has("grid") {
             return 0.0; // off-grid: no grid voltage present
         }
-        if brand == "deye" && has("inverter voltage") {
+        if brand == "sunon12" && has("output voltage") {
             return 240.1; // split-phase L1+L2 total register
         }
         return 120.4; // per-leg AC voltage
     }
     if r.unit == "A" {
+        if has("ac charge current") {
+            return 0.0; // off-grid demo day: no AC charging
+        }
+        if has("pv charge current") {
+            return (batt_w / 53.1).max(0.0);
+        }
+        if has("output current") {
+            return load_w / 240.1;
+        }
         if has("max charge") || has("charge limit") {
             return 250.0;
         }
@@ -450,8 +463,11 @@ fn demo_register_value(brand: &str, r: &crate::inverters::Register, day: &DemoDa
     }
     if r.unit == "W" || r.unit == "VA" {
         let apparent = if r.unit == "VA" { 1.02 } else { 1.0 };
-        if has("max solar") {
+        if has("max solar") || has("rated power") {
             return 12000.0;
+        }
+        if has("pv charge power") {
+            return batt_w.max(0.0);
         }
         if has("max sell") || has("generator") || has("aux") {
             return 0.0;
@@ -501,6 +517,9 @@ fn demo_register_value(brand: &str, r: &crate::inverters::Register, day: &DemoDa
     }
     if has("working mode") || has("overall state") || has("device state") {
         return 2.0;
+    }
+    if has("operation mode") {
+        return 3.0; // Sumry enum: 3 = off-grid
     }
     if has("direction") {
         return 1.0;
@@ -710,7 +729,7 @@ mod tests {
 
     #[test]
     fn sunon_demo_follows_selection() {
-        let sel = BrandSelection::from_keys(Some("deye"), Some("ruixu"));
+        let sel = BrandSelection::from_keys(Some("sunon12"), Some("ruixu"));
         let mut s = sample_state_for(&sel);
         tick_demo(&mut s, 120.0);
         assert!(s.demo_mode && s.gen_locked);
@@ -721,25 +740,33 @@ mod tests {
         let sum: f32 = strings.iter().map(|st| st.kw).sum();
         assert!((sum - s.solar_kw.unwrap()).abs() < 0.01);
         assert_eq!(s.ac_v, Some(240.1));
-        assert_eq!(s.gen_kw, Some(0.0));
+        // Sumry map has no gen/counter registers: honest dashes,
+        // never zeros (the Deye proxy claimed all three).
+        assert_eq!(s.gen_kw, None);
+        assert_eq!(s.gen_v, None);
+        assert_eq!(s.solar_today_kwh, None);
+        assert_eq!(s.load_today_kwh, None);
         assert_eq!(s.fault_code, Some(0));
-        // Detail rows populated from the Deye table, per-leg coherent.
+        // Detail rows populated from the Sumry table: 38 registers
+        // (29 live + 9 read-only settings), load coherent.
+        assert_eq!(s.detail_rows.len(), 38);
         assert_eq!(s.detail_rows.len(), sel.inverter_profile().registers.len());
         let load_w = s.load_kw.unwrap() * 1000.0;
-        let l1: f32 = row(&s, "Load L1 power")
+        let load_row: f32 = row(&s, "Load power")
             .unwrap()
             .trim_end_matches(" W")
             .parse()
             .unwrap();
-        let l2: f32 = row(&s, "Load L2 power")
-            .unwrap()
-            .trim_end_matches(" W")
-            .parse()
-            .unwrap();
-        assert!((l1 + l2 - load_w).abs() < 2.0, "{l1}+{l2} vs {load_w}");
+        assert!((load_row - load_w).abs() < 2.0, "{load_row} vs {load_w}");
         assert_eq!(row(&s, "Fault code"), Some("0"));
+        assert_eq!(row(&s, "Rated power"), Some("12000 W"));
+        assert_eq!(row(&s, "AC charge current"), Some("0.0 A"));
+        assert!(row(&s, "PV charge current").is_some());
         assert!(row(&s, "PV1 power").is_some() && row(&s, "PV2 power").is_some());
         assert!(row(&s, "PV3 power").is_none());
+        // No per-leg rows exist in the Sumry map — none are invented.
+        assert!(row(&s, "Load L1 power").is_none());
+        assert!(row(&s, "Load L2 power").is_none());
     }
 
     #[test]
@@ -792,12 +819,12 @@ mod tests {
     #[test]
     fn battery_selection_follows_in_demo() {
         // Via-inverter battery: bank from the inverter domain, no packs.
-        let sel = BrandSelection::from_keys(Some("deye"), Some("eg4"));
+        let sel = BrandSelection::from_keys(Some("sunon12"), Some("eg4"));
         let s = sample_state_for(&sel);
         assert!(s.batt_soc.is_some() && s.batt_v.is_some());
         assert!(s.packs.iter().all(|p| p.is_none()));
         // Pack-bus battery: ten packs.
-        let sel = BrandSelection::from_keys(Some("deye"), Some("sok"));
+        let sel = BrandSelection::from_keys(Some("sunon12"), Some("sok"));
         let s = sample_state_for(&sel);
         assert!(s.packs.iter().all(|p| p.is_some()));
         // No bank source at all (stub inverter + via-inverter battery):
@@ -815,9 +842,9 @@ mod tests {
         tick_demo(&mut s, 120.0);
         let net_before = s.net.clone();
         let mqtt_host = s.mqtt.host.clone();
-        let sel = BrandSelection::from_keys(Some("deye"), Some("eg4"));
+        let sel = BrandSelection::from_keys(Some("sunon12"), Some("eg4"));
         apply_demo_selection(&mut s, &sel);
-        assert_eq!(s.inverter_brand, "deye");
+        assert_eq!(s.inverter_brand, "sunon12");
         assert_eq!(s.strings.iter().flatten().count(), 2);
         assert!(s.packs.iter().all(|p| p.is_none()));
         // Settings/config untouched by the demo re-shape.

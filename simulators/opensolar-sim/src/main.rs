@@ -225,58 +225,61 @@ async fn main() -> Result<()> {
                     h.insert(16436, (402.5 * 10.0) as u16);
                 }
 
-                // SUNON 12 (Deye SG01LP1 proxy) demo values in the same
-                // bank's low holding registers (Dec 13 2026 demo
-                // inverter selection): when the daemon's sim rig picks
-                // the SUNON 12 profile for port 15020, these are the
-                // registers it polls. Two PV strings sum to the array
-                // total; load L1+L2 = load total; battery power/current
-                // raw sign is inverted per the Deye map (positive =
-                // discharging on the wire).
+                // SUNON 12 (Sumry GES48120) demo values in the same
+                // bank's holding registers (Dec 13 2026 demo inverter
+                // selection; identity corrected Deye -> Sumry same
+                // day): when the daemon's sim rig picks the SUNON 12
+                // profile for port 15020, these are the registers it
+                // polls. Two PV strings sum to the PV total register;
+                // battery power/current are POSITIVE while charging
+                // on the wire (Sumry convention, no inversion). No
+                // per-leg/gen/counter registers exist in the Sumry
+                // map, so none are seeded — those slots stay dashes.
                 {
                     let mut b = rx.write().await;
                     let h = &mut b.holding;
                     let pv1 = rx_pv_total * 0.55;
                     let pv2 = rx_pv_total * 0.45;
-                    h.insert(53, 12000); // max solar power setting, W
-                    h.insert(59, 2); // overall state
-                    h.insert(70, 94); // daily battery charge 9.4 kWh
-                    h.insert(71, 71); // daily battery discharge 7.1 kWh
-                    h.insert(76, 0); // daily grid import
-                    h.insert(77, 0); // daily grid export
-                    h.insert(79, 0); // grid frequency: off-grid
-                    h.insert(84, 186); // daily load 18.6 kWh
-                    h.insert(90, 1385); // DC transformer temp 38.5 C
-                    h.insert(91, 1410); // radiator temp 41.0 C
-                    h.insert(95, 1240); // environment temp 24.0 C
-                    h.insert(103, 0); // fault code: none
-                    h.insert(108, 318); // daily PV generation 31.8 kWh
-                    h.insert(109, 3650); // PV1 voltage 365.0 V
-                    h.insert(110, ((pv1 / 365.0) * 10.0).round() as u16);
-                    h.insert(111, 3440); // PV2 voltage 344.0 V
-                    h.insert(112, ((pv2 / 344.0) * 10.0).round() as u16);
-                    h.insert(150, 0); // grid voltage: off-grid
-                    h.insert(154, 2401); // inverter voltage 240.1 V
-                    h.insert(166, 0); // generator/AUX power
-                    h.insert(167, 0); // grid L1 power
-                    h.insert(168, 0); // grid L2 power
-                    h.insert(169, 0); // total active grid power
-                    h.insert(175, rx_load_total.round() as u16); // inverter power
-                    h.insert(176, rx_load_l1.round() as u16); // load L1
-                    h.insert(177, rx_load_l2.round() as u16); // load L2
-                    h.insert(178, rx_load_total.round() as u16); // load total
-                    h.insert(182, 1245); // battery temp 24.5 C
-                    h.insert(183, (batt_v * 100.0).round() as u16);
-                    h.insert(184, soc_pct.round() as u16);
-                    h.insert(186, pv1.round() as u16); // PV1 power
-                    h.insert(187, pv2.round() as u16); // PV2 power
-                    h.insert(190, ((-rx_batt_w).round() as i16) as u16);
-                    h.insert(191, (((-rx_batt_a) * 100.0).round() as i16) as u16);
-                    h.insert(192, 6000); // load frequency 60.00 Hz
-                    h.insert(193, 6000); // inverter frequency
-                    h.insert(194, 0); // grid connected: no
-                    h.insert(210, 250); // max charge current setting, A
-                    h.insert(211, 272); // max discharge current setting, A
+                    h.insert(100, 0); // fault bitmask low/high: none
+                    h.insert(101, 0);
+                    h.insert(108, 0); // warning bitmask: none
+                    h.insert(109, 0);
+                    h.insert(201, 3); // operation mode: off-grid
+                    h.insert(203, 0); // grid frequency: off-grid
+                    h.insert(231, 41); // inverter temperature, C
+                    h.insert(233, 0); // AC charge current: none
+                    h.insert(234, ((rx_batt_w.max(0.0) / batt_v) * 10.0).round() as u16); // PV charge current
+                    h.insert(254, rx_load_total.round() as u16); // load power, W
+                    h.insert(255, (rx_load_total * 1.02).round() as u16); // load apparent, VA
+                    h.insert(256, (rx_load_total / 120.0).round() as u16); // load rate, %
+                    h.insert(277, (batt_v * 10.0).round() as u16); // battery voltage
+                    h.insert(278, ((rx_batt_a * 10.0).round() as i16) as u16); // + charging
+                    h.insert(279, (rx_batt_w.round() as i16) as u16); // + charging
+                    h.insert(280, soc_pct.round() as u16); // battery SOC, %
+                    h.insert(281, 39); // DCDC temperature, C
+                    h.insert(302, rx_pv_total.round() as u16); // PV total power, W
+                    h.insert(303, rx_batt_w.max(0.0).round() as u16); // PV charge power, W
+                    h.insert(338, 0); // grid voltage: off-grid
+                    h.insert(340, 0); // grid power
+                    h.insert(351, 3650); // PV1 voltage 365.0 V
+                    h.insert(352, ((pv1 / 365.0) * 10.0).round() as u16);
+                    h.insert(353, pv1.round() as u16); // PV1 power
+                    h.insert(389, 3440); // PV2 voltage 344.0 V
+                    h.insert(390, ((pv2 / 344.0) * 10.0).round() as u16);
+                    h.insert(391, pv2.round() as u16); // PV2 power
+                    h.insert(601, 1); // output priority setting (read-only)
+                    h.insert(605, ((rx_load_total / 240.1) * 10.0).round() as u16); // output current
+                    h.insert(606, 2401); // output voltage 240.1 V
+                    h.insert(607, 6000); // output frequency 60.00 Hz
+                    h.insert(630, 0); // battery type setting (read-only)
+                    h.insert(632, 0); // charge priority setting (read-only)
+                    h.insert(647, 20); // SOC limit setting (read-only)
+                    h.insert(648, 30); // SOC limit setting (read-only)
+                    h.insert(650, 85); // SOC limit setting (read-only)
+                    h.insert(691, 12000); // rated power, W
+                    h.insert(693, 1); // turn-on / remote switch setting
+                    h.insert(694, 1); // turn-on / remote switch setting
+                    h.insert(707, 1); // N-G bond setting (read-only)
                 }
 
                 // Update EG4 12000XP input registers (rebuilt map, official

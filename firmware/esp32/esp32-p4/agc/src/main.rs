@@ -903,7 +903,7 @@ fn main() {
     // Demo inverter selection (Dec 13): SUNON 12 + RX-12K demo days
     // in both UIs — Crow Flow/Inverter/drawer + AGC Flow/Inverter —
     // both sizes, Light (Crow) so the DEMO labelling reads clearly.
-    for key in ["deye", "ruixu"] {
+    for key in ["sunon12", "ruixu"] {
         let sel = BrandSelection::from_keys(Some(key), Some("ruixu"));
         let mut demo_state = demo::sample_state_for(&sel);
         demo::tick_demo(&mut demo_state, 120.0);
@@ -950,7 +950,7 @@ fn main() {
     // Sunon 12 fixture: Flow + Inverter detail + drawer, both sizes.
     {
         let fixture =
-            open_solar_esp32_common::gateway::fixture_live_state("deye", "ruixu", 1, 2, 120_000);
+            open_solar_esp32_common::gateway::fixture_live_state("sunon12", "ruixu", 1, 2, 120_000);
         for (w, h) in [(1280, 800), (800, 480)] {
             for sc in [
                 crow_screens::CrowScreen::Flow,
