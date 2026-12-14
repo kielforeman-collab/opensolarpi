@@ -217,6 +217,10 @@ pub struct FirmwareInverterAddrs {
     #[serde(default)]
     pub inverter_temp: Option<u16>,
     #[serde(default)]
+    pub grid_power: Option<u16>,
+    #[serde(default)]
+    pub gen_power: Option<u16>,
+    #[serde(default)]
     pub pv_strings: Vec<FirmwarePvString>,
 }
 

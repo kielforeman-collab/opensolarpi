@@ -120,6 +120,18 @@ impl BrandSelection {
         name_fit(self.battery_profile(), max_chars)
     }
 
+    /// Short model name for inverter card titles — brand-aware, so
+    /// a Sunon install never reads "RX-12K" (audit bug, Dec 13).
+    pub fn inverter_model_short(&self) -> &'static str {
+        match self.inverter {
+            "deye" => "SUNON 12",
+            "eg4" => "12000XP",
+            "victron" => "GX",
+            "schneider" => "XW 6048",
+            _ => "RX-12K",
+        }
+    }
+
     pub fn inverter_support_tag(&self) -> &'static str {
         support_tag(self.inverter_profile())
     }

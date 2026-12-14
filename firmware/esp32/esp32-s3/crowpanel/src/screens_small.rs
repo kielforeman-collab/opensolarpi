@@ -52,7 +52,7 @@ pub struct LayoutSmall {
     pub pager_next: Rect,
     pub pager_pill: Rect,
     pub drawer_close: Rect,
-    pub drawer_items: [Rect; 5],
+    pub drawer_items: [Rect; 6],
     pub brand_inv_row: Rect,
     pub brand_batt_row: Rect,
     pub theme_light_btn: Rect,
@@ -83,11 +83,12 @@ impl LayoutSmall {
             // NETWORK row 32 at the bottom (Dec 12 networking: the
             // nav/device rows gave up the height, nothing overlaps).
             drawer_items: [
-                Rect::new(8, 42, 284, 28),
-                Rect::new(8, 72, 284, 28),
-                Rect::new(8, 102, 284, 28),
-                Rect::new(8, 132, 284, 28),
-                Rect::new(8, 162, 284, 28),
+                Rect::new(8, 40, 284, 24),
+                Rect::new(8, 66, 284, 24),
+                Rect::new(8, 92, 284, 24),
+                Rect::new(8, 118, 284, 24),
+                Rect::new(8, 144, 284, 24),
+                Rect::new(8, 170, 284, 24),
             ],
             brand_inv_row: Rect::new(8, 210, 284, 34),
             brand_batt_row: Rect::new(8, 246, 284, 34),
@@ -169,6 +170,7 @@ pub fn render(fb: &mut Fb, s: &m::SystemState, ui: &Ui) {
         CrowScreen::Battery => render_battery(fb, &s, ui, &pal),
         CrowScreen::History => render_history(fb, &s, &pal),
         CrowScreen::Generator => render_generator(fb, &s, &pal),
+        CrowScreen::Inverter => render_inverter_detail(fb, &s, ui, &pal),
         CrowScreen::Network => {
             network::render_network(fb, &s, ui, &LayoutSmall::for_480x320().net, &pal)
         }
@@ -560,6 +562,51 @@ fn render_generator(fb: &mut Fb, s: &m::SystemState, pal: &Palette) {
 // Hamburger drawer — full-height rows, DEVICES with honesty tags
 // ---------------------------------------------------------------------------
 
+/// Inverter detail at 480x320: essentials-first, detail paged at
+/// full type size (6 rows/page) — never shrunk to cram.
+fn render_inverter_detail(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
+    let sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
+    fb.text(
+        8,
+        48,
+        &format!("INVERTER - {}", sel.inverter_model_short()),
+        3,
+        pal.ink,
+    );
+    fb.text(8, 76, "ALL READINGS - READ ONLY", 2, pal.muted);
+    let rows = &s.detail_rows;
+    if rows.is_empty() {
+        fb.text(8, 120, "NO DATA - NOT ANSWERING", 2, pal.muted);
+        return;
+    }
+    const PER_PAGE: usize = 6;
+    let pages = rows.len().div_ceil(PER_PAGE).max(1);
+    let page = (ui.detail_page as usize).min(pages - 1);
+    let mut y = 104;
+    for row in rows.iter().skip(page * PER_PAGE).take(PER_PAGE) {
+        let label = row.label.to_uppercase();
+        let label = if label.len() > 26 {
+            &label[..26]
+        } else {
+            &label
+        };
+        fb.text(8, y, label, 2, pal.ink);
+        let vw = AtlasFont.text_width(&row.value, 2) as i32;
+        fb.text(W - 8 - vw, y, &row.value, 2, pal.ink);
+        y += 24;
+    }
+    let lay = LayoutSmall::for_480x320();
+    pager_button(fb, lay.pager_prev, "PREV", page > 0, pal);
+    pager_button(fb, lay.pager_next, "NEXT", page + 1 < pages, pal);
+    fb.text_center(
+        lay.pager_pill.cx(),
+        lay.pager_pill.y + 20,
+        &format!("{} / {}", page + 1, pages),
+        2,
+        pal.muted,
+    );
+}
+
 fn render_drawer(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     let lay = LayoutSmall::for_480x320();
     fb.fill_rect(0, 0, DRAWER_W, H, pal.panel);
@@ -596,6 +643,7 @@ fn render_drawer(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         ("BATTERY DETAIL", CrowScreen::Battery),
         ("BATTERY HISTORY", CrowScreen::History),
         ("GENERATOR", CrowScreen::Generator),
+        ("INVERTER DETAIL", CrowScreen::Inverter),
     ];
     for (i, (label, sc)) in items.iter().enumerate() {
         let r = lay.drawer_items[i];
@@ -605,11 +653,11 @@ fn render_drawer(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         } else {
             pal.ink
         };
-        fb.text(r.x + 10, r.y + 7, label, 2, c);
-        fb.text(r.x + r.w - 24, r.y + 7, ">", 2, pal.muted);
+        fb.text(r.x + 10, r.y + 5, label, 2, c);
+        fb.text(r.x + r.w - 24, r.y + 5, ">", 2, pal.muted);
     }
 
-    fb.text(12, 194, "DEVICES (TAP TO CHANGE)", 2, pal.muted);
+    fb.text(12, 196, "DEVICES (TAP TO CHANGE)", 2, pal.muted);
     let sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
     // Honesty tag on the kind line, never truncated; the brand name
     // below truncates to fit the 284 px row.
@@ -669,6 +717,7 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &LayoutSmall) ->
             CrowScreen::Battery,
             CrowScreen::History,
             CrowScreen::Generator,
+            CrowScreen::Inverter,
         ];
         for (i, r) in lay.drawer_items.iter().enumerate() {
             if r.contains(x, y) {
@@ -718,6 +767,15 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &LayoutSmall) ->
             }
             if lay.pager_next.contains(x, y) {
                 return Some(Action::BatteryPageNext);
+            }
+            None
+        }
+        CrowScreen::Inverter => {
+            if lay.pager_prev.contains(x, y) {
+                return Some(Action::DetailPrev);
+            }
+            if lay.pager_next.contains(x, y) {
+                return Some(Action::DetailNext);
             }
             None
         }

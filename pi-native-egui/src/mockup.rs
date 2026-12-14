@@ -273,7 +273,11 @@ pub fn draw_mockup_flow(
         ui,
         r(392.0, 92.0, 240.0, 150.0),
         s,
-        "INVERTER · RX-12K",
+        if smp.inv_name.contains("SUNON") || smp.inv_name.contains("SG01LP1") {
+            "INVERTER · SUNON 12"
+        } else {
+            "INVERTER · RX-12K"
+        },
         BLUE,
         &fmt_kw(smp.load_w),
         &[

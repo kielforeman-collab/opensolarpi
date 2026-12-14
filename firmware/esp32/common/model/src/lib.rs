@@ -97,6 +97,9 @@ pub enum CrowScreen {
     Battery,
     History,
     Generator,
+    /// Inverter detail: every decoded register as a labelled row
+    /// (readings + read-only settings), paged. Drawer-only.
+    Inverter,
 }
 
 impl CrowScreen {
@@ -107,6 +110,7 @@ impl CrowScreen {
             CrowScreen::Battery => 2,
             CrowScreen::History => 3,
             CrowScreen::Generator => 4,
+            CrowScreen::Inverter => 5,
         }
     }
     pub fn from_index(i: i32) -> CrowScreen {
@@ -115,6 +119,7 @@ impl CrowScreen {
             2 => CrowScreen::Battery,
             3 => CrowScreen::History,
             4 => CrowScreen::Generator,
+            5 => CrowScreen::Inverter,
             _ => CrowScreen::Flow,
         }
     }
@@ -651,6 +656,17 @@ impl WifiPanelSettings {
 /// visible changed (change-driven `push_state` in `main.rs`); all fields
 /// are plain comparable values, and a NaN reading would simply compare
 /// unequal and push every time — safe, never stale.
+/// One labelled detail reading for the Inverter detail screen:
+/// register name + formatted value with unit, or "—" when the
+/// register has not answered. Built by the gateway from the brand's
+/// generated register table, so every polled reading/setting has a
+/// display slot without hand-placing each one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetailRow {
+    pub label: String,
+    pub value: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SystemState {
     pub screen: Screen,
@@ -717,6 +733,14 @@ pub struct SystemState {
     pub ac_v: Option<f32>,
     pub ac_hz: Option<f32>,
     pub inv_temp_c: Option<f32>,
+    /// Grid power, kW (+ importing / - exporting).
+    pub grid_kw: Option<f32>,
+    /// Inverter fault code (0 = none), where the map reports one.
+    pub fault_code: Option<u32>,
+    /// Every decoded inverter register, labelled (detail screen).
+    pub detail_rows: Vec<DetailRow>,
+    /// Detail screen page (paging, not shrink-to-fit).
+    pub detail_page: u8,
 
     // --- generator control (PLAN.md §7) ---
     /// true until a live Modbus scan verifies the link AND the register
@@ -827,6 +851,11 @@ impl SystemState {
             g.ac_v = None;
             g.ac_hz = None;
             g.inv_temp_c = None;
+            g.grid_kw = None;
+            g.fault_code = None;
+            for row in &mut g.detail_rows {
+                row.value = "—".to_string();
+            }
             g.grid_on = false;
         }
         if self.packs_is_stale() {
@@ -902,6 +931,10 @@ impl SystemState {
             ac_v: None,
             ac_hz: None,
             inv_temp_c: None,
+            grid_kw: None,
+            fault_code: None,
+            detail_rows: Vec::new(),
+            detail_page: 0,
             gen_locked: true,
             gen: GeneratorSettings::default(),
             inverter_brand: "ruixu".to_string(),

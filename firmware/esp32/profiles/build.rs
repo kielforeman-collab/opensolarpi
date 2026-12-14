@@ -150,6 +150,10 @@ struct InverterAddrs {
     #[serde(default)]
     inverter_temp: Option<u16>,
     #[serde(default)]
+    grid_power: Option<u16>,
+    #[serde(default)]
+    gen_power: Option<u16>,
+    #[serde(default)]
     pv_strings: Vec<PvString>,
 }
 
@@ -417,12 +421,13 @@ fn registers(file: &str, fw: &Firmware, metrics: &[Metric]) -> (String, BTreeSet
                 let unit = m.unit.as_deref().unwrap_or("");
                 let _ = writeln!(
                     out,
-                    "        Register {{ addr: {}, count: {count}, kind: {kind}, name: {}, unit: {}, scale: {}, offset: {} }},",
+                    "        Register {{ addr: {}, count: {count}, kind: {kind}, name: {}, unit: {}, scale: {}, offset: {}, invert: {} }},",
                     m.address,
                     rust_str(name),
                     rust_str(unit),
                     rust_f32(m.scale),
                     rust_f32(m.offset),
+                    m.invert_sign,
                 );
             }
             out.push_str("    ]");
@@ -554,6 +559,8 @@ fn generate_module(loaded: &Loaded, out: &mut String) {
             ("ac_voltage", inv.ac_voltage),
             ("ac_freq", inv.ac_freq),
             ("inverter_temp", inv.inverter_temp),
+            ("grid_power", inv.grid_power),
+            ("gen_power", inv.gen_power),
         ] {
             check_headline(file, &addrs, what, a);
         }
@@ -585,6 +592,8 @@ fn generate_module(loaded: &Loaded, out: &mut String) {
             "            inverter_temp: {},",
             opt_u16(inv.inverter_temp)
         );
+        let _ = writeln!(out, "            grid_power: {},", opt_u16(inv.grid_power));
+        let _ = writeln!(out, "            gen_power: {},", opt_u16(inv.gen_power));
         if inv.pv_strings.is_empty() {
             out.push_str("            pv_strings: &[],\n");
         } else {

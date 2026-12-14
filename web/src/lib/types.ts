@@ -67,7 +67,7 @@ export interface InverterMetrics {
   grid_voltage_l2_v: number;
   grid_voltage_l1_l2_v: number;
   grid_frequency_hz: number;
-  grid_present: boolean;
+  grid_present: boolean | null;
   load_power_w: number;
   load_power_l1_w: number;
   load_power_l2_w: number;
@@ -87,6 +87,21 @@ export interface InverterMetrics {
   inverter_temp_c: number;
   mppt_temp_c: number;
   dc_bus_voltage_v: number;
+  environment_temp_c: number | null;
+  dc_transformer_temp_c: number | null;
+  fault_code: number | null;
+  overall_state: number | null;
+  grid_connected: boolean | null;
+  battery_charge_limit_a: number | null;
+  battery_discharge_limit_a: number | null;
+  daily_pv_kwh: number | null;
+  daily_load_kwh: number | null;
+  daily_grid_import_kwh: number | null;
+  daily_grid_export_kwh: number | null;
+  daily_battery_charge_kwh: number | null;
+  daily_battery_discharge_kwh: number | null;
+  total_pv_kwh: number | null;
+  total_load_kwh: number | null;
   fault_codes: string[];
   warning_codes: string[];
 }

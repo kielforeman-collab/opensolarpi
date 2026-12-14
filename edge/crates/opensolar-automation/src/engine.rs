@@ -1,7 +1,7 @@
 use chrono::{DateTime, Datelike, Timelike, Utc, Weekday};
 use opensolar_core::{
-    active_tou_rate, AutomationRule, CompareOp, ForecastReport, LogicOp, RuleAction,
-    RuleCondition, RuleEvalPreview, RuleRuntimeState, SiteSnapshot, TariffConfig,
+    active_tou_rate, AutomationRule, CompareOp, ForecastReport, LogicOp, RuleAction, RuleCondition,
+    RuleEvalPreview, RuleRuntimeState, SiteSnapshot, TariffConfig,
 };
 use std::collections::HashMap;
 
@@ -201,7 +201,8 @@ impl AutomationEngine {
                         tz_offset_hours,
                     )
                 };
-                let planned_actions: Vec<String> = rule.actions.iter().map(describe_action).collect();
+                let planned_actions: Vec<String> =
+                    rule.actions.iter().map(describe_action).collect();
                 let would_trigger = rule.enabled && matched && !is_active;
                 let reason = if !rule.enabled {
                     "Rule disabled".into()
@@ -251,10 +252,16 @@ fn eval_conditions(
     let local_hour = local_ts.hour() as u8;
     let is_weekend = matches!(local_ts.weekday(), Weekday::Sat | Weekday::Sun);
     let (active_tier, _, _) = active_tou_rate(now, tz_offset_hours, tariff);
-    let grid_present = if snap.inverters.is_empty() {
-        true
+    // Unknown (None) never satisfies a grid condition either way:
+    // an off-grid install with no grid register must not read as an
+    // outage (Sunon audit bug).
+    let grid_present: Option<bool> = if snap.inverters.iter().any(|i| i.grid_present == Some(true))
+    {
+        Some(true)
+    } else if snap.inverters.iter().any(|i| i.grid_present == Some(false)) {
+        Some(false)
     } else {
-        snap.inverters.iter().any(|i| i.grid_present)
+        None
     };
     let l1_load: f64 = snap.inverters.iter().map(|i| i.load_power_l1_w).sum();
     let l2_load: f64 = snap.inverters.iter().map(|i| i.load_power_l2_w).sum();
@@ -366,17 +373,31 @@ fn eval_conditions(
                 op,
                 value,
                 hysteresis,
-            } => eval_numeric("LoadL1_W", l1_load, *op, *value, *hysteresis, currently_active),
+            } => eval_numeric(
+                "LoadL1_W",
+                l1_load,
+                *op,
+                *value,
+                *hysteresis,
+                currently_active,
+            ),
             RuleCondition::LoadL2Power {
                 op,
                 value,
                 hysteresis,
-            } => eval_numeric("LoadL2_W", l2_load, *op, *value, *hysteresis, currently_active),
+            } => eval_numeric(
+                "LoadL2_W",
+                l2_load,
+                *op,
+                *value,
+                *hysteresis,
+                currently_active,
+            ),
             RuleCondition::GridPresent { expected } => {
-                let ok = grid_present == *expected;
+                let ok = grid_present == Some(*expected);
                 (
                     ok,
-                    format!("GridPresent={grid_present} (expect {expected}) -> {ok}"),
+                    format!("GridPresent={grid_present:?} (expect {expected}) -> {ok}"),
                 )
             }
             RuleCondition::ForecastRemainingTodayKwh {
@@ -587,7 +608,7 @@ mod tests {
             },
             inverters: vec![InverterMetrics {
                 online: true,
-                grid_present,
+                grid_present: Some(grid_present),
                 ..Default::default()
             }],
             battery_bank: BatteryBankMetrics::default(),
@@ -626,28 +647,68 @@ mod tests {
 
         let t0 = Utc.with_ymd_and_hms(2026, 6, 15, 19, 0, 0).unwrap();
         // t=0: SOC=18% starts dwell timer (not triggered yet)
-        let ev0 = engine.evaluate_tick(t0, &[rule.clone()], &make_snap(t0, 18.0, true), None, &tariff, -7, false);
+        let ev0 = engine.evaluate_tick(
+            t0,
+            &[rule.clone()],
+            &make_snap(t0, 18.0, true),
+            None,
+            &tariff,
+            -7,
+            false,
+        );
         assert!(ev0.is_empty());
 
         // t=5s: still dwelling
         let t5 = t0 + chrono::Duration::seconds(5);
-        let ev5 = engine.evaluate_tick(t5, &[rule.clone()], &make_snap(t5, 18.0, true), None, &tariff, -7, false);
+        let ev5 = engine.evaluate_tick(
+            t5,
+            &[rule.clone()],
+            &make_snap(t5, 18.0, true),
+            None,
+            &tariff,
+            -7,
+            false,
+        );
         assert!(ev5.is_empty());
 
         // t=11s: dwell >= 10s -> triggers once!
         let t11 = t0 + chrono::Duration::seconds(11);
-        let ev11 = engine.evaluate_tick(t11, &[rule.clone()], &make_snap(t11, 18.0, true), None, &tariff, -7, false);
+        let ev11 = engine.evaluate_tick(
+            t11,
+            &[rule.clone()],
+            &make_snap(t11, 18.0, true),
+            None,
+            &tariff,
+            -7,
+            false,
+        );
         assert_eq!(ev11.len(), 1);
         assert!(matches!(ev11[0], TriggerEvent::Triggered { .. }));
 
         // t=20s: SOC rises to 23% — still within hysteresis band (20 + 5 = 25), stays active without re-triggering or clearing!
         let t20 = t0 + chrono::Duration::seconds(20);
-        let ev20 = engine.evaluate_tick(t20, &[rule.clone()], &make_snap(t20, 23.0, true), None, &tariff, -7, false);
+        let ev20 = engine.evaluate_tick(
+            t20,
+            &[rule.clone()],
+            &make_snap(t20, 23.0, true),
+            None,
+            &tariff,
+            -7,
+            false,
+        );
         assert!(ev20.is_empty());
 
         // t=30s: SOC rises to 26% (>= 25) -> clears and emits resolved alert!
         let t30 = t0 + chrono::Duration::seconds(30);
-        let ev30 = engine.evaluate_tick(t30, &[rule], &make_snap(t30, 26.0, true), None, &tariff, -7, false);
+        let ev30 = engine.evaluate_tick(
+            t30,
+            &[rule],
+            &make_snap(t30, 26.0, true),
+            None,
+            &tariff,
+            -7,
+            false,
+        );
         assert_eq!(ev30.len(), 1);
         match &ev30[0] {
             TriggerEvent::Cleared { clear_alerts, .. } => assert_eq!(clear_alerts.len(), 1),

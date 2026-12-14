@@ -43,6 +43,7 @@ pub trait UiActions: Send + Sync {
     fn crow_toggle_drawer(&self);
     fn crow_set_theme(&self, theme: i32);
     fn crow_battery_page(&self, page: i32);
+    fn crow_detail_page(&self, delta: i32);
     fn crow_set_mode(&self, crow: bool);
     // Settings tabs + MQTT editor.
     fn settings_tab_select(&self, tab: i32);
@@ -107,6 +108,8 @@ pub fn wire_callbacks(ui: &crate::MainWindow, actions: Arc<dyn UiActions>) {
     model.on_crow_set_theme(move |t| a.crow_set_theme(t));
     let a = actions.clone();
     model.on_crow_set_battery_page(move |p| a.crow_battery_page(p));
+    let a = actions.clone();
+    model.on_crow_detail_page(move |d| a.crow_detail_page(d));
     let a = actions.clone();
     model.on_crow_set_mode(move |c| a.crow_set_mode(c));
     let a = actions.clone();
@@ -204,6 +207,35 @@ pub fn push_state(ui: &crate::MainWindow, s: &m::SystemState) {
         sel.battery_support_tag()
     )));
     model.set_drawer_battery_name(SharedString::from(sel.battery_name_fit(23).to_uppercase()));
+    model.set_crow_inv_title(SharedString::from(format!(
+        "INVERTER - {}",
+        sel.inverter_model_short()
+    )));
+    model.set_crow_grid(SharedString::from(match live(s.grid_kw, inv_stale) {
+        Some(v) => format!("GRID {:.1} KW", v),
+        None => "GRID — KW".to_string(),
+    }));
+    {
+        const PER_PAGE: usize = 10;
+        let rows = if inv_stale {
+            &[][..]
+        } else {
+            &s.detail_rows[..]
+        };
+        let pages = rows.len().div_ceil(PER_PAGE).max(1);
+        let page = (s.detail_page as usize).min(pages - 1);
+        let lines: Vec<SharedString> = if rows.is_empty() {
+            vec![SharedString::from("NO DATA - INVERTER NOT ANSWERING")]
+        } else {
+            rows.iter()
+                .skip(page * PER_PAGE)
+                .take(PER_PAGE)
+                .map(|r| SharedString::from(format!("{}  {}", r.label.to_uppercase(), r.value)))
+                .collect()
+        };
+        model.set_crow_detail_lines(ModelRc::new(VecModel::from(lines)));
+        model.set_crow_detail_page_label(SharedString::from(format!("{} / {}", page + 1, pages)));
+    }
 
     // --- power flow ---
     let solar_kw = live(s.solar_kw, inv_stale);

@@ -44,7 +44,7 @@
   const loadActive = $derived(loadW > 20);
   const genActive = $derived(genW > 20);
 
-  const gridOffGrid = $derived(primaryInv ? !primaryInv.grid_present : true);
+  const gridOffGrid = $derived(primaryInv ? primaryInv.grid_present === false : true);
   const flowMode = $derived(
     pvActive && pvW >= loadW
       ? 'Self-consuming'

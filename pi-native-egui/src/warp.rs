@@ -439,6 +439,8 @@ fn flow_pipe(
 fn short_model(inv_name: &str) -> String {
     if inv_name.contains("RX-12K") {
         "RX-12K".to_string()
+    } else if inv_name.contains("SUNON") || inv_name.contains("SG01LP1") {
+        "SUNON 12".to_string()
     } else if inv_name.contains("12000XP") {
         "EG4 12000XP".to_string()
     } else {
@@ -692,7 +694,11 @@ pub fn draw_shell_top_frame(
             pal.text_on_dark,
         ),
         (
-            "RX-12K INVERTER",
+            if sample.inv_name.contains("SUNON") || sample.inv_name.contains("SG01LP1") {
+                "SUNON 12 INVERTER"
+            } else {
+                "RX-12K INVERTER"
+            },
             "97.2% EFF".to_string(),
             if sample.inv_online {
                 "ONLINE"
@@ -1744,7 +1750,11 @@ pub fn draw_warp_core(
         (
             "D",
             pal.brick,
-            "RX-12K INVERTER",
+            if sample.inv_name.contains("SUNON") || sample.inv_name.contains("SG01LP1") {
+                "SUNON 12 INVERTER"
+            } else {
+                "RX-12K INVERTER"
+            },
             "11.4 kW max".to_string(),
             if sample.inv_online {
                 "ONLINE"

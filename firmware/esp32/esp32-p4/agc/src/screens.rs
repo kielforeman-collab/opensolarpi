@@ -27,7 +27,6 @@
 
 use open_solar_esp32_common::fb::Fb;
 use open_solar_esp32_common::font::{BitmapFont, Font};
-use open_solar_esp32_common::inverters::ruixu;
 use open_solar_esp32_common::selection::BrandSelection;
 use open_solar_esp32_model as m;
 
@@ -37,6 +36,10 @@ use crate::network::{self, NetAction, NetGeom, NetUi};
 pub const GREEN: u16 = 0x37ec;
 /// Dim green for secondary labels (half brightness, channel-wise).
 pub const DIM: u16 = 0x1be6;
+
+fn sel(s: &m::SystemState) -> BrandSelection {
+    BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand))
+}
 
 /// Geometry + font scales for one panel size, derived from the
 /// framebuffer dimensions. All screen code lays out against this, never
@@ -519,7 +522,7 @@ fn render_flow_large(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     // MPPT status lives on the Inverter subscreen — no doubled-up values.
     fb.rect(404, 80, 472, 704, GREEN);
     fb.text(420, 96, "INVERTER · OFF-GRID", b, DIM);
-    fb.text(420, 120, ruixu::MODEL, lay.hero, GREEN);
+    fb.text(420, 120, sel(s).inverter_model_short(), lay.hero, GREEN);
     fb.text_right(860, 126, "12 KW", lay.head, GREEN);
     fb.hline(420, 860, 168, GREEN);
     fb.hline(420, 860, 169, GREEN);
@@ -706,7 +709,7 @@ fn render_flow_small(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     // The inverter's own readings only: no per-string detail (Solar box),
     // no power-flow values (their own cards), no MPPT status (subscreen).
     fb.rect(404, 64, 384, 192, GREEN);
-    fb.text(416, 76, ruixu::MODEL, lay.head, GREEN);
+    fb.text(416, 76, sel(s).inverter_model_short(), lay.head, GREEN);
     fb.text(416, 108, "OFF-GRID · 12 KW", b, GREEN);
     fb.text(
         416,
@@ -1083,35 +1086,74 @@ fn hourly_table(
     }
 }
 
-fn render_inverter(fb: &mut Fb, _s: &m::SystemState, lay: &Layout) {
+fn render_inverter(fb: &mut Fb, s: &m::SystemState, lay: &Layout) {
     let b = lay.body;
     if lay.small {
-        render_sub_header(fb, lay, ruixu::INVERTER_HEADER);
+        render_sub_header(
+            fb,
+            lay,
+            &format!("INVERTER \u{b7} {}", sel(s).inverter_model_short()),
+        );
         // AC, frequency and temperature live on the Flow inverter card;
         // the power-flow values live on their own cards. This screen owns
         // the inverter spec and the MPPT status only.
         fb.rect(12, 128, 776, 96, GREEN);
-        fb.text(24, 140, ruixu::MODEL, lay.head, GREEN);
-        fb.text(24, 172, ruixu::OEM_RATING, b, GREEN);
+        fb.text(24, 140, sel(s).inverter_model_short(), lay.head, GREEN);
+        fb.text(
+            24,
+            172,
+            &sel(s).inverter_name_fit(40).to_uppercase(),
+            b,
+            GREEN,
+        );
         fb.rect(12, 240, 776, 224, GREEN);
-        fb.text(24, 252, "MPPT", lay.head, GREEN);
-        fb.text(24, 292, "1 + 2 ACTIVE", b, GREEN);
-        fb.text(24, 352, "DC FROM BATTERY BECOMES AC FOR THE HOME", b, DIM);
-        fb.text(24, 384, "ALL POWER FLOWS THROUGH THE INVERTER", b, DIM);
+        fb.text(24, 252, "READINGS - READ ONLY", lay.head, GREEN);
+        if s.detail_rows.is_empty() {
+            fb.text(24, 292, "NO DATA - NOT ANSWERING", b, DIM);
+        }
+        for (i, row) in s.detail_rows.iter().take(4).enumerate() {
+            fb.text(
+                24,
+                292 + i as i32 * 32,
+                &format!("{} {}", row.label.to_uppercase(), row.value),
+                b,
+                GREEN,
+            );
+        }
         return;
     }
-    render_sub_header(fb, lay, ruixu::INVERTER_HEADER);
+    render_sub_header(
+        fb,
+        lay,
+        &format!("INVERTER \u{b7} {}", sel(s).inverter_model_short()),
+    );
     // AC, frequency and temperature live on the Flow inverter card; the
     // power-flow values live on their own cards. This screen owns the
     // inverter spec and the MPPT status only.
     fb.rect(16, 168, 1248, 152, GREEN);
-    fb.text(32, 184, ruixu::MODEL, lay.hero, GREEN);
-    fb.text(32, 240, ruixu::OEM_FAMILY_RATING, b, GREEN);
+    fb.text(32, 184, sel(s).inverter_model_short(), lay.hero, GREEN);
+    fb.text(
+        32,
+        240,
+        &sel(s).inverter_name_fit(48).to_uppercase(),
+        b,
+        GREEN,
+    );
     fb.rect(16, 336, 1248, 440, GREEN);
-    fb.text(32, 440, "MPPT", lay.head, GREEN);
-    fb.text(32, 520, "1 + 2 ACTIVE", b, GREEN);
-    fb.text(32, 640, "ALL POWER FLOWS THROUGH THE INVERTER", b, DIM);
-    fb.text(32, 690, "DC FROM BATTERY BECOMES AC FOR THE HOME", b, DIM);
+    fb.text(32, 440, "READINGS - READ ONLY", lay.head, GREEN);
+    if s.detail_rows.is_empty() {
+        fb.text(32, 520, "NO DATA - NOT ANSWERING", b, DIM);
+    }
+    for (i, row) in s.detail_rows.iter().take(6).enumerate() {
+        let col = (i / 3) as i32;
+        fb.text(
+            32 + col * 640,
+            520 + (i % 3) as i32 * 56,
+            &format!("{} {}", row.label.to_uppercase(), row.value),
+            b,
+            GREEN,
+        );
+    }
 }
 
 fn render_network(fb: &mut Fb, s: &m::SystemState, net: &NetUi, lay: &Layout) {

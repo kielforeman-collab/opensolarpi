@@ -229,6 +229,11 @@ pub fn crow_battery_page(s: &mut S, flags: &mut F, page: i32) {
     s.crow_battery_page = page.clamp(0, 1) as u8;
 }
 
+pub fn crow_detail_page(s: &mut S, flags: &mut F, delta: i32) {
+    tap(flags);
+    s.detail_page = (s.detail_page as i32 + delta).clamp(0, 20) as u8;
+}
+
 pub fn crow_set_mode(s: &mut S, flags: &mut F, crow: bool) {
     tap(flags);
     s.crow_mode = crow;
@@ -574,6 +579,7 @@ mod tests {
             (2, m::CrowScreen::Battery),
             (3, m::CrowScreen::History),
             (4, m::CrowScreen::Generator),
+            (5, m::CrowScreen::Inverter),
         ] {
             s.crow_drawer_open = true;
             crow_navigate(&mut s, &mut f, idx);

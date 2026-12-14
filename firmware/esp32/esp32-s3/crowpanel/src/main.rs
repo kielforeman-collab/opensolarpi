@@ -151,6 +151,18 @@ fn apply_action(
                 false
             }
         }
+        Action::DetailPrev => {
+            if ui.detail_page > 0 {
+                ui.detail_page -= 1;
+                true
+            } else {
+                false
+            }
+        }
+        Action::DetailNext => {
+            ui.detail_page = ui.detail_page.saturating_add(1);
+            true
+        }
         Action::ThemeLight => {
             if ui.theme != Theme::EInk {
                 ui.theme = Theme::Light;
@@ -908,6 +920,10 @@ fn main() {
             ),
         ),
         (
+            "live-sunon12",
+            open_solar_esp32_common::gateway::fixture_live_state("deye", "ruixu", 1, 2, 120_000),
+        ),
+        (
             "live-ruixu",
             open_solar_esp32_common::gateway::fixture_live_state("ruixu", "ruixu", 1, 2, 120_000),
         ),
@@ -917,6 +933,7 @@ fn main() {
             CrowScreen::Battery,
             CrowScreen::History,
             CrowScreen::Generator,
+            CrowScreen::Inverter,
         ] {
             for theme in [Theme::Light, Theme::Dark, Theme::EInk] {
                 let ui = Ui {
