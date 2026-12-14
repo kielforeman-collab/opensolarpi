@@ -110,7 +110,7 @@ pub fn build_onboarding_payload(cfg: &opensolar_core::AppConfig) -> OnboardingPa
     } else {
         CLAIM_ROTATION_SECS
     };
-    OnboardingPayload::new(
+    let mut payload = OnboardingPayload::new(
         host_from_lan_hint(&cfg.remote.lan_hint),
         detect_lan_ip(),
         cfg.site_id.clone(),
@@ -118,7 +118,14 @@ pub fn build_onboarding_payload(cfg: &opensolar_core::AppConfig) -> OnboardingPa
         cfg.remote.device_public_key.clone(),
         cfg.remote.claim_code.clone(),
         Some(ttl),
-    )
+    );
+    // Pin exp to the stored rotation instant: now+ttl can tick by a
+    // second between polls, which re-rendered the QR pattern every
+    // refresh (Dec 14 phone test). Stable until the 10-min rotation.
+    if cfg.remote.claim_expires_at_unix > 0 {
+        payload.exp = cfg.remote.claim_expires_at_unix;
+    }
+    payload
 }
 
 pub async fn get_setup_state(State(state): State<Arc<SharedState>>) -> impl IntoResponse {

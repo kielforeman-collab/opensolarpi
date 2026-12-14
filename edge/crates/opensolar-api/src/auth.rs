@@ -252,6 +252,11 @@ pub struct EdgeAuthManager {
     bootstrap_pinned_by_env: bool,
     bootstrap_created_at_ts: i64,
     allow_lan_setup: bool,
+    /// Kiel's direction (Dec 14 2026): password/auth gating can be turned
+    /// off entirely with `OPENSOLAR_DISABLE_AUTH=1` — simpler for now,
+    /// re-enable later by unsetting it. Default off (auth enforced);
+    /// the whole credential code path stays intact behind this flag.
+    auth_disabled: bool,
     session_secret: Vec<u8>,
     token_file_path: PathBuf,
     password_hash: RwLock<Option<String>>,
@@ -650,6 +655,20 @@ impl EdgeAuthManager {
         // GUI-only first-boot setup from the local network (default on).
         // OPENSOLAR_ALLOW_LAN_SETUP=0 disables it: setup then always needs
         // the bootstrap token.
+        let auth_disabled = std::env::var("OPENSOLAR_DISABLE_AUTH")
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false);
+        if auth_disabled {
+            tracing::warn!(
+                "Edge API authentication DISABLED via OPENSOLAR_DISABLE_AUTH — anyone who can reach this daemon has full access"
+            );
+        }
+
         let allow_lan_setup = std::env::var("OPENSOLAR_ALLOW_LAN_SETUP")
             .map(|v| {
                 !matches!(
@@ -681,6 +700,7 @@ impl EdgeAuthManager {
             bootstrap_pinned_by_env,
             bootstrap_created_at_ts,
             allow_lan_setup,
+            auth_disabled,
             session_secret,
             token_file_path,
             password_hash: RwLock::new(password_hash),
@@ -706,6 +726,11 @@ impl EdgeAuthManager {
     #[cfg(test)]
     pub fn bootstrap_token(&self) -> &str {
         &self.bootstrap_token
+    }
+
+    /// Whether auth gating is disabled (`OPENSOLAR_DISABLE_AUTH=1`).
+    pub fn auth_disabled(&self) -> bool {
+        self.auth_disabled
     }
 
     pub fn token_file_path(&self) -> &Path {
@@ -1781,7 +1806,7 @@ pub async fn require_edge_auth(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    if is_public_route(req.method(), req.uri().path()) {
+    if state.auth.auth_disabled() || is_public_route(req.method(), req.uri().path()) {
         return next.run(req).await;
     }
     let presented = extract_token_from_headers(req.headers());
@@ -1912,15 +1937,16 @@ pub async fn get_auth_status(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let authenticated = state.auth.is_request_authenticated(&headers);
-    let setup_required = state.auth.setup_required().await;
+    let auth_disabled = state.auth.auth_disabled();
+    let authenticated = auth_disabled || state.auth.is_request_authenticated(&headers);
+    let setup_required = !auth_disabled && state.auth.setup_required().await;
     // Lets the UI say whether GUI-only first-boot setup works from this
     // device (local network, inside the 24h window) or the user must be
     // on the LAN. `token_file` is kept for API clients; the UI no longer
     // shows it.
     let local_setup_available = state.auth.local_setup_available(peer, &headers).await;
     let mut body = serde_json::json!({
-        "auth_enforced": true,
+        "auth_enforced": !auth_disabled,
         "setup_required": setup_required,
         "owner_exists": state.auth.owner_exists().await,
         "password_configured": state.auth.password_configured().await,

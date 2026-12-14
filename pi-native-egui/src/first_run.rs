@@ -177,6 +177,38 @@ pub fn build_onboarding_payload(
     uri
 }
 
+/// Rewrite a legacy `osp://onboard?...` payload (older daemon) as the
+/// plain web link `http://<ip-or-host>:8080/setup?...` (Dec 7 phone
+/// test: osp:// scans as "app not found"). http(s) passes through.
+pub fn normalize_onboarding_uri(uri: &str) -> String {
+    let Some(query) = uri.strip_prefix("osp://onboard?") else {
+        return uri.to_string();
+    };
+    let param = |key: &str| {
+        query.split('&').find_map(|kv| {
+            kv.split_once('=')
+                .filter(|(k, _)| *k == key)
+                .map(|(_, v)| v.to_string())
+        })
+    };
+    let authority = param("ip")
+        .filter(|s| !s.is_empty())
+        .or_else(|| param("host"))
+        .unwrap_or_else(|| "opensolar.local".to_string());
+    format!("http://{authority}:8080/setup?{query}")
+}
+
+/// True when two payloads differ only in the `exp=` value.
+pub fn same_payload_except_exp(a: &str, b: &str) -> bool {
+    fn strip_exp(uri: &str) -> String {
+        uri.split('&')
+            .filter(|kv| !kv.starts_with("exp=") && !kv.contains("?exp="))
+            .collect::<Vec<_>>()
+            .join("&")
+    }
+    strip_exp(a) == strip_exp(b)
+}
+
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -460,7 +492,21 @@ impl FirstRun {
 
     /// The poll thread's snapshot lands here (called from `App::ui`
     /// when a `Msg::FirstRun` arrives).
-    pub fn apply_poll(&mut self, setup: SetupPoll, ts: TsPoll) {
+    pub fn apply_poll(&mut self, mut setup: SetupPoll, ts: TsPoll) {
+        // QR stability (Dec 14 phone test): the pattern changed every
+        // poll because `exp=` is recomputed per render (fallback path:
+        // now+TTL each poll; daemon path can tick by a second). Keep
+        // the on-screen payload while only `exp=` moved — it changes
+        // for real only when the claim code rotates (10 min).
+        // Also rewrite a legacy `osp://onboard` URI from an older
+        // daemon to the plain web link a phone camera can open.
+        if let Some(p) = setup.payload.take() {
+            let p = normalize_onboarding_uri(&p);
+            setup.payload = Some(match &self.setup.payload {
+                Some(old) if same_payload_except_exp(old, &p) => old.clone(),
+                _ => p,
+            });
+        }
         self.setup = setup;
         self.ts = ts.state;
         self.ts_url = ts.login_url;
@@ -1022,4 +1068,24 @@ mod tests {
         assert!(fr.ts_url.is_some());
         assert_eq!(fr.phase(), OnboardPhase::Waiting);
     }
+    #[test]
+    fn legacy_osp_uri_normalizes_to_web_link() {
+        let legacy = "osp://onboard?v=1&host=opensolar.local&site=osp-home&pub=ed25519%3AAAA&claim=OSP-AB12-CD34&exp=1790000000&ip=192.168.1.42";
+        assert_eq!(
+            normalize_onboarding_uri(legacy),
+            "http://192.168.1.42:8080/setup?v=1&host=opensolar.local&site=osp-home&pub=ed25519%3AAAA&claim=OSP-AB12-CD34&exp=1790000000&ip=192.168.1.42"
+        );
+        let web = "http://192.168.1.42:8080/setup?v=1&claim=X&exp=1";
+        assert_eq!(normalize_onboarding_uri(web), web);
+    }
+
+    #[test]
+    fn exp_only_change_is_same_payload() {
+        let a = "http://192.168.1.42:8080/setup?v=1&claim=OSP-AB12-CD34&exp=1790000000&ip=192.168.1.42";
+        let b = "http://192.168.1.42:8080/setup?v=1&claim=OSP-AB12-CD34&exp=1790000001&ip=192.168.1.42";
+        let c = "http://192.168.1.42:8080/setup?v=1&claim=OSP-ZZ99-YY88&exp=1790000600&ip=192.168.1.42";
+        assert!(same_payload_except_exp(a, b));
+        assert!(!same_payload_except_exp(a, c));
+    }
+
 }

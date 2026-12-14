@@ -342,11 +342,12 @@
     gap: 3px;
     height: 120px;
     padding: 8px 4px 0;
-    overflow-x: auto;
+    /* 48 hourly columns must fit the panel — no horizontal scroll. */
+    overflow: hidden;
   }
   .fc-col {
-    flex: 1;
-    min-width: 10px;
+    flex: 1 1 0;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -374,7 +375,7 @@
     display: flex;
     align-items: flex-end;
     gap: 10px;
-    overflow-x: auto;
+    overflow: hidden;
     padding: 12px 4px 4px;
     min-height: 175px;
   }
@@ -383,8 +384,8 @@
     flex-direction: column;
     align-items: center;
     gap: 6px;
-    flex: 1;
-    min-width: 34px;
+    flex: 1 1 0;
+    min-width: 0;
   }
   .day-pair {
     display: flex;
@@ -402,18 +403,26 @@
      and show a date label only every 5th day so ~12 days are visible;
      the strip stays swipeable for the rest. */
   @media (max-width: 720px) {
+    .forecast-bars {
+      gap: 1px;
+      padding: 8px 0 0;
+    }
+    .fc-lbl {
+      font-size: 8px;
+    }
     .totals-bars {
-      gap: 5px;
+      gap: 2px;
+      padding: 12px 0 4px;
     }
     .day-col {
-      min-width: 22px;
+      min-width: 0;
     }
     .day-pair {
-      gap: 2px;
+      gap: 1px;
       height: 120px;
     }
     .day-bar {
-      width: 7px;
+      width: 3px;
     }
     .totals-bars .day-col > .mono {
       display: none;
