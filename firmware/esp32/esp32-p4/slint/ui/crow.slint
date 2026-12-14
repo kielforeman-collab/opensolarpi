@@ -164,53 +164,19 @@ component CrowTitleBar inherits Rectangle {
     }
 }
 
-// --- Flow screen: 5 cards in the AGC geometry (800x424 logical frame),
-// --- flow lines in the gaps with arrowheads. Tapping the battery card
+// --- Flow screen: 5 cards in the AGC geometry (800x424 logical frame).
+// --- Tapping the battery card
 // --- opens the Charging screen (same as the AGC drawer route).
 component CrowFlow inherits Rectangle {
     width: CrowScale.frame-w; height: CrowScale.frame-h;
-    // Flow lines behind the cards (visible only in the gaps).
-    Rectangle { // solar -> inverter
-        x: 228px * CrowScale.f; y: 100px * CrowScale.f;
-        width: 16px * CrowScale.f; height: 2px * CrowScale.f;
-        background: CrowTheme.solar;
-    }
-    Text {
-        x: 232px * CrowScale.f; y: 91px * CrowScale.f;
-        text: "›"; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.solar;
-    }
-    Rectangle { // inverter -> home
-        x: 556px * CrowScale.f; y: 100px * CrowScale.f;
-        width: 16px * CrowScale.f; height: 2px * CrowScale.f;
-        background: CrowTheme.home;
-    }
-    Text {
-        x: 560px * CrowScale.f; y: 91px * CrowScale.f;
-        text: "›"; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.home;
-    }
-    Rectangle { // inverter -> battery (down)
-        x: 399px * CrowScale.f; y: 200px * CrowScale.f;
-        width: 2px * CrowScale.f; height: 12px * CrowScale.f;
-        background: CrowTheme.batt;
-    }
-    Text {
-        x: 392px * CrowScale.f; y: 194px * CrowScale.f;
-        text: "⌄"; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.batt;
-    }
-    Rectangle { // generator -> battery
-        x: 228px * CrowScale.f; y: 312px * CrowScale.f;
-        width: 16px * CrowScale.f; height: 2px * CrowScale.f;
-        background: CrowTheme.gen;
-    }
-    Text {
-        x: 232px * CrowScale.f; y: 303px * CrowScale.f;
-        text: "›"; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.gen;
-    }
+    // No connector arrows between cards (Kiel, Dec 13): the generator
+    // arrow pointed into Solar and the rest were barely visible.
+    // Direction is carried by the card words.
 
     // Solar (top-left).
     CrowCard {
         x: 12px * CrowScale.f; y: 0px;
-        width: 216px * CrowScale.f; height: 200px * CrowScale.f;
+        width: 220px * CrowScale.f; height: 202px * CrowScale.f;
         top-color: CrowTheme.solar;
         Text { x: 12px * CrowScale.f; y: 16px * CrowScale.f; text: "SOLAR"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
         Text { x: 12px * CrowScale.f; y: 56px * CrowScale.f; text: Model.crow_solar_kw; font-size: CrowScale.fs5; font-weight: 800; color: CrowTheme.ink; }
@@ -221,7 +187,7 @@ component CrowFlow inherits Rectangle {
     // Inverter (top-centre, dark card in Light, light card in Dark).
     Rectangle {
         x: 244px * CrowScale.f; y: 0px;
-        width: 312px * CrowScale.f; height: 200px * CrowScale.f;
+        width: 312px * CrowScale.f; height: 202px * CrowScale.f;
         background: CrowTheme.inv-bg;
         border-width: CrowTheme.outline-w; border-color: CrowTheme.line; border-radius: 0px;
         Text { x: 12px * CrowScale.f; y: 16px * CrowScale.f; text: Model.crow_inv_title; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.inv-label; }
@@ -232,8 +198,8 @@ component CrowFlow inherits Rectangle {
     }
     // Home load (top-right).
     CrowCard {
-        x: 572px * CrowScale.f; y: 0px;
-        width: 216px * CrowScale.f; height: 200px * CrowScale.f;
+        x: 568px * CrowScale.f; y: 0px;
+        width: 220px * CrowScale.f; height: 202px * CrowScale.f;
         top-color: CrowTheme.home;
         Text { x: 12px * CrowScale.f; y: 16px * CrowScale.f; text: "HOME LOAD"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
         Text { x: 12px * CrowScale.f; y: 56px * CrowScale.f; text: Model.crow_load_kw; font-size: CrowScale.fs5; font-weight: 800; color: CrowTheme.ink; }
@@ -242,8 +208,8 @@ component CrowFlow inherits Rectangle {
     }
     // Generator (bottom-left).
     CrowCard {
-        x: 12px * CrowScale.f; y: 212px * CrowScale.f;
-        width: 216px * CrowScale.f; height: 200px * CrowScale.f;
+        x: 12px * CrowScale.f; y: 210px * CrowScale.f;
+        width: 220px * CrowScale.f; height: 202px * CrowScale.f;
         top-color: CrowTheme.gen;
         Text { x: 12px * CrowScale.f; y: 16px * CrowScale.f; text: "GENERATOR"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; }
         Text { x: 12px * CrowScale.f; y: 56px * CrowScale.f; text: Model.crow_gen_state; font-size: CrowScale.fs5; font-weight: 800; color: CrowTheme.ink; }
@@ -253,8 +219,8 @@ component CrowFlow inherits Rectangle {
     }
     // Battery (bottom, spanning columns 2-3). Tap opens Charging.
     TouchArea {
-        x: 244px * CrowScale.f; y: 212px * CrowScale.f;
-        width: 544px * CrowScale.f; height: 200px * CrowScale.f;
+        x: 244px * CrowScale.f; y: 210px * CrowScale.f;
+        width: 544px * CrowScale.f; height: 202px * CrowScale.f;
         clicked => { Model.crow_navigate(1); }
         CrowCard {
             width: parent.width; height: parent.height;

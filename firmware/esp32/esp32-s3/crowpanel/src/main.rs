@@ -544,7 +544,6 @@ fn main() -> anyhow::Result<()> {
     let mut touch_pressed = false;
     let boot = Instant::now();
     let mut last_tick = Instant::now();
-    let mut last_anim = Instant::now();
     let mut last_poll = Instant::now();
     let mut dirty = true;
     let mut probed = false;
@@ -674,17 +673,6 @@ fn main() -> anyhow::Result<()> {
             dirty = true;
         }
 
-        // Flow-dot crawl (colour themes only, Flow screen only). The
-        // dots move every 200 ms; E-ink is static by design.
-        if ui.screen == CrowScreen::Flow
-            && ui.theme != Theme::EInk
-            && last_anim.elapsed() >= Duration::from_millis(200)
-        {
-            last_anim = Instant::now();
-            ui.anim_ms = boot.elapsed().as_millis() as u64;
-            dirty = true;
-        }
-
         if dirty {
             dirty = false;
             render(&mut fb, &state, &ui);
@@ -719,8 +707,7 @@ fn main() -> anyhow::Result<()> {
 
         // Idle-friendly sleep: the old slint loop rendered every 5 ms and
         // starved IDLE0, tripping the task watchdog. This loop sleeps
-        // 20 ms per pass and only renders on change, the 1 s tick, or
-        // the 200 ms flow-dot step.
+        // 20 ms per pass and only renders on change or the 1 s tick.
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -898,21 +885,6 @@ fn main() {
         render_one(&out.join(name), &running, &ui, &mut failed);
         n += 1;
     }
-    // Flow with the crawl dots advanced (Light) — proves the dots move.
-    let ui = Ui {
-        screen: CrowScreen::Flow,
-        theme: Theme::Light,
-        anim_ms: 1200,
-        ..Default::default()
-    };
-    render_one(
-        &out.join("crowpanel-flow-anim-light.ppm"),
-        &state,
-        &ui,
-        &mut failed,
-    );
-    n += 1;
-
     // --- demo inverter selection (Dec 13): SUNON 12 + RX-12K demo
     // --- days, Flow/Inverter detail/drawer picker, all themes. The
     // --- size follows the panel feature (800x480 / 480x320).

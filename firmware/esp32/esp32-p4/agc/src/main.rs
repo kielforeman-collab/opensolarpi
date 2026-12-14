@@ -557,7 +557,6 @@ fn main() -> anyhow::Result<()> {
     let mut crow_ui = crow_screens::Ui::default();
     let boot = Instant::now();
     let mut last_tick = Instant::now();
-    let mut last_crow_anim = Instant::now();
     let mut dirty = true;
 
     loop {
@@ -732,7 +731,6 @@ fn main() -> anyhow::Result<()> {
 
         if dirty {
             dirty = false;
-            crow_ui.anim_ms = boot.elapsed().as_millis() as u64;
             match mode {
                 UiMode::Agc => render(&mut fb, &state, screen, menu_open, &crow_ui.net),
                 UiMode::Crow => crow_screens::render(&mut fb, &state, &crow_ui),
@@ -760,17 +758,6 @@ fn main() -> anyhow::Result<()> {
                     gateway.set_sunspec_802_base(base);
                 }
             }
-        }
-
-        // In the clean-room UI the flow dots crawl on anim_ms; re-render
-        // at 5 Hz so the crawl is visible (the 1 s tick above is the
-        // only other render trigger). E-ink has no animation.
-        if mode == UiMode::Crow
-            && crow_ui.theme != crow_theme::Theme::EInk
-            && last_crow_anim.elapsed() >= Duration::from_millis(200)
-        {
-            last_crow_anim = Instant::now();
-            dirty = true;
         }
 
         // Idle-friendly sleep: the old slint loop rendered every 5 ms and
