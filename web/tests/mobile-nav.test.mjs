@@ -86,9 +86,9 @@ test('hamburger drawer holds the full menu and the admin row', () => {
 test('mobile title bar is one row with no chat/voice icon', () => {
   // ≤900px hides the voice listener, mockup lock/bell, and the
   // default topbar chips; those actions live in the drawer.
-  assert.match(css, /\.topbar \.tbv,\s*\.mockup-topbar \.icon-btn,\s*\.topbar-meta \{\s*display: none;/);
+  assert.match(css, /\.topbar \.tbv,\s*\.mockup-topbar \.tbv,\s*\.mockup-topbar \.icon-btn,\s*\.topbar-meta \{\s*display: none !important;/);
   // Bottom bar: five columns, safe-area padding, 44px+ targets.
-  assert.match(css, /grid-template-columns: repeat\(5, 1fr\)/);
+  assert.match(css, /grid-template-columns: repeat\(5, minmax\(0, 1fr\)\)/);
   assert.ok(css.includes('env(safe-area-inset-bottom)'));
   assert.match(css, /\.bottomnav button \{[^}]*min-height: 52px/);
   assert.match(css, /\.mobile-menu \.menu-row \{[^}]*min-height: 48px/);

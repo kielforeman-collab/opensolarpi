@@ -49,7 +49,7 @@ pub(crate) async fn ws_stream(
 ) -> Response {
     // Defense-in-depth: require Edge auth headers/cookie BEFORE upgrading.
     // Query `?token=` is intentionally NOT accepted on the Edge API.
-    if !state.auth.is_request_authenticated(&headers) {
+    if !state.auth.auth_disabled() && !state.auth.is_request_authenticated(&headers) {
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer realm=\"OpenSolarPi\"")],

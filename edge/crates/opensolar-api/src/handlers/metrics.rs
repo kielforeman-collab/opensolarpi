@@ -36,7 +36,7 @@ pub(crate) async fn get_health(State(state): State<Arc<SharedState>>) -> impl In
         "site_name": cfg.site_name,
         "read_only_mode": cfg.read_only_mode,
         "global_dry_run": cfg.control.global_dry_run,
-        "auth_enforced": true,
+        "auth_enforced": !state.auth.auth_disabled(),
         "telemetry_ready": has_snap,
         "telemetry_stale": telemetry_stale,
         "telemetry_age_seconds": telemetry_age_seconds,

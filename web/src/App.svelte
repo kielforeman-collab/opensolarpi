@@ -50,6 +50,8 @@
     fmtWatts,
     enableEdgeTotp,
     loginEdgeAdmin,
+    loginLocal,
+    setLocalPassword,
     logoutEdgeAdmin,
     refreshEdgeAdmin,
     sendAgsCommand,
@@ -187,7 +189,10 @@
   // Local Edge API auth state
   let edgeAuth = $state<EdgeAuthStatus | null>(null);
   let showAuthPanel = $state(false);
+  let authEmail = $state('');
   let authPassword = $state('');
+  /** One-time prompt after first Google sign-in: set offline password. */
+  let showSetLocalPassword = $state(false);
   let authPasswordConfirm = $state('');
   let authError = $state<string | null>(null);
   let authBusy = $state(false);
@@ -355,7 +360,7 @@
     authBusy = true;
     authError = null;
     try {
-      if (edgeAuth?.setup_required) {
+      if (edgeAuth?.setup_required || showSetLocalPassword) {
         // GUI-only first boot: no token, no terminal — just a password.
         // The server only accepts this from the local network inside the
         // 24h first-boot window; anything else gets a 401 with the reason.
@@ -366,9 +371,13 @@
           throw new Error('Passwords do not match');
         }
       }
-      const res = edgeAuth?.setup_required
-        ? await setupEdgeAdmin(authPassword)
-        : await loginEdgeAdmin(authPassword, authTotpCode || undefined);
+      const res = showSetLocalPassword
+        ? await setLocalPassword(authPassword)
+        : edgeAuth?.setup_required && !authEmail.trim()
+          ? await setupEdgeAdmin(authPassword)
+          : authEmail.trim()
+            ? await loginLocal(authEmail.trim(), authPassword, authTotpCode || undefined)
+            : await loginEdgeAdmin(authPassword, authTotpCode || undefined);
       saveEdgeToken(res.token);
       scheduleEdgeTokenRefresh();
       restartLiveStream();
@@ -385,7 +394,10 @@
         // the count, so the admin regenerates a set before running out.
         recoveryNotice = `Signed in with a recovery code — ${res.recovery_codes_remaining ?? 0} unused left. Generate a fresh set in Settings → Security.`;
       }
-      if (edgeAuth?.setup_required) {
+      if (showSetLocalPassword) {
+        showSetLocalPassword = false;
+        showAuthPanel = false;
+      } else if (edgeAuth?.setup_required && !authEmail.trim()) {
         // First boot done — offer the optional authenticator step in the
         // same panel instead of closing it; Skip finishes setup.
         showFirstBootTotp = true;
@@ -468,6 +480,20 @@
   }
 
   onMount(() => {
+    // Google sign-in returns here: session token in the URL fragment
+    // (never sent to a server), flags in the query. Store + strip both.
+    const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
+    const googleToken = hash.get('osp_token');
+    const params = new URLSearchParams(location.search);
+    if (googleToken) saveEdgeToken(googleToken);
+    if (params.get('set_local_password') === '1') showSetLocalPassword = true;
+    if (params.get('auth_error')) {
+      authError = params.get('auth_error');
+      showAuthPanel = true;
+    }
+    if (googleToken || params.has('auth') || params.has('auth_error')) {
+      history.replaceState(null, '', location.pathname);
+    }
     applyTheme(theme);
     scheduleEdgeTokenRefresh();
     restartLiveStream();
@@ -789,7 +815,7 @@
         </div>
       </div>
       <div class="version mono">
-        OpenSolarPi v{snap?.system.version ?? '0.1.0'}
+        OpenSolarPi v{snap?.system.version ?? '0.1.3'}
       </div>
     </div>
   </aside>
@@ -925,25 +951,32 @@
     {/if}
 
     <main class="main" class:alerts-main={activeView === 'alerts'}>
-      {#if activeConn.transport === 'lan' && edgeAuth && !edgeAuth.authenticated && showAuthPanel}
+      {#if activeConn.transport === 'lan' && edgeAuth && ((!edgeAuth.authenticated && showAuthPanel) || showSetLocalPassword)}
         <section class="panel" style="margin-bottom:6px; border-color:var(--solar);">
           <div class="panel-header">
             <div>
               <h2 class="panel-title">
-                {edgeAuth.setup_required ? 'Pair Your Phone — or Set an Optional Password' : 'Edge Admin Sign In'}
+                {showSetLocalPassword ? 'Set Your Local Password' : edgeAuth.setup_required ? 'Pair Your Phone — Sign In With Google — or Set an Optional Password' : 'Sign In'}
               </h2>
               <div class="panel-sub">
-                {#if edgeAuth.setup_required}
+                {#if showSetLocalPassword}
+                  You're signed in with Google{edgeAuth.owner_email ? ` as ${edgeAuth.owner_email}` : ''}.
+                  Set a local password for offline sign-in — your Gmail address plus this
+                  password works when the Pi has no internet. It is not your Google password;
+                  it is stored hashed on this device only.
+                {:else if edgeAuth.setup_required}
                   No password needed: scan the QR on the Pi's first-run screen with your phone and it pairs automatically — the phone becomes the owner credential. Setting a password below is only an optional fallback.
                   {#if !edgeAuth.local_setup_available}
                     <span style="color:var(--danger);">Setup from this device isn't available right now — open this page from a device on your home network within 24 hours of first boot.</span>
                   {/if}
                 {:else}
-                  This browser isn't paired. Scan the re-pair QR in Settings → Remote on a paired device, or sign in with the optional admin password if one was set.
+                  Sign in with Google when online, or offline with your Gmail address and
+                  local password. A paired phone also works — scan the re-pair QR in
+                  Settings → Remote on a paired device.
                 {/if}
               </div>
             </div>
-            <button class="btn sm" onclick={() => { showAuthPanel = false; showFirstBootTotp = false; }}>Close</button>
+            <button class="btn sm" onclick={() => { showAuthPanel = false; showFirstBootTotp = false; showSetLocalPassword = false; }}>Close</button>
           </div>
           <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end;">
             {#if showFirstBootTotp}
@@ -963,9 +996,28 @@
                 </button>
               </div>
             {:else}
+              {#if !showSetLocalPassword && edgeAuth.google_sign_in_available}
+                <a class="btn primary" href="/api/v1/auth/google/start" style="text-decoration:none;">
+                  Sign in with Google
+                </a>
+              {/if}
+              {#if !showSetLocalPassword && (edgeAuth.local_login_available || edgeAuth.google_sign_in_available)}
+                <div class="field" style="flex:1; min-width:220px;">
+                  <label for="edge-admin-email">Gmail Address (offline local sign-in)</label>
+                  <input
+                    id="edge-admin-email"
+                    class="input"
+                    type="email"
+                    autocomplete="username"
+                    placeholder="you@gmail.com"
+                    bind:value={authEmail}
+                    onkeydown={(e) => e.key === 'Enter' && handleEdgeAuthSubmit()}
+                  />
+                </div>
+              {/if}
               <div class="field" style="flex:1; min-width:220px;">
                 <label for="edge-admin-pw">
-                  {edgeAuth.setup_required ? 'Optional Admin Password (min 8 chars)' : 'Admin Password'}
+                  {showSetLocalPassword ? 'Local Password (min 8 chars)' : edgeAuth.setup_required ? 'Optional Admin Password (min 8 chars)' : 'Local / Admin Password'}
                 </label>
                 <input
                   id="edge-admin-pw"
@@ -976,9 +1028,9 @@
                   onkeydown={(e) => e.key === 'Enter' && handleEdgeAuthSubmit()}
                 />
               </div>
-              {#if edgeAuth.setup_required}
+              {#if edgeAuth.setup_required || showSetLocalPassword}
                 <div class="field" style="flex:1; min-width:220px;">
-                  <label for="edge-admin-pw2">Confirm Admin Password</label>
+                  <label for="edge-admin-pw2">Confirm Password</label>
                   <input
                     id="edge-admin-pw2"
                     class="input"
@@ -1004,7 +1056,7 @@
                 </div>
               {/if}
               <button class="btn primary" onclick={handleEdgeAuthSubmit} disabled={authBusy}>
-                {authBusy ? 'Verifying...' : edgeAuth.setup_required ? 'Set Optional Password & Sign In' : 'Sign In'}
+                {authBusy ? 'Verifying...' : showSetLocalPassword ? 'Save Local Password' : edgeAuth.setup_required && !authEmail.trim() ? 'Set Optional Password & Sign In' : 'Sign In'}
               </button>
             {/if}
           </div>
@@ -1741,7 +1793,7 @@
         <div class="menu-row menu-info"><SoundToggle /></div>
       {/if}
       <div class="menu-foot mono">
-        {siteName} · OpenSolarPi v{snap?.system.version ?? '0.1.0'}
+        {siteName} · OpenSolarPi v{snap?.system.version ?? '0.1.3'}
       </div>
     </div>
   {/if}

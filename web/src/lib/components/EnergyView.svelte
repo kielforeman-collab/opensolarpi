@@ -275,10 +275,11 @@
     align-items: flex-end;
     gap: 10px;
     height: 170px;
-    padding: 18px 20px 6px;
+    padding: 18px 4px 6px;
   }
   .bar-col {
-    flex: 1;
+    flex: 1 1 0;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
