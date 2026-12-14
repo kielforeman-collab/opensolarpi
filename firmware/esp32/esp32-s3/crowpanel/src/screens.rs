@@ -94,8 +94,6 @@ pub struct Ui {
     pub drawer_open: bool,
     /// Battery detail page: 0 = packs 1-5, 1 = packs 6-10.
     pub battery_page: u8,
-    /// Milliseconds since boot, for the flow-dot crawl (colour themes).
-    pub anim_ms: u64,
     /// Network screen tab: 0 WIFI, 1 MQTT, 2 UPDATE.
     pub net_tab: u8,
     /// Inverter detail page.
@@ -109,7 +107,6 @@ impl Default for Ui {
             theme: Theme::Light,
             drawer_open: false,
             battery_page: 0,
-            anim_ms: 0,
             net_tab: 0,
             detail_page: 0,
         }
@@ -209,12 +206,14 @@ impl Layout {
         Self {
             hamburger: Rect::new(12, 6, 44, 44),
             // No bottom tab bar: flow cards fill strip..CONTENT_BOTTOM
-            // (56..468), two 200 px rows with a 12 px gap.
-            flow_solar: Rect::new(12, 56, 216, 200),
-            flow_inv: Rect::new(244, 56, 312, 200),
-            flow_home: Rect::new(572, 56, 216, 200),
-            flow_gen: Rect::new(12, 268, 216, 200),
-            flow_batt: Rect::new(244, 268, 544, 200),
+            // (56..468), two 202 px rows with an 8 px gap (the old
+            // 12/16 px gaps held the connector arrows, removed Dec 13;
+            // side cards took the reclaimed width).
+            flow_solar: Rect::new(12, 56, 220, 202),
+            flow_inv: Rect::new(244, 56, 312, 202),
+            flow_home: Rect::new(568, 56, 220, 202),
+            flow_gen: Rect::new(12, 266, 220, 202),
+            flow_batt: Rect::new(244, 266, 544, 202),
             gen_button: Rect::new(24, 354, 180, 56),
             // Large pill pager buttons (Kiel, Dec 11): 150x72 touch
             // targets filling the row between the pack cards (end
@@ -472,12 +471,12 @@ fn render_strip(fb: &mut Fb, s: &m::SystemState, _ui: &Ui, pal: &Palette) {
 // Flow (home)
 // ---------------------------------------------------------------------------
 
-fn render_flow(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
+fn render_flow(fb: &mut Fb, s: &m::SystemState, _ui: &Ui, pal: &Palette) {
     let lay = Layout::for_800x480();
 
-    // Flow lines BEHIND the cards (visible only in the gaps, as in the
-    // mockup). Arrowheads point into the receiving node.
-    draw_flow_lines(fb, s, ui, pal);
+    // No connector arrows between cards (Kiel, Dec 13): the generator
+    // arrow pointed up into Solar, and the rest were barely visible.
+    // Direction is carried by the card words (CHARGING, STANDBY, ...).
 
     // Solar (top-left).
     let r = lay.flow_solar;
@@ -675,57 +674,6 @@ fn render_flow(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         None => "NOT CHARGING - RESERVE 20%".to_string(),
     };
     fb.text(r.x + 166, r.y + 178, &eta_line, 2, pal.muted);
-}
-
-/// Flow lines in the gaps between cards, with arrowheads. Colour themes
-/// add crawling dots on the active paths; E-ink is static arrowheads.
-fn draw_flow_lines(fb: &mut Fb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
-    // Segments are source -> target, so the crawl dot and the arrowhead
-    // both travel toward the receiving node.
-    let running = demo::gen_running(s.gen_kw);
-    let (dir_word, _) = demo::batt_direction(s.batt_kw);
-    let charging = dir_word == "CHARGING";
-    // Solar and home segments are live only while those readings exist
-    // and flow: a "— KW" card must not sit at the end of a crawling
-    // dot. (Demo data is always live, so demo renders are unchanged.)
-    let solar_live = s.solar_kw.is_some_and(|kw| kw > 0.0);
-    let home_live = s.load_kw.is_some_and(|kw| kw > 0.0);
-    let segs: [(i32, i32, i32, i32, u16, bool, &str); 4] = [
-        (228, 156, 242, 156, pal.solar, solar_live, "right"), // solar -> inverter
-        (556, 156, 570, 156, pal.home, home_live, "right"),   // inverter -> home
-        (400, 256, 400, 268, pal.batt, charging, "down"),     // inverter -> battery
-        (120, 268, 120, 256, pal.gen, running, "up"),         // generator -> inverter
-    ];
-    for (x0, y0, x1, y1, c, active, dir) in segs {
-        if active {
-            fb.line(x0, y0, x1, y1, c, false);
-        } else {
-            // Idle path: dashed (E-ink) or thin muted (colour themes).
-            if pal.outline_w > 1 {
-                fb.line_dashed(x0, y0, x1, y1, c, 4);
-            } else {
-                fb.line(x0, y0, x1, y1, pal.muted, false);
-            }
-        }
-        // Arrowhead at the receiving end, fully inside the gap.
-        let (ax, ay) = match dir {
-            "right" => (x1 - 4, y1),
-            "down" => (x1, y1 - 4),
-            _ => (x1, y1 + 4), // "up": apex points up, base below
-        };
-        fb.triangle(ax, ay, 4, dir, c);
-        // Crawling dot on active paths (colour themes only).
-        if pal.flow_dots && active {
-            let len = ((x1 - x0).abs() + (y1 - y0).abs()).max(1);
-            let t = ((ui.anim_ms / 60) % len as u64) as i32;
-            let (dx, dy) = if x1 != x0 {
-                (x0 + t * (x1 - x0).signum(), y0)
-            } else {
-                (x0, y0 + t * (y1 - y0).signum())
-            };
-            fb.disc(dx, dy, 3, c);
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------

@@ -52,7 +52,6 @@ impl Theme {
                 accent: rgb565(0x0e, 0x74, 0x90),
                 warn: rgb565(0xd9, 0x77, 0x06),
                 outline_w: 1,
-                flow_dots: true,
             },
             Theme::Dark => Palette {
                 bg: rgb565(0x0f, 0x16, 0x1d),
@@ -78,7 +77,6 @@ impl Theme {
                 accent: rgb565(0x38, 0xb6, 0xd3),
                 warn: rgb565(0xf5, 0xa6, 0x23),
                 outline_w: 1,
-                flow_dots: true,
             },
             Theme::EInk => Palette {
                 // Pure black on white. Every node colour is black; state
@@ -106,7 +104,6 @@ impl Theme {
                 accent: rgb565(0x00, 0x00, 0x00),
                 warn: rgb565(0x00, 0x00, 0x00),
                 outline_w: 3,
-                flow_dots: false,
             },
         }
     }
@@ -142,8 +139,6 @@ pub struct Palette {
     pub warn: u16,
     /// Card outline thickness (1 colour themes, 3 E-ink).
     pub outline_w: i32,
-    /// Animated crawling dots on the flow lines (colour themes only).
-    pub flow_dots: bool,
 }
 
 #[cfg(test)]
@@ -156,7 +151,6 @@ mod tests {
         assert_eq!(p.bg, rgb565(0xf6, 0xf8, 0xf9));
         assert_eq!(p.solar, rgb565(0xd9, 0x77, 0x06));
         assert_eq!(p.outline_w, 1);
-        assert!(p.flow_dots);
     }
 
     #[test]
@@ -167,13 +161,12 @@ mod tests {
     }
 
     #[test]
-    fn eink_is_pure_black_on_white_with_thick_outlines_and_no_dots() {
+    fn eink_is_pure_black_on_white_with_thick_outlines() {
         let p = Theme::EInk.palette();
         assert_eq!(p.bg, rgb565(0xff, 0xff, 0xff));
         assert_eq!(p.ink, rgb565(0x00, 0x00, 0x00));
         assert_eq!(p.solar, rgb565(0x00, 0x00, 0x00));
         assert_eq!(p.outline_w, 3);
-        assert!(!p.flow_dots);
     }
 
     #[test]

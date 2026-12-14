@@ -90,11 +90,13 @@ impl Layout {
             hamburger: Rect::new(16, 8, 56, 56),
             // No bottom tabbar: content runs to a 16 px bottom
             // margin, cards and type scaled up to fill the height.
-            flow_solar: Rect::new(16, 88, 384, 336),
-            flow_inv: Rect::new(416, 88, 448, 336),
-            flow_home: Rect::new(880, 88, 384, 336),
-            flow_gen: Rect::new(16, 440, 384, 344),
-            flow_batt: Rect::new(416, 440, 848, 344),
+            // Gaps shrunk after the connector arrows were removed
+            // (Dec 13); side cards took the reclaimed width.
+            flow_solar: Rect::new(16, 88, 388, 338),
+            flow_inv: Rect::new(416, 88, 448, 338),
+            flow_home: Rect::new(876, 88, 388, 338),
+            flow_gen: Rect::new(16, 438, 388, 346),
+            flow_batt: Rect::new(416, 438, 848, 346),
             gen_button: Rect::new(40, 585, 260, 72),
             // Large pill pager buttons (Kiel, Dec 11): 200x72 touch
             // targets filling the row below the pack cards (end
@@ -313,12 +315,11 @@ fn render_strip(fb: &mut CrowFb, s: &m::SystemState, _ui: &Ui, pal: &Palette) {
 // Flow (home)
 // ---------------------------------------------------------------------------
 
-fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
+fn render_flow(fb: &mut CrowFb, s: &m::SystemState, _ui: &Ui, pal: &Palette) {
     let lay = Layout::for_1280x800();
 
-    // Flow lines BEHIND the cards (visible only in the gaps, as in the
-    // mockup). Arrowheads point into the receiving node.
-    draw_flow_lines(fb, s, ui, pal);
+    // No connector arrows between cards (Kiel, Dec 13) — see the
+    // CrowPanel screens.rs note. Direction is in the card words.
 
     // Solar (top-left): all four strings individually - strings appear
     // only here, never on the inverter card.
@@ -540,52 +541,6 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         None => format!("BUS {} V - NOT CHARGING", fmt1(s.batt_v)),
     };
     fb.text(r.x + 280, r.y + 282, &eta_line, 4, pal.muted);
-}
-
-/// Flow lines in the gaps between cards, with arrowheads. Colour themes
-/// add crawling dots on the active paths; E-ink is static arrowheads.
-fn draw_flow_lines(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
-    // Segments are source -> target, so the crawl dot and the arrowhead
-    // both travel toward the receiving node.
-    let running = demo::gen_running(s.gen_kw);
-    let (dir_word, _) = demo::batt_direction(s.batt_kw);
-    let charging = dir_word == "CHARGING";
-    let segs: [(i32, i32, i32, i32, u16, bool, &str); 4] = [
-        (400, 256, 414, 256, pal.solar, true, "right"), // solar -> inverter
-        (866, 256, 878, 256, pal.home, true, "right"),  // inverter -> home
-        (640, 426, 640, 438, pal.batt, charging, "down"), // inverter -> battery
-        (208, 438, 208, 426, pal.gen, running, "up"),   // generator -> inverter
-    ];
-    for (x0, y0, x1, y1, c, active, dir) in segs {
-        if active {
-            fb.line(x0, y0, x1, y1, c, false);
-        } else {
-            // Idle path: dashed (E-ink) or thin muted (colour themes).
-            if pal.outline_w > 1 {
-                fb.line_dashed(x0, y0, x1, y1, c, 5);
-            } else {
-                fb.line(x0, y0, x1, y1, pal.muted, false);
-            }
-        }
-        // Arrowhead at the receiving end, fully inside the gap.
-        let (ax, ay) = match dir {
-            "right" => (x1 - 5, y1),
-            "down" => (x1, y1 - 5),
-            _ => (x1, y1 + 5), // "up": apex points up, base below
-        };
-        fb.triangle(ax, ay, 5, dir, c);
-        // Crawling dot on active paths (colour themes only).
-        if pal.flow_dots && active {
-            let len = ((x1 - x0).abs() + (y1 - y0).abs()).max(1);
-            let t = ((ui.anim_ms / 60) % len as u64) as i32;
-            let (dx, dy) = if x1 != x0 {
-                (x0 + t * (x1 - x0).signum(), y0)
-            } else {
-                (x0, y0 + t * (y1 - y0).signum())
-            };
-            fb.disc(dx, dy, 4, c);
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
