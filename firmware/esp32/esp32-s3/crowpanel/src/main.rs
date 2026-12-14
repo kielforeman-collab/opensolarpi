@@ -53,8 +53,9 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::cpu::{CpuMeter, CpuTemp};
-// Demo data is host-render only; firmware never shows sample numbers.
-#[cfg(not(target_os = "espidf"))]
+// Demo reshaping on brand cycle compiles everywhere (demo_mode is
+// never set on firmware, so sample numbers never show there); the
+// host render main also uses it for the sample day. Matches AGC.
 use open_solar_esp32_common::demo;
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::gateway::{shared_baud_switch, Gateway, PollPlan, StepOutcome};
