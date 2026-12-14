@@ -126,6 +126,26 @@ impl AppConfig {
         ];
         cfg
     }
+    /// Demo inverter selection for the sim rig (Kiel, Dec 13 2026):
+    /// the primary simulated inverter follows the pick, so the
+    /// daemon/egui/web demo shows that inverter's model, strings and
+    /// metrics. Only profiles the bundled simulator actually answers
+    /// are selectable; anything else falls back to the RX-12K rig.
+    /// Fresh-database seeding only — this never rewrites a stored
+    /// (live) config.
+    pub fn sim_rig_with_inverter(profile_id: &str) -> Self {
+        let mut cfg = Self::sim_rig();
+        let (name, profile) = match profile_id {
+            "sunon12_deye_sg01lp1" | "deye" | "sunon12" => {
+                ("RUiXU SUNON 12", "sunon12_deye_sg01lp1")
+            }
+            "eg4_12000xp_luxpower" | "eg4" => ("EG4 12000XP", "eg4_12000xp_luxpower"),
+            _ => ("RUiXU RX-12K", "ruixu_rx12k_saj_h2"),
+        };
+        cfg.devices[0].name = name.into();
+        cfg.devices[0].profile_id = profile.into();
+        cfg
+    }
 }
 
 /// Sentinel returned by `GET /api/v1/config` for any configured secret field.
@@ -1555,6 +1575,19 @@ mod tests {
     }
 
     #[test]
+    fn sim_rig_inverter_selection_follows_pick() {
+        let cfg = AppConfig::sim_rig_with_inverter("sunon12_deye_sg01lp1");
+        assert_eq!(cfg.devices[0].profile_id, "sunon12_deye_sg01lp1");
+        assert_eq!(cfg.devices[0].name, "RUiXU SUNON 12");
+        // Battery + second inverter unchanged; unknown picks fall back.
+        assert_eq!(cfg.devices[2].profile_id, "ruixu_rxlfp48100");
+        let cfg = AppConfig::sim_rig_with_inverter("victron_venus_vebus");
+        assert_eq!(cfg.devices[0].profile_id, "ruixu_rx12k_saj_h2");
+        // Selection is a seeding choice only: Default stays device-free.
+        assert!(AppConfig::default().devices.is_empty());
+    }
+
+    #[test]
     fn default_config_round_trips_through_serde_with_empty_devices() {
         let cfg = AppConfig::default();
         let json = serde_json::to_string(&cfg).unwrap();
@@ -1569,10 +1602,7 @@ mod tests {
         // without it -> None, so OTA apply fails closed.
         let def = ApplianceConfig::default();
         match option_env!("OPENSOLAR_OTA_MLDSA87_PUBLIC_KEY_HEX") {
-            Some(v) => assert_eq!(
-                def.ota_mldsa87_public_key_hex.as_deref(),
-                Some(v.trim())
-            ),
+            Some(v) => assert_eq!(def.ota_mldsa87_public_key_hex.as_deref(), Some(v.trim())),
             None => assert_eq!(def.ota_mldsa87_public_key_hex, None),
         }
     }

@@ -6,6 +6,10 @@
 //! Usage:
 //!   cargo run --release [-- --out DIR] [--all | --screen N] [--small] [--light]
 //!   cargo run --release [-- --out DIR] --live
+//!   cargo run --release [-- --out DIR] [--inverter KEY] [--battery KEY]
+//! `--inverter`/`--battery` pick the demo brands (registry keys, e.g.
+//! deye for SUNON 12); the demo day, strings and detail rows follow
+//! the selection, exactly as cycling the picker in demo mode does.
 //! Defaults: --all into `out/` next to this binary's crate dir.
 //! Renders every screen at 1280x800 dark, every screen at 640x480 dark,
 //! the flow screen in light mode, plus interaction shots (menu open,
@@ -299,6 +303,8 @@ fn main() {
     let mut small_only = false;
     let mut light_only = false;
     let mut live = false;
+    let mut demo_inverter: Option<String> = None;
+    let mut demo_battery: Option<String> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -313,6 +319,14 @@ fn main() {
             "--small" => small_only = true,
             "--light" => light_only = true,
             "--live" => live = true,
+            "--inverter" => {
+                i += 1;
+                demo_inverter = Some(args[i].clone());
+            }
+            "--battery" => {
+                i += 1;
+                demo_battery = Some(args[i].clone());
+            }
             _ => {}
         }
         i += 1;
@@ -323,7 +337,13 @@ fn main() {
     let window = platform.window.clone();
     slint::platform::set_platform(Box::new(platform)).unwrap();
     let ui = MainWindow::new().unwrap();
-    let sim = Arc::new(Sim::new(m::sample_state()));
+    let demo_sel = open_solar_esp32_common::selection::BrandSelection::from_keys(
+        demo_inverter.as_deref(),
+        demo_battery.as_deref(),
+    );
+    let mut demo_state = open_solar_esp32_common::demo::sample_state_for(&demo_sel);
+    open_solar_esp32_common::demo::tick_demo(&mut demo_state, 120.0);
+    let sim = Arc::new(Sim::new(demo_state));
     wire_callbacks(&ui, sim.clone());
 
     if live {
@@ -672,7 +692,11 @@ fn main() {
         (640, 480, false, true, false, "mqtt-settings-640x480.png"),
     ] {
         sim.with_state(|s| {
-            *s = m::sample_state();
+            let sel = open_solar_esp32_common::selection::BrandSelection::from_keys(
+                Some(&s.inverter_brand),
+                Some(&s.battery_brand),
+            );
+            *s = open_solar_esp32_common::demo::sample_state_for(&sel);
             s.crow_mode = false;
             s.screen = m::Screen::Settings;
             s.settings_tab = 2;
@@ -717,7 +741,11 @@ fn main() {
         (640, 480, false, true, false, "update-settings-640x480.png"),
     ] {
         sim.with_state(|s| {
-            *s = m::sample_state();
+            let sel = open_solar_esp32_common::selection::BrandSelection::from_keys(
+                Some(&s.inverter_brand),
+                Some(&s.battery_brand),
+            );
+            *s = open_solar_esp32_common::demo::sample_state_for(&sel);
             s.crow_mode = false;
             s.screen = m::Screen::Settings;
             s.settings_tab = 3;
@@ -741,7 +769,11 @@ fn main() {
     // OTA host editor callback pass: clear, type a new host, commit;
     // CHECK in the simulator fails honestly (no daemon).
     sim.with_state(|s| {
-        *s = m::sample_state();
+        let sel = open_solar_esp32_common::selection::BrandSelection::from_keys(
+            Some(&s.inverter_brand),
+            Some(&s.battery_brand),
+        );
+        *s = open_solar_esp32_common::demo::sample_state_for(&sel);
         s.crow_mode = false;
         s.screen = m::Screen::Settings;
         s.settings_tab = 3;
@@ -769,7 +801,11 @@ fn main() {
     }
     // MQTT editor callback pass: type a new host, walk fields, commit.
     sim.with_state(|s| {
-        *s = m::sample_state();
+        let sel = open_solar_esp32_common::selection::BrandSelection::from_keys(
+            Some(&s.inverter_brand),
+            Some(&s.battery_brand),
+        );
+        *s = open_solar_esp32_common::demo::sample_state_for(&sel);
         s.crow_mode = false;
         s.screen = m::Screen::Settings;
         s.settings_tab = 2;
@@ -809,6 +845,67 @@ fn main() {
             "drawer opens MQTT tab"
         );
         assert_eq!(state.screen, m::Screen::Settings);
+    }
+
+    // --- demo inverter selection (Dec 13): SUNON 12 and RX-12K demo
+    // days side by side — Flow, Inverter detail and the drawer brand
+    // picker at 1280x800, Flow + detail at 640x480. Cycling the
+    // picker in demo must re-shape strings/detail rows, not just the
+    // title.
+    for (key, want_strings) in [("deye", 2usize), ("ruixu", 4usize)] {
+        sim.with_state(|s| {
+            let sel = open_solar_esp32_common::selection::BrandSelection::from_keys(
+                Some(key),
+                Some("ruixu"),
+            );
+            *s = open_solar_esp32_common::demo::sample_state_for(&sel);
+            open_solar_esp32_common::demo::tick_demo(s, 120.0);
+            s.crow_mode = true;
+            s.light_theme = true;
+            s.eink_theme = false;
+            s.small_layout = false;
+        });
+        {
+            let state = sim.snapshot();
+            assert!(state.demo_mode && state.gen_locked);
+            assert_eq!(
+                state.strings.iter().flatten().count(),
+                want_strings,
+                "{key}"
+            );
+            assert!(!state.detail_rows.is_empty(), "{key} demo detail rows");
+        }
+        for (screen, name, drawer) in [
+            (m::CrowScreen::Flow, "flow", false),
+            (m::CrowScreen::Inverter, "inverter-detail", false),
+            (m::CrowScreen::Flow, "drawer", true),
+        ] {
+            sim.with_state(|s| {
+                s.crow_screen = screen;
+                s.crow_drawer_open = drawer;
+                s.small_layout = false;
+                s.now_ms = 10_000;
+                s.mark_all_live();
+            });
+            let state = sim.snapshot();
+            let path = out_dir.join(format!("demo-{key}-{name}-1280x800-light.png"));
+            render(&ui, &window, &state, 1280, 800, path.to_str().unwrap());
+        }
+        for (screen, name) in [
+            (m::CrowScreen::Flow, "flow"),
+            (m::CrowScreen::Inverter, "inverter-detail"),
+        ] {
+            sim.with_state(|s| {
+                s.crow_screen = screen;
+                s.crow_drawer_open = false;
+                s.small_layout = true;
+                s.now_ms = 10_000;
+                s.mark_all_live();
+            });
+            let state = sim.snapshot();
+            let path = out_dir.join(format!("demo-{key}-{name}-640x480-light.png"));
+            render(&ui, &window, &state, 640, 480, path.to_str().unwrap());
+        }
     }
 
     println!("done — screenshots in {}", out_dir.display());
@@ -1003,7 +1100,13 @@ mod tests {
         let window = platform.window.clone();
         slint::platform::set_platform(Box::new(platform)).unwrap();
         let ui = MainWindow::new().unwrap();
-        let sim = Arc::new(Sim::new(m::sample_state()));
+        let demo_sel = open_solar_esp32_common::selection::BrandSelection::from_keys(
+            demo_inverter.as_deref(),
+            demo_battery.as_deref(),
+        );
+        let mut demo_state = open_solar_esp32_common::demo::sample_state_for(&demo_sel);
+        open_solar_esp32_common::demo::tick_demo(&mut demo_state, 120.0);
+        let sim = Arc::new(Sim::new(demo_state));
         let probe = Arc::new(ProbeActions {
             inner: sim.clone(),
             lock_free_during_callback: AtomicBool::new(false),

@@ -188,6 +188,10 @@ fn apply_action(
                 BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
             sel.cycle_inverter(1);
             state.inverter_brand = sel.inverter.to_string();
+            // Demo follows the pick (Dec 13); live reselects gateway.
+            if state.demo_mode {
+                demo::apply_demo_selection(state, &sel);
+            }
             true
         }
         Action::CycleBattery => {
@@ -195,6 +199,9 @@ fn apply_action(
                 BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
             sel.cycle_battery(1);
             state.battery_brand = sel.battery.to_string();
+            if state.demo_mode {
+                demo::apply_demo_selection(state, &sel);
+            }
             true
         }
         // Handled by the caller (needs the UiMode): switch UIs.
@@ -269,6 +276,10 @@ fn apply_crow_action(
                 BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
             sel.cycle_inverter(1);
             state.inverter_brand = sel.inverter.to_string();
+            // Demo follows the pick (Dec 13); live reselects gateway.
+            if state.demo_mode {
+                demo::apply_demo_selection(state, &sel);
+            }
             true
         }
         CA::CycleBattery => {
@@ -276,6 +287,9 @@ fn apply_crow_action(
                 BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
             sel.cycle_battery(1);
             state.battery_brand = sel.battery.to_string();
+            if state.demo_mode {
+                demo::apply_demo_selection(state, &sel);
+            }
             true
         }
         CA::GenLocked | CA::GenStart | CA::GenStop => false,
@@ -775,7 +789,7 @@ fn main() -> anyhow::Result<()> {
 /// and keyboard overlays in both UIs at both sizes.
 #[cfg(not(target_os = "espidf"))]
 fn main() {
-    let mut state = m::sample_state();
+    let mut state = demo::sample_state_for(&BrandSelection::default());
     demo::tick_demo(&mut state, 120.0);
     state.cpu_temp_c = Some(42.0);
     let out = std::path::Path::new("out");
@@ -884,6 +898,53 @@ fn main() {
         if fb.clipped {
             eprintln!("FAIL: crow generator running clipped at {}x{}", w, h);
             failed = true;
+        }
+    }
+    // Demo inverter selection (Dec 13): SUNON 12 + RX-12K demo days
+    // in both UIs — Crow Flow/Inverter/drawer + AGC Flow/Inverter —
+    // both sizes, Light (Crow) so the DEMO labelling reads clearly.
+    for key in ["deye", "ruixu"] {
+        let sel = BrandSelection::from_keys(Some(key), Some("ruixu"));
+        let mut demo_state = demo::sample_state_for(&sel);
+        demo::tick_demo(&mut demo_state, 120.0);
+        demo_state.cpu_temp_c = Some(42.0);
+        assert!(demo_state.demo_mode && !demo_state.detail_rows.is_empty());
+        for (w, h) in [(1280usize, 800usize), (800, 480)] {
+            for (sc, drawer) in [
+                (crow_screens::CrowScreen::Flow, false),
+                (crow_screens::CrowScreen::Inverter, false),
+                (crow_screens::CrowScreen::Flow, true),
+            ] {
+                let mut fb = Fb::new_sized(w, h);
+                let ui = crow_screens::Ui {
+                    screen: sc,
+                    theme: crow_theme::Theme::Light,
+                    drawer_open: drawer,
+                    ..Default::default()
+                };
+                crow_screens::render(&mut fb, &demo_state, &ui);
+                let name = format!(
+                    "demo-{key}-crow-{:?}{}-light-{w}x{h}.ppm",
+                    sc,
+                    if drawer { "-drawer" } else { "" }
+                )
+                .to_lowercase();
+                write_ppm(&out.join(name), &fb);
+                if fb.clipped {
+                    eprintln!("FAIL: demo {key} crow {sc:?} clipped at {w}x{h}");
+                    failed = true;
+                }
+            }
+            for sc in AgcScreen::ALL {
+                let mut fb = Fb::new_sized(w, h);
+                render(&mut fb, &demo_state, sc, false, &network::NetUi::default());
+                let name = format!("demo-{key}-agc-{:?}-{w}x{h}.ppm", sc).to_lowercase();
+                write_ppm(&out.join(name), &fb);
+                if fb.clipped {
+                    eprintln!("FAIL: demo {key} agc {sc:?} clipped at {w}x{h}");
+                    failed = true;
+                }
+            }
         }
     }
     // Sunon 12 fixture: Flow + Inverter detail + drawer, both sizes.

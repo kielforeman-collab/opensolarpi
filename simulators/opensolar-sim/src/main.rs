@@ -8,7 +8,7 @@ use tokio::sync::RwLock;
 #[derive(Parser, Debug)]
 #[command(
     name = "opensolar-sim",
-    about = "Virtual Modbus TCP hardware simulators for RUiXU RX-12K, EG4 12000XP, and 16S LiFePO4 BMS"
+    about = "Virtual Modbus TCP hardware simulators for RUiXU RX-12K / SUNON 12 (demo-selectable, same port), EG4 12000XP, and 16S LiFePO4 BMS"
 )]
 struct Args {
     #[arg(long, default_value = "127.0.0.1")]
@@ -134,7 +134,8 @@ async fn main() -> Result<()> {
                 let (rx_batt_w, rx_grid_w, rx_dev_mode) = if rx_grid_chg == 1 || rx_work_mode == 1 {
                     // Grid Charge / TOU active
                     let batt = (rx_surplus + 2200.0).clamp(-4500.0, 5000.0);
-                    let grid = (rx_load_total + rx_smart_load + batt - rx_pv_total).max(-rx_export_limit);
+                    let grid =
+                        (rx_load_total + rx_smart_load + batt - rx_pv_total).max(-rx_export_limit);
                     (batt, grid, 4u16)
                 } else if rx_work_mode == 3 {
                     // Off-Grid Backup
@@ -224,6 +225,60 @@ async fn main() -> Result<()> {
                     h.insert(16436, (402.5 * 10.0) as u16);
                 }
 
+                // SUNON 12 (Deye SG01LP1 proxy) demo values in the same
+                // bank's low holding registers (Dec 13 2026 demo
+                // inverter selection): when the daemon's sim rig picks
+                // the SUNON 12 profile for port 15020, these are the
+                // registers it polls. Two PV strings sum to the array
+                // total; load L1+L2 = load total; battery power/current
+                // raw sign is inverted per the Deye map (positive =
+                // discharging on the wire).
+                {
+                    let mut b = rx.write().await;
+                    let h = &mut b.holding;
+                    let pv1 = rx_pv_total * 0.55;
+                    let pv2 = rx_pv_total * 0.45;
+                    h.insert(53, 12000); // max solar power setting, W
+                    h.insert(59, 2); // overall state
+                    h.insert(70, 94); // daily battery charge 9.4 kWh
+                    h.insert(71, 71); // daily battery discharge 7.1 kWh
+                    h.insert(76, 0); // daily grid import
+                    h.insert(77, 0); // daily grid export
+                    h.insert(79, 0); // grid frequency: off-grid
+                    h.insert(84, 186); // daily load 18.6 kWh
+                    h.insert(90, 1385); // DC transformer temp 38.5 C
+                    h.insert(91, 1410); // radiator temp 41.0 C
+                    h.insert(95, 1240); // environment temp 24.0 C
+                    h.insert(103, 0); // fault code: none
+                    h.insert(108, 318); // daily PV generation 31.8 kWh
+                    h.insert(109, 3650); // PV1 voltage 365.0 V
+                    h.insert(110, ((pv1 / 365.0) * 10.0).round() as u16);
+                    h.insert(111, 3440); // PV2 voltage 344.0 V
+                    h.insert(112, ((pv2 / 344.0) * 10.0).round() as u16);
+                    h.insert(150, 0); // grid voltage: off-grid
+                    h.insert(154, 2401); // inverter voltage 240.1 V
+                    h.insert(166, 0); // generator/AUX power
+                    h.insert(167, 0); // grid L1 power
+                    h.insert(168, 0); // grid L2 power
+                    h.insert(169, 0); // total active grid power
+                    h.insert(175, rx_load_total.round() as u16); // inverter power
+                    h.insert(176, rx_load_l1.round() as u16); // load L1
+                    h.insert(177, rx_load_l2.round() as u16); // load L2
+                    h.insert(178, rx_load_total.round() as u16); // load total
+                    h.insert(182, 1245); // battery temp 24.5 C
+                    h.insert(183, (batt_v * 100.0).round() as u16);
+                    h.insert(184, soc_pct.round() as u16);
+                    h.insert(186, pv1.round() as u16); // PV1 power
+                    h.insert(187, pv2.round() as u16); // PV2 power
+                    h.insert(190, ((-rx_batt_w).round() as i16) as u16);
+                    h.insert(191, (((-rx_batt_a) * 100.0).round() as i16) as u16);
+                    h.insert(192, 6000); // load frequency 60.00 Hz
+                    h.insert(193, 6000); // inverter frequency
+                    h.insert(194, 0); // grid connected: no
+                    h.insert(210, 250); // max charge current setting, A
+                    h.insert(211, 272); // max discharge current setting, A
+                }
+
                 // Update EG4 12000XP input registers (rebuilt map, official
                 // EG4 18KPV protocol Tables 7-9). Battery SOC/SOH share addr
                 // 5 as a packed byte pair; battery/grid power are split
@@ -280,7 +335,7 @@ async fn main() -> Result<()> {
                     i.insert(106, 47); // battery cycle count
                     i.insert(107, (batt_v * 10.0) as u16); // battery voltage sample
                     i.insert(108, 320); // inverter BT temp 32.0 C
-                    // Generator (idle) + EPS split-phase legs.
+                                        // Generator (idle) + EPS split-phase legs.
                     i.insert(120, (201.3 * 10.0) as u16); // half bus voltage
                     i.insert(121, 0); // gen voltage
                     i.insert(122, 0); // gen frequency
@@ -316,8 +371,8 @@ async fn main() -> Result<()> {
 
                     let avg_cell_mv = (batt_v * 1000.0) / 16.0;
                     let offsets: [f64; 16] = [
-                        -4.0, 2.0, -1.0, 6.0, -3.0, 1.0, 4.0, -7.0, 0.0, 3.0, -2.0, 8.0, -5.0,
-                        2.0, -1.0, 5.0,
+                        -4.0, 2.0, -1.0, 6.0, -3.0, 1.0, 4.0, -7.0, 0.0, 3.0, -2.0, 8.0, -5.0, 2.0,
+                        -1.0, 5.0,
                     ];
                     for (idx, off) in offsets.iter().enumerate() {
                         let jitter = ((phase + idx as f64) * 1.7).sin() * 2.0;
