@@ -64,3 +64,63 @@ Notes:
 - Honest gaps, staged not built: PQ/hybrid TLS (ML-KEM-1024), passkeys,
   and migrating the Ed25519 device identity itself to ML-DSA-87 (it is
   still used for device identity signing, no longer for wrapping keys).
+
+## Google sign-in online + local password offline (Dec 14 2026)
+
+Kiel's direction: sign in with Google when online — the username is the
+Gmail address, no invented username/password — and a local password
+fallback when the Pi has no internet.
+
+- **Online:** "Sign in with Google" (OIDC authorization-code flow with
+  PKCE S256, state + nonce, scopes `openid email`). The ID token is
+  validated via Google's tokeninfo endpoint plus local aud/iss/exp/
+  nonce/email_verified checks; success mints the usual `osp2` session.
+  No Google password or refresh token is ever stored.
+- **First sign-in** creates the owner account (email + Google `sub` in
+  SQLite KV) and the UI prompts once to set a **local fallback
+  password** — not the Google password, Argon2id-hashed on device
+  (`POST /api/v1/auth/local-password`, authenticated session only).
+- **Offline:** `POST /api/v1/auth/login` with `{email, password}` —
+  Gmail address + local password. Same rate limiting as admin login.
+  The legacy admin-password/bootstrap login and paired-device tokens
+  keep working unchanged.
+- **First-claim guard:** the first Google account to sign in becomes
+  the owner, so that first sign-in must come from the LAN/tailnet —
+  unless `OPENSOLAR_GOOGLE_ALLOWED_EMAIL` is set, in which case only
+  that Gmail may ever claim or sign in (recommended).
+- `OPENSOLAR_DISABLE_AUTH=1` still disables all gating (demo mode).
+
+### One-time Google Cloud Console setup (owner does this)
+
+Google requires a registered OAuth client; nobody can create it for
+you. Exact steps:
+
+1. Open https://console.cloud.google.com/ and create/select a project
+   (e.g. `opensolarpi`).
+2. **APIs & Services → OAuth consent screen**: User type **External**,
+   app name `OpenSolarPi`, your email for support/developer contact.
+   Add yourself under **Test users** (keeps it in Testing mode — fine
+   for a single-owner device, no Google verification needed).
+3. **APIs & Services → Credentials → Create credentials → OAuth client
+   ID**: Application type **Web application**, name `OpenSolarPi`.
+4. **Authorized redirect URIs** — add exactly the address you open the
+   UI at, plus the callback path. Tailscale HTTPS example:
+   `https://<your-pi>.<your-tailnet>.ts.net/api/v1/auth/google/callback`
+   (enable HTTPS certs + `tailscale serve` on the Pi so that name
+   reaches the daemon). For desktop dev also add:
+   `http://localhost:18081/api/v1/auth/google/callback`
+   (Google allows plain HTTP only for localhost.)
+5. Copy the **Client ID** and **Client secret** into the daemon
+   environment (never commit them):
+
+   ```sh
+   OPENSOLAR_GOOGLE_CLIENT_ID=<client id>
+   OPENSOLAR_GOOGLE_CLIENT_SECRET=<client secret>
+   OPENSOLAR_GOOGLE_REDIRECT_URI=https://<your-pi>.<your-tailnet>.ts.net/api/v1/auth/google/callback
+   OPENSOLAR_GOOGLE_ALLOWED_EMAIL=<your gmail>
+   ```
+
+6. Restart the daemon, open the UI at that same address, click
+   **Sign in with Google**, consent, then set the local password when
+   prompted. Done — online is Google, offline is Gmail + local
+   password.
