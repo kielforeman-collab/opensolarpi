@@ -1100,10 +1100,7 @@ mod tests {
         let window = platform.window.clone();
         slint::platform::set_platform(Box::new(platform)).unwrap();
         let ui = MainWindow::new().unwrap();
-        let demo_sel = open_solar_esp32_common::selection::BrandSelection::from_keys(
-            demo_inverter.as_deref(),
-            demo_battery.as_deref(),
-        );
+        let demo_sel = open_solar_esp32_common::selection::BrandSelection::from_keys(None, None);
         let mut demo_state = open_solar_esp32_common::demo::sample_state_for(&demo_sel);
         open_solar_esp32_common::demo::tick_demo(&mut demo_state, 120.0);
         let sim = Arc::new(Sim::new(demo_state));
