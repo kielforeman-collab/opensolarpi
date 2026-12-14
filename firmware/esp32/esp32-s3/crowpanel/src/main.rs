@@ -193,6 +193,10 @@ fn apply_action(
                 BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
             sel.cycle_inverter(1);
             state.inverter_brand = sel.inverter.to_string();
+            // Demo follows the pick (Dec 13); live reselects gateway.
+            if state.demo_mode {
+                demo::apply_demo_selection(state, &sel);
+            }
             true
         }
         Action::CycleBattery => {
@@ -200,6 +204,9 @@ fn apply_action(
                 BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
             sel.cycle_battery(1);
             state.battery_brand = sel.battery.to_string();
+            if state.demo_mode {
+                demo::apply_demo_selection(state, &sel);
+            }
             true
         }
         Action::NetTab(_)
@@ -723,7 +730,7 @@ fn main() -> anyhow::Result<()> {
 /// (convert with `ffmpeg -i out/x.ppm out/x.png`).
 #[cfg(not(target_os = "espidf"))]
 fn main() {
-    let mut state = m::sample_state();
+    let mut state = demo::sample_state_for(&BrandSelection::default());
     demo::tick_demo(&mut state, 120.0);
     state.cpu_temp_c = Some(42.0);
     let out = std::path::Path::new("out");
@@ -904,6 +911,40 @@ fn main() {
         &mut failed,
     );
     n += 1;
+
+    // --- demo inverter selection (Dec 13): SUNON 12 + RX-12K demo
+    // --- days, Flow/Inverter detail/drawer picker, all themes. The
+    // --- size follows the panel feature (800x480 / 480x320).
+    for key in ["deye", "ruixu"] {
+        let sel = BrandSelection::from_keys(Some(key), Some("ruixu"));
+        let mut demo_state = demo::sample_state_for(&sel);
+        demo::tick_demo(&mut demo_state, 120.0);
+        demo_state.cpu_temp_c = Some(42.0);
+        assert!(demo_state.demo_mode && !demo_state.detail_rows.is_empty());
+        for (sc, drawer) in [
+            (CrowScreen::Flow, false),
+            (CrowScreen::Inverter, false),
+            (CrowScreen::Flow, true),
+        ] {
+            for theme in [Theme::Light, Theme::Dark, Theme::EInk] {
+                let ui = Ui {
+                    screen: sc,
+                    theme,
+                    drawer_open: drawer,
+                    ..Default::default()
+                };
+                let name = format!(
+                    "demo-{key}-crowpanel-{:?}{}-{:?}.ppm",
+                    sc,
+                    if drawer { "-drawer" } else { "" },
+                    theme
+                )
+                .to_lowercase();
+                render_one(&out.join(name), &demo_state, &ui, &mut failed);
+                n += 1;
+            }
+        }
+    }
 
     // --- live pass: the gateway's two host fixtures, Flow/Battery/
     // --- History/Generator x 3 themes. No demo data anywhere: the

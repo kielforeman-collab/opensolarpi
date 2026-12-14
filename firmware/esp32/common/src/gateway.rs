@@ -720,14 +720,21 @@ impl Gateway {
 /// Insert/replace one detail row, keeping register-table order by
 /// first appearance. Values format by unit magnitude; unitless
 /// registers (state/fault/settings enums) show as integers.
-fn upsert_detail(rows: &mut Vec<m::DetailRow>, r: &crate::inverters::Register, value: f32) {
-    let text = if r.unit.is_empty() || r.unit == "%" {
+/// Format one detail-row value exactly as the live decode does.
+/// Shared with the demo generator so demo detail rows read identically
+/// to live ones (same decimals, same unit spacing).
+pub(crate) fn format_detail_value(r: &crate::inverters::Register, value: f32) -> String {
+    if r.unit.is_empty() || r.unit == "%" {
         format!("{:.0}{}", value, if r.unit == "%" { " %" } else { "" })
     } else if value.abs() >= 100.0 {
         format!("{:.0} {}", value, r.unit)
     } else {
         format!("{:.1} {}", value, r.unit)
-    };
+    }
+}
+
+fn upsert_detail(rows: &mut Vec<m::DetailRow>, r: &crate::inverters::Register, value: f32) {
+    let text = format_detail_value(r, value);
     if let Some(row) = rows.iter_mut().find(|row| row.label == r.name) {
         row.value = text;
     } else {

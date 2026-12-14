@@ -192,9 +192,16 @@ pub fn manage(base: String, api: Api, tx: Sender<Msg>) -> DaemonHandle {
             .unwrap_or_else(|| std::path::Path::new("."))
             .join("data");
         let db_path = data_dir.join("opensolarpi.db");
-        let spawned = Command::new(&bin)
-            .arg("--seed-demo-history")
-            .arg("--sim-rig")
+        let mut daemon_cmd = Command::new(&bin);
+        daemon_cmd.arg("--seed-demo-history").arg("--sim-rig");
+        // Demo inverter selection: forward the pick (CLI/env) to the
+        // bundled demo daemon. Fresh demo DB seeding only.
+        if let Ok(inv) = std::env::var("OPENSOLAR_DEMO_INVERTER") {
+            if !inv.trim().is_empty() {
+                daemon_cmd.arg("--sim-inverter").arg(inv.trim());
+            }
+        }
+        let spawned = daemon_cmd
             .arg("--bind")
             .arg(format!("127.0.0.1:{port}"))
             .arg("--db-path")

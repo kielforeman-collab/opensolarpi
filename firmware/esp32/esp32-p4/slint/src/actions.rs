@@ -17,6 +17,7 @@
 //! single simulator test, and its settings/OTA/MQTT/brand logic only
 //! ever compiled in the ESP target build).
 
+use open_solar_esp32_common::demo;
 use open_solar_esp32_common::netsettings;
 use open_solar_esp32_common::selection::BrandSelection;
 use open_solar_esp32_model as m;
@@ -100,6 +101,12 @@ pub fn cycle_inverter_brand(s: &mut S, flags: &mut F) {
     let mut sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
     sel.cycle_inverter(1);
     s.inverter_brand = sel.inverter.to_string();
+    // Demo mode follows the pick (Dec 13): data, strings and detail
+    // rows re-shape to the selected inverter. Live state is untouched
+    // here — the poll thread reselects the gateway instead.
+    if s.demo_mode {
+        demo::apply_demo_selection(s, &sel);
+    }
     dirty(flags);
 }
 
@@ -108,6 +115,9 @@ pub fn cycle_battery_brand(s: &mut S, flags: &mut F) {
     let mut sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
     sel.cycle_battery(1);
     s.battery_brand = sel.battery.to_string();
+    if s.demo_mode {
+        demo::apply_demo_selection(s, &sel);
+    }
     dirty(flags);
 }
 
@@ -476,6 +486,29 @@ mod tests {
         let sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
         assert_eq!(sel.inverter, s.inverter_brand);
         assert_eq!(sel.battery, s.battery_brand);
+    }
+
+    #[test]
+    fn brand_cycle_in_demo_reshapes_data_live_untouched() {
+        // Demo: cycling ruixu -> deye re-shapes strings/detail rows.
+        let (mut s, mut f) = fresh();
+        assert!(s.demo_mode);
+        demo::tick_demo(&mut s, 120.0);
+        assert_eq!(s.strings.iter().flatten().count(), 4);
+        cycle_inverter_brand(&mut s, &mut f);
+        assert_eq!(s.inverter_brand, "deye");
+        assert_eq!(s.strings.iter().flatten().count(), 2);
+        assert!(s.detail_rows.iter().any(|r| r.label == "Load L1 power"));
+        assert!(s.gen_locked);
+        // Live: cycling changes only the key; readings are the
+        // gateway's to clear/reselect, never demo-shaped.
+        let (mut s, mut f) = fresh();
+        s.demo_mode = false;
+        s.solar_kw = Some(1.23);
+        cycle_inverter_brand(&mut s, &mut f);
+        assert_eq!(s.inverter_brand, "deye");
+        assert_eq!(s.solar_kw, Some(1.23));
+        assert!(s.detail_rows.is_empty());
     }
 
     #[test]

@@ -118,6 +118,13 @@ struct Args {
     /// app's bundled-demo mode passes this when it also starts opensolar-sim.
     #[arg(long, env = "OPENSOLAR_SIM_RIG", default_value_t = false)]
     sim_rig: bool,
+    /// Demo inverter selection for the sim rig (Dec 13 2026): profile
+    /// id of the primary simulated inverter, e.g.
+    /// `sunon12_deye_sg01lp1` for the SUNON 12 demo. Only used when
+    /// seeding a fresh database with `--sim-rig`; a stored config is
+    /// never rewritten by this flag.
+    #[arg(long, env = "OPENSOLAR_SIM_INVERTER")]
+    sim_inverter: Option<String>,
 }
 
 /// The PWA shell (`/` / `index.html`, any SPA fallback returning `text/html`)
@@ -172,7 +179,9 @@ async fn main() -> Result<()> {
             // localhost simulator rig with --sim-rig / OPENSOLAR_SIM_RIG=1.
             let default_cfg = if args.sim_rig {
                 tracing::info!("No stored config: seeding developer simulator rig (--sim-rig)");
-                AppConfig::sim_rig()
+                AppConfig::sim_rig_with_inverter(
+                    args.sim_inverter.as_deref().unwrap_or("ruixu_rx12k_saj_h2"),
+                )
             } else {
                 AppConfig::default()
             };
