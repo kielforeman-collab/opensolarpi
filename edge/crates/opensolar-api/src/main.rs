@@ -34,10 +34,11 @@ pub(crate) use handlers::ws::ws_stream;
 
 use anyhow::Result;
 use auth::{
-    build_cors_layer, get_auth_status, get_totp_recovery_codes, post_auth_login, post_auth_logout,
-    post_auth_refresh, post_auth_setup, post_auth_totp_disable, post_auth_totp_enable,
-    post_auth_totp_setup, post_totp_recovery_codes_regenerate, post_totp_recovery_codes_revoke,
-    require_edge_auth, EdgeAuthManager,
+    build_cors_layer, get_auth_status, get_google_callback, get_google_start,
+    get_totp_recovery_codes, post_auth_login, post_auth_logout, post_auth_refresh, post_auth_setup,
+    post_auth_totp_disable, post_auth_totp_enable, post_auth_totp_setup, post_local_password,
+    post_totp_recovery_codes_regenerate, post_totp_recovery_codes_revoke, require_edge_auth,
+    EdgeAuthManager,
 };
 use axum::extract::Request;
 use axum::http::header;
@@ -430,6 +431,9 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         .route("/api/v1/auth/login", post(post_auth_login))
         .route("/api/v1/auth/refresh", post(post_auth_refresh))
         .route("/api/v1/auth/logout", post(post_auth_logout))
+        .route("/api/v1/auth/google/start", get(get_google_start))
+        .route("/api/v1/auth/google/callback", get(get_google_callback))
+        .route("/api/v1/auth/local-password", post(post_local_password))
         .route("/api/v1/auth/totp/setup", post(post_auth_totp_setup))
         .route("/api/v1/auth/totp/enable", post(post_auth_totp_enable))
         .route("/api/v1/auth/totp/disable", post(post_auth_totp_disable))

@@ -1051,6 +1051,42 @@ export async function setupEdgeAdmin(
   return body;
 }
 
+/** Offline local sign-in: Gmail address + local fallback password. */
+export async function loginLocal(
+  email: string,
+  password: string,
+  totpCode?: string
+): Promise<{ ok: boolean; authenticated: boolean; token: string; expires_at: string }> {
+  const res = await apiFetch('/api/v1/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password, totp_code: totpCode || null })
+  });
+  const body = await res.json();
+  if (!res.ok) {
+    const err = new Error(body.error || `Login HTTP ${res.status}`) as Error & {
+      totpRequired?: boolean;
+    };
+    err.totpRequired = body.totp_required === true;
+    throw err;
+  }
+  return body;
+}
+
+/** Set the offline local fallback password (authenticated session). */
+export async function setLocalPassword(
+  password: string
+): Promise<{ ok: boolean; authenticated: boolean; token: string; expires_at: string }> {
+  const res = await apiFetch('/api/v1/auth/local-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Local password HTTP ${res.status}`);
+  return body;
+}
+
 export async function loginEdgeAdmin(
   passwordOrToken: string,
   totpCode?: string

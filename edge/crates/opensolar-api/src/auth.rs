@@ -4,7 +4,7 @@ use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::header::{self, HeaderName, HeaderValue};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::middleware::Next;
@@ -93,6 +93,13 @@ pub const RECOVERY_CODE_COUNT: usize = 10;
 /// of [`PairedDevice`] records. Only SHA-512 hashes of the device tokens
 /// are stored — the token itself is shown once, to the phone that claimed.
 const PAIRED_DEVICES_KV_KEY: &str = "edge_paired_devices_json";
+/// Google account owner (Dec 14 2026 direction): the owner's Gmail address
+/// is the username. Online sign-in is Google OIDC; the existing Argon2id
+/// admin-password hash becomes the *local fallback password* for offline
+/// sign-in with that same Gmail address. Only the email + Google `sub`
+/// are stored — never a Google password or refresh token.
+const OWNER_EMAIL_KV_KEY: &str = "edge_owner_email";
+const OWNER_GOOGLE_SUB_KV_KEY: &str = "edge_owner_google_sub";
 /// RFC 6265bis `__Host-` cookie prefix requires `Secure`, `Path=/`, and no `Domain`.
 /// TLS termination is expected at a reverse proxy (e.g., Caddy/nginx) in front of `:8080`.
 pub const SESSION_COOKIE_NAME: &str = "__Host-osp_session";
@@ -296,6 +303,62 @@ pub struct EdgeAuthManager {
     /// from SQLite at startup and kept in memory so the sync session
     /// verifier can check them without storage access.
     paired_devices: RwLock<Vec<PairedDevice>>,
+    /// Google owner account, once the first Google sign-in creates it.
+    owner_account: RwLock<Option<OwnerAccount>>,
+    /// Google OIDC client config from env (None = Google sign-in off).
+    google: Option<GoogleConfig>,
+    /// In-flight OAuth flows: state -> (nonce, PKCE verifier, expiry).
+    google_pending: Mutex<HashMap<String, (String, String, i64)>>,
+}
+
+/// The single owner account created by the first Google sign-in.
+#[derive(Debug, Clone)]
+pub struct OwnerAccount {
+    pub email: String,
+    pub google_sub: String,
+}
+
+/// Google OIDC client configuration, from environment only — the client
+/// secret is never committed or invented; Kiel creates it in Google
+/// Cloud Console (see docs/auth.md).
+#[derive(Debug, Clone)]
+pub struct GoogleConfig {
+    pub client_id: String,
+    pub client_secret: String,
+    pub redirect_uri: String,
+    /// Optional allowlist: when set, only this Gmail may claim/sign in.
+    pub allowed_email: Option<String>,
+}
+
+impl GoogleConfig {
+    fn from_env() -> Option<Self> {
+        let get = |k: &str| {
+            std::env::var(k)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        match (
+            get("OPENSOLAR_GOOGLE_CLIENT_ID"),
+            get("OPENSOLAR_GOOGLE_CLIENT_SECRET"),
+            get("OPENSOLAR_GOOGLE_REDIRECT_URI"),
+        ) {
+            (Some(client_id), Some(client_secret), Some(redirect_uri)) => Some(Self {
+                client_id,
+                client_secret,
+                redirect_uri,
+                allowed_email: get("OPENSOLAR_GOOGLE_ALLOWED_EMAIL")
+                    .map(|e| e.to_ascii_lowercase()),
+            }),
+            (None, None, None) => None,
+            _ => {
+                tracing::warn!(
+                    "Google sign-in partially configured: set OPENSOLAR_GOOGLE_CLIENT_ID, OPENSOLAR_GOOGLE_CLIENT_SECRET and OPENSOLAR_GOOGLE_REDIRECT_URI together — Google sign-in stays off"
+                );
+                None
+            }
+        }
+    }
 }
 
 /// One phone paired by the first-boot claim flow (Phase 1 #5).
@@ -685,6 +748,28 @@ impl EdgeAuthManager {
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
 
+        let owner_account = match (
+            storage.load_kv(OWNER_EMAIL_KV_KEY)?,
+            storage.load_kv(OWNER_GOOGLE_SUB_KV_KEY)?,
+        ) {
+            (Some(email), Some(google_sub))
+                if !email.trim().is_empty() && !google_sub.trim().is_empty() =>
+            {
+                Some(OwnerAccount {
+                    email: email.trim().to_ascii_lowercase(),
+                    google_sub: google_sub.trim().to_string(),
+                })
+            }
+            _ => None,
+        };
+        let google = GoogleConfig::from_env();
+        if google.is_some() {
+            tracing::info!(
+                "Google sign-in configured (owner account: {})",
+                owner_account.is_some()
+            );
+        }
+
         tracing::info!(
             "Edge API authentication enforced (bootstrap token file: {}, password configured: {}, session TTL: {}s, persisted revocations: {}, trusted proxies: {}, LAN first-boot setup: {})",
             token_file_path.display(),
@@ -720,6 +805,9 @@ impl EdgeAuthManager {
             tailnet_whois_cache: Mutex::new(HashMap::new()),
             recovery_codes: RwLock::new(recovery_codes),
             paired_devices: RwLock::new(paired_devices),
+            owner_account: RwLock::new(owner_account),
+            google,
+            google_pending: Mutex::new(HashMap::new()),
         })
     }
 
@@ -779,10 +867,76 @@ impl EdgeAuthManager {
     /// phone has been paired by the claim flow. Drives the first-run screen
     /// (`GET /api/v1/setup/state`).
     pub async fn owner_exists(&self) -> bool {
+        if self.owner_account.read().await.is_some() {
+            return true;
+        }
         if self.password_configured().await {
             return true;
         }
         self.has_paired_devices().await
+    }
+
+    /// Whether Google sign-in is configured (client id/secret/redirect).
+    pub fn google_configured(&self) -> bool {
+        self.google.is_some()
+    }
+
+    /// The owner account, if the first Google sign-in has created it.
+    pub async fn owner_account(&self) -> Option<OwnerAccount> {
+        self.owner_account.read().await.clone()
+    }
+
+    /// Offline local sign-in: Gmail address + local fallback password
+    /// (Argon2id hash set after first Google sign-in). The password is
+    /// always verified so a wrong email is not an oracle.
+    pub async fn verify_local_login(&self, email: &str, password: &str) -> bool {
+        let password_ok = self.verify_admin_password(password).await;
+        let Some(owner) = self.owner_account().await else {
+            return false;
+        };
+        password_ok && owner.email.eq_ignore_ascii_case(email.trim())
+    }
+
+    /// Records the owner from a verified Google identity. First sign-in
+    /// creates the account; later sign-ins must match the stored `sub`
+    /// (and the optional env allowlist). Returns Ok(true) when this call
+    /// created the account.
+    pub async fn claim_or_verify_google_owner(
+        &self,
+        storage: &Storage,
+        email: &str,
+        google_sub: &str,
+        first_claim_allowed: bool,
+    ) -> Result<bool> {
+        let email = email.trim().to_ascii_lowercase();
+        if let Some(allowed) = self
+            .google
+            .as_ref()
+            .and_then(|g| g.allowed_email.as_deref())
+        {
+            if allowed != email {
+                return Err(anyhow!("This Google account is not the configured owner"));
+            }
+        }
+        let mut guard = self.owner_account.write().await;
+        if let Some(owner) = guard.as_ref() {
+            if owner.google_sub == google_sub && owner.email == email {
+                return Ok(false);
+            }
+            return Err(anyhow!("A different Google account owns this device"));
+        }
+        if !first_claim_allowed {
+            return Err(anyhow!(
+                "First Google sign-in must come from the local network or tailnet (or set OPENSOLAR_GOOGLE_ALLOWED_EMAIL)"
+            ));
+        }
+        storage.save_kv(OWNER_EMAIL_KV_KEY, &email)?;
+        storage.save_kv(OWNER_GOOGLE_SUB_KV_KEY, google_sub)?;
+        *guard = Some(OwnerAccount {
+            email,
+            google_sub: google_sub.to_string(),
+        });
+        Ok(true)
     }
 
     pub async fn has_paired_devices(&self) -> bool {
@@ -951,7 +1105,12 @@ impl EdgeAuthManager {
             .try_read()
             .map(|g| !g.is_empty())
             .unwrap_or(false);
-        if has_pw || has_paired {
+        let has_owner = self
+            .owner_account
+            .try_read()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        if has_pw || has_paired || has_owner {
             return false;
         }
         let age_s = Utc::now()
@@ -1763,6 +1922,7 @@ pub fn is_public_route(method: &Method, path: &str) -> bool {
             path,
             "/api/v1/auth/setup"
                 | "/api/v1/auth/login"
+                | "/api/v1/auth/local-password"
                 | "/api/v1/auth/logout"
                 | "/api/v1/setup/claim"
         );
@@ -1784,6 +1944,8 @@ pub fn is_public_route(method: &Method, path: &str) -> bool {
             path,
             "/api/v1/health"
                 | "/api/v1/auth/status"
+                | "/api/v1/auth/google/start"
+                | "/api/v1/auth/google/callback"
                 | "/api/v1/setup/state"
                 | "/api/v1/setup/onboarding-qr.svg"
                 | "/api/v1/metrics"
@@ -1951,7 +2113,11 @@ pub async fn get_auth_status(
         "owner_exists": state.auth.owner_exists().await,
         "password_configured": state.auth.password_configured().await,
         "authenticated": authenticated,
-        "username": if authenticated { Some("admin") } else { None },
+        "username": if authenticated {
+            Some(state.auth.owner_account().await.map(|o| o.email).unwrap_or_else(|| "admin".to_string()))
+        } else { None },
+        "google_sign_in_available": state.auth.google_configured(),
+        "local_login_available": state.auth.owner_account().await.is_some() && state.auth.password_configured().await,
         "token_file": state.auth.token_file_path().display().to_string(),
         "local_setup_available": local_setup_available,
         "session_ttl_seconds": SESSION_TTL_SECS,
@@ -1968,6 +2134,13 @@ pub async fn get_auth_status(
     // Whether the admin has a second factor is only disclosed to an
     // authenticated caller; the login panel shows its code field on demand.
     if authenticated {
+        if let Some(owner) = state.auth.owner_account().await {
+            body["owner_email"] = serde_json::json!(owner.email);
+            // First Google sign-in done but no offline fallback yet:
+            // the UI prompts once to set the local password.
+            body["local_password_required"] =
+                serde_json::json!(!state.auth.password_configured().await);
+        }
         body["paired_device_count"] =
             serde_json::json!(state.auth.list_paired_devices().await.len());
         body["totp_enabled"] = serde_json::json!(state.auth.totp_enabled().await);
@@ -2073,6 +2246,10 @@ pub async fn post_auth_setup(
 
 #[derive(Deserialize)]
 pub struct AuthLoginRequest {
+    /// Gmail address for offline local sign-in (owner email + local
+    /// fallback password). Omit for the legacy admin-password path.
+    #[serde(default)]
+    pub email: Option<String>,
     #[serde(default)]
     pub password: String,
     #[serde(default)]
@@ -2108,7 +2285,18 @@ pub async fn post_auth_login(
         .filter(|t| !t.trim().is_empty())
         .unwrap_or(&req.password);
 
-    if !state.auth.verify_password_or_bootstrap(candidate).await {
+    // Offline local sign-in (Gmail + local fallback password) when an
+    // email is supplied; otherwise the legacy admin password/bootstrap.
+    let credentials_ok = match req
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
+        Some(email) => state.auth.verify_local_login(email, &req.password).await,
+        None => state.auth.verify_password_or_bootstrap(candidate).await,
+    };
+    if !credentials_ok {
         state.auth.rate_limiter.record_failure(&keys);
         return (
             StatusCode::UNAUTHORIZED,
@@ -2199,6 +2387,322 @@ pub async fn post_auth_logout(
         Json(serde_json::json!({"ok": true, "authenticated": false})),
     )
         .into_response()
+}
+
+// --- Google sign-in (OIDC) + offline local password (Dec 14 2026) ---
+//
+// Online: "Sign in with Google". Authorization-code flow with PKCE
+// (S256), state + nonce, scopes `openid email`. The ID token is
+// validated through Google's tokeninfo endpoint (signature, audience,
+// issuer, expiry checked by Google) plus our own aud/iss/exp/nonce/
+// email_verified checks — no classically-signed JWT is ever stored or
+// used as our credential; success mints the usual osp2 session.
+// First sign-in creates the owner account (username = Gmail address)
+// and the UI then prompts once for a local fallback password.
+// Offline: POST /api/v1/auth/login {email, password} against the
+// Argon2id hash. Config is env-only (docs/auth.md); unconfigured =
+// Google button hidden, everything else unchanged.
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn random_url_token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    B64URL.encode(bytes)
+}
+
+fn pkce_challenge(verifier: &str) -> String {
+    use sha2::Digest;
+    B64URL.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+/// Builds the Google authorization URL for one flow (pure; unit-tested).
+fn google_authorize_url(cfg: &GoogleConfig, state: &str, nonce: &str, challenge: &str) -> String {
+    format!(
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&state={}&nonce={}&code_challenge={}&code_challenge_method=S256&prompt=select_account",
+        url_encode(&cfg.client_id),
+        url_encode(&cfg.redirect_uri),
+        url_encode("openid email"),
+        url_encode(state),
+        url_encode(nonce),
+        url_encode(challenge),
+    )
+}
+
+/// Validates tokeninfo claims for our client (pure; unit-tested).
+/// Returns (email, sub) on success.
+fn validate_google_claims(
+    claims: &serde_json::Value,
+    client_id: &str,
+    expected_nonce: &str,
+    now_ts: i64,
+) -> Result<(String, String)> {
+    let get = |k: &str| claims.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    if get("aud") != client_id {
+        return Err(anyhow!("Google ID token audience mismatch"));
+    }
+    if !matches!(
+        get("iss"),
+        "accounts.google.com" | "https://accounts.google.com"
+    ) {
+        return Err(anyhow!("Google ID token issuer mismatch"));
+    }
+    let exp: i64 = get("exp").parse().unwrap_or(0);
+    if exp <= now_ts {
+        return Err(anyhow!("Google ID token expired"));
+    }
+    if get("nonce") != expected_nonce {
+        return Err(anyhow!("Google ID token nonce mismatch"));
+    }
+    let email_verified = claims
+        .get("email_verified")
+        .map(|v| v.as_bool().unwrap_or_else(|| v.as_str() == Some("true")))
+        .unwrap_or(false);
+    if !email_verified {
+        return Err(anyhow!("Google account email is not verified"));
+    }
+    let email = get("email").trim().to_ascii_lowercase();
+    let sub = get("sub").trim().to_string();
+    if email.is_empty() || !email.contains('@') || sub.is_empty() {
+        return Err(anyhow!("Google ID token missing email/sub"));
+    }
+    Ok((email, sub))
+}
+
+fn google_error_redirect(message: &str) -> Response {
+    (
+        StatusCode::FOUND,
+        [(
+            header::LOCATION,
+            format!("/?auth_error={}", url_encode(message)),
+        )],
+    )
+        .into_response()
+}
+
+pub async fn get_google_start(State(state): State<Arc<SharedState>>) -> Response {
+    let Some(cfg) = state.auth.google.clone() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "Google sign-in is not configured on this daemon (see docs/auth.md)"
+            })),
+        )
+            .into_response();
+    };
+    let flow_state = random_url_token();
+    let nonce = random_url_token();
+    let verifier = random_url_token();
+    let challenge = pkce_challenge(&verifier);
+    {
+        let mut pending = state.auth.google_pending.lock().unwrap();
+        let now = Utc::now().timestamp();
+        pending.retain(|_, (_, _, exp)| *exp > now);
+        pending.insert(flow_state.clone(), (nonce.clone(), verifier, now + 600));
+    }
+    (
+        StatusCode::FOUND,
+        [(
+            header::LOCATION,
+            google_authorize_url(&cfg, &flow_state, &nonce, &challenge),
+        )],
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct GoogleCallbackQuery {
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+pub async fn get_google_callback(
+    State(state): State<Arc<SharedState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(q): Query<GoogleCallbackQuery>,
+) -> Response {
+    if let Some(err) = q.error.as_deref().filter(|e| !e.is_empty()) {
+        return google_error_redirect(&format!("Google sign-in cancelled or failed ({err})"));
+    }
+    let (Some(code), Some(flow_state)) = (q.code, q.state) else {
+        return google_error_redirect("Google sign-in callback missing code/state");
+    };
+    let Some(cfg) = state.auth.google.clone() else {
+        return google_error_redirect("Google sign-in is not configured on this daemon");
+    };
+    let pending = state
+        .auth
+        .google_pending
+        .lock()
+        .unwrap()
+        .remove(&flow_state);
+    let Some((nonce, verifier, exp)) = pending else {
+        return google_error_redirect("Google sign-in session expired — try again");
+    };
+    if exp <= Utc::now().timestamp() {
+        return google_error_redirect("Google sign-in session expired — try again");
+    }
+
+    // Exchange the code (PKCE verifier proves this daemon started it).
+    let http = match reqwest::Client::builder()
+        .timeout(StdDuration::from_secs(15))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return google_error_redirect(&format!("Google sign-in failed: {e}")),
+    };
+    let token_res = http
+        .post("https://oauth2.googleapis.com/token")
+        .form(&[
+            ("code", code.as_str()),
+            ("client_id", cfg.client_id.as_str()),
+            ("client_secret", cfg.client_secret.as_str()),
+            ("redirect_uri", cfg.redirect_uri.as_str()),
+            ("grant_type", "authorization_code"),
+            ("code_verifier", verifier.as_str()),
+        ])
+        .send()
+        .await;
+    let token_body: serde_json::Value = match token_res {
+        Ok(res) if res.status().is_success() => match res.json().await {
+            Ok(v) => v,
+            Err(e) => {
+                return google_error_redirect(&format!("Google token response unreadable: {e}"))
+            }
+        },
+        Ok(res) => {
+            return google_error_redirect(&format!(
+                "Google token exchange failed (HTTP {}) — check client secret and redirect URI",
+                res.status()
+            ))
+        }
+        Err(e) => {
+            return google_error_redirect(&format!(
+                "Could not reach Google (offline?): {e}. Use local sign-in instead."
+            ))
+        }
+    };
+    let Some(id_token) = token_body.get("id_token").and_then(|v| v.as_str()) else {
+        return google_error_redirect("Google did not return an ID token");
+    };
+    // Validate signature/audience/expiry with Google, then our checks.
+    let claims: serde_json::Value = match http
+        .get("https://oauth2.googleapis.com/tokeninfo")
+        .query(&[("id_token", id_token)])
+        .send()
+        .await
+    {
+        Ok(res) if res.status().is_success() => match res.json().await {
+            Ok(v) => v,
+            Err(e) => return google_error_redirect(&format!("Google validation unreadable: {e}")),
+        },
+        Ok(res) => {
+            return google_error_redirect(&format!(
+                "Google rejected the ID token (HTTP {})",
+                res.status()
+            ))
+        }
+        Err(e) => return google_error_redirect(&format!("Could not reach Google: {e}")),
+    };
+    let (email, sub) =
+        match validate_google_claims(&claims, &cfg.client_id, &nonce, Utc::now().timestamp()) {
+            Ok(v) => v,
+            Err(e) => return google_error_redirect(&e.to_string()),
+        };
+
+    // First claim: only from LAN/tailnet, or when an allowlist email is
+    // configured (then only that account can ever claim).
+    let first_claim_allowed = cfg.allowed_email.is_some()
+        || state.auth.is_local_request(peer, &headers)
+        || EdgeAuthManager::is_tailnet_ip(peer.ip());
+    let created = match state
+        .auth
+        .claim_or_verify_google_owner(&state.storage, &email, &sub, first_claim_allowed)
+        .await
+    {
+        Ok(created) => created,
+        Err(e) => return google_error_redirect(&e.to_string()),
+    };
+    if created {
+        tracing::info!("Owner account created from first Google sign-in ({email})");
+    }
+    let needs_local_password = !state.auth.password_configured().await;
+    match state.auth.issue_session_token() {
+        Ok((token, _)) => {
+            let cookie = format!(
+                "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={SESSION_TTL_SECS}"
+            );
+            // Fragment carries the bearer token to the SPA (never sent to
+            // a server or logged); the app stores it and strips the hash.
+            let location = format!(
+                "/?auth=google{}#osp_token={}",
+                if needs_local_password {
+                    "&set_local_password=1"
+                } else {
+                    ""
+                },
+                url_encode(&token)
+            );
+            (
+                StatusCode::FOUND,
+                [(header::LOCATION, location), (header::SET_COOKIE, cookie)],
+            )
+                .into_response()
+        }
+        Err(e) => google_error_redirect(&format!("Session issue failed: {e}")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct LocalPasswordRequest {
+    pub password: String,
+}
+
+/// Sets the offline local fallback password. Authenticated only (the
+/// session minted by Google sign-in, a paired device, or the current
+/// password session) — this is the one-time prompt after first Google
+/// sign-in, and the rotation path later. Rotates the session epoch like
+/// any password set, so the response carries a fresh session.
+pub async fn post_local_password(
+    State(state): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Json(req): Json<LocalPasswordRequest>,
+) -> Response {
+    if !state.auth.is_request_authenticated(&headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "Sign in first (Google or local) to set the local password"})),
+        )
+            .into_response();
+    }
+    if let Err(e) = state
+        .auth
+        .set_password(&state.storage, req.password.trim())
+        .await
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response();
+    }
+    build_session_response(&state.auth)
 }
 
 /// TOTP enrolment, step 1: generate a secret + otpauth URI + QR code SVG.
@@ -3294,5 +3798,96 @@ mod tests {
         );
         assert_eq!(hash_recovery_code("ABCD2345EFGH").len(), 128);
         assert_eq!(hash_legacy_sha256("ABCD2345EFGH").len(), 64);
+    }
+    /// Google claims validation: aud/iss/exp/nonce/email_verified pinned.
+    #[test]
+    fn google_claims_validation() {
+        let claims = serde_json::json!({
+            "aud": "client-123", "iss": "https://accounts.google.com",
+            "exp": "2000000000", "nonce": "n-1",
+            "email": "Owner@Gmail.com", "email_verified": "true", "sub": "sub-9"
+        });
+        let (email, sub) =
+            validate_google_claims(&claims, "client-123", "n-1", 1_700_000_000).unwrap();
+        assert_eq!(email, "owner@gmail.com");
+        assert_eq!(sub, "sub-9");
+        assert!(validate_google_claims(&claims, "other", "n-1", 1_700_000_000).is_err());
+        assert!(validate_google_claims(&claims, "client-123", "bad", 1_700_000_000).is_err());
+        assert!(validate_google_claims(&claims, "client-123", "n-1", 2_100_000_000).is_err());
+        let mut unverified = claims.clone();
+        unverified["email_verified"] = serde_json::json!(false);
+        assert!(validate_google_claims(&unverified, "client-123", "n-1", 1_700_000_000).is_err());
+    }
+
+    #[test]
+    fn google_authorize_url_pkce() {
+        // RFC 7636 appendix B vector.
+        assert_eq!(
+            pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+        let cfg = GoogleConfig {
+            client_id: "cid".into(),
+            client_secret: "unused".into(),
+            redirect_uri: "https://pi.example.ts.net/api/v1/auth/google/callback".into(),
+            allowed_email: None,
+        };
+        let url = google_authorize_url(&cfg, "st", "no", "ch");
+        assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
+        assert!(url.contains("scope=openid%20email"));
+        assert!(url.contains("code_challenge_method=S256"));
+        assert!(url.contains(
+            "redirect_uri=https%3A%2F%2Fpi.example.ts.net%2Fapi%2Fv1%2Fauth%2Fgoogle%2Fcallback"
+        ));
+    }
+
+    /// First Google sign-in creates the owner; offline login is then
+    /// Gmail + local password; a different Google account is refused.
+    #[tokio::test]
+    async fn google_owner_claim_and_offline_local_login() {
+        let dir = std::env::temp_dir().join(format!("osp_auth_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Storage::open(&dir.join("test.db")).unwrap();
+        let mgr = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
+        assert!(mgr.setup_required().await);
+        // Remote first claim refused without allowlist/local network.
+        assert!(mgr
+            .claim_or_verify_google_owner(&storage, "owner@gmail.com", "sub-1", false)
+            .await
+            .is_err());
+        assert!(mgr
+            .claim_or_verify_google_owner(&storage, "Owner@Gmail.com", "sub-1", true)
+            .await
+            .unwrap());
+        assert!(!mgr.setup_required().await);
+        assert!(!mgr
+            .claim_or_verify_google_owner(&storage, "owner@gmail.com", "sub-1", false)
+            .await
+            .unwrap());
+        assert!(mgr
+            .claim_or_verify_google_owner(&storage, "other@gmail.com", "sub-2", true)
+            .await
+            .is_err());
+        // No local password yet: offline login cannot succeed.
+        assert!(
+            !mgr.verify_local_login("owner@gmail.com", "anything-long")
+                .await
+        );
+        mgr.set_password(&storage, "local-fallback-1")
+            .await
+            .unwrap();
+        assert!(
+            mgr.verify_local_login("OWNER@gmail.com", "local-fallback-1")
+                .await
+        );
+        assert!(
+            !mgr.verify_local_login("other@gmail.com", "local-fallback-1")
+                .await
+        );
+        assert!(
+            !mgr.verify_local_login("owner@gmail.com", "wrong-password")
+                .await
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

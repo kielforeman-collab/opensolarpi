@@ -272,6 +272,14 @@ export interface EdgeAuthStatus {
   totp_enabled?: boolean;
   /** Only present when authenticated and TOTP is enabled: unused recovery codes. */
   recovery_codes_remaining?: number;
+  /** Google OIDC configured on the daemon (online sign-in). */
+  google_sign_in_available?: boolean;
+  /** Owner account + local fallback password exist (offline sign-in). */
+  local_login_available?: boolean;
+  /** Only present when authenticated: the owner's Gmail address. */
+  owner_email?: string;
+  /** Only present when authenticated: prompt to set the local password. */
+  local_password_required?: boolean;
 }
 
 export interface TotpSetupData {
