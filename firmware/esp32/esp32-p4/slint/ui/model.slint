@@ -27,7 +27,7 @@ export global Model {
     in-out property <int> screen: 0; // 0 flow, 1 battery, 2 solar, 3 gen, 4 load, 5 settings
 
     // Clean-room UI (the default UI of this port). crow_screen: 0 flow,
-    // 1 charging, 2 battery, 3 history, 4 generator. crow_theme:
+    // 1 charging, 2 battery, 3 history, 4 generator, 5 inverter detail. crow_theme:
     // 0 light, 1 dark, 2 e-ink. crow_mode true = Crow UI, false = the
     // classic screens below (kept, switchable from the drawer/menu).
     in-out property <bool> crow_mode: true;
@@ -51,6 +51,10 @@ export global Model {
     in-out property <string> crow_mppt2;
     in-out property <string> crow_flow_dir;
     in-out property <string> crow_self_consumed;
+    in-out property <string> crow_inv_title: "INVERTER";
+    in-out property <string> crow_grid: "GRID — KW";
+    in-out property <[string]> crow_detail_lines;
+    in-out property <string> crow_detail_page_label: "";
     in-out property <string> crow_load_kw;
     in-out property <string> crow_load_today;
     in-out property <string> crow_backup;
@@ -202,6 +206,7 @@ export global Model {
     callback crow_toggle_drawer();
     callback crow_set_theme(int);
     callback crow_set_battery_page(int);
+    callback crow_detail_page(int);
     callback crow_set_mode(bool);
     callback toggle_theme();
     callback toggle_sound();

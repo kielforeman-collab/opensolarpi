@@ -56,7 +56,6 @@ use crate::network::{self, NetAction, NetGeom, NetUi};
 use open_solar_esp32_common::demo;
 use open_solar_esp32_common::fb::Fb;
 use open_solar_esp32_common::font::Font;
-use open_solar_esp32_common::inverters::ruixu;
 use open_solar_esp32_common::selection::BrandSelection;
 use open_solar_esp32_model as m;
 
@@ -327,17 +326,20 @@ pub enum CrowScreen {
     Battery,
     History,
     Generator,
+    /// Inverter detail: every decoded register, paged (drawer row).
+    Inverter,
     /// Ethernet/MQTT/UPDATE settings (drawer NETWORK row, `network.rs`).
     Network,
 }
 
 impl CrowScreen {
-    pub const ALL: [CrowScreen; 6] = [
+    pub const ALL: [CrowScreen; 7] = [
         CrowScreen::Flow,
         CrowScreen::Charging,
         CrowScreen::Battery,
         CrowScreen::History,
         CrowScreen::Generator,
+        CrowScreen::Inverter,
         CrowScreen::Network,
     ];
 }
@@ -350,6 +352,8 @@ pub struct Ui {
     pub drawer_open: bool,
     /// Battery detail page: 0 = packs 1-5, 1 = packs 6-10.
     pub battery_page: u8,
+    /// Inverter detail page.
+    pub detail_page: u8,
     /// Milliseconds since boot, for the flow-dot crawl (colour themes).
     pub anim_ms: u64,
     /// Network screen state (tab + Ethernet editor), shared with the
@@ -364,6 +368,7 @@ impl Default for Ui {
             theme: Theme::Light,
             drawer_open: false,
             battery_page: 0,
+            detail_page: 0,
             anim_ms: 0,
             net: NetUi::default(),
         }
@@ -377,6 +382,8 @@ pub enum Action {
     Goto(CrowScreen),
     BatteryPagePrev,
     BatteryPageNext,
+    DetailPrev,
+    DetailNext,
     ThemeLight,
     ThemeDark,
     /// P4 only: a third drawer button switches to E-ink (on S3 the
@@ -435,7 +442,7 @@ pub struct Layout {
     pub pager_next: Rect,
     pub pager_pill: Rect,
     pub drawer_close: Rect,
-    pub drawer_items: [Rect; 7],
+    pub drawer_items: [Rect; 8],
     pub brand_inv_row: Rect,
     pub brand_batt_row: Rect,
     pub theme_light_btn: Rect,
@@ -466,16 +473,17 @@ impl Layout {
             // seven nav rows (NETWORK + AGC UI included), two brand
             // rows, theme buttons — no dead space at the bottom.
             drawer_items: [
-                Rect::new(8, 54, 280, 36),
-                Rect::new(8, 94, 280, 36),
-                Rect::new(8, 134, 280, 36),
-                Rect::new(8, 174, 280, 36),
-                Rect::new(8, 214, 280, 36),
-                Rect::new(8, 254, 280, 36),
-                Rect::new(8, 294, 280, 36),
+                Rect::new(8, 52, 280, 33),
+                Rect::new(8, 88, 280, 33),
+                Rect::new(8, 124, 280, 33),
+                Rect::new(8, 160, 280, 33),
+                Rect::new(8, 196, 280, 33),
+                Rect::new(8, 232, 280, 33),
+                Rect::new(8, 268, 280, 33),
+                Rect::new(8, 304, 280, 33),
             ],
-            brand_inv_row: Rect::new(8, 338, 280, 38),
-            brand_batt_row: Rect::new(8, 382, 280, 38),
+            brand_inv_row: Rect::new(8, 342, 280, 38),
+            brand_batt_row: Rect::new(8, 384, 280, 38),
             theme_light_btn: Rect::new(16, 428, 88, 42),
             theme_dark_btn: Rect::new(112, 428, 88, 42),
             theme_eink_btn: Rect::new(208, 428, 88, 42),
@@ -616,6 +624,7 @@ fn render_inner(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui) {
         CrowScreen::Battery => render_battery(fb, &s, ui, &pal),
         CrowScreen::History => render_history(fb, &s, ui, &pal),
         CrowScreen::Generator => render_generator(fb, &s, ui, &pal),
+        CrowScreen::Inverter => render_inverter_detail(fb, &s, ui, &pal),
         CrowScreen::Network => {
             network::render_crow(fb, &s, &ui.net, &NetGeom::crow_800x480(), &pal)
         }
@@ -795,10 +804,11 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     let r = lay.flow_inv;
     fb.fill_rect(r.x, r.y, r.w, r.h, pal.inv_bg);
     fb.rect_thick(r.x, r.y, r.w, r.h, pal.line, pal.outline_w);
+    let sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
     fb.text(
         r.x + 12,
         r.y + 16,
-        ruixu::INVERTER_CARD_TITLE,
+        &format!("INVERTER - {}", sel.inverter_model_short()),
         2,
         pal.inv_label,
     );
@@ -826,6 +836,13 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         None => "SELF-CONSUMED TODAY —%".to_string(),
     };
     fb.text(r.x + 12, r.y + 142, &sc_line, 2, pal.inv_label);
+    fb.text(
+        r.x + 12,
+        r.y + 166,
+        &format!("GRID {}", kw(s.grid_kw)),
+        2,
+        pal.inv_label,
+    );
 
     // Home load (top-right).
     let r = lay.flow_home;
@@ -1444,6 +1461,58 @@ fn render_generator(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette)
 }
 
 // ---------------------------------------------------------------------------
+// Inverter detail: every decoded register, labelled, paged.
+// ---------------------------------------------------------------------------
+
+fn render_inverter_detail(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
+    let sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
+    section_header(
+        fb,
+        &format!("INVERTER - {}", sel.inverter_model_short()),
+        &["ALL READINGS - READ ONLY"],
+        pal,
+    );
+    let rows = &s.detail_rows;
+    if rows.is_empty() {
+        fb.text(
+            MARGIN,
+            160,
+            "NO DATA - INVERTER NOT ANSWERING",
+            2,
+            pal.muted,
+        );
+        return;
+    }
+    const PER_PAGE: usize = 10;
+    let pages = rows.len().div_ceil(PER_PAGE).max(1);
+    let page = (ui.detail_page as usize).min(pages - 1);
+    let mut y = 132;
+    for row in rows.iter().skip(page * PER_PAGE).take(PER_PAGE) {
+        fb.text(MARGIN, y, &row.label.to_uppercase(), 2, pal.ink);
+        let vw = fb.text_width(&row.value, 2);
+        fb.text(W - MARGIN - vw, y, &row.value, 2, pal.ink);
+        y += 24;
+    }
+    let lay = Layout::for_800x480();
+    for (r, label) in [(lay.pager_prev, "PREV"), (lay.pager_next, "NEXT")] {
+        fb.rect_thick(r.x, r.y, r.w, r.h, pal.line, pal.outline_w);
+        fb.text_center(r.cx(), r.y + 26, label, 2, pal.ink);
+    }
+    fb.text_center(
+        lay.pager_pill.cx(),
+        lay.pager_pill.y + 26,
+        &format!("{} / {}", page + 1, pages),
+        2,
+        pal.muted,
+    );
+    if let Some(code) = s.fault_code {
+        if code != 0 {
+            fb.text(MARGIN, 384, &format!("FAULT {code}"), 2, pal.gen);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Hamburger drawer
 // ---------------------------------------------------------------------------
 
@@ -1463,12 +1532,13 @@ fn render_drawer(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     // Seventh row switches back to the AGC wireframe UI (P4 only —
     // the S3 drawer has six rows including NETWORK).
     let net_label = network::drawer_network_label(s);
-    let items: [(&str, Option<CrowScreen>); 7] = [
+    let items: [(&str, Option<CrowScreen>); 8] = [
         ("FLOW", Some(CrowScreen::Flow)),
         ("CHARGING", Some(CrowScreen::Charging)),
         ("BATTERY DETAIL", Some(CrowScreen::Battery)),
         ("BATTERY HISTORY", Some(CrowScreen::History)),
         ("GENERATOR", Some(CrowScreen::Generator)),
+        ("INVERTER DETAIL", Some(CrowScreen::Inverter)),
         (net_label.as_str(), Some(CrowScreen::Network)),
         ("AGC UI", None),
     ];
@@ -1481,11 +1551,11 @@ fn render_drawer(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
         };
         // Scale 2: "BATTERY HISTORY" at scale 3 (270 px) would run into
         // the ">" arrow in a 296 px drawer; scale 2 (180 px) clears it.
-        fb.text(r.x + 12, r.y + 11, label, 2, c);
-        fb.text(r.x + r.w - 30, r.y + 11, ">", 2, pal.muted);
+        fb.text(r.x + 12, r.y + 9, label, 2, c);
+        fb.text(r.x + r.w - 30, r.y + 9, ">", 2, pal.muted);
     }
 
-    fb.hline(16, 280, 334, pal.line);
+    fb.hline(16, 280, 340, pal.line);
     let sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
     for (r, kind, value) in [
         (
@@ -1541,12 +1611,13 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Opti
             CrowScreen::Battery,
             CrowScreen::History,
             CrowScreen::Generator,
+            CrowScreen::Inverter,
             CrowScreen::Network,
         ];
         for (i, r) in lay.drawer_items.iter().enumerate() {
             if r.contains(x, y) {
                 // Seventh row leaves the clean-room UI for the AGC UI.
-                return Some(if i < 6 {
+                return Some(if i < 7 {
                     Action::Goto(screens[i])
                 } else {
                     Action::SwitchToAgc
@@ -1609,6 +1680,15 @@ pub fn hit_at(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Opti
             }
             if lay.pager_next.contains(x, y) {
                 return Some(Action::BatteryPageNext);
+            }
+            None
+        }
+        CrowScreen::Inverter => {
+            if lay.pager_prev.contains(x, y) {
+                return Some(Action::DetailPrev);
+            }
+            if lay.pager_next.contains(x, y) {
+                return Some(Action::DetailNext);
             }
             None
         }
@@ -1804,7 +1884,7 @@ mod tests {
         };
         for (i, sc) in CrowScreen::ALL.iter().enumerate() {
             let r = lay.drawer_items[i];
-            assert!(r.h >= 36, "drawer row {i} too short: {}", r.h);
+            assert!(r.h >= 33, "drawer row {i} too short: {}", r.h);
             assert_eq!(
                 hit_at(r.cx(), r.cy(), &s, &ui, &lay),
                 Some(Action::Goto(*sc)),

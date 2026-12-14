@@ -166,6 +166,9 @@ impl UiActions for Sim {
     fn crow_battery_page(&self, page: i32) {
         self.act(|s, f| actions::crow_battery_page(s, f, page));
     }
+    fn crow_detail_page(&self, delta: i32) {
+        self.act(|s, f| actions::crow_detail_page(s, f, delta));
+    }
     fn crow_set_mode(&self, crow: bool) {
         self.act(|s, f| actions::crow_set_mode(s, f, crow));
     }
@@ -916,6 +919,9 @@ mod tests {
         }
         fn crow_battery_page(&self, page: i32) {
             self.inner.crow_battery_page(page);
+        }
+        fn crow_detail_page(&self, delta: i32) {
+            self.inner.crow_detail_page(delta);
         }
         fn crow_set_mode(&self, crow: bool) {
             self.inner.crow_set_mode(crow);

@@ -32,10 +32,12 @@
 //! Generation rules worth knowing:
 //! - Register name = `panel_label`, else `label`, else the field
 //!   name. Unit/scale/offset/count come straight from the metric.
-//! - `invert_sign` is a daemon convention flip and is NOT applied:
-//!   the panel decodes values as the device reports them (Deye
-//!   battery power is positive while discharging; the daemon inverts
-//!   it to its own convention). Panel scales are always positive.
+//! - `invert_sign` IS applied on the panel too (Dec 13, 2026 fix):
+//!   the YAML declares the canonical convention (battery power
+//!   positive = charging), so a Deye register that reports positive
+//!   while discharging is negated in `Register::decode`, exactly as
+//!   the daemon does. Panel scales stay positive; `invert` carries
+//!   the flip.
 //! - Little-endian 32-bit metrics (`u32_le`/`i32_le`) cannot be
 //!   represented in the panel table (the gateway combines high word
 //!   first). Including one in a panel table fails the build with a
@@ -127,12 +129,20 @@ pub struct Register {
     pub scale: f32,
     /// Add this after scaling (Kelvin-to-Celsius is -273).
     pub offset: f32,
+    /// Negate after scaling+offset (YAML `invert_sign`): the device
+    /// reports the opposite sign to the canonical convention.
+    pub invert: bool,
 }
 
 impl Register {
     /// Decode a raw (already combined for 32-bit kinds) value.
     pub const fn decode(self, raw: i32) -> f32 {
-        raw as f32 * self.scale + self.offset
+        let v = raw as f32 * self.scale + self.offset;
+        if self.invert {
+            -v
+        } else {
+            v
+        }
     }
 }
 
@@ -301,6 +311,10 @@ pub struct InverterAddrs {
     pub ac_freq: Option<u16>,
     /// Inverter (sink) temperature, °C.
     pub inverter_temp: Option<u16>,
+    /// Total grid power, W (+ importing).
+    pub grid_power: Option<u16>,
+    /// Generator/AUX port power, W.
+    pub gen_power: Option<u16>,
     /// Per-string PV addresses, in string order (empty where the map
     /// does not establish per-string V/I/P).
     pub pv_strings: &'static [PvStringAddrs],
@@ -380,7 +394,7 @@ mod tests {
         // declared by the YAML panel_* fields.
         assert_eq!(batteries::BRANDS.len(), 19);
         assert_eq!(inverters::ruixu::REGISTERS.len(), 148); // 158 metrics - 10 device-info
-        assert_eq!(inverters::deye::REGISTERS.len(), 9);
+        assert_eq!(inverters::deye::REGISTERS.len(), 63); // 69 metrics - 6 u32_le totals
         assert_eq!(inverters::victron::REGISTERS.len(), 19); // gen_power excluded
         assert_eq!(inverters::eg4::REGISTERS.len(), 0); // panel_registers: none
         assert_eq!(batteries::eg4::REGISTERS.len(), 0); // read via inverter

@@ -30,9 +30,10 @@
 //!
 //! Sign conventions (Deye, opposite to PACE): battery power (190) and
 //! battery current (191) are POSITIVE while DISCHARGING, negative
-//! while charging. The gateway decodes the values as the registers
-//! report them; the daemon inverts them to its own convention
-//! (positive = charging) via `invert_sign` in the YAML.
+//! while charging. `invert_sign` in the YAML flips them to the
+//! canonical positive = charging on BOTH daemon and panels (panel
+//! flip fixed Dec 13, 2026 — it was daemon-only, so panel
+//! CHARGING/DISCHARGING words were backwards for Sunon).
 //!
 //! Generator: there is NO Modbus generator register in any document.
 //! The SUNON manual (§5.4.3.2) describes generator start/stop as a
@@ -41,15 +42,14 @@
 //! The compile-time lock in `model::safety::GEN_CONTROL_VERIFIED`
 //! stays `false`; Start/Stop stays LOCKED.
 //!
-//! What the proxy map does NOT yet cover: per-string PV
-//! voltage/current (the single-phase family has PV1/PV2 channels; the
-//! exact V/I registers were not established from the sources checked),
-//! AC voltage/frequency, inverter temperature assignment (the
-//! single-phase temperature block at 90/91 is not assigned), fault
-//! codes, and per-pack battery detail (that comes from the BMS bus).
-//! These need the live scan or the kellerza/sunsynk sensor definitions
-//! pulled in full. Only PV1 power (186) is wired for solar — the panel
-//! will show PV1 only until PV2 is established; it is NOT total PV.
+//! Dec 13, 2026: kellerza/sunsynk single-phase definitions pulled in
+//! full; the YAML profile now carries 69 metrics (PV1/PV2 V/A/W, load
+//! + per-leg, grid + per-leg, AC V/freq, temps 90/91/95/182, fault
+//! 103, daily/total counters, read-only settings subset). Every one
+//! is still UNVERIFIED against a real SUNON 12. Still no documented
+//! register for per-leg VA, generator per-leg V/A/freq, smart-load
+//! per-leg, bus volts, serial/versions, or logs — those display
+//! slots stay honest dashes. Per-pack detail comes from the BMS bus.
 //!
 //! Transport: RS485, 9600 baud, 8N1, holding registers, FC 0x03.
 //! Slave/unit ID is the Modbus SN field on the inverter screen

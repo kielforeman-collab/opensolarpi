@@ -76,7 +76,7 @@ pub struct Layout {
     pub pager_next: Rect,
     pub pager_pill: Rect,
     pub drawer_close: Rect,
-    pub drawer_items: [Rect; 7],
+    pub drawer_items: [Rect; 8],
     pub brand_inv_row: Rect,
     pub brand_batt_row: Rect,
     pub theme_light_btn: Rect,
@@ -107,13 +107,14 @@ impl Layout {
             // seven nav rows (NETWORK joined Dec 12), two 62 px
             // brand rows, theme buttons, no dead space at the bottom.
             drawer_items: [
-                Rect::new(16, 88, 388, 52),
-                Rect::new(16, 146, 388, 52),
-                Rect::new(16, 204, 388, 52),
-                Rect::new(16, 262, 388, 52),
-                Rect::new(16, 320, 388, 52),
-                Rect::new(16, 378, 388, 52),
-                Rect::new(16, 436, 388, 52),
+                Rect::new(16, 84, 388, 46),
+                Rect::new(16, 136, 388, 46),
+                Rect::new(16, 188, 388, 46),
+                Rect::new(16, 240, 388, 46),
+                Rect::new(16, 292, 388, 46),
+                Rect::new(16, 344, 388, 46),
+                Rect::new(16, 396, 388, 46),
+                Rect::new(16, 448, 388, 46),
             ],
             brand_inv_row: Rect::new(16, 546, 388, 62),
             brand_batt_row: Rect::new(16, 616, 388, 62),
@@ -186,6 +187,7 @@ fn render_inner(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui) {
         CrowScreen::Battery => render_battery(fb, s, ui, &pal),
         CrowScreen::History => render_history(fb, s, ui, &pal),
         CrowScreen::Generator => render_generator(fb, s, ui, &pal),
+        CrowScreen::Inverter => render_inverter_detail(fb, s, ui, &pal),
         CrowScreen::Network => {
             network::render_crow(fb, s, &ui.net, &NetGeom::crow_1280x800(), &pal)
         }
@@ -344,7 +346,14 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     let r = lay.flow_inv;
     fb.fill_rect(r.x, r.y, r.w, r.h, pal.inv_bg);
     fb.rect_thick(r.x, r.y, r.w, r.h, pal.line, pal.outline_w);
-    fb.text(r.x + 16, r.y + 18, "INVERTER - RX-12K", 4, pal.inv_label);
+    let sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
+    fb.text(
+        r.x + 16,
+        r.y + 18,
+        &format!("INVERTER - {}", sel.inverter_model_short()),
+        4,
+        pal.inv_label,
+    );
     let dir = if demo::gen_running(s.gen_kw) {
         "GEN / BATTERY"
     } else if demo::batt_direction(s.batt_kw).0 == "DISCHARGING" {
@@ -379,11 +388,7 @@ fn render_flow(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
     fb.text(r.x + 16, r.y + 228, &temp_line, 3, pal.inv_label);
     let ac_line = format!("AC OUT {} V - {} HZ", fmt1(s.ac_v), fmt1(s.ac_hz),);
     fb.text(r.x + 16, r.y + 262, &ac_line, 3, pal.inv_label);
-    let grid_line = if s.grid_on {
-        "GRID PRESENT".to_string()
-    } else {
-        "GRID NOT PRESENT".to_string()
-    };
+    let grid_line = format!("GRID {}", kw(s.grid_kw));
     fb.text(r.x + 16, r.y + 296, &grid_line, 4, pal.inv_label);
 
     // Home load (top-right).
@@ -1028,6 +1033,59 @@ fn render_generator(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette)
 }
 
 // ---------------------------------------------------------------------------
+// Inverter detail at 1280x800: two labelled columns, paged.
+// ---------------------------------------------------------------------------
+
+fn render_inverter_detail(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
+    let sel = BrandSelection::from_keys(Some(&s.inverter_brand), Some(&s.battery_brand));
+    section_header(
+        fb,
+        &format!("INVERTER - {}", sel.inverter_model_short()),
+        &["ALL READINGS - READ ONLY"],
+        pal,
+    );
+    let rows = &s.detail_rows;
+    if rows.is_empty() {
+        fb.text(
+            MARGIN,
+            220,
+            "NO DATA - INVERTER NOT ANSWERING",
+            4,
+            pal.muted,
+        );
+        return;
+    }
+    const PER_PAGE: usize = 24;
+    let pages = rows.len().div_ceil(PER_PAGE).max(1);
+    let page = (ui.detail_page as usize).min(pages - 1);
+    for (i, row) in rows.iter().skip(page * PER_PAGE).take(PER_PAGE).enumerate() {
+        let col = (i / 12) as i32;
+        let x = MARGIN + col * 640;
+        let y = 176 + (i % 12) as i32 * 40;
+        fb.text(x, y, &row.label.to_uppercase(), 3, pal.ink);
+        let vw = fb.text_width(&row.value, 3);
+        fb.text(x + 608 - vw, y, &row.value, 3, pal.ink);
+    }
+    let lay = Layout::for_1280x800();
+    for (r, label) in [(lay.pager_prev, "PREV"), (lay.pager_next, "NEXT")] {
+        fb.rect_thick(r.x, r.y, r.w, r.h, pal.line, pal.outline_w);
+        fb.text_center(r.cx(), r.y + 24, label, 4, pal.ink);
+    }
+    fb.text_center(
+        lay.pager_pill.cx(),
+        lay.pager_pill.y + 24,
+        &format!("{} / {}", page + 1, pages),
+        4,
+        pal.muted,
+    );
+    if let Some(code) = s.fault_code {
+        if code != 0 {
+            fb.text(MARGIN, 700, &format!("FAULT {code}"), 4, pal.gen);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Hamburger drawer
 // ---------------------------------------------------------------------------
 
@@ -1046,12 +1104,13 @@ fn render_drawer(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
 
     // Seventh row switches back to the AGC wireframe UI (P4 only).
     let net_label = network::drawer_network_label(s);
-    let items: [(&str, Option<CrowScreen>); 7] = [
+    let items: [(&str, Option<CrowScreen>); 8] = [
         ("FLOW", Some(CrowScreen::Flow)),
         ("CHARGING", Some(CrowScreen::Charging)),
         ("BATTERY DETAIL", Some(CrowScreen::Battery)),
         ("BATTERY HISTORY", Some(CrowScreen::History)),
         ("GENERATOR", Some(CrowScreen::Generator)),
+        ("INVERTER DETAIL", Some(CrowScreen::Inverter)),
         (net_label.as_str(), Some(CrowScreen::Network)),
         ("AGC UI", None),
     ];
@@ -1062,8 +1121,8 @@ fn render_drawer(fb: &mut CrowFb, s: &m::SystemState, ui: &Ui, pal: &Palette) {
             Some(s) if ui.screen == *s => pal.accent,
             _ => pal.ink,
         };
-        fb.text(r.x + 16, r.y + 16, label, 4, c);
-        fb.text(r.x + r.w - 40, r.y + 16, ">", 4, pal.muted);
+        fb.text(r.x + 16, r.y + 13, label, 4, c);
+        fb.text(r.x + r.w - 40, r.y + 13, ">", 4, pal.muted);
     }
 
     fb.hline(24, DRAWER_W - 24, 502, pal.line);
@@ -1132,12 +1191,13 @@ fn hit_at_lay(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Opti
             CrowScreen::Battery,
             CrowScreen::History,
             CrowScreen::Generator,
+            CrowScreen::Inverter,
             CrowScreen::Network,
         ];
         for (i, r) in lay.drawer_items.iter().enumerate() {
             if r.contains(x, y) {
                 // Seventh row leaves the clean-room UI for the AGC UI.
-                return Some(if i < 6 {
+                return Some(if i < 7 {
                     Action::Goto(screens[i])
                 } else {
                     Action::SwitchToAgc
@@ -1196,6 +1256,15 @@ fn hit_at_lay(x: i32, y: i32, s: &m::SystemState, ui: &Ui, lay: &Layout) -> Opti
             }
             if lay.pager_next.contains(x, y) {
                 return Some(Action::BatteryPageNext);
+            }
+            None
+        }
+        CrowScreen::Inverter => {
+            if lay.pager_prev.contains(x, y) {
+                return Some(Action::DetailPrev);
+            }
+            if lay.pager_next.contains(x, y) {
+                return Some(Action::DetailNext);
             }
             None
         }
@@ -1414,14 +1483,14 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            hit_at(200, 118, &s, &ui_drawer),
+            hit_at(200, 107, &s, &ui_drawer),
             Some(Action::Goto(CrowScreen::Flow))
         );
         assert_eq!(
-            hit_at(200, 186, &s, &ui_drawer),
+            hit_at(200, 159, &s, &ui_drawer),
             Some(Action::Goto(CrowScreen::Charging))
         );
-        assert_eq!(hit_at(200, 458, &s, &ui_drawer), Some(Action::SwitchToAgc));
+        assert_eq!(hit_at(200, 471, &s, &ui_drawer), Some(Action::SwitchToAgc));
         assert_eq!(
             hit_at(200, 577, &s, &ui_drawer),
             Some(Action::CycleInverter)

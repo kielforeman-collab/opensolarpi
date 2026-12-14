@@ -244,6 +244,14 @@ fn apply_crow_action(
             ui.battery_page = (ui.battery_page + 1).min(1);
             true
         }
+        CA::DetailPrev => {
+            ui.detail_page = ui.detail_page.saturating_sub(1);
+            true
+        }
+        CA::DetailNext => {
+            ui.detail_page = ui.detail_page.saturating_add(1);
+            true
+        }
         CA::ThemeLight => {
             ui.theme = crow_theme::Theme::Light;
             true
@@ -876,6 +884,38 @@ fn main() {
         if fb.clipped {
             eprintln!("FAIL: crow generator running clipped at {}x{}", w, h);
             failed = true;
+        }
+    }
+    // Sunon 12 fixture: Flow + Inverter detail + drawer, both sizes.
+    {
+        let fixture =
+            open_solar_esp32_common::gateway::fixture_live_state("deye", "ruixu", 1, 2, 120_000);
+        for (w, h) in [(1280, 800), (800, 480)] {
+            for sc in [
+                crow_screens::CrowScreen::Flow,
+                crow_screens::CrowScreen::Inverter,
+            ] {
+                for theme in [
+                    crow_theme::Theme::Light,
+                    crow_theme::Theme::Dark,
+                    crow_theme::Theme::EInk,
+                ] {
+                    let mut fb = Fb::new_sized(w, h);
+                    let ui = crow_screens::Ui {
+                        screen: sc,
+                        theme,
+                        ..Default::default()
+                    };
+                    crow_screens::render(&mut fb, &fixture, &ui);
+                    let name =
+                        format!("sunon12-crow-{:?}-{:?}-{}x{}.ppm", sc, theme, w, h).to_lowercase();
+                    write_ppm(&out.join(name), &fb);
+                    if fb.clipped {
+                        eprintln!("FAIL: sunon12 crow {:?} clipped at {}x{}", sc, w, h);
+                        failed = true;
+                    }
+                }
+            }
         }
     }
     // --- Network screen pass: three tabs + keyboard overlays in

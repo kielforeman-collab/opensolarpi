@@ -204,6 +204,19 @@
           <div><div class="l">AC out</div><div class="v mono">{(inv.load_power_w / 1000).toFixed(2)} kW</div></div>
           <div><div class="l">PV input</div><div class="v mono">{(inv.pv_total_power_w / 1000).toFixed(2)} kW</div></div>
           <div><div class="l">Faults now</div><div class="v mono">{inv.fault_codes.length} · {inv.warning_codes.length} warn</div></div>
+          <div><div class="l">Grid</div><div class="v mono">{inv.grid_present === null ? '—' : inv.grid_present ? 'Present' : 'Not present'} · {(inv.grid_power_w / 1000).toFixed(2)} kW</div></div>
+          <div><div class="l">Grid L1 / L2</div><div class="v mono">{inv.grid_power_l1_w.toFixed(0)} / {inv.grid_power_l2_w.toFixed(0)} W · {inv.grid_voltage_l1_v.toFixed(1)} V · {inv.grid_frequency_hz.toFixed(2)} Hz</div></div>
+          <div><div class="l">Load L1 / L2</div><div class="v mono">{inv.load_power_l1_w.toFixed(0)} / {inv.load_power_l2_w.toFixed(0)} W · {inv.load_voltage_l1_v.toFixed(1)} V · {inv.load_frequency_hz.toFixed(2)} Hz</div></div>
+          <div><div class="l">Generator</div><div class="v mono">{(inv.gen_power_w / 1000).toFixed(2)} kW</div></div>
+          {#each inv.mppts as mppt}
+            <div><div class="l">PV{mppt.index}</div><div class="v mono">{mppt.voltage_v.toFixed(1)} V · {mppt.current_a.toFixed(1)} A · {(mppt.power_w / 1000).toFixed(2)} kW</div></div>
+          {/each}
+          <div><div class="l">Temps inv / env / batt</div><div class="v mono">{inv.inverter_temp_c.toFixed(1)} / {inv.environment_temp_c?.toFixed(1) ?? '—'} / {inv.battery_temp_c.toFixed(1)} °C</div></div>
+          <div><div class="l">BMS limits chg / dis</div><div class="v mono">{inv.battery_charge_limit_a?.toFixed(0) ?? '—'} / {inv.battery_discharge_limit_a?.toFixed(0) ?? '—'} A</div></div>
+          <div><div class="l">Today PV / load</div><div class="v mono">{inv.daily_pv_kwh?.toFixed(1) ?? '—'} / {inv.daily_load_kwh?.toFixed(1) ?? '—'} kWh</div></div>
+          <div><div class="l">Today batt in / out</div><div class="v mono">{inv.daily_battery_charge_kwh?.toFixed(1) ?? '—'} / {inv.daily_battery_discharge_kwh?.toFixed(1) ?? '—'} kWh</div></div>
+          <div><div class="l">Today grid in / out</div><div class="v mono">{inv.daily_grid_import_kwh?.toFixed(1) ?? '—'} / {inv.daily_grid_export_kwh?.toFixed(1) ?? '—'} kWh</div></div>
+          <div><div class="l">Fault</div><div class="v mono">{inv.fault_codes.length ? inv.fault_codes.join(', ') : inv.fault_code === null ? '—' : 'None'}</div></div>
         </div>
         {#if inv.last_error}
           <p class="c-danger mono" style="font-size:12px; margin:12px 0 0;">{inv.last_error}</p>

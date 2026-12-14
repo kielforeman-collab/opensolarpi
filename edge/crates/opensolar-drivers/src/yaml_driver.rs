@@ -76,28 +76,37 @@ pub async fn poll_inverter(dev: &DeviceConfig, profile: &DeviceProfile) -> Inver
 
         if let Some(rest) = binding.field.strip_prefix("pv_power_") {
             if let Ok(idx) = rest.parse::<u8>() {
-                mppts.entry(idx).or_insert_with(|| MpptReading {
-                    index: idx,
-                    ..Default::default()
-                }).power_w = val;
+                mppts
+                    .entry(idx)
+                    .or_insert_with(|| MpptReading {
+                        index: idx,
+                        ..Default::default()
+                    })
+                    .power_w = val;
                 continue;
             }
         }
         if let Some(rest) = binding.field.strip_prefix("pv_voltage_") {
             if let Ok(idx) = rest.parse::<u8>() {
-                mppts.entry(idx).or_insert_with(|| MpptReading {
-                    index: idx,
-                    ..Default::default()
-                }).voltage_v = val;
+                mppts
+                    .entry(idx)
+                    .or_insert_with(|| MpptReading {
+                        index: idx,
+                        ..Default::default()
+                    })
+                    .voltage_v = val;
                 continue;
             }
         }
         if let Some(rest) = binding.field.strip_prefix("pv_current_") {
             if let Ok(idx) = rest.parse::<u8>() {
-                mppts.entry(idx).or_insert_with(|| MpptReading {
-                    index: idx,
-                    ..Default::default()
-                }).current_a = val;
+                mppts
+                    .entry(idx)
+                    .or_insert_with(|| MpptReading {
+                        index: idx,
+                        ..Default::default()
+                    })
+                    .current_a = val;
                 continue;
             }
         }
@@ -157,6 +166,33 @@ pub async fn poll_inverter(dev: &DeviceConfig, profile: &DeviceProfile) -> Inver
             "inverter_temp" => metrics.inverter_temp_c = val,
             "mppt_temp" => metrics.mppt_temp_c = val,
             "dc_bus_voltage" => metrics.dc_bus_voltage_v = val,
+            "environment_temp" => metrics.environment_temp_c = Some(val),
+            "dc_transformer_temp" => metrics.dc_transformer_temp_c = Some(val),
+            "fault_code" => {
+                let code = val.max(0.0) as u32;
+                metrics.fault_code = Some(code);
+                metrics.fault_codes = match code {
+                    0 => Vec::new(),
+                    2 => vec!["2 BattEOD".into()],
+                    3 => vec!["3 BattLowWarn".into()],
+                    5 => vec!["5 BattOpen".into()],
+                    18 => vec!["18 OverLoad".into()],
+                    45 => vec!["45 AuxDspAbnormal".into()],
+                    other => vec![format!("{other} Fault")],
+                };
+            }
+            "overall_state" => metrics.overall_state = Some(val.max(0.0) as u32),
+            "grid_connected" => metrics.grid_connected = Some(val != 0.0),
+            "battery_charge_limit_a" => metrics.battery_charge_limit_a = Some(val),
+            "battery_discharge_limit_a" => metrics.battery_discharge_limit_a = Some(val),
+            "daily_pv_kwh" => metrics.daily_pv_kwh = Some(val),
+            "daily_load_kwh" => metrics.daily_load_kwh = Some(val),
+            "daily_grid_import_kwh" => metrics.daily_grid_import_kwh = Some(val),
+            "daily_grid_export_kwh" => metrics.daily_grid_export_kwh = Some(val),
+            "daily_battery_charge_kwh" => metrics.daily_battery_charge_kwh = Some(val),
+            "daily_battery_discharge_kwh" => metrics.daily_battery_discharge_kwh = Some(val),
+            "total_pv_kwh" => metrics.total_pv_kwh = Some(val),
+            "total_load_kwh" => metrics.total_load_kwh = Some(val),
             _ => {}
         }
     }
@@ -171,8 +207,7 @@ pub async fn poll_inverter(dev: &DeviceConfig, profile: &DeviceProfile) -> Inver
     // positive grid = importing). Profiles with a single signed register
     // (battery_power / grid_power arms above) are untouched.
     if batt_charge_w.is_some() || batt_discharge_w.is_some() {
-        metrics.battery_power_w =
-            batt_charge_w.unwrap_or(0.0) - batt_discharge_w.unwrap_or(0.0);
+        metrics.battery_power_w = batt_charge_w.unwrap_or(0.0) - batt_discharge_w.unwrap_or(0.0);
     }
     if grid_import_w.is_some() || grid_export_w.is_some() {
         metrics.grid_power_w = grid_import_w.unwrap_or(0.0) - grid_export_w.unwrap_or(0.0);
@@ -190,7 +225,22 @@ pub async fn poll_inverter(dev: &DeviceConfig, profile: &DeviceProfile) -> Inver
         metrics.load_power_w = metrics.load_power_l1_w + metrics.load_power_l2_w;
     }
     metrics.grid_voltage_l1_l2_v = metrics.grid_voltage_l1_v + metrics.grid_voltage_l2_v;
-    metrics.grid_present = metrics.grid_voltage_l1_v > 90.0 || metrics.grid_voltage_l2_v > 90.0;
+    // Grid presence is only known when the profile actually reports
+    // grid voltage or a connected flag; otherwise None (unknown),
+    // never a spurious outage on off-grid installs.
+    let profile_reports_grid = profile.metrics.iter().any(|b| {
+        matches!(
+            b.field.as_str(),
+            "grid_voltage_l1" | "grid_voltage_l2" | "grid_connected"
+        )
+    });
+    metrics.grid_present = if let Some(connected) = metrics.grid_connected {
+        Some(connected)
+    } else if profile_reports_grid {
+        Some(metrics.grid_voltage_l1_v > 90.0 || metrics.grid_voltage_l2_v > 90.0)
+    } else {
+        None
+    };
 
     metrics
 }

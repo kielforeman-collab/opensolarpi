@@ -224,10 +224,11 @@ component CrowFlow inherits Rectangle {
         width: 312px * CrowScale.f; height: 200px * CrowScale.f;
         background: CrowTheme.inv-bg;
         border-width: CrowTheme.outline-w; border-color: CrowTheme.line; border-radius: 0px;
-        Text { x: 12px * CrowScale.f; y: 16px * CrowScale.f; text: "INVERTER - RX-12K"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.inv-label; }
+        Text { x: 12px * CrowScale.f; y: 16px * CrowScale.f; text: Model.crow_inv_title; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.inv-label; }
         Text { x: 12px * CrowScale.f; y: 56px * CrowScale.f; text: Model.crow_flow_dir; font-size: CrowScale.fs3; font-weight: 800; color: CrowTheme.inv-ink; }
         Text { x: 12px * CrowScale.f; y: 118px * CrowScale.f; text: "OUT 120/240 V - 60 HZ"; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.inv-label; }
         Text { x: 12px * CrowScale.f; y: 142px * CrowScale.f; text: Model.crow_self_consumed; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.inv-label; }
+        Text { x: 12px * CrowScale.f; y: 166px * CrowScale.f; text: Model.crow_grid; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.inv-label; }
     }
     // Home load (top-right).
     CrowCard {
@@ -550,6 +551,50 @@ component CrowHistory inherits Rectangle {
     }
 }
 
+
+// --- Inverter detail: every decoded register, labelled, paged.
+component CrowInverter inherits Rectangle {
+    width: CrowScale.frame-w; height: CrowScale.frame-h;
+    CrowSectionHeader {
+        x: 0px; y: 0px;
+        title: Model.crow_inv_title;
+        sub1: "ALL READINGS - READ ONLY";
+        sub2: "";
+    }
+    VerticalLayout {
+        x: 12px * CrowScale.f; y: 84px * CrowScale.f;
+        width: 776px * CrowScale.f;
+        spacing: 6px * CrowScale.f;
+        for line in Model.crow_detail_lines: Text {
+            text: line; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.ink;
+        }
+    }
+    TouchArea {
+        x: 170px * CrowScale.f; y: 352px * CrowScale.f;
+        width: 150px * CrowScale.f; height: 56px * CrowScale.f;
+        clicked => { Model.crow_detail_page(-1); }
+        Rectangle {
+            width: parent.width; height: parent.height;
+            border-width: CrowTheme.outline-w; border-color: CrowTheme.line; background: CrowTheme.panel;
+            Text { text: "PREV"; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.ink; horizontal-alignment: center; vertical-alignment: center; width: parent.width; height: parent.height; }
+        }
+    }
+    Text {
+        x: 332px * CrowScale.f; y: 368px * CrowScale.f; width: 136px * CrowScale.f;
+        text: Model.crow_detail_page_label; font-size: CrowScale.fs2; font-weight: 700; color: CrowTheme.muted; horizontal-alignment: center;
+    }
+    TouchArea {
+        x: 480px * CrowScale.f; y: 352px * CrowScale.f;
+        width: 150px * CrowScale.f; height: 56px * CrowScale.f;
+        clicked => { Model.crow_detail_page(1); }
+        Rectangle {
+            width: parent.width; height: parent.height;
+            border-width: CrowTheme.outline-w; border-color: CrowTheme.line; background: CrowTheme.panel;
+            Text { text: "NEXT"; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.ink; horizontal-alignment: center; vertical-alignment: center; width: parent.width; height: parent.height; }
+        }
+    }
+}
+
 // --- Hamburger drawer: nav rows, theme buttons, and the switch back to
 // --- the classic Slint screens ("CLASSIC UI" — the AGC drawer's "AGC UI").
 component CrowDrawer inherits Rectangle {
@@ -562,11 +607,11 @@ component CrowDrawer inherits Rectangle {
         background: CrowTheme.line;
     }
     Text {
-        x: 16px * CrowScale.f; y: 20px * CrowScale.f;
+        x: 16px * CrowScale.f; y: 52px * CrowScale.f;
         text: "MENU"; font-size: CrowScale.fs3; font-weight: 800; color: CrowTheme.ink;
     }
     TouchArea {
-        x: 240px * CrowScale.f; y: 8px * CrowScale.f;
+        x: 240px * CrowScale.f; y: 89px * CrowScale.f;
         width: 44px * CrowScale.f; height: 44px * CrowScale.f;
         clicked => { Model.crow_toggle_drawer(); }
         Rectangle {
@@ -582,8 +627,8 @@ component CrowDrawer inherits Rectangle {
     }
     // Nav rows. The active screen's row is the accent colour.
     TouchArea {
-        x: 8px * CrowScale.f; y: 56px * CrowScale.f;
-        width: 280px * CrowScale.f; height: 40px * CrowScale.f;
+        x: 8px * CrowScale.f; y: 126px * CrowScale.f;
+        width: 280px * CrowScale.f; height: 34px * CrowScale.f;
         clicked => { Model.crow_navigate(0); }
         Rectangle {
             width: parent.width; height: parent.height; background: CrowTheme.soft; border-radius: 0px;
@@ -592,8 +637,8 @@ component CrowDrawer inherits Rectangle {
         }
     }
     TouchArea {
-        x: 8px * CrowScale.f; y: 100px * CrowScale.f;
-        width: 280px * CrowScale.f; height: 40px * CrowScale.f;
+        x: 8px * CrowScale.f; y: 163px * CrowScale.f;
+        width: 280px * CrowScale.f; height: 34px * CrowScale.f;
         clicked => { Model.crow_navigate(1); }
         Rectangle {
             width: parent.width; height: parent.height; background: CrowTheme.soft; border-radius: 0px;
@@ -602,8 +647,8 @@ component CrowDrawer inherits Rectangle {
         }
     }
     TouchArea {
-        x: 8px * CrowScale.f; y: 144px * CrowScale.f;
-        width: 280px * CrowScale.f; height: 40px * CrowScale.f;
+        x: 8px * CrowScale.f; y: 200px * CrowScale.f;
+        width: 280px * CrowScale.f; height: 34px * CrowScale.f;
         clicked => { Model.crow_navigate(2); }
         Rectangle {
             width: parent.width; height: parent.height; background: CrowTheme.soft; border-radius: 0px;
@@ -612,8 +657,8 @@ component CrowDrawer inherits Rectangle {
         }
     }
     TouchArea {
-        x: 8px * CrowScale.f; y: 188px * CrowScale.f;
-        width: 280px * CrowScale.f; height: 40px * CrowScale.f;
+        x: 8px * CrowScale.f; y: 237px * CrowScale.f;
+        width: 280px * CrowScale.f; height: 34px * CrowScale.f;
         clicked => { Model.crow_navigate(3); }
         Rectangle {
             width: parent.width; height: parent.height; background: CrowTheme.soft; border-radius: 0px;
@@ -622,8 +667,8 @@ component CrowDrawer inherits Rectangle {
         }
     }
     TouchArea {
-        x: 8px * CrowScale.f; y: 232px * CrowScale.f;
-        width: 280px * CrowScale.f; height: 40px * CrowScale.f;
+        x: 8px * CrowScale.f; y: 274px * CrowScale.f;
+        width: 280px * CrowScale.f; height: 34px * CrowScale.f;
         clicked => { Model.crow_navigate(4); }
         Rectangle {
             width: parent.width; height: parent.height; background: CrowTheme.soft; border-radius: 0px;
@@ -632,8 +677,18 @@ component CrowDrawer inherits Rectangle {
         }
     }
     TouchArea {
+        x: 8px * CrowScale.f; y: 237px * CrowScale.f;
+        width: 280px * CrowScale.f; height: 34px * CrowScale.f;
+        clicked => { Model.crow_navigate(5); }
+        Rectangle {
+            width: parent.width; height: parent.height; background: CrowTheme.soft; border-radius: 0px;
+            Text { x: 12px * CrowScale.f; text: "INVERTER DETAIL"; font-size: CrowScale.fs2; font-weight: 800; color: Model.crow_screen == 5 ? CrowTheme.accent : CrowTheme.ink; vertical-alignment: center; height: parent.height; }
+            Text { x: parent.width - 30px * CrowScale.f; text: ">"; font-size: CrowScale.fs2; font-weight: 800; color: CrowTheme.muted; vertical-alignment: center; height: parent.height; }
+        }
+    }
+    TouchArea {
         x: 8px * CrowScale.f; y: 276px * CrowScale.f;
-        width: 280px * CrowScale.f; height: 40px * CrowScale.f;
+        width: 280px * CrowScale.f; height: 34px * CrowScale.f;
         clicked => { Model.crow_set_mode(false); }
         Rectangle {
             width: parent.width; height: parent.height; background: CrowTheme.soft; border-radius: 0px;
@@ -643,7 +698,7 @@ component CrowDrawer inherits Rectangle {
     }
     TouchArea {
         x: 8px * CrowScale.f; y: 320px * CrowScale.f;
-        width: 280px * CrowScale.f; height: 40px * CrowScale.f;
+        width: 280px * CrowScale.f; height: 34px * CrowScale.f;
         clicked => { Model.crow_open_mqtt(); }
         Rectangle {
             width: parent.width; height: parent.height; background: CrowTheme.soft; border-radius: 0px;
@@ -652,7 +707,7 @@ component CrowDrawer inherits Rectangle {
         }
     }
     Rectangle {
-        x: 16px * CrowScale.f; y: 364px * CrowScale.f;
+        x: 16px * CrowScale.f; y: 350px * CrowScale.f;
         width: 264px * CrowScale.f; height: 1px; background: CrowTheme.line;
     }
     // Brand picker rows: tap cycles the installed brand. The honest
@@ -661,7 +716,7 @@ component CrowDrawer inherits Rectangle {
     // wide for this drawer and ran under the chevron / off the edge.
     // Kind line is fs1 so the two lines clear each other in the row.
     TouchArea {
-        x: 8px * CrowScale.f; y: 368px * CrowScale.f;
+        x: 8px * CrowScale.f; y: 356px * CrowScale.f;
         width: 280px * CrowScale.f; height: 38px * CrowScale.f;
         clicked => { Model.cycle_inverter_brand(); }
         Rectangle {
@@ -672,7 +727,7 @@ component CrowDrawer inherits Rectangle {
         }
     }
     TouchArea {
-        x: 8px * CrowScale.f; y: 410px * CrowScale.f;
+        x: 8px * CrowScale.f; y: 398px * CrowScale.f;
         width: 280px * CrowScale.f; height: 38px * CrowScale.f;
         clicked => { Model.cycle_battery_brand(); }
         Rectangle {
@@ -684,7 +739,7 @@ component CrowDrawer inherits Rectangle {
     }
     // Theme buttons: LIGHT / DARK / E-INK.
     TouchArea {
-        x: 16px * CrowScale.f; y: 456px * CrowScale.f;
+        x: 16px * CrowScale.f; y: 442px * CrowScale.f;
         width: 88px * CrowScale.f; height: 36px * CrowScale.f;
         clicked => { Model.crow_set_theme(0); }
         Rectangle {
@@ -700,7 +755,7 @@ component CrowDrawer inherits Rectangle {
         }
     }
     TouchArea {
-        x: 112px * CrowScale.f; y: 456px * CrowScale.f;
+        x: 112px * CrowScale.f; y: 442px * CrowScale.f;
         width: 88px * CrowScale.f; height: 36px * CrowScale.f;
         clicked => { Model.crow_set_theme(1); }
         Rectangle {
@@ -716,7 +771,7 @@ component CrowDrawer inherits Rectangle {
         }
     }
     TouchArea {
-        x: 208px * CrowScale.f; y: 456px * CrowScale.f;
+        x: 208px * CrowScale.f; y: 442px * CrowScale.f;
         width: 88px * CrowScale.f; height: 36px * CrowScale.f;
         clicked => { Model.crow_set_theme(2); }
         Rectangle {
@@ -763,6 +818,10 @@ export component CrowShell inherits Rectangle {
         }
         CrowGenerator {
             visible: Model.crow_screen == 4;
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        }
+        CrowInverter {
+            visible: Model.crow_screen == 5;
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
         }
     }

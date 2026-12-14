@@ -29,10 +29,19 @@
 #
 # OPEN QUESTIONS (live scan must settle):
 # - Is the SUNON 12 really a Deye SG01LP1? (see live-scan test above)
-# - Per-string PV voltage/current, AC voltage/frequency, inverter
-#   temperature assignment, fault codes — not established from the sources
-#   checked. Pull the kellerza/sunsynk sensor definitions in full, then
-#   confirm each address on the live scan.
+# - Dec 13, 2026: kellerza/sunsynk single-phase definitions pulled in
+#   full (github.com/kellerza/sunsynk src/sunsynk/definitions/
+#   single_phase.py + kellerza.github.io/sunsynk/reference/definitions).
+#   Every metric below beyond the original 9 comes from there, each
+#   still UNVERIFIED against a live SUNON 12. Temperatures are
+#   (raw-1000)/10 = scale 0.1 offset -100. 32-bit totals are low-word
+#   first (u32_le) and panel-excluded (panel table is high-word first).
+#   Settings registers (201-325 range) are polled READ-ONLY for display;
+#   there is no write path. Still no documented register for: per-leg
+#   VA, output VA/load-rate, gen per-leg V/A/VA/freq, smart-load
+#   per-leg, bus volts, SN/versions, AC/PV charge-current split,
+#   BMS charge/EOD voltage limits, setting/fault logs — those display
+#   slots show honest dashes until a live scan or vendor doc lands.
 # - Generator: NO Modbus register exists. Generator start/stop is a
 #   physical GEN dry-contact relay (N-NO-NC terminals) driven by the
 #   inverter's EMS settings (SUNON manual §5.4.3.2: Gen Charge Start/Stop
@@ -71,10 +80,20 @@ firmware:
     voltage: 183
     current: 191
     power: 190
+  panel_exclude_fields: [total_battery_charge_kwh, total_battery_discharge_kwh, total_load_kwh, total_pv_kwh, total_grid_export_kwh, rated_power_w]
   inverter_addrs:
     solar_power: 186
     solar_today: 108
+    load_power: 178
     load_today: 84
+    ac_voltage: 154
+    ac_freq: 192
+    inverter_temp: 91
+    grid_power: 169
+    gen_power: 166
+    pv_strings:
+      - {volts: 109, amps: 110, power: 186}
+      - {volts: 111, amps: 112, power: 187}
 phase_config: split_phase120_240
 description: >
   RUiXU SUNON 12 12kW all-in-one off-grid inverter (120/240V split-phase,
@@ -103,14 +122,30 @@ transport_defaults:
   poll_interval_ms: 2000
 
 read_blocks:
-  - name: daily_counters
+  - name: identity
     space: holding
-    start: 76 # daily grid import (76), load (84), PV (108); all x0.1 kWh
-    count: 33
-  - name: power_core
+    start: 16 # rated power (16-17, low word first)
+    count: 2
+  - name: state_energy
     space: holding
-    start: 169 # grid power (169), battery V/SOC (183/184), PV1 power (186), battery P/I (190/191)
-    count: 23
+    start: 53 # max solar setting (53), state (59), energy counters, temps, fault, PV V/A
+    count: 64
+  - name: grid_ac
+    space: holding
+    start: 150 # grid V (150), inverter V (154), grid/load/gen power, battery, PV power, freq
+    count: 45
+  - name: settings_a
+    space: holding
+    start: 200 # control mode, battery settings, charge currents (read-only display)
+    count: 36
+  - name: settings_b
+    space: holding
+    start: 243 # priority/load-limit/sell/timer settings (read-only display)
+    count: 8
+  - name: bms_limits
+    space: holding
+    start: 312 # BMS charging voltage, charge/discharge limit currents
+    count: 14
 
 metrics:
   - field: daily_grid_import_kwh
@@ -162,7 +197,7 @@ metrics:
     data_type: i16
     scale: 1.0
     unit: "W"
-    label: "PV1 power (PV2 / PV total not established from the sources checked)"
+    label: "PV1 power"
     panel_label: "PV1 power"
   - field: battery_power
     space: holding
@@ -182,3 +217,427 @@ metrics:
     invert_sign: true
     label: "Battery output current (same sign as battery power)"
     panel_label: "Battery output current"
+  - field: overall_state
+    space: holding
+    address: 59
+    data_type: u16
+    scale: 1
+    unit: ""
+    label: "Overall state"
+  - field: daily_battery_charge_kwh
+    space: holding
+    address: 70
+    data_type: u16
+    scale: 0.1
+    unit: "kWh"
+    label: "Daily battery charge"
+  - field: daily_battery_discharge_kwh
+    space: holding
+    address: 71
+    data_type: u16
+    scale: 0.1
+    unit: "kWh"
+    label: "Daily battery discharge"
+  - field: total_battery_charge_kwh
+    space: holding
+    address: 72
+    data_type: u32_le
+    scale: 0.1
+    unit: "kWh"
+    label: "Total battery charge"
+  - field: total_battery_discharge_kwh
+    space: holding
+    address: 74
+    data_type: u32_le
+    scale: 0.1
+    unit: "kWh"
+    label: "Total battery discharge"
+  - field: daily_grid_export_kwh
+    space: holding
+    address: 77
+    data_type: u16
+    scale: 0.1
+    unit: "kWh"
+    label: "Daily grid export"
+  - field: grid_frequency
+    space: holding
+    address: 79
+    data_type: u16
+    scale: 0.01
+    unit: "Hz"
+    label: "Grid frequency"
+  - field: total_grid_export_kwh
+    space: holding
+    address: 81
+    data_type: u32_le
+    scale: 0.1
+    unit: "kWh"
+    label: "Total grid export"
+  - field: total_load_kwh
+    space: holding
+    address: 85
+    data_type: u32_le
+    scale: 0.1
+    unit: "kWh"
+    label: "Total load energy"
+  - field: dc_transformer_temp
+    space: holding
+    address: 90
+    data_type: u16
+    scale: 0.1
+    unit: "°C"
+    label: "DC transformer temperature"
+    offset: -100.0
+  - field: inverter_temp
+    space: holding
+    address: 91
+    data_type: u16
+    scale: 0.1
+    unit: "°C"
+    label: "Radiator temperature"
+    offset: -100.0
+  - field: environment_temp
+    space: holding
+    address: 95
+    data_type: u16
+    scale: 0.1
+    unit: "°C"
+    label: "Environment temperature"
+    offset: -100.0
+  - field: total_pv_kwh
+    space: holding
+    address: 96
+    data_type: u32_le
+    scale: 0.1
+    unit: "kWh"
+    label: "Total PV energy"
+  - field: fault_code
+    space: holding
+    address: 103
+    data_type: u16
+    scale: 1
+    unit: ""
+    label: "Fault code"
+  - field: pv_voltage_1
+    space: holding
+    address: 109
+    data_type: u16
+    scale: 0.1
+    unit: "V"
+    label: "PV1 voltage"
+  - field: pv_current_1
+    space: holding
+    address: 110
+    data_type: u16
+    scale: 0.1
+    unit: "A"
+    label: "PV1 current"
+  - field: pv_voltage_2
+    space: holding
+    address: 111
+    data_type: u16
+    scale: 0.1
+    unit: "V"
+    label: "PV2 voltage"
+  - field: pv_current_2
+    space: holding
+    address: 112
+    data_type: u16
+    scale: 0.1
+    unit: "A"
+    label: "PV2 current"
+  - field: grid_voltage_l1
+    space: holding
+    address: 150
+    data_type: u16
+    scale: 0.1
+    unit: "V"
+    label: "Grid voltage"
+  - field: load_voltage_l1
+    space: holding
+    address: 154
+    data_type: u16
+    scale: 0.1
+    unit: "V"
+    label: "Inverter voltage"
+  - field: grid_current_l1
+    space: holding
+    address: 160
+    data_type: u16
+    scale: 0.01
+    unit: "A"
+    label: "Grid current 1"
+  - field: grid_current_l2
+    space: holding
+    address: 161
+    data_type: u16
+    scale: 0.01
+    unit: "A"
+    label: "Grid current 2"
+  - field: inverter_current
+    space: holding
+    address: 164
+    data_type: u16
+    scale: 0.01
+    unit: "A"
+    label: "Inverter current"
+  - field: gen_power
+    space: holding
+    address: 166
+    data_type: i16
+    scale: 1
+    unit: "W"
+    label: "Generator/AUX power"
+  - field: grid_power_l1
+    space: holding
+    address: 167
+    data_type: i16
+    scale: 1
+    unit: "W"
+    label: "Grid L1 power"
+  - field: grid_power_l2
+    space: holding
+    address: 168
+    data_type: i16
+    scale: 1
+    unit: "W"
+    label: "Grid L2 power"
+  - field: grid_ct_power
+    space: holding
+    address: 172
+    data_type: i16
+    scale: 1
+    unit: "W"
+    label: "Grid CT power"
+  - field: inverter_power
+    space: holding
+    address: 175
+    data_type: i16
+    scale: 1
+    unit: "W"
+    label: "Inverter power"
+  - field: load_power_l1
+    space: holding
+    address: 176
+    data_type: i16
+    scale: 1
+    unit: "W"
+    label: "Load L1 power"
+  - field: load_power_l2
+    space: holding
+    address: 177
+    data_type: i16
+    scale: 1
+    unit: "W"
+    label: "Load L2 power"
+  - field: load_power
+    space: holding
+    address: 178
+    data_type: i16
+    scale: 1
+    unit: "W"
+    label: "Load power"
+  - field: battery_temp
+    space: holding
+    address: 182
+    data_type: u16
+    scale: 0.1
+    unit: "°C"
+    label: "Battery temperature"
+    offset: -100.0
+  - field: pv_power_2
+    space: holding
+    address: 187
+    data_type: i16
+    scale: 1
+    unit: "W"
+    label: "PV2 power"
+  - field: load_frequency
+    space: holding
+    address: 192
+    data_type: u16
+    scale: 0.01
+    unit: "Hz"
+    label: "Load frequency"
+  - field: inverter_frequency
+    space: holding
+    address: 193
+    data_type: u16
+    scale: 0.01
+    unit: "Hz"
+    label: "Inverter frequency"
+  - field: grid_connected
+    space: holding
+    address: 194
+    data_type: u16
+    scale: 1
+    unit: ""
+    label: "Grid connected"
+  - field: rated_power_w
+    space: holding
+    address: 16
+    data_type: u32_le
+    scale: 0.1
+    unit: "W"
+    label: "Rated power"
+  - field: max_solar_power_w
+    space: holding
+    address: 53
+    data_type: u16
+    scale: 1
+    unit: "W"
+    label: "Max solar power setting"
+  - field: control_mode
+    space: holding
+    address: 200
+    data_type: u16
+    scale: 1
+    unit: ""
+    label: "Control mode"
+  - field: battery_equalization_voltage
+    space: holding
+    address: 201
+    data_type: u16
+    scale: 0.01
+    unit: "V"
+    label: "Equalization voltage setting"
+  - field: battery_absorption_voltage
+    space: holding
+    address: 202
+    data_type: u16
+    scale: 0.01
+    unit: "V"
+    label: "Absorption voltage setting"
+  - field: battery_float_voltage
+    space: holding
+    address: 203
+    data_type: u16
+    scale: 0.01
+    unit: "V"
+    label: "Float voltage setting"
+  - field: battery_max_charge_current
+    space: holding
+    address: 210
+    data_type: u16
+    scale: 1
+    unit: "A"
+    label: "Max charge current setting"
+  - field: battery_max_discharge_current
+    space: holding
+    address: 211
+    data_type: u16
+    scale: 1
+    unit: "A"
+    label: "Max discharge current setting"
+  - field: battery_shutdown_capacity
+    space: holding
+    address: 217
+    data_type: u16
+    scale: 1
+    unit: "%"
+    label: "Shutdown capacity setting"
+  - field: battery_restart_capacity
+    space: holding
+    address: 218
+    data_type: u16
+    scale: 1
+    unit: "%"
+    label: "Restart capacity setting"
+  - field: battery_low_capacity
+    space: holding
+    address: 219
+    data_type: u16
+    scale: 1
+    unit: "%"
+    label: "Low capacity setting"
+  - field: battery_shutdown_voltage
+    space: holding
+    address: 220
+    data_type: u16
+    scale: 0.01
+    unit: "V"
+    label: "Shutdown voltage setting"
+  - field: battery_restart_voltage
+    space: holding
+    address: 221
+    data_type: u16
+    scale: 0.01
+    unit: "V"
+    label: "Restart voltage setting"
+  - field: battery_low_voltage
+    space: holding
+    address: 222
+    data_type: u16
+    scale: 0.01
+    unit: "V"
+    label: "Low voltage setting"
+  - field: grid_charge_current
+    space: holding
+    address: 230
+    data_type: u16
+    scale: 1
+    unit: "A"
+    label: "Grid charge current setting"
+  - field: aux_port_usage
+    space: holding
+    address: 235
+    data_type: u16
+    scale: 1
+    unit: ""
+    label: "AUX port usage setting"
+  - field: priority_load
+    space: holding
+    address: 243
+    data_type: u16
+    scale: 1
+    unit: ""
+    label: "Priority load setting"
+  - field: load_limit
+    space: holding
+    address: 244
+    data_type: u16
+    scale: 1
+    unit: ""
+    label: "Load limit setting"
+  - field: max_sell_power_w
+    space: holding
+    address: 245
+    data_type: u16
+    scale: 1
+    unit: "W"
+    label: "Max sell power setting"
+  - field: solar_export
+    space: holding
+    address: 247
+    data_type: u16
+    scale: 1
+    unit: ""
+    label: "Solar export setting"
+  - field: use_timer
+    space: holding
+    address: 248
+    data_type: u16
+    scale: 1
+    unit: ""
+    label: "Use timer setting"
+  - field: battery_charging_voltage
+    space: holding
+    address: 312
+    data_type: u16
+    scale: 0.01
+    unit: "V"
+    label: "BMS charging voltage"
+  - field: battery_charge_limit_a
+    space: holding
+    address: 314
+    data_type: i16
+    scale: 1
+    unit: "A"
+    label: "Battery charge limit current"
+  - field: battery_discharge_limit_a
+    space: holding
+    address: 315
+    data_type: i16
+    scale: 1
+    unit: "A"
+    label: "Battery discharge limit current"

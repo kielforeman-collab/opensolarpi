@@ -332,6 +332,9 @@ pub struct GatewayView {
     pub inverter_soc: Option<f32>,
     /// Inverter-domain power, kW (+ charging).
     pub inverter_power_kw: Option<f32>,
+    /// Inverter-domain battery voltage, V (headline voltage on the
+    /// inverter bus; pack-bus voltage wins in apply_to_state).
+    pub inverter_voltage_v: Option<f32>,
     /// Pack-domain SOC, % (pack bus).
     pub battery_soc: Option<f32>,
     /// Pack-domain voltage, V.
@@ -354,6 +357,15 @@ pub struct GatewayView {
     pub ac_hz: Option<f32>,
     /// Inverter (sink) temperature, °C (inverter domain).
     pub inv_temp_c: Option<f32>,
+    /// Grid power, kW (+ importing).
+    pub grid_kw: Option<f32>,
+    /// Generator/AUX power, kW.
+    pub gen_kw: Option<f32>,
+    /// Fault code register value, where the map names one.
+    pub fault_code: Option<u32>,
+    /// Every decoded inverter register as a labelled row, in table
+    /// order; rows appear once their slot has answered.
+    pub detail_rows: Vec<m::DetailRow>,
     /// Number of packs, where a map reports it.
     pub pack_count: Option<u16>,
     /// Per-pack readings (index = pack position).
@@ -372,6 +384,7 @@ impl Default for GatewayView {
         Self {
             inverter_soc: None,
             inverter_power_kw: None,
+            inverter_voltage_v: None,
             battery_soc: None,
             battery_voltage_v: None,
             battery_power_kw: None,
@@ -383,6 +396,10 @@ impl Default for GatewayView {
             ac_v: None,
             ac_hz: None,
             inv_temp_c: None,
+            grid_kw: None,
+            gen_kw: None,
+            fault_code: None,
+            detail_rows: Vec::new(),
             pack_count: None,
             packs: [None; m::PACK_COUNT],
             inverter_ts_ms: None,
@@ -530,6 +547,12 @@ impl Gateway {
                 crate::inverters::RegKind::Str => continue,
             };
             let value = r.decode(raw);
+            if slot.bus == Bus::Inverter {
+                upsert_detail(&mut self.view.detail_rows, r, value);
+                if r.name == "Fault code" {
+                    self.view.fault_code = Some(value.max(0.0) as u32);
+                }
+            }
             if Some(r.addr) == p.soc_addr {
                 match slot.bus {
                     Bus::Inverter => self.view.inverter_soc = Some(value),
@@ -542,6 +565,8 @@ impl Gateway {
             if Some(r.addr) == p.voltage_addr {
                 if slot.bus == Bus::Packs {
                     self.view.battery_voltage_v = Some(value);
+                } else {
+                    self.view.inverter_voltage_v = Some(value);
                 }
                 volts = Some(value);
                 if let Some(idx) = slot.pack_index {
@@ -583,6 +608,12 @@ impl Gateway {
                     }
                     if Some(r.addr) == inv.inverter_temp {
                         self.view.inv_temp_c = Some(value);
+                    }
+                    if Some(r.addr) == inv.grid_power {
+                        self.view.grid_kw = Some(to_kw(value, r.unit));
+                    }
+                    if Some(r.addr) == inv.gen_power {
+                        self.view.gen_kw = Some(to_kw(value, r.unit));
                     }
                     for (idx, s) in inv.pv_strings.iter().enumerate() {
                         if idx >= m::STRING_COUNT {
@@ -644,6 +675,8 @@ impl Gateway {
     /// Generator readings stay `None`: no documented map reports a
     /// generator power/voltage register for either reference inverter.
     pub fn apply_to_state(&self, state: &mut m::SystemState) {
+        state.inverter_brand = self.inverter_brand.to_string();
+        state.battery_brand = self.battery_brand.to_string();
         let soc = self.view.battery_soc.or(self.view.inverter_soc);
         state.batt_soc = soc;
         state.batt_v = self.view.battery_voltage_v;
@@ -658,12 +691,50 @@ impl Gateway {
         state.ac_v = self.view.ac_v;
         state.ac_hz = self.view.ac_hz;
         state.inv_temp_c = self.view.inv_temp_c;
+        state.grid_kw = self.view.grid_kw;
+        state.gen_kw = self.view.gen_kw;
+        state.fault_code = self.view.fault_code;
+        state.detail_rows = self.view.detail_rows.clone();
+        // Solar total is the sum of known strings where the map
+        // reports per-string power (Sunon PV1+PV2); the headline
+        // solar register alone is PV1-only there and must not be
+        // labelled total. Brands without strings keep headline.
+        let string_kw: Vec<f32> = self.view.strings.iter().flatten().map(|s| s.kw).collect();
+        if !string_kw.is_empty() {
+            state.solar_kw = Some(string_kw.iter().sum());
+        }
+        // Inverter-domain battery voltage fallback (Sunon headline
+        // voltage is on the inverter bus, not the pack bus).
+        if state.batt_v.is_none() {
+            state.batt_v = self.view.inverter_voltage_v;
+        }
         state.inverter_ts_ms = self.view.inverter_ts_ms;
         state.packs_ts_ms = self.view.packs_ts_ms;
         let fresh = |ts: Option<u64>| {
             ts.is_some_and(|t| state.now_ms.saturating_sub(t) <= m::STALE_AFTER_MS)
         };
         state.modbus_link_live = fresh(state.inverter_ts_ms) || fresh(state.packs_ts_ms);
+    }
+}
+
+/// Insert/replace one detail row, keeping register-table order by
+/// first appearance. Values format by unit magnitude; unitless
+/// registers (state/fault/settings enums) show as integers.
+fn upsert_detail(rows: &mut Vec<m::DetailRow>, r: &crate::inverters::Register, value: f32) {
+    let text = if r.unit.is_empty() || r.unit == "%" {
+        format!("{:.0}{}", value, if r.unit == "%" { " %" } else { "" })
+    } else if value.abs() >= 100.0 {
+        format!("{:.0} {}", value, r.unit)
+    } else {
+        format!("{:.1} {}", value, r.unit)
+    };
+    if let Some(row) = rows.iter_mut().find(|row| row.label == r.name) {
+        row.value = text;
+    } else {
+        rows.push(m::DetailRow {
+            label: r.name.to_string(),
+            value: text,
+        });
     }
 }
 
@@ -770,7 +841,7 @@ fn fixture_headline_value(
             // Deye solar is PV1 power only; the SAJ value is the
             // four-string total. A Deye PV1 of 3.8 kW would be one
             // string carrying the whole array — use one string.
-            return Some(if p.brand == "deye" { 1200.0 } else { 3805.0 });
+            return Some(if p.brand == "deye" { 3575.0 } else { 3805.0 });
         }
         if Some(addr) == inv.solar_today {
             return Some(18.5);
@@ -790,7 +861,64 @@ fn fixture_headline_value(
         if Some(addr) == inv.inverter_temp {
             return Some(41.2);
         }
+        if Some(addr) == inv.grid_power {
+            return Some(0.0);
+        }
+        if Some(addr) == inv.gen_power {
+            return Some(0.0);
+        }
+        if p.brand == "deye" {
+            // Plausible SUNON 12 sample values for the detail list
+            // (simulator day); unlisted registers stay 0 in fixture.
+            let v = match addr {
+                53 => Some(12000.0),
+                59 => Some(2.0),
+                70 => Some(9.4),
+                71 => Some(7.1),
+                76 => Some(0.0),
+                77 => Some(0.0),
+                79 => Some(0.0),
+                90 => Some(38.5),
+                95 => Some(24.0),
+                103 => Some(0.0),
+                150 => Some(0.0),
+                154 => Some(240.1),
+                166 => Some(0.0),
+                167 => Some(900.0),
+                168 => Some(900.0),
+                175 => Some(1800.0),
+                176 => Some(900.0),
+                177 => Some(900.0),
+                178 => Some(1800.0),
+                182 => Some(24.5),
+                192 => Some(60.0),
+                193 => Some(60.0),
+                194 => Some(0.0),
+                210 => Some(250.0),
+                211 => Some(272.0),
+                314 => Some(250.0),
+                315 => Some(272.0),
+                _ => None,
+            };
+            if v.is_some() {
+                return v;
+            }
+        }
         for (idx, s) in inv.pv_strings.iter().enumerate() {
+            if p.brand == "deye" {
+                // SUNON 12 sample day (simulator): PV1 365 V/3575 W,
+                // PV2 344 V/2925 W.
+                if addr == s.volts {
+                    return Some([365.0, 344.0][idx]);
+                }
+                if addr == s.amps {
+                    return Some([9.8, 8.5][idx]);
+                }
+                if addr == s.power {
+                    return Some([3575.0, 2925.0][idx]);
+                }
+                continue;
+            }
             if addr == s.volts {
                 return Some([384.0, 381.0, 379.0, 376.0][idx]);
             }
@@ -907,7 +1035,8 @@ impl ScanTransport for FixtureTransport {
             let Some(value) = fixture_headline_value(p, r.addr, pack_index) else {
                 continue;
             };
-            let raw = ((value - r.offset) / r.scale).round() as i32;
+            let signed = if r.invert { -value } else { value };
+            let raw = ((signed - r.offset) / r.scale).round() as i32;
             let off = (r.addr - addr) as usize;
             match r.kind {
                 RegKind::U16 | RegKind::I16 => out[off] = raw as u16,
@@ -1434,20 +1563,25 @@ mod tests {
 
     #[test]
     fn fixture_deye_sunon_decodes_pv1_only() {
-        // SUNON 12 (Deye SG01LP1 proxy) + RUiXU battery: solar is
-        // PV1 power only, and the map has no load-power or AC
-        // registers — those stay unknown, never sample values.
+        // SUNON 12 (Deye SG01LP1 proxy) + RUiXU battery: solar total
+        // is PV1+PV2 from the string registers (3575+2925 W), load /
+        // AC / temp / grid / gen decode from the expanded map, and
+        // battery power sign is canonical (+ charging) after the
+        // invert_sign fix.
         let s = fixture_live_state("deye", "ruixu", 1, 2, 120_000);
         assert!(!s.demo_mode);
-        assert!((s.solar_kw.unwrap() - 1.2).abs() < 0.001);
+        assert!((s.solar_kw.unwrap() - 6.5).abs() < 0.001);
         assert!((s.solar_today_kwh.unwrap() - 18.5).abs() < 0.01);
         assert!((s.load_today_kwh.unwrap() - 12.3).abs() < 0.01);
-        assert_eq!(s.load_kw, None);
-        assert_eq!(s.ac_v, None);
-        assert_eq!(s.ac_hz, None);
-        assert_eq!(s.inv_temp_c, None);
-        assert_eq!(s.strings, [None; m::STRING_COUNT]);
+        assert!((s.load_kw.unwrap() - 1.8).abs() < 0.001);
+        assert!((s.ac_v.unwrap() - 240.1).abs() < 0.01);
+        assert!((s.ac_hz.unwrap() - 60.0).abs() < 0.01);
+        assert!((s.inv_temp_c.unwrap() - 41.2).abs() < 0.01);
+        assert_eq!(s.grid_kw, Some(0.0));
+        assert_eq!(s.gen_kw, Some(0.0));
+        assert!(s.strings[0].is_some() && s.strings[1].is_some());
         assert_eq!(s.batt_soc, Some(78.0));
+        assert!(!s.detail_rows.is_empty());
         assert!(s.modbus_link_live);
     }
 

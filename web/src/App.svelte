@@ -266,7 +266,7 @@
     const inv =
       snap.inverters.find((i) => i.model.includes('RX-12K')) ?? snap.inverters[0];
     const battLow = snap.totals.battery_soc_pct < 20;
-    const gridOut = inv ? !inv.grid_present : false;
+    const gridOut = inv ? inv.grid_present === false : false;
     const fault = (inv?.fault_codes.length ?? 0) > 0;
     if (
       (battLow && !prevAlert.battLow) ||
@@ -588,7 +588,7 @@
         title: `Battery low — ${snap.totals.battery_soc_pct.toFixed(0)}% remaining.`,
         message: 'Load shedding is armed below the configured SoC thresholds.'
       };
-    if (inv && !inv.grid_present)
+    if (inv && inv.grid_present === false)
       return { id: 'derived-gridout', title: 'Grid outage — running off-grid.', message: 'The inverter reports no grid present.' };
     if (inv && inv.fault_codes.length > 0)
       return { id: 'derived-fault', title: `Inverter fault: ${inv.fault_codes.join(', ')}.`, message: inv.last_error ?? '' };

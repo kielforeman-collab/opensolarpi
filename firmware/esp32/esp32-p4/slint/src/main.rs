@@ -131,6 +131,9 @@ impl UiActions for Actions {
     fn crow_battery_page(&self, page: i32) {
         self.act(|s, f| actions::crow_battery_page(s, f, page));
     }
+    fn crow_detail_page(&self, delta: i32) {
+        self.act(|s, f| actions::crow_detail_page(s, f, delta));
+    }
     fn crow_set_mode(&self, crow: bool) {
         self.act(|s, f| actions::crow_set_mode(s, f, crow));
     }
