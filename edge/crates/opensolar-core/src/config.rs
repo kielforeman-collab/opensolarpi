@@ -136,8 +136,11 @@ impl AppConfig {
     pub fn sim_rig_with_inverter(profile_id: &str) -> Self {
         let mut cfg = Self::sim_rig();
         let (name, profile) = match profile_id {
-            "sunon12_deye_sg01lp1" | "deye" | "sunon12" => {
-                ("RUiXU SUNON 12", "sunon12_deye_sg01lp1")
+            // Legacy aliases ("deye", the old Deye-proxy profile id)
+            // still pick the SUNON 12 demo — identity corrected to
+            // Sumry GES48120, Dec 13 2026.
+            "sunon12_sumry_ges48120" | "sunon12" | "deye" | "sunon12_deye_sg01lp1" => {
+                ("RUiXU SUNON 12", "sunon12_sumry_ges48120")
             }
             "eg4_12000xp_luxpower" | "eg4" => ("EG4 12000XP", "eg4_12000xp_luxpower"),
             _ => ("RUiXU RX-12K", "ruixu_rx12k_saj_h2"),
@@ -1576,8 +1579,11 @@ mod tests {
 
     #[test]
     fn sim_rig_inverter_selection_follows_pick() {
+        let cfg = AppConfig::sim_rig_with_inverter("sunon12_sumry_ges48120");
+        assert_eq!(cfg.devices[0].profile_id, "sunon12_sumry_ges48120");
+        // Legacy Deye-proxy picks still land on the SUNON 12 demo.
         let cfg = AppConfig::sim_rig_with_inverter("sunon12_deye_sg01lp1");
-        assert_eq!(cfg.devices[0].profile_id, "sunon12_deye_sg01lp1");
+        assert_eq!(cfg.devices[0].profile_id, "sunon12_sumry_ges48120");
         assert_eq!(cfg.devices[0].name, "RUiXU SUNON 12");
         // Battery + second inverter unchanged; unknown picks fall back.
         assert_eq!(cfg.devices[2].profile_id, "ruixu_rxlfp48100");

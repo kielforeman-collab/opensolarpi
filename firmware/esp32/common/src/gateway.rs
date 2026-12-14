@@ -746,7 +746,7 @@ fn upsert_detail(rows: &mut Vec<m::DetailRow>, r: &crate::inverters::Register, v
 }
 
 /// A power value in kW, from a decoded register value and its unit.
-/// The register tables carry power in "W" (SAJ, Deye) or "kW"
+/// The register tables carry power in "W" (SAJ, Sumry) or "kW"
 /// (Sigenergy ESS); anything else passes through unchanged.
 fn to_kw(value: f32, unit: &str) -> f32 {
     match unit {
@@ -832,8 +832,8 @@ fn set_pack_cycles(view: &mut GatewayView, idx: u8, cycles: u32) {
 ///   strings (1152 + 1143 + 758 + 752 W); strings ~380 V / 2–3 A;
 ///   load 1800 W; AC 240.1 V / 60 Hz; inverter temp 41.2 °C; solar
 ///   today 18.5 kWh, load today 12.3 kWh.
-/// - Deye (SUNON 12): solar is PV1 power only, so the sample is one
-///   string's worth (1200 W); the rest uses the same sample day.
+/// - SUNON 12 (Sumry): PV total 6500 W = PV1 3575 + PV2 2925 W;
+///   no gen/counter registers exist, so those stay "—".
 /// - Generator has no documented register — the fixture has no value
 ///   to give, so it stays "—" (see `model::safety`).
 #[cfg(not(target_os = "espidf"))]
@@ -845,10 +845,9 @@ fn fixture_headline_value(
     let i = pack_index.unwrap_or(0) as usize;
     if let Some(inv) = p.inverter {
         if Some(addr) == inv.solar_power {
-            // Deye solar is PV1 power only; the SAJ value is the
-            // four-string total. A Deye PV1 of 3.8 kW would be one
-            // string carrying the whole array — use one string.
-            return Some(if p.brand == "deye" { 3575.0 } else { 3805.0 });
+            // Sumry solar headline is the PV total register (302):
+            // PV1+PV2. The SAJ value is its four-string total.
+            return Some(if p.brand == "sunon12" { 6500.0 } else { 3805.0 });
         }
         if Some(addr) == inv.solar_today {
             return Some(18.5);
@@ -874,37 +873,33 @@ fn fixture_headline_value(
         if Some(addr) == inv.gen_power {
             return Some(0.0);
         }
-        if p.brand == "deye" {
+        if p.brand == "sunon12" {
             // Plausible SUNON 12 sample values for the detail list
             // (simulator day); unlisted registers stay 0 in fixture.
             let v = match addr {
-                53 => Some(12000.0),
-                59 => Some(2.0),
-                70 => Some(9.4),
-                71 => Some(7.1),
-                76 => Some(0.0),
-                77 => Some(0.0),
-                79 => Some(0.0),
-                90 => Some(38.5),
-                95 => Some(24.0),
-                103 => Some(0.0),
-                150 => Some(0.0),
-                154 => Some(240.1),
-                166 => Some(0.0),
-                167 => Some(900.0),
-                168 => Some(900.0),
-                175 => Some(1800.0),
-                176 => Some(900.0),
-                177 => Some(900.0),
-                178 => Some(1800.0),
-                182 => Some(24.5),
-                192 => Some(60.0),
-                193 => Some(60.0),
-                194 => Some(0.0),
-                210 => Some(250.0),
-                211 => Some(272.0),
-                314 => Some(250.0),
-                315 => Some(272.0),
+                100 => Some(0.0),   // fault bitmask: none
+                108 => Some(0.0),   // warning bitmask: none
+                201 => Some(3.0),   // operation mode: off-grid
+                203 => Some(0.0),   // grid frequency: off-grid
+                231 => Some(41.0),  // inverter temp
+                233 => Some(0.0),   // AC charge current: none
+                234 => Some(59.9),  // PV charge current
+                255 => Some(1836.0), // load apparent power
+                256 => Some(15.0),  // load rate %
+                281 => Some(39.0),  // DCDC temp
+                303 => Some(3180.0), // PV charge power
+                338 => Some(0.0),   // grid voltage: off-grid
+                601 => Some(1.0),   // output priority setting
+                605 => Some(7.5),   // output current
+                630 => Some(0.0),   // battery type setting
+                632 => Some(0.0),   // charge priority setting
+                647 => Some(20.0),  // SOC limit setting
+                648 => Some(30.0),  // SOC limit setting
+                650 => Some(85.0),  // SOC limit setting
+                691 => Some(12000.0), // rated power
+                693 => Some(1.0),   // turn-on / remote switch setting
+                694 => Some(1.0),   // turn-on / remote switch setting
+                707 => Some(1.0),   // N-G bond setting
                 _ => None,
             };
             if v.is_some() {
@@ -912,7 +907,7 @@ fn fixture_headline_value(
             }
         }
         for (idx, s) in inv.pv_strings.iter().enumerate() {
-            if p.brand == "deye" {
+            if p.brand == "sunon12" {
                 // SUNON 12 sample day (simulator): PV1 365 V/3575 W,
                 // PV2 344 V/2925 W.
                 if addr == s.volts {
@@ -1194,10 +1189,10 @@ mod tests {
         }
         assert!(gw.view().packs_ts_ms.is_some());
 
-        let sel = BrandSelection::from_keys(Some("deye"), Some("sok"));
+        let sel = BrandSelection::from_keys(Some("sunon12"), Some("sok"));
         let plan = PollPlan::for_selection(&sel, 1, 2);
         gw.reselect(plan, &sel);
-        assert_eq!(gw.brands(), ("deye", "sok"));
+        assert_eq!(gw.brands(), ("sunon12", "sok"));
         assert!(gw.view().packs_ts_ms.is_none());
         assert!(gw.view().inverter_ts_ms.is_none());
         assert!(gw.view().battery_soc.is_none());
@@ -1205,7 +1200,7 @@ mod tests {
             .plan()
             .slots
             .iter()
-            .all(|s| s.brand == "deye" || s.brand == "sok"));
+            .all(|s| s.brand == "sunon12" || s.brand == "sok"));
         // Applied to state, the UI drops to stale ("—") everywhere.
         let mut state = m::SystemState::empty();
         state.now_ms = 1_000;
@@ -1569,26 +1564,29 @@ mod tests {
     }
 
     #[test]
-    fn fixture_deye_sunon_decodes_pv1_only() {
-        // SUNON 12 (Deye SG01LP1 proxy) + RUiXU battery: solar total
-        // is PV1+PV2 from the string registers (3575+2925 W), load /
-        // AC / temp / grid / gen decode from the expanded map, and
-        // battery power sign is canonical (+ charging) after the
-        // invert_sign fix.
-        let s = fixture_live_state("deye", "ruixu", 1, 2, 120_000);
+    fn fixture_sunon12_sumry_decodes() {
+        // SUNON 12 (Sumry GES48120) + RUiXU battery: solar total is
+        // PV1+PV2 (3575+2925 W, headline register 302 agrees), load /
+        // AC / temp / grid decode from the Sumry map, battery power
+        // sign is canonical (+ charging) with NO invert_sign, and
+        // gen/counters — no documented Sumry register — stay dashes.
+        let s = fixture_live_state("sunon12", "ruixu", 1, 2, 120_000);
         assert!(!s.demo_mode);
         assert!((s.solar_kw.unwrap() - 6.5).abs() < 0.001);
-        assert!((s.solar_today_kwh.unwrap() - 18.5).abs() < 0.01);
-        assert!((s.load_today_kwh.unwrap() - 12.3).abs() < 0.01);
+        assert_eq!(s.solar_today_kwh, None);
+        assert_eq!(s.load_today_kwh, None);
         assert!((s.load_kw.unwrap() - 1.8).abs() < 0.001);
         assert!((s.ac_v.unwrap() - 240.1).abs() < 0.01);
         assert!((s.ac_hz.unwrap() - 60.0).abs() < 0.01);
-        assert!((s.inv_temp_c.unwrap() - 41.2).abs() < 0.01);
+        assert!((s.inv_temp_c.unwrap() - 41.0).abs() < 0.01);
         assert_eq!(s.grid_kw, Some(0.0));
-        assert_eq!(s.gen_kw, Some(0.0));
+        assert_eq!(s.gen_kw, None);
+        assert_eq!(s.fault_code, Some(0));
+        // Battery power +charging straight off the wire (279), no flip.
+        assert!(s.batt_kw.unwrap() > 0.0);
         assert!(s.strings[0].is_some() && s.strings[1].is_some());
         assert_eq!(s.batt_soc, Some(78.0));
-        assert!(!s.detail_rows.is_empty());
+        assert_eq!(s.detail_rows.len(), 38);
         assert!(s.modbus_link_live);
     }
 

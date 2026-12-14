@@ -273,7 +273,7 @@ pub fn draw_mockup_flow(
         ui,
         r(392.0, 92.0, 240.0, 150.0),
         s,
-        if smp.inv_name.contains("SUNON") || smp.inv_name.contains("SG01LP1") {
+        if smp.inv_name.contains("SUNON") {
             "INVERTER · SUNON 12"
         } else {
             "INVERTER · RX-12K"

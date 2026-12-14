@@ -8,7 +8,7 @@
 //!   cargo run --release [-- --out DIR] --live
 //!   cargo run --release [-- --out DIR] [--inverter KEY] [--battery KEY]
 //! `--inverter`/`--battery` pick the demo brands (registry keys, e.g.
-//! deye for SUNON 12); the demo day, strings and detail rows follow
+//! sunon12 for SUNON 12); the demo day, strings and detail rows follow
 //! the selection, exactly as cycling the picker in demo mode does.
 //! Defaults: --all into `out/` next to this binary's crate dir.
 //! Renders every screen at 1280x800 dark, every screen at 640x480 dark,
@@ -852,7 +852,7 @@ fn main() {
     // picker at 1280x800, Flow + detail at 640x480. Cycling the
     // picker in demo must re-shape strings/detail rows, not just the
     // title.
-    for (key, want_strings) in [("deye", 2usize), ("ruixu", 4usize)] {
+    for (key, want_strings) in [("sunon12", 2usize), ("ruixu", 4usize)] {
         sim.with_state(|s| {
             let sel = open_solar_esp32_common::selection::BrandSelection::from_keys(
                 Some(key),

@@ -120,7 +120,7 @@ struct Args {
     sim_rig: bool,
     /// Demo inverter selection for the sim rig (Dec 13 2026): profile
     /// id of the primary simulated inverter, e.g.
-    /// `sunon12_deye_sg01lp1` for the SUNON 12 demo. Only used when
+    /// `sunon12_sumry_ges48120` for the SUNON 12 demo. Only used when
     /// seeding a fresh database with `--sim-rig`; a stored config is
     /// never rewritten by this flag.
     #[arg(long, env = "OPENSOLAR_SIM_INVERTER")]

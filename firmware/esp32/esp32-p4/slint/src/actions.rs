@@ -490,15 +490,16 @@ mod tests {
 
     #[test]
     fn brand_cycle_in_demo_reshapes_data_live_untouched() {
-        // Demo: cycling ruixu -> deye re-shapes strings/detail rows.
+        // Demo: cycling ruixu -> sunon12 re-shapes strings/detail rows.
         let (mut s, mut f) = fresh();
         assert!(s.demo_mode);
         demo::tick_demo(&mut s, 120.0);
         assert_eq!(s.strings.iter().flatten().count(), 4);
         cycle_inverter_brand(&mut s, &mut f);
-        assert_eq!(s.inverter_brand, "deye");
+        assert_eq!(s.inverter_brand, "sunon12");
         assert_eq!(s.strings.iter().flatten().count(), 2);
-        assert!(s.detail_rows.iter().any(|r| r.label == "Load L1 power"));
+        assert!(s.detail_rows.iter().any(|r| r.label == "Load power"));
+        assert!(!s.detail_rows.iter().any(|r| r.label == "Load L1 power"));
         assert!(s.gen_locked);
         // Live: cycling changes only the key; readings are the
         // gateway's to clear/reselect, never demo-shaped.
@@ -506,7 +507,7 @@ mod tests {
         s.demo_mode = false;
         s.solar_kw = Some(1.23);
         cycle_inverter_brand(&mut s, &mut f);
-        assert_eq!(s.inverter_brand, "deye");
+        assert_eq!(s.inverter_brand, "sunon12");
         assert_eq!(s.solar_kw, Some(1.23));
         assert!(s.detail_rows.is_empty());
     }

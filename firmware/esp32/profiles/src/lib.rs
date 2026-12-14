@@ -34,10 +34,11 @@
 //!   name. Unit/scale/offset/count come straight from the metric.
 //! - `invert_sign` IS applied on the panel too (Dec 13, 2026 fix):
 //!   the YAML declares the canonical convention (battery power
-//!   positive = charging), so a Deye register that reports positive
+//!   positive = charging), so a register that reports positive
 //!   while discharging is negated in `Register::decode`, exactly as
 //!   the daemon does. Panel scales stay positive; `invert` carries
-//!   the flip.
+//!   the flip. (The SUNON 12 Sumry map needs no flip: Sumry battery
+//!   power/current are already positive while charging.)
 //! - Little-endian 32-bit metrics (`u32_le`/`i32_le`) cannot be
 //!   represented in the panel table (the gateway combines high word
 //!   first). Including one in a panel table fails the build with a
@@ -394,7 +395,7 @@ mod tests {
         // declared by the YAML panel_* fields.
         assert_eq!(batteries::BRANDS.len(), 19);
         assert_eq!(inverters::ruixu::REGISTERS.len(), 148); // 158 metrics - 10 device-info
-        assert_eq!(inverters::deye::REGISTERS.len(), 63); // 69 metrics - 6 u32_le totals
+        assert_eq!(inverters::sunon12::REGISTERS.len(), 38); // 29 live + 9 read-only settings, all panel-visible
         assert_eq!(inverters::victron::REGISTERS.len(), 19); // gen_power excluded
         assert_eq!(inverters::eg4::REGISTERS.len(), 0); // panel_registers: none
         assert_eq!(batteries::eg4::REGISTERS.len(), 0); // read via inverter
@@ -407,9 +408,39 @@ mod tests {
     }
 
     #[test]
+    fn sunon12_sumry_map_shape_sign_and_dashes() {
+        // SUNON 12 = Sumry GES48120 (Dec 13, 2026): 38 registers,
+        // battery +charging with NO sign flip anywhere, and no
+        // invented per-leg/gen/counter registers (honest dashes).
+        let regs = inverters::sunon12::REGISTERS;
+        assert_eq!(regs.len(), 38);
+        assert!(regs.iter().all(|r| !r.invert), "Sumry needs no invert_sign");
+        let addrs: Vec<u16> = regs.iter().map(|r| r.addr).collect();
+        for want in [100, 201, 233, 234, 254, 277, 278, 279, 280, 351, 389, 605, 606, 607, 691] {
+            assert!(addrs.contains(&want), "missing Sumry register {want}");
+        }
+        // Old Deye proxy headline addresses are gone.
+        for gone in [169, 183, 184, 186, 190, 191] {
+            assert!(!addrs.contains(&gone), "Deye register {gone} survived");
+        }
+        // Battery power/current decode +charging straight off the wire.
+        let batt_w = regs.iter().find(|r| r.addr == 279).unwrap();
+        assert_eq!(batt_w.decode(3180), 3180.0);
+        assert_eq!(batt_w.decode(-1200), -1200.0);
+        let p = inverters::profile("sunon12").unwrap();
+        let inv = p.inverter.unwrap();
+        assert_eq!(inv.solar_power, Some(302));
+        assert_eq!(inv.load_power, Some(254));
+        assert_eq!(inv.gen_power, None);
+        assert_eq!(inv.solar_today, None);
+        assert_eq!(inv.load_today, None);
+        assert_eq!(inv.pv_strings.len(), 2);
+    }
+
+    #[test]
     fn inverter_lookup_resolves_designed_for_brands() {
         assert_eq!(inverters::profile("ruixu").unwrap().brand, "ruixu");
-        assert_eq!(inverters::profile("deye").unwrap().brand, "deye");
+        assert_eq!(inverters::profile("sunon12").unwrap().brand, "sunon12");
         // Battery-registry fallback for SunSpec plant brands.
         assert_eq!(inverters::profile("sigenergy").unwrap().brand, "sigenergy");
         assert!(inverters::profile("nope").is_none());
@@ -422,7 +453,7 @@ mod tests {
         // same-keyed battery table.
         assert_eq!(
             inverters::BRANDS,
-            &["ruixu", "deye", "eg4", "victron", "schneider"]
+            &["ruixu", "sunon12", "eg4", "victron", "schneider"]
         );
         assert_eq!(inverters::BRANDS.len(), inverters::PROFILES.len());
         for key in inverters::BRANDS {

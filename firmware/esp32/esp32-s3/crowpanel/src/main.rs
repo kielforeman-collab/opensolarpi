@@ -916,7 +916,7 @@ fn main() {
     // --- demo inverter selection (Dec 13): SUNON 12 + RX-12K demo
     // --- days, Flow/Inverter detail/drawer picker, all themes. The
     // --- size follows the panel feature (800x480 / 480x320).
-    for key in ["deye", "ruixu"] {
+    for key in ["sunon12", "ruixu"] {
         let sel = BrandSelection::from_keys(Some(key), Some("ruixu"));
         let mut demo_state = demo::sample_state_for(&sel);
         demo::tick_demo(&mut demo_state, 120.0);
@@ -963,7 +963,7 @@ fn main() {
         ),
         (
             "live-sunon12",
-            open_solar_esp32_common::gateway::fixture_live_state("deye", "ruixu", 1, 2, 120_000),
+            open_solar_esp32_common::gateway::fixture_live_state("sunon12", "ruixu", 1, 2, 120_000),
         ),
         (
             "live-ruixu",

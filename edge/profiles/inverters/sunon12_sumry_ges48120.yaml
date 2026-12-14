@@ -1,0 +1,474 @@
+# RUiXU SUNON 12 — Sumry-family GES48120 map (DOCUMENTED, UNVERIFIED)
+#
+# Provenance (Dec 13, 2026 audit: ~/workspace/sunon12-sumry-protocol-audit.md):
+# - Identity: SolarAssistant's official docs list the RUiXU SUNON 7.2 and
+#   SUNON 12 as connecting via USB type B selecting "Sumry" as the inverter
+#   model. The SUNON 12 datasheet (manual V1.2) matches the GES48120M250-
+#   500XP(-PLUS) family point for point (12 kW split-phase 120/240 V, 2 MPPT
+#   32 A each, 250 A max charge, 200 A/leg max AC input, IP20, USB-B with an
+#   internal CH340T) and contradicts the Deye SUN-12K-SG01LP1 (single-phase
+#   230 V, 3 MPPT, 220 A charge, IP65, no USB-B). GES48 manufacturer of
+#   record is Guangdong Ruihan Electronics; Sumry/Easun/Anenji/POWLAND/
+#   Tingen/RUiXU are badges on the same platform/protocol family. SolarMan
+#   is IGEN-Tech's white-label logger platform, not Deye-exclusive — logger
+#   brand is not inverter OEM.
+# - This profile REPLACES the Dec 10 Deye SG01LP1 proxy
+#   (sunon12_deye_sg01lp1.yaml, 69 metrics): every Deye address is wrong on
+#   Sumry hardware. The SG01LP1 map is NOT kept as its own brand entry —
+#   actual Deye/SunSynk/Sol-Ark support already exists as
+#   deye_sunsynk_solark_15k.yaml (daemon); a panel Deye brand waits for
+#   real Deye hardware to verify against.
+# - Register addresses from open Sumry-family sources: the dual-MPPT /
+#   split-phase Easun SMG II fork maps (robgt978, ogry) for the scattered
+#   254-391 + 605-607 live block, settings 601-707 and rated power 691;
+#   syssi/esphome-smg-ii (SMG II single-MPPT map) for the AC/PV charge
+#   current split at 233/234. Two map generations exist in the wild and
+#   they collide (302/303 are PV totals in the dual-MPPT map, settings in
+#   the SMG II map) — flagged per metric below. NO address is invented;
+#   every address is UNVERIFIED against a live SUNON 12.
+# - Sign convention: Sumry battery current/power are POSITIVE while
+#   CHARGING — the daemon/panel canonical convention directly, so there
+#   is deliberately NO invert_sign anywhere in this profile (the Deye
+#   proxy needed it; dropping it also drops that sign-bug class).
+# - Not documented in any open Sumry map, therefore honest dashes (never
+#   zeros): per-leg L1/L2 splits (grid/load/gen/smart-load), generator
+#   power/V/A/freq, smart-load, bus volts, serial/versions, BMS limits,
+#   daily/total energy counters. Register 702 (daily PV production) is
+#   documented but its scale/unit is unclear in the source (x10, unit
+#   unknown), so it is deliberately NOT a metric — solar-today stays a
+#   dash until the live scan settles it. Inverter temperature 231 vs 227
+#   is disputed between fork comment and address — flagged, 231 used.
+# - Settings below are documented registers ONLY, polled READ-ONLY for
+#   display as metrics. There is no `settings:` block and no write path.
+# - Generator: NO Modbus register exists. Generator start/stop is a
+#   physical GEN dry-contact relay driven by the inverter's EMS settings
+#   (SUNON manual section 5.4.3.2). Generator control stays LOCKED.
+# - Transport: Modbus RTU holding registers FC 0x03, 9600 8N1, address 1,
+#   over either (a) USB-B — internal CH340T USB-serial, /dev/ttyUSB* on a
+#   Pi daemon, NOT isolated (USB ground ties to inverter comms ground),
+#   and the manual warns to disconnect the WiFi module + battery comms
+#   while using it (shared internal UART; conflicts with the WiFi
+#   dongle) — or (b) isolated RS485 on the COM port for panels, which
+#   SolarAssistant documents as carrying identical metrics/control.
+#   Pinout trap: the SUNON COM port expects CAN on pins 4/5 and RS485 on
+#   the brown pair 7/8, but some RX-LFP battery batches put CAN on 7/8
+#   (with a labelled RUiXU cable for the battery link) — never assume
+#   the battery side matches the inverter side. See docs/WIRING.md.
+# - One-pass live scan that settles Sumry vs Deye (9600 8N1, addr 1,
+#   FC03, USB-B ttyUSB or RS485, compare against HMI values) is tabled in
+#   docs/WIRING.md: regs 201, 254-256, 277-281, 351-353/389-391,
+#   605-607, 691 (expect 12000) vs Deye 183/184/186/190/191 (expect
+#   silence/junk). Hardware-gated: no live SUNON 12 has been scanned yet.
+id: sunon12_sumry_ges48120
+vendor: RUiXU
+model: SUNON 12 (12kW Off-Grid / Sumry GES48120 family)
+kind: inverter
+
+firmware:
+  support: unverified_map
+  support_note: "Sumry-family GES48120 map from open sources (dual-MPPT Easun SMG II forks, syssi/esphome-smg-ii); SolarAssistant documents SUNON 12 connecting as Sumry via USB-B; no vendor-published SUNON Modbus document; unverified by live scan"
+  nominal_v: 48.0
+  rating_kw: 12.0
+  # Panel view (ESP32 codegen; see firmware/esp32/profiles).
+  panel_name: "RUiXU SUNON 12"
+  brand_key: sunon12
+  panel_inverter_order: 1
+  panel_support: documented
+  panel_support_note: "Sumry GES48120 map from open sources; SUNON 12 connects as Sumry per SolarAssistant docs; unverified by live scan"
+  panel_profile_lookup: true
+  poll_fc: holding
+  pack_access: not_on_pack_bus
+  rtu:
+    baud: 9600
+    parity: none
+    stop_bits: 1
+  headline:
+    soc: 280
+    voltage: 277
+    current: 278
+    power: 279
+  inverter_addrs:
+    solar_power: 302
+    load_power: 254
+    ac_voltage: 606
+    ac_freq: 607
+    inverter_temp: 231
+    grid_power: 340
+    pv_strings:
+      - {volts: 351, amps: 352, power: 353}
+      - {volts: 389, amps: 390, power: 391}
+phase_config: split_phase120_240
+description: >
+  RUiXU SUNON 12 12kW all-in-one off-grid inverter (120/240V split-phase,
+  2 MPPT groups, 48V battery). Sumry-family GES48120 platform (OEM
+  Guangdong Ruihan; Sumry/Easun/Anenji/RUiXU badges) — NOT a Deye.
+  Register map from open Sumry sources (see header provenance), every
+  address unverified against live hardware. Battery current/power are
+  positive while charging. Generator start/stop is a physical
+  dry-contact relay driven by the inverter's EMS settings menu — there
+  is no Modbus generator register in any document, and generator
+  control stays locked.
+wiring_notes: >
+  Modbus RTU, 9600 8N1, address 1, holding registers FC 0x03. Pi daemon:
+  USB-B port (internal CH340T, /dev/ttyUSB*, NOT isolated; disconnect
+  the WiFi dongle and battery comms while using it — shared internal
+  UART). Panels: isolated RS485 on the COM port (brown pair pins 7/8;
+  CAN is pins 4/5 on the SUNON — but some RX-LFP batches put battery
+  CAN on 7/8 with a labelled RUiXU cable, so never assume the battery
+  side). RS485 and USB-B carry identical metrics per SolarAssistant.
+  Full connection guide + live-scan table: docs/WIRING.md.
+source_reference: >
+  SolarAssistant docs: RUiXU SUNON USB-B page (select "Sumry"), POWLAND /
+  Tingen GES-500 pages; RUiXU SUNON12 User Manual V1.2; robgt978 and
+  ogry Easun-SMG-II-11Kw forks (dual-MPPT map); syssi/esphome-smg-ii
+  (SMG II map); GridEon Easun/Sumry/Anenji connection guide. Audit:
+  ~/workspace/sunon12-sumry-protocol-audit.md (Dec 13, 2026).
+transport_defaults:
+  baud_rate: 9600
+  unit_id: 1
+  inter_frame_delay_ms: 60
+  timeout_ms: 1500
+  poll_interval_ms: 2000
+
+read_blocks:
+  - name: fault_warning
+    space: holding
+    start: 100 # fault bitmask (100-101), warning bitmask (108-109)
+    count: 10
+  - name: mode_charge_split
+    space: holding
+    start: 201 # operation mode (201), grid freq (203), inverter temp (231), AC/PV charge current (233/234)
+    count: 34
+  - name: load_battery
+    space: holding
+    start: 254 # load W/VA/% (254-256), battery V/A/W/SOC (277-280), DCDC temp (281)
+    count: 28
+  - name: pv_totals
+    space: holding
+    start: 302 # PV total W (302), PV charge W (303)
+    count: 2
+  - name: grid
+    space: holding
+    start: 338 # grid voltage (338), grid power (340)
+    count: 3
+  - name: pv1
+    space: holding
+    start: 351 # PV1 V/A/W (351-353)
+    count: 3
+  - name: pv2
+    space: holding
+    start: 389 # PV2 V/A/W (389-391)
+    count: 3
+  - name: output_settings_a
+    space: holding
+    start: 601 # output priority setting (601), output A/V/Hz (605-607), read-only
+    count: 7
+  - name: settings_b
+    space: holding
+    start: 630 # battery type (630), charge priority (632), read-only
+    count: 3
+  - name: settings_c
+    space: holding
+    start: 647 # battery SOC limit settings (647/648/650), read-only
+    count: 4
+  - name: rated_switches
+    space: holding
+    start: 691 # rated power (691), turn-on/remote switch settings (693/694), read-only
+    count: 4
+  - name: settings_d
+    space: holding
+    start: 707 # N-G bond setting (707), read-only
+    count: 1
+
+metrics:
+  - field: fault_bitmask
+    space: holding
+    address: 100
+    data_type: u32_be
+    scale: 1
+    unit: ""
+    label: "Fault code"
+    panel_label: "Fault code"
+  - field: warning_bitmask
+    space: holding
+    address: 108
+    data_type: u32_be
+    scale: 1
+    unit: ""
+    label: "Warning code"
+  - field: device_mode
+    space: holding
+    address: 201
+    data_type: u16
+    scale: 1
+    unit: ""
+    label: "Operation mode"
+    enum_map:
+      0: "On"
+      1: "Standby"
+      2: "Mains"
+      3: "Off-grid"
+      4: "Bypass"
+      5: "Charging"
+      6: "Fault"
+  - field: grid_frequency
+    space: holding
+    address: 203
+    data_type: u16
+    scale: 0.01
+    unit: "Hz"
+    label: "Grid frequency"
+  - field: inverter_temp
+    space: holding
+    address: 231
+    data_type: i16
+    scale: 1
+    unit: "°C"
+    label: "Inverter temperature (address disputed: 231 vs 227)"
+    panel_label: "Inverter temperature"
+  - field: ac_charge_current
+    space: holding
+    address: 233
+    data_type: i16
+    scale: 0.1
+    unit: "A"
+    label: "AC charge current (SMG II map generation)"
+    panel_label: "AC charge current"
+  - field: pv_charge_current
+    space: holding
+    address: 234
+    data_type: i16
+    scale: 0.1
+    unit: "A"
+    label: "PV charge current (SMG II map generation)"
+    panel_label: "PV charge current"
+  - field: load_power
+    space: holding
+    address: 254
+    data_type: i16
+    scale: 1
+    unit: "W"
+    label: "Load power"
+  - field: load_apparent_power
+    space: holding
+    address: 255
+    data_type: i16
+    scale: 1
+    unit: "VA"
+    label: "Load apparent power"
+  - field: load_percentage
+    space: holding
+    address: 256
+    data_type: u16
+    scale: 1
+    unit: "%"
+    label: "Load rate"
+  - field: battery_voltage
+    space: holding
+    address: 277
+    data_type: u16
+    scale: 0.1
+    unit: "V"
+    label: "Battery voltage"
+  - field: battery_current
+    space: holding
+    address: 278
+    data_type: i16
+    scale: 0.1
+    unit: "A"
+    label: "Battery current (positive = charging)"
+    panel_label: "Battery current"
+  - field: battery_power
+    space: holding
+    address: 279
+    data_type: i16
+    scale: 1
+    unit: "W"
+    label: "Battery power (positive = charging)"
+    panel_label: "Battery power"
+  - field: battery_soc
+    space: holding
+    address: 280
+    data_type: u16
+    scale: 1
+    unit: "%"
+    label: "Battery SOC"
+  - field: dc_transformer_temp
+    space: holding
+    address: 281
+    data_type: i16
+    scale: 1
+    unit: "°C"
+    label: "DCDC temperature"
+  - field: pv_power_total
+    space: holding
+    address: 302
+    data_type: i16
+    scale: 1
+    unit: "W"
+    label: "PV total power (collides with SMG II settings 302)"
+    panel_label: "PV total power"
+  - field: pv_charge_power
+    space: holding
+    address: 303
+    data_type: i16
+    scale: 1
+    unit: "W"
+    label: "PV charge power (collides with SMG II settings 303)"
+    panel_label: "PV charge power"
+  - field: grid_voltage
+    space: holding
+    address: 338
+    data_type: u16
+    scale: 0.1
+    unit: "V"
+    label: "Grid voltage"
+  - field: grid_power
+    space: holding
+    address: 340
+    data_type: i16
+    scale: 1
+    unit: "W"
+    label: "Grid power"
+  - field: pv_voltage_1
+    space: holding
+    address: 351
+    data_type: u16
+    scale: 0.1
+    unit: "V"
+    label: "PV1 voltage"
+  - field: pv_current_1
+    space: holding
+    address: 352
+    data_type: u16
+    scale: 0.1
+    unit: "A"
+    label: "PV1 current"
+  - field: pv_power_1
+    space: holding
+    address: 353
+    data_type: i16
+    scale: 1
+    unit: "W"
+    label: "PV1 power"
+  - field: pv_voltage_2
+    space: holding
+    address: 389
+    data_type: u16
+    scale: 0.1
+    unit: "V"
+    label: "PV2 voltage"
+  - field: pv_current_2
+    space: holding
+    address: 390
+    data_type: u16
+    scale: 0.1
+    unit: "A"
+    label: "PV2 current"
+  - field: pv_power_2
+    space: holding
+    address: 391
+    data_type: i16
+    scale: 1
+    unit: "W"
+    label: "PV2 power"
+  - field: output_priority_setting
+    space: holding
+    address: 601
+    data_type: u16
+    scale: 1
+    unit: ""
+    label: "Output priority setting (read-only)"
+    panel_label: "Output priority setting"
+  - field: output_current
+    space: holding
+    address: 605
+    data_type: u16
+    scale: 0.1
+    unit: "A"
+    label: "Output current"
+  - field: load_voltage
+    space: holding
+    address: 606
+    data_type: u16
+    scale: 0.1
+    unit: "V"
+    label: "Output voltage"
+  - field: load_frequency
+    space: holding
+    address: 607
+    data_type: u16
+    scale: 0.01
+    unit: "Hz"
+    label: "Output frequency"
+  - field: battery_type_setting
+    space: holding
+    address: 630
+    data_type: u16
+    scale: 1
+    unit: ""
+    label: "Battery type setting (read-only)"
+    panel_label: "Battery type setting"
+  - field: charge_priority_setting
+    space: holding
+    address: 632
+    data_type: u16
+    scale: 1
+    unit: ""
+    label: "Charge priority setting (read-only)"
+    panel_label: "Charge priority setting"
+  - field: battery_soc_limit_647_setting
+    space: holding
+    address: 647
+    data_type: u16
+    scale: 1
+    unit: "%"
+    label: "Battery SOC limit setting 647 (read-only)"
+    panel_label: "Battery SOC limit setting 647"
+  - field: battery_soc_limit_648_setting
+    space: holding
+    address: 648
+    data_type: u16
+    scale: 1
+    unit: "%"
+    label: "Battery SOC limit setting 648 (read-only)"
+    panel_label: "Battery SOC limit setting 648"
+  - field: battery_soc_limit_650_setting
+    space: holding
+    address: 650
+    data_type: u16
+    scale: 1
+    unit: "%"
+    label: "Battery SOC limit setting 650 (read-only)"
+    panel_label: "Battery SOC limit setting 650"
+  - field: rated_power_w
+    space: holding
+    address: 691
+    data_type: u16
+    scale: 1
+    unit: "W"
+    label: "Rated power"
+  - field: turn_on_remote_switch_693_setting
+    space: holding
+    address: 693
+    data_type: u16
+    scale: 1
+    unit: ""
+    label: "Turn-on / remote switch setting 693 (read-only)"
+    panel_label: "Turn-on / remote switch setting 693"
+  - field: turn_on_remote_switch_694_setting
+    space: holding
+    address: 694
+    data_type: u16
+    scale: 1
+    unit: ""
+    label: "Turn-on / remote switch setting 694 (read-only)"
+    panel_label: "Turn-on / remote switch setting 694"
+  - field: neutral_ground_bond_setting
+    space: holding
+    address: 707
+    data_type: u16
+    scale: 1
+    unit: ""
+    label: "N-G bond setting (read-only)"
+    panel_label: "N-G bond setting"
