@@ -19,7 +19,7 @@ pub(crate) use handlers::automation::{
     post_evaluate_automations, put_automation,
 };
 pub(crate) use handlers::config::{
-    get_config, get_mqtt_bridge, get_serial_ports, list_profiles, post_modbus_scan, put_config,
+    get_config, get_config_defaults, get_mqtt_bridge, get_serial_ports, list_profiles, post_modbus_scan, put_config,
     validate_and_clamp_config,
 };
 pub(crate) use handlers::metrics::{
@@ -579,6 +579,7 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         )
         .route("/api/v1/profiles/custom/:id", delete(delete_custom_profile))
         .route("/api/v1/config", get(get_config).put(put_config))
+        .route("/api/v1/config/defaults", get(get_config_defaults))
         .route("/api/v1/discovery/serial", get(get_serial_ports))
         .route("/api/v1/diagnostics/modbus-scan", post(post_modbus_scan))
         .route("/api/v1/detection/scan", post(post_detection_scan))

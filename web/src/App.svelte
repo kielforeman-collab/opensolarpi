@@ -1670,7 +1670,7 @@
             {theme}
             onThemeSelect={selectTheme}
             onConfigUpdated={refreshAuxData}
-            onShowView={(view) => goView(view)}
+            onShowView={(view, section) => navigate(view as 'energy' | 'devices' | 'controls' | 'alerts' | 'settings', section)}
           />
         {:else}
           <section class="panel">

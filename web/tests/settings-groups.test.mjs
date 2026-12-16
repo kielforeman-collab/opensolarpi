@@ -105,3 +105,49 @@ test('US net metering is not selectable; grid-tied editor is in Settings', () =>
   assert.ok(!totals.includes('net_metering1_to1'));
   assert.ok(totals.includes('Settings → Power → Grid-Tied'));
 });
+
+import { SETTINGS_FIELD_INDEX, filterSettingsFields } from './.compiled/settingsGroups.js';
+
+test('settings filter finds fields and jumps to their group', () => {
+  const mqtt = filterSettingsFields('mqtt');
+  assert.ok(mqtt.some((f) => f.label === 'MQTT & Home Assistant' && f.group === 'connections'));
+  assert.ok(filterSettingsFields('broker').every((f) => f.group === 'connections'));
+  assert.ok(filterSettingsFields('SOC').some((f) => f.group === 'power'));
+  assert.deepEqual(filterSettingsFields('  '), []);
+  assert.deepEqual(filterSettingsFields('zzzz-no-match'), []);
+});
+
+test('filter index labels all exist in Settings.svelte (no drift)', () => {
+  const src = fs.readFileSync(path.join(webDir, 'src/lib/components/Settings.svelte'), 'utf8')
+    .replaceAll('&amp;', '&');
+  for (const f of SETTINGS_FIELD_INDEX) {
+    assert.ok(src.includes(f.label), `stale filter label: ${f.label}`);
+    if (f.fieldId) assert.ok(src.includes(`id="${f.fieldId}"`), `stale field id: ${f.fieldId}`);
+  }
+});
+
+test('list nav with value summaries, phone detail, power sub-nav', () => {
+  const src = fs.readFileSync(path.join(webDir, 'src/lib/components/Settings.svelte'), 'utf8');
+  assert.ok(src.includes('settings-nav-row') && src.includes('groupSummary(g.id)'));
+  assert.ok(src.includes('settings-back') && src.includes('mobileDetail'));
+  assert.ok(src.includes('settings-subnav') && src.includes('panel-battery'));
+  assert.ok(!src.includes('role="tablist" aria-label="Settings groups"'), 'tab strip retired');
+});
+
+test('every number input carries min and max', () => {
+  const src = fs.readFileSync(path.join(webDir, 'src/lib/components/Settings.svelte'), 'utf8');
+  const nums = src.match(/<input[^>]*type="number"[^>]*>/g) ?? [];
+  assert.equal(nums.length, 62);
+  for (const n of nums) assert.ok(n.includes('min=') && n.includes('max='), n);
+});
+
+test('reset uses daemon defaults, danger zoned, link rows present', () => {
+  const src = fs.readFileSync(path.join(webDir, 'src/lib/components/Settings.svelte'), 'utf8');
+  assert.ok(src.includes('fetchConfigDefaults') && src.includes('dangerArmed'));
+  assert.ok((src.match(/to defaults/g) ?? []).length >= 9);
+  assert.ok(src.includes('danger-zone'));
+  assert.ok(src.includes("onShowView?.('settings', 'remote')"));
+  assert.ok(src.includes("onShowView?.('settings', 'ecosystem')"));
+  const api = fs.readFileSync(path.join(webDir, 'src/lib/api.ts'), 'utf8');
+  assert.ok(api.includes('/api/v1/config/defaults'));
+});
