@@ -32,6 +32,7 @@ wiring_notes: >
   Modbus TCP port 1502 (disabled by default; enable in SetApp; default device ID 1;
   single connection; 2-minute idle timeout) or Modbus RTU over RS485, SunSpec (Non-SE
   Logger) protocol, device ID 1-247, default baud 115200 bps.
+source_reference: "transport + SunSpec common block from SolarEdge Tech Note v3.2, unverified by live scan; battery model 802 at chain-discovered offset"
 transport_defaults: {}
 
 read_blocks: []

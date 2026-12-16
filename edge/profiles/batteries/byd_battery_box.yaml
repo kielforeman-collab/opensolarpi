@@ -16,6 +16,7 @@ firmware:
 description: >
   BYD Battery-Box HVL / APX. CAN/RS485 via a compatible inverter; no vendor-published
   battery Modbus register map found — read via the inverter.
+source_reference: "CAN/RS485 via a compatible inverter; no vendor-published battery Modbus register map found"
 transport_defaults: {}
 
 read_blocks: []

@@ -25,6 +25,7 @@ description: >
 wiring_notes: >
   Connect USB-RS485 to the master Pylontech RS485 port (Pin 7=A, Pin 8=B, 9600/115200 8N1)
   while leaving the CAN port connected to your inverter.
+source_reference: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 transport_defaults:
   baud_rate: 9600
   unit_id: 1

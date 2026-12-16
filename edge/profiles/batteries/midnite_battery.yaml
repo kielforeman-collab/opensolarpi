@@ -26,6 +26,7 @@ firmware:
 description: >
   MidNite Solar LiFePO4. CAN/RS485/RS232 Pylontech-protocol closed-loop, published
   absorb 56.4 V / float 54 V; no MidNite-published register map — read via the inverter.
+source_reference: "CAN/RS485/RS232 Pylontech-protocol closed-loop, published absorb 56.4 V / float 54 V; no MidNite-published register map"
 transport_defaults: {}
 
 read_blocks: []

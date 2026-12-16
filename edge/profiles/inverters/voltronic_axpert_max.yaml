@@ -13,6 +13,7 @@ description: >
 wiring_notes: >
   Connect USB-RS485 to the optional Modbus RS485 card (9600 8N1) or use the native USB/RS232 serial
   bridge mapped to standard Voltronic holding registers.
+source_reference: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 transport_defaults:
   baud_rate: 9600
   unit_id: 1

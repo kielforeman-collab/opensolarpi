@@ -13,6 +13,7 @@ description: >
 wiring_notes: >
   Connect via GoodWe Wi-Fi/LAN Kit Modbus TCP (port 502, unit ID 247) or RS485 BMS/EMS terminals
   (9600 8N1, unit ID 247).
+source_reference: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 transport_defaults:
   baud_rate: 9600
   unit_id: 247

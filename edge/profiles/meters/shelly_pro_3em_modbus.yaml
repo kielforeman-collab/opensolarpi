@@ -2,6 +2,10 @@ id: shelly_pro_3em_modbus
 vendor: Shelly
 model: Shelly Pro 3EM / EM (Modbus TCP Smart Meter)
 kind: smart_meter
+
+firmware:
+  support: unverified_map
+  support_note: "Modbus TCP register profile in this YAML; unverified by live scan"
 phase_config: three_phase
 description: >
   Shelly Pro 3EM DIN-rail bi-directional CT smart meter Modbus TCP register profile (TCP port 502).
@@ -9,6 +13,7 @@ description: >
 wiring_notes: >
   Enable Modbus TCP in Shelly Pro 3EM web UI (Settings -> Modbus -> Enable, TCP port 502, unit ID 1).
   Also supported via local HTTP RPC in the Smart Meter Plugin tab.
+source_reference: "Shelly Pro 3EM / EM Modbus TCP register profile as described in this file (TCP port 502, unit ID 1, enabled in the Shelly web UI); unverified by live scan"
 transport_defaults:
   baud_rate: 9600
   unit_id: 1

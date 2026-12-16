@@ -20,6 +20,7 @@ description: >
   yet transcribed from the Victron Excel register list.
 wiring_notes: >
   Modbus TCP port 502 on the GX device; com.victronenergy.battery service.
+source_reference: "GX Modbus-TCP path documented (com.victronenergy.battery, regs 259-319, FC03/04, port 502); per-register table not yet transcribed from the Victron Excel register list"
 transport_defaults: {}
 
 read_blocks: []

@@ -9,6 +9,15 @@
 //! `verified` support level all fail the build naming the YAML file,
 //! rather than generating silently wrong tables. See `src/lib.rs`
 //! for the panel-view rules (`panel_*` fields).
+//!
+//! Heliograph-style discipline for *every* profile (not just the
+//! panel-adopted set): `validate_all` also fails the build on
+//! duplicate profile ids, a missing/unknown support grade, a missing
+//! `source_reference` citation, duplicate metric fields or
+//! (space, address) pairs, insane scales, and overlapping or
+//! oversized `read_blocks`. CI runs this crate's host tests on every
+//! PR (the `esp32-profiles` job), so a bad profile fails CI before
+//! it can reach a panel or the daemon.
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,7 +33,19 @@ struct YamlProfile {
     #[serde(default)]
     firmware: Option<Firmware>,
     #[serde(default)]
+    source_reference: Option<String>,
+    #[serde(default)]
+    read_blocks: Vec<ReadBlock>,
+    #[serde(default)]
     metrics: Vec<Metric>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReadBlock {
+    name: String,
+    space: String,
+    start: u32,
+    count: u32,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -702,11 +723,143 @@ fn load_profiles(profiles_dir: &Path) -> Vec<Loaded> {
     loaded
 }
 
+/// Heliograph-style validation over every loaded profile, adopted or
+/// not. The panel generator below is stricter still for the adopted
+/// set; this is the floor no profile may fall below.
+fn validate_all(loaded: &[Loaded]) {
+    const KINDS: [&str; 3] = ["inverter", "battery_bms", "smart_meter"];
+    const GRADES: [&str; 6] = [
+        "documented",
+        "unverified_map",
+        "via_inverter",
+        "charge_table",
+        "stub",
+        "verified",
+    ];
+    let mut ids: BTreeMap<&str, &str> = BTreeMap::new();
+    for l in loaded {
+        let p = &l.profile;
+        if p.id.trim().is_empty() || p.vendor.trim().is_empty() || p.model.trim().is_empty() {
+            fail(&l.file, "id/vendor/model must be non-empty".into());
+        }
+        if let Some(prev) = ids.insert(p.id.as_str(), l.file.as_str()) {
+            fail(
+                &l.file,
+                format!("duplicate profile id `{}` (also in {prev})", p.id),
+            );
+        }
+        if !KINDS.contains(&p.kind.as_str()) {
+            fail(&l.file, format!("unknown kind `{}`", p.kind));
+        }
+        // Support grade: present and from the known set. A map with no
+        // grade reads as trusted by default, which is how unverified
+        // addresses end up written to hardware.
+        let grade = p
+            .firmware
+            .as_ref()
+            .and_then(|fw| fw.support.as_deref())
+            .unwrap_or_else(|| {
+                fail(&l.file, "missing firmware.support grade".into());
+            });
+        if !GRADES.contains(&grade) {
+            fail(&l.file, format!("unknown support grade `{grade}`"));
+        }
+        // Source citation: present and non-empty. "Provenance not
+        // vendor-cited, unverified by live scan" is an honest citation
+        // status; silence is not.
+        match p.source_reference.as_deref() {
+            Some(src) if !src.trim().is_empty() => {}
+            _ => fail(
+                &l.file,
+                "missing source_reference — cite the document the map came                  from, or state plainly that provenance is not vendor-cited"
+                    .into(),
+            ),
+        }
+        // Metrics: unique fields, unique (space, address), sane scale.
+        let mut fields: BTreeSet<&str> = BTreeSet::new();
+        let mut addrs: BTreeSet<(&str, u16)> = BTreeSet::new();
+        for m in &p.metrics {
+            if !fields.insert(m.field.as_str()) {
+                fail(&l.file, format!("duplicate metric field `{}`", m.field));
+            }
+            if !matches!(m.space.as_str(), "holding" | "input") {
+                fail(
+                    &l.file,
+                    format!("metric `{}` has unknown space `{}`", m.field, m.space),
+                );
+            }
+            if !addrs.insert((m.space.as_str(), m.address)) {
+                fail(
+                    &l.file,
+                    format!("duplicate metric address {}:{}", m.space, m.address),
+                );
+            }
+            if !m.scale.is_finite() || m.scale <= 0.0 || !(1e-6..=1e4).contains(&m.scale) {
+                fail(
+                    &l.file,
+                    format!("metric `{}` has insane scale {}", m.field, m.scale),
+                );
+            }
+            if !m.offset.is_finite() {
+                fail(
+                    &l.file,
+                    format!("metric `{}` has non-finite offset", m.field),
+                );
+            }
+        }
+        // Read blocks: unique names, Modbus-legal size, no overlap
+        // within a register space (overlap = double-polling at best,
+        // contradictory decode at worst).
+        let mut names: BTreeSet<&str> = BTreeSet::new();
+        for b in &p.read_blocks {
+            if !names.insert(b.name.as_str()) {
+                fail(&l.file, format!("duplicate read_block name `{}`", b.name));
+            }
+            if !matches!(b.space.as_str(), "holding" | "input") {
+                fail(
+                    &l.file,
+                    format!("read_block `{}` has unknown space `{}`", b.name, b.space),
+                );
+            }
+            if b.count == 0 || b.count > 125 {
+                fail(
+                    &l.file,
+                    format!(
+                        "read_block `{}` count {} outside 1..=125 (Modbus max)",
+                        b.name, b.count
+                    ),
+                );
+            }
+            if b.start + b.count > 65536 {
+                fail(
+                    &l.file,
+                    format!("read_block `{}` runs past register 65535", b.name),
+                );
+            }
+        }
+        for (i, a) in p.read_blocks.iter().enumerate() {
+            for b in &p.read_blocks[i + 1..] {
+                if a.space == b.space && a.start < b.start + b.count && b.start < a.start + a.count
+                {
+                    fail(
+                        &l.file,
+                        format!(
+                            "read_blocks `{}` and `{}` overlap in {} space",
+                            a.name, b.name, a.space
+                        ),
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     // firmware/esp32/profiles -> repo root is three levels up.
     let profiles_dir = manifest.join("../../../edge/profiles");
     let loaded = load_profiles(&profiles_dir);
+    validate_all(&loaded);
 
     // Generated set: brand-key profiles (panel-adopted) + sunspec_common.
     let mut batteries: Vec<&Loaded> = Vec::new();

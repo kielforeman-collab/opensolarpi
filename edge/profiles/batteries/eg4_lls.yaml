@@ -27,6 +27,7 @@ description: >
 wiring_notes: >
   Connect USB-RS485 adapter to battery RS485 monitoring port (9600 8N1, Pin 1/2 or 7/8
   per EG4 manual). Set DIP switch address to match unit_id.
+source_reference: "register map from this YAML (EG4 LL-S BMS); provenance not vendor-cited, unverified by live scan"
 transport_defaults:
   baud_rate: 9600
   unit_id: 1

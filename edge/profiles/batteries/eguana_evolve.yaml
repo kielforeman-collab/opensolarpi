@@ -16,6 +16,7 @@ firmware:
 description: >
   Eguana Evolve LFP / Max. Comms not publicly documented as Modbus (RS485 energy meter;
   IEEE 2030.5 in utility testing only) — needs a vendor doc or a live scan.
+source_reference: "comms not publicly documented as Modbus (RS485 energy meter; IEEE 2030.5 in utility testing only) \u2014 needs vendor doc or live scan"
 transport_defaults: {}
 
 read_blocks: []

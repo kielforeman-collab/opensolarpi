@@ -12,6 +12,7 @@ description: >
   over local Ethernet Modbus TCP (port 502, Unit ID 10). Built for rugged off-grid homestead arrays.
 wiring_notes: >
   Connect MidNite Classic Ethernet jack to local LAN switch; default Modbus TCP port is 502, Unit ID 10.
+source_reference: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 transport_defaults:
   baud_rate: 19200
   unit_id: 10

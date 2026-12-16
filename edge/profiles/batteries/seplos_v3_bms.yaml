@@ -14,6 +14,7 @@ description: >
   many OEM server-rack batteries). Reads pack voltage/current/SOC/SOH/cycles, temperatures, and 16 cells.
 wiring_notes: >
   Connect USB-RS485 to RS485-B / RS485-C port (19200 8N1, default address 0x00 or DIP 1 -> unit_id 1).
+source_reference: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 transport_defaults:
   baud_rate: 19200
   unit_id: 1

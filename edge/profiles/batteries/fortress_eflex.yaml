@@ -19,6 +19,7 @@ firmware:
 description: >
   Fortress Power eFlex 5.4. RS485 Modbus on the wire (Modbus ID 5, CAN ID 6); no
   vendor-published register map — read via the inverter.
+source_reference: "RS485 Modbus on the wire (Modbus ID 5, CAN ID 6); no vendor-published register map \u2014 read via the inverter"
 transport_defaults: {}
 
 read_blocks: []

@@ -76,6 +76,27 @@ jobs:
       - name: Build Binaries (amd64)
         run: cargo build --profile ${{ steps.profile.outputs.name }} --locked --bin opensolarpi --bin oscli --bin opensolar-sim
 
+  esp32-profiles:
+    name: ESP32 Profile Validation (YAML discipline)
+    runs-on: groundbox-4vcpu
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: firmware/esp32/profiles
+
+      # Building this crate runs build.rs, which validates EVERY
+      # edge/profiles/*.yaml (parse/schema, duplicate ids/fields/
+      # addresses, overlapping read_blocks, scale sanity, support
+      # grade + source_reference present) before generating the
+      # panel tables. A bad profile fails here, not on hardware.
+      - name: Validate profiles + run ESP32 profile tests
+        working-directory: firmware/esp32/profiles
+        run: cargo test --locked
+
   arm64-pi-image:
     name: Raspberry Pi ARM64 Native Build, OTA Tarball & pi-gen SD Image
     runs-on: groundbox-arm
