@@ -2038,3 +2038,52 @@ pre.codebox {
   background: var(--border);
   border-radius: 5px;
 }
+
+/* Settings list-nav (Venus-style): rows carry contents + current
+   value; phone shows rows first, tap opens detail with back row. */
+.settings-filter { position: relative; margin-bottom: 14px; max-width: 560px; }
+.settings-filter .input { width: 100%; }
+.settings-filter-results {
+  position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px);
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.18); overflow: hidden;
+}
+.settings-filter-row {
+  display: flex; justify-content: space-between; gap: 12px; width: 100%;
+  padding: 10px 12px; background: none; border: 0; border-bottom: 1px solid var(--border);
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.settings-filter-row:last-child { border-bottom: 0; }
+.settings-layout { display: grid; grid-template-columns: 300px 1fr; gap: 16px; align-items: start; }
+.settings-nav { display: flex; flex-direction: column; gap: 6px; position: sticky; top: 12px; }
+.settings-nav-row {
+  display: flex; flex-direction: column; gap: 2px; text-align: left;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface); color: inherit; font: inherit; cursor: pointer;
+}
+.settings-nav-row.active { border-color: var(--battery); box-shadow: inset 3px 0 0 var(--battery); }
+.settings-nav-label { font-weight: 650; }
+.settings-nav-contents, .settings-nav-summary { font-size: 12.5px; opacity: .75; }
+.settings-nav-summary { opacity: .95; }
+.settings-pane { min-width: 0; }
+.settings-back { display: none; margin-bottom: 12px; }
+.settings-subnav { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.settings-link-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.settings-link-row {
+  display: flex; justify-content: space-between; gap: 12px; width: 100%;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.danger-zone {
+  border: 1px solid var(--danger); border-radius: 10px;
+  padding: 12px 14px; margin-top: 14px;
+}
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+@media (max-width: 900px) {
+  .settings-layout { grid-template-columns: 1fr; }
+  .settings-nav { position: static; }
+  .settings-layout.detail-open .settings-nav { display: none; }
+  .settings-layout:not(.detail-open) .settings-pane { display: none; }
+  .settings-back { display: inline-flex; }
+  .settings-filter { max-width: none; }
+}

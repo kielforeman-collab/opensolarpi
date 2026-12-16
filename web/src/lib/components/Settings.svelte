@@ -4,7 +4,9 @@
   import TariffEditor from './TariffEditor.svelte';
   import {
     SETTINGS_GROUPS,
+    filterSettingsFields,
     resolveSettingsGroup,
+    type SettingsFieldRef,
     type SettingsGroupId
   } from '../settingsGroups';
   import TotpSetup from './TotpSetup.svelte';
@@ -18,6 +20,7 @@
     deleteCustomProfile,
     disableEdgeTotp,
     enableEdgeTotp,
+    fetchConfigDefaults,
     fetchCustomProfiles,
     fetchEdgeAuthStatus,
     fetchMqttBridge,
@@ -54,7 +57,8 @@
     snap,
     theme,
     onThemeSelect,
-    onConfigUpdated
+    onConfigUpdated,
+    onShowView
   }: {
     config: AppConfig | null;
     profiles: DeviceProfileSummary[];
@@ -62,6 +66,8 @@
     theme: ThemePlugin;
     onThemeSelect: (id: string) => void;
     onConfigUpdated: () => void;
+    /** Navigate to another app view/section (config-leak link rows). */
+    onShowView?: (view: string, section?: string) => void;
   } = $props();
 
   // 8 groups in setup order, off-grid first (see settingsGroups.ts).
@@ -70,13 +76,80 @@
     resolveSettingsGroup(typeof location !== 'undefined' ? location.hash : null)
   );
   let showGridTied = $state(false);
+  // Phone pattern (Venus-style): full-width group rows first, tap opens
+  // the group's panels with a back row. A deep link opens in detail.
+  let mobileDetail = $state(
+    typeof location !== 'undefined' && /settings\//.test(location.hash)
+  );
+  let filterQuery = $state('');
+  const filterResults = $derived(filterSettingsFields(filterQuery));
 
   function selectGroup(id: SettingsGroupId) {
     group = id;
+    mobileDetail = true;
     try {
       history.replaceState(null, '', `#settings/${id}`);
     } catch {
       // Hash is a nicety, never a blocker.
+    }
+  }
+
+  /** Current-value summary shown on each nav row, so state is visible
+   *  without opening the group (Venus OS pattern). Honest dashes when
+   *  a value is not loaded yet. */
+  function groupSummary(id: SettingsGroupId): string {
+    if (!draft) return '—';
+    switch (id) {
+      case 'system':
+        return `${draft.site_name || '—'} · poll ${draft.poll_interval_ms} ms${sysStatus ? ` · v${sysStatus.ota.active_version}` : ''}`;
+      case 'devices':
+        return `${draft.devices.length} device${draft.devices.length === 1 ? '' : 's'} · ${draft.devices.filter((d) => d.enabled).length} enabled`;
+      case 'power':
+        return `Battery ${draft.offgrid.battery_bank_capacity_kwh} kWh · Generator ${draft.offgrid.ags.enabled ? 'auto-start on' : 'locked (dry-contact)'}`;
+      case 'safety':
+        return draft.read_only_mode ? 'Read-only ON — no hardware writes' : 'Writes enabled';
+      case 'alerts':
+        return `${draft.alert_channels.length} channel${draft.alert_channels.length === 1 ? '' : 's'}`;
+      case 'connections':
+        return `MQTT ${draft.mqtt.enabled ? 'on' : 'off'} · Remote ${draft.remote.mode === 'tailscale' ? 'Tailscale' : 'local only'}`;
+      case 'display':
+        return `${theme.name} theme · Voice configured on the Pi`;
+      case 'security':
+        return `${pairedDevices ? `${pairedDevices.length} paired` : '—'} · 2FA ${totpEnabled === null ? '—' : totpEnabled ? 'on' : 'off'}`;
+    }
+  }
+
+  function jumpToField(ref: SettingsFieldRef) {
+    selectGroup(ref.group);
+    filterQuery = '';
+    // Panel/field may need a tick to render after the group switch.
+    setTimeout(() => {
+      const el = ref.fieldId ? document.getElementById(ref.fieldId) : null;
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el?.focus({ preventScroll: true });
+    }, 60);
+  }
+
+  // --- Reset to defaults (daemon schema) + danger acknowledgement ---
+  // One uniform two-step confirm for reset/danger actions: first tap
+  // arms, second tap applies. Reset copies the daemon-default slice
+  // into the draft only — the panel Save still decides.
+  let dangerArmed = $state<string | null>(null);
+  let defaultsCache: AppConfig | null = null;
+
+  async function resetPanel(label: string, apply: (defaults: AppConfig) => void) {
+    if (dangerArmed !== label) {
+      dangerArmed = label;
+      return;
+    }
+    dangerArmed = null;
+    try {
+      defaultsCache ??= await fetchConfigDefaults();
+      apply(JSON.parse(JSON.stringify(defaultsCache)));
+      markDirty();
+      flash(`${label} reset to daemon defaults in the draft — press Save to apply, or Discard to undo.`);
+    } catch (e: any) {
+      flash(`Reset failed: ${e?.message ?? String(e)}`, true);
     }
   }
 
@@ -793,28 +866,65 @@
 {#if !draft}
   <section class="panel"><p class="kpi-meta">Loading settings… sign in as Edge Admin to unlock configuration.</p></section>
 {:else}
-  <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;" role="tablist" aria-label="Settings groups">
-    {#each SETTINGS_GROUPS as g}
-      <button
-        class="btn sm"
-        class:primary={group === g.id}
-        onclick={() => selectGroup(g.id)}
-        role="tab"
-        aria-selected={group === g.id}
-        title={g.contents}
-      >
-        {g.label}
-      </button>
-    {/each}
-    {#if dirty}
-      <button class="btn sm" style="color:var(--danger);" onclick={discardChanges} disabled={busy}>
-        Discard Unsaved Changes
-      </button>
+  <div class="settings-filter">
+    <label class="sr-only" for="settings-filter">Filter settings</label>
+    <input
+      id="settings-filter"
+      class="input"
+      type="search"
+      placeholder="Filter settings… (e.g. MQTT, SOC, backup)"
+      bind:value={filterQuery}
+    />
+    {#if filterQuery.trim()}
+      <div class="settings-filter-results" role="listbox" aria-label="Matching settings">
+        {#each filterResults as ref}
+          <button class="settings-filter-row" onclick={() => jumpToField(ref)}>
+            <span>{ref.label}</span>
+            <span class="kpi-meta">{SETTINGS_GROUPS.find((g) => g.id === ref.group)?.label}</span>
+          </button>
+        {:else}
+          <p class="kpi-meta" style="margin:8px 10px;">No setting matches “{filterQuery}”.</p>
+        {/each}
+      </div>
     {/if}
   </div>
-  <p class="kpi-meta" style="margin:-6px 0 14px;">
-    {SETTINGS_GROUPS.find((g) => g.id === group)?.contents}
-  </p>
+
+  <div class="settings-layout" class:detail-open={mobileDetail}>
+    <nav class="settings-nav" aria-label="Settings groups">
+      {#each SETTINGS_GROUPS as g}
+        <button
+          class="settings-nav-row"
+          class:active={group === g.id}
+          onclick={() => selectGroup(g.id)}
+          aria-current={group === g.id ? 'page' : undefined}
+        >
+          <span class="settings-nav-label">{g.label}</span>
+          <span class="settings-nav-contents">{g.contents}</span>
+          <span class="settings-nav-summary">{groupSummary(g.id)}</span>
+        </button>
+      {/each}
+      {#if dirty}
+        <button class="btn sm" style="color:var(--danger); margin-top:8px;" onclick={discardChanges} disabled={busy}>
+          Discard Unsaved Changes
+        </button>
+      {/if}
+    </nav>
+    <div class="settings-pane">
+      <button class="btn sm settings-back" onclick={() => (mobileDetail = false)}>
+        ← All settings
+      </button>
+      {#if group === 'power'}
+        <div class="settings-subnav" aria-label="Power sections">
+          {#each [['panel-battery', 'Battery'], ['panel-generator', 'Generator'], ['panel-loads', 'Load Shedding & Dump Loads'], ['panel-gridtied', 'Grid-Tied']] as [anchor, label]}
+            <button
+              class="btn sm"
+              onclick={() => document.getElementById(anchor)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            >
+              {label}
+            </button>
+          {/each}
+        </div>
+      {/if}
 
   {#if group === 'system'}
     <section class="panel">
@@ -864,11 +974,22 @@
           </table>
         </div>
       {/if}
-      <p class="kpi-meta" style="margin-top:12px;">
-        Grid-tied tariffs live in <strong>Power → Grid-Tied</strong>; solar forecast in
-        <strong>Totals &amp; Forecast</strong>; remote access and site
-        members live in <strong>Remote &amp; Sites</strong>.
-      </p>
+      <div class="settings-link-rows">
+        <button class="settings-link-row" onclick={() => selectGroup('power')}>
+          <span>Grid-tied tariffs</span><span class="kpi-meta">Power → Grid-Tied ›</span>
+        </button>
+        <button class="settings-link-row" onclick={() => onShowView?.('energy')}>
+          <span>Solar forecast &amp; tariffs totals</span><span class="kpi-meta">Energy → Totals &amp; Forecast ›</span>
+        </button>
+        <button class="settings-link-row" onclick={() => onShowView?.('settings', 'remote')}>
+          <span>Remote access &amp; site members</span><span class="kpi-meta">Remote &amp; Sites ›</span>
+        </button>
+      </div>
+      <div class="danger-zone">
+        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('Site & polling', (d) => { draft.tz_offset_hours = d.tz_offset_hours; draft.poll_interval_ms = d.poll_interval_ms; draft.storage_flush_interval_s = d.storage_flush_interval_s; })} disabled={busy}>
+          {dangerArmed === 'Site & polling' ? 'Confirm reset — draft only, Save applies' : 'Reset Site & polling to defaults…'}
+        </button>
+      </div>
     </section>
   {/if}
 
@@ -986,7 +1107,7 @@
               </div>
               <div class="field">
                 <label for="dev-port">TCP Port</label>
-                <input id="dev-port" type="number" class="input mono" bind:value={editingDevice.transport.port} oninput={markDirty} />
+                <input id="dev-port" type="number" min="1" max="65535" class="input mono" bind:value={editingDevice.transport.port} oninput={markDirty} />
               </div>
               <div class="field">
                 <label for="dev-unit">Unit ID</label>
@@ -1000,7 +1121,7 @@
               </div>
               <div class="field">
                 <label for="dev-baud">Baud Rate</label>
-                <input id="dev-baud" type="number" class="input mono" bind:value={editingDevice.transport.baud_rate} oninput={markDirty} />
+                <input id="dev-baud" type="number" min="300" max="921600" class="input mono" bind:value={editingDevice.transport.baud_rate} oninput={markDirty} />
               </div>
               <div class="field">
                 <label for="dev-sunit">Unit ID</label>
@@ -1048,7 +1169,7 @@
         </div>
         <div class="field">
           <label for="hs-cistern-cap">Cistern Capacity (gal)</label>
-          <input id="hs-cistern-cap" type="number" step="100" class="input mono" bind:value={draft.offgrid.homestead.cistern_capacity_gallons} oninput={markDirty} />
+          <input id="hs-cistern-cap" type="number" step="100" min="0" max="100000" class="input mono" bind:value={draft.offgrid.homestead.cistern_capacity_gallons} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="hs-cistern-stop">Stop Well Pump Above (%)</label>
@@ -1073,7 +1194,7 @@
         </div>
         <div class="field">
           <label for="hs-fuel-cap">Fuel Tank Capacity (units)</label>
-          <input id="hs-fuel-cap" type="number" step="10" class="input mono" bind:value={draft.offgrid.homestead.fuel_tank_capacity_units} oninput={markDirty} />
+          <input id="hs-fuel-cap" type="number" step="10" min="0" max="100000" class="input mono" bind:value={draft.offgrid.homestead.fuel_tank_capacity_units} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="hs-fuel-low">Fuel Low Alert Below (%)</label>
@@ -1088,7 +1209,13 @@
           <input id="hs-baro" class="input mono" bind:value={draft.offgrid.homestead.barometer_endpoint} oninput={markDirty} />
         </div>
       </div>
-    </section>
+
+      <div class="danger-zone">
+        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('Homestead sensors', (d) => { draft.offgrid.homestead = d.offgrid.homestead; })} disabled={busy}>
+          {dangerArmed === 'Homestead sensors' ? 'Confirm reset — draft only, Save applies' : 'Reset Homestead sensors to defaults…'}
+        </button>
+      </div>
+</section>
   {/if}
 
   {#if group === 'safety'}
@@ -1178,7 +1305,13 @@
           </label>
         </div>
       {/if}
-    </section>
+
+      <div class="danger-zone">
+        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('Write safety', (d) => { draft.read_only_mode = d.read_only_mode; draft.control = d.control; safetyAck = false; })} disabled={busy}>
+          {dangerArmed === 'Write safety' ? 'Confirm reset — draft only, Save applies' : 'Reset Write safety to defaults…'}
+        </button>
+      </div>
+</section>
   {/if}
 
   {#if group === 'safety'}
@@ -1206,7 +1339,7 @@
           </div>
           <div class="field">
             <label for="hg-wd">Watchdog Timeout (s)</label>
-            <input id="hg-wd" type="number" min="5" class="input mono" bind:value={draft.offgrid.hardware_guard.watchdog_timeout_seconds} oninput={markDirty} />
+            <input id="hg-wd" type="number" min="5" max="120" class="input mono" bind:value={draft.offgrid.hardware_guard.watchdog_timeout_seconds} oninput={markDirty} />
           </div>
           <div class="field">
             <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
@@ -1219,20 +1352,26 @@
           </div>
           <div class="field">
             <label for="hg-lvd">Critical Shutdown Voltage (V)</label>
-            <input id="hg-lvd" type="number" step="0.1" class="input mono" bind:value={draft.offgrid.hardware_guard.critical_shutdown_voltage_v} oninput={markDirty} />
+            <input id="hg-lvd" type="number" step="0.1" min="0" max="100" class="input mono" bind:value={draft.offgrid.hardware_guard.critical_shutdown_voltage_v} oninput={markDirty} />
           </div>
           <div class="field">
             <label for="hg-dwell">Shutdown Dwell (s)</label>
-            <input id="hg-dwell" type="number" class="input mono" bind:value={draft.offgrid.hardware_guard.shutdown_dwell_seconds} oninput={markDirty} />
+            <input id="hg-dwell" type="number" min="0" max="3600" class="input mono" bind:value={draft.offgrid.hardware_guard.shutdown_dwell_seconds} oninput={markDirty} />
             <div class="kpi-meta">Voltage must stay below the threshold this long before shutdown.</div>
           </div>
         </div>
       </div>
-    </section>
+
+      <div class="danger-zone">
+        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('Hardware guard', (d) => { draft.offgrid.hardware_guard = d.offgrid.hardware_guard; })} disabled={busy}>
+          {dangerArmed === 'Hardware guard' ? 'Confirm reset — draft only, Save applies' : 'Reset Hardware guard to defaults…'}
+        </button>
+      </div>
+</section>
   {/if}
 
   {#if group === 'power'}
-    <section class="panel">
+    <section class="panel" id="panel-battery">
       <div class="panel-header">
         <div>
           <h2 class="panel-title">Battery</h2>
@@ -1248,7 +1387,7 @@
       <div class="field-grid" style="margin-bottom:12px;">
         <div class="field">
           <label for="bat-kwh">Bank Capacity (kWh)</label>
-          <input id="bat-kwh" type="number" step="0.1" min="0" class="input mono" bind:value={draft.offgrid.battery_bank_capacity_kwh} oninput={markDirty} />
+          <input id="bat-kwh" type="number" step="0.1" min="0" max="10000" class="input mono" bind:value={draft.offgrid.battery_bank_capacity_kwh} oninput={markDirty} />
           <div class="kpi-meta">Runtime estimates and autonomy math use this number.</div>
         </div>
         <div class="field" style="display:flex; align-items:flex-end;">
@@ -1265,7 +1404,7 @@
         <div class="field">
           <label for="bat-reserve">Autonomy Reserve SOC (%)</label>
           <input id="bat-reserve" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.autonomy_reserve_soc_pct} oninput={markDirty} />
-          <div class="kpi-meta">Below this SOC the system treats the bank as "reserve only".</div>
+          <div class="kpi-meta">Below this SOC the system treats the bank as "reserve only" — {(draft.offgrid.battery_bank_capacity_kwh * draft.offgrid.autonomy_reserve_soc_pct / 100).toFixed(1)} kWh of your {draft.offgrid.battery_bank_capacity_kwh} kWh bank stays in reserve.</div>
         </div>
         <div class="field">
           <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
@@ -1285,35 +1424,35 @@
         </div>
         <div class="field">
           <label for="can-cv">Target Charge Voltage (V)</label>
-          <input id="can-cv" type="number" step="0.1" class="input mono" bind:value={draft.offgrid.can_bms.target_charge_voltage_v} oninput={markDirty} />
+          <input id="can-cv" type="number" step="0.1" min="0" max="100" class="input mono" bind:value={draft.offgrid.can_bms.target_charge_voltage_v} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="can-ccl">Max Charge Current (A)</label>
-          <input id="can-ccl" type="number" step="1" class="input mono" bind:value={draft.offgrid.can_bms.max_charge_current_a} oninput={markDirty} />
+          <input id="can-ccl" type="number" step="1" min="0" max="1000" class="input mono" bind:value={draft.offgrid.can_bms.max_charge_current_a} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="can-dcl">Max Discharge Current (A)</label>
-          <input id="can-dcl" type="number" step="1" class="input mono" bind:value={draft.offgrid.can_bms.max_discharge_current_a} oninput={markDirty} />
+          <input id="can-dcl" type="number" step="1" min="0" max="1000" class="input mono" bind:value={draft.offgrid.can_bms.max_discharge_current_a} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="can-taper2">Cell Taper Start (mV)</label>
-          <input id="can-taper2" type="number" class="input mono" bind:value={draft.offgrid.can_bms.cell_taper_start_mv} oninput={markDirty} />
+          <input id="can-taper2" type="number" min="2000" max="4500" class="input mono" bind:value={draft.offgrid.can_bms.cell_taper_start_mv} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="can-cutoff">Cell Hard Cutoff (mV) — CCL drops to 0 A</label>
-          <input id="can-cutoff" type="number" class="input mono" bind:value={draft.offgrid.can_bms.cell_hard_cutoff_mv} oninput={markDirty} />
+          <input id="can-cutoff" type="number" min="2000" max="4500" class="input mono" bind:value={draft.offgrid.can_bms.cell_hard_cutoff_mv} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="can-cold2">Cold Charge Cutoff (°C)</label>
-          <input id="can-cold2" type="number" step="0.5" class="input mono" bind:value={draft.offgrid.can_bms.cold_charge_cutoff_c} oninput={markDirty} />
+          <input id="can-cold2" type="number" step="0.5" min="-40" max="60" class="input mono" bind:value={draft.offgrid.can_bms.cold_charge_cutoff_c} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="can-heaton">Heater Pad On Below (°C)</label>
-          <input id="can-heaton" type="number" step="0.5" class="input mono" bind:value={draft.offgrid.can_bms.heater_on_c} oninput={markDirty} />
+          <input id="can-heaton" type="number" step="0.5" min="-40" max="60" class="input mono" bind:value={draft.offgrid.can_bms.heater_on_c} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="can-heatoff">Heater Pad Off Above (°C)</label>
-          <input id="can-heatoff" type="number" step="0.5" class="input mono" bind:value={draft.offgrid.can_bms.heater_off_c} oninput={markDirty} />
+          <input id="can-heatoff" type="number" step="0.5" min="-40" max="60" class="input mono" bind:value={draft.offgrid.can_bms.heater_off_c} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="can-heater-ep">Heater Relay Endpoint (optional)</label>
@@ -1338,15 +1477,21 @@
           </div>
           <div class="field">
             <label for="shunt-div">Parallel Divergence Alert (%)</label>
-            <input id="shunt-div" type="number" step="1" class="input mono" bind:value={draft.offgrid.shunt.parallel_divergence_alert_pct} oninput={markDirty} />
+            <input id="shunt-div" type="number" step="1" min="0" max="100" class="input mono" bind:value={draft.offgrid.shunt.parallel_divergence_alert_pct} oninput={markDirty} />
           </div>
         </div>
       </div>
-    </section>
+
+      <div class="danger-zone">
+        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('Battery', (d) => { draft.offgrid.battery_bank_capacity_kwh = d.offgrid.battery_bank_capacity_kwh; draft.offgrid.autonomy_reserve_soc_pct = d.offgrid.autonomy_reserve_soc_pct; draft.offgrid.can_bms = d.offgrid.can_bms; draft.offgrid.shunt = d.offgrid.shunt; })} disabled={busy}>
+          {dangerArmed === 'Battery' ? 'Confirm reset — draft only, Save applies' : 'Reset Battery to defaults…'}
+        </button>
+      </div>
+</section>
   {/if}
 
   {#if group === 'power'}
-    <section class="panel">
+    <section class="panel" id="panel-generator">
       <div class="panel-header">
         <div>
           <h2 class="panel-title">Generator</h2>
@@ -1389,6 +1534,7 @@
         <div class="field">
           <label for="ags-start">Start SOC (%)</label>
           <input id="ags-start" type="number" min="0" max="100" class="input mono" bind:value={draft.offgrid.ags.start_soc_pct} oninput={markDirty} />
+          <div class="kpi-meta">Generator auto-start at {(draft.offgrid.battery_bank_capacity_kwh * draft.offgrid.ags.start_soc_pct / 100).toFixed(1)} kWh remaining in the bank.</div>
         </div>
         <div class="field">
           <label for="ags-stop">Bulk-Only Stop SOC (%)</label>
@@ -1400,15 +1546,15 @@
         </div>
         <div class="field">
           <label for="ags-startv">Start Voltage (V)</label>
-          <input id="ags-startv" type="number" step="0.1" class="input mono" bind:value={draft.offgrid.ags.start_voltage_v} oninput={markDirty} />
+          <input id="ags-startv" type="number" step="0.1" min="0" max="100" class="input mono" bind:value={draft.offgrid.ags.start_voltage_v} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="ags-overw">Overload Assist Threshold (W)</label>
-          <input id="ags-overw" type="number" step="100" class="input mono" bind:value={draft.offgrid.ags.overload_assist_w} oninput={markDirty} />
+          <input id="ags-overw" type="number" step="100" min="0" max="100000" class="input mono" bind:value={draft.offgrid.ags.overload_assist_w} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="ags-overd">Overload Dwell (s)</label>
-          <input id="ags-overd" type="number" class="input mono" bind:value={draft.offgrid.ags.overload_dwell_s} oninput={markDirty} />
+          <input id="ags-overd" type="number" min="0" max="3600" class="input mono" bind:value={draft.offgrid.ags.overload_dwell_s} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="ags-qs">Quiet Hours Start (0–23)</label>
@@ -1420,11 +1566,11 @@
         </div>
         <div class="field">
           <label for="ags-warm">Warmup (s)</label>
-          <input id="ags-warm" type="number" class="input mono" bind:value={draft.offgrid.ags.warmup_seconds} oninput={markDirty} />
+          <input id="ags-warm" type="number" min="0" max="3600" class="input mono" bind:value={draft.offgrid.ags.warmup_seconds} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="ags-cool">Cooldown (s)</label>
-          <input id="ags-cool" type="number" class="input mono" bind:value={draft.offgrid.ags.cooldown_seconds} oninput={markDirty} />
+          <input id="ags-cool" type="number" min="0" max="3600" class="input mono" bind:value={draft.offgrid.ags.cooldown_seconds} oninput={markDirty} />
         </div>
         <div class="field">
           <label style="display:flex; align-items:center; gap:8px; font-size:13px;">
@@ -1433,23 +1579,23 @@
         </div>
         <div class="field">
           <label for="ags-exd">Exercise Interval (days)</label>
-          <input id="ags-exd" type="number" min="1" class="input mono" bind:value={draft.offgrid.ags.exercise_interval_days} oninput={markDirty} />
+          <input id="ags-exd" type="number" min="1" max="365" class="input mono" bind:value={draft.offgrid.ags.exercise_interval_days} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="ags-exm">Exercise Duration (min)</label>
-          <input id="ags-exm" type="number" min="1" class="input mono" bind:value={draft.offgrid.ags.exercise_duration_min} oninput={markDirty} />
+          <input id="ags-exm" type="number" min="1" max="1440" class="input mono" bind:value={draft.offgrid.ags.exercise_duration_min} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="ags-kw">Generator Rated Power (kW)</label>
-          <input id="ags-kw" type="number" step="0.5" class="input mono" bind:value={draft.offgrid.ags.rated_kw} oninput={markDirty} />
+          <input id="ags-kw" type="number" step="0.5" min="0" max="500" class="input mono" bind:value={draft.offgrid.ags.rated_kw} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="ags-fuelrate">Fuel Burn at Full Load (per hour)</label>
-          <input id="ags-fuelrate" type="number" step="0.05" class="input mono" bind:value={draft.offgrid.ags.fuel_rate_full_load_per_hr} oninput={markDirty} />
+          <input id="ags-fuelrate" type="number" step="0.05" min="0" max="1000" class="input mono" bind:value={draft.offgrid.ags.fuel_rate_full_load_per_hr} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="ags-fuelprice">Fuel Price (per unit)</label>
-          <input id="ags-fuelprice" type="number" step="0.05" class="input mono" bind:value={draft.offgrid.ags.fuel_price_per_unit} oninput={markDirty} />
+          <input id="ags-fuelprice" type="number" step="0.05" min="0" max="1000" class="input mono" bind:value={draft.offgrid.ags.fuel_price_per_unit} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="ags-fuelunit">Fuel Unit</label>
@@ -1457,11 +1603,11 @@
         </div>
         <div class="field">
           <label for="ags-oil">Oil Change Interval (hours)</label>
-          <input id="ags-oil" type="number" step="10" class="input mono" bind:value={draft.offgrid.ags.oil_change_interval_hours} oninput={markDirty} />
+          <input id="ags-oil" type="number" step="10" min="0" max="100000" class="input mono" bind:value={draft.offgrid.ags.oil_change_interval_hours} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="ags-maxrun">Max Continuous Run (min) — hard safety cap</label>
-          <input id="ags-maxrun" type="number" min="30" class="input mono" bind:value={draft.offgrid.ags.max_run_minutes} oninput={markDirty} />
+          <input id="ags-maxrun" type="number" min="30" max="10080" class="input mono" bind:value={draft.offgrid.ags.max_run_minutes} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="ags-minfuel">Min Fuel Cutoff (%) — blocks start below this</label>
@@ -1470,14 +1616,20 @@
         </div>
         <div class="field">
           <label for="ags-maxtemp">Max Temp Cutoff (°C) — forces cooldown above this</label>
-          <input id="ags-maxtemp" type="number" class="input mono" bind:value={draft.offgrid.ags.max_temp_cutoff_c} oninput={markDirty} />
+          <input id="ags-maxtemp" type="number" min="-40" max="200" class="input mono" bind:value={draft.offgrid.ags.max_temp_cutoff_c} oninput={markDirty} />
         </div>
       </div>
-    </section>
+
+      <div class="danger-zone">
+        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('Generator', (d) => { draft.offgrid.ags = d.offgrid.ags; })} disabled={busy}>
+          {dangerArmed === 'Generator' ? 'Confirm reset — draft only, Save applies' : 'Reset Generator to defaults…'}
+        </button>
+      </div>
+</section>
   {/if}
 
   {#if group === 'power'}
-    <section class="panel">
+    <section class="panel" id="panel-loads">
       <div class="panel-header">
         <div>
           <h2 class="panel-title">Load Shedding &amp; Dump Loads</h2>
@@ -1499,11 +1651,11 @@
         </div>
         <div class="field">
           <label for="ls-imb">Split-Phase Max Imbalance (W)</label>
-          <input id="ls-imb" type="number" step="100" class="input mono" bind:value={draft.offgrid.load_shedding.split_phase_max_imbalance_w} oninput={markDirty} />
+          <input id="ls-imb" type="number" step="100" min="0" max="100000" class="input mono" bind:value={draft.offgrid.load_shedding.split_phase_max_imbalance_w} oninput={markDirty} />
         </div>
         <div class="field">
           <label for="ls-leg">Leg Overload Warning (W)</label>
-          <input id="ls-leg" type="number" step="100" class="input mono" bind:value={draft.offgrid.load_shedding.leg_overload_w} oninput={markDirty} />
+          <input id="ls-leg" type="number" step="100" min="0" max="100000" class="input mono" bind:value={draft.offgrid.load_shedding.leg_overload_w} oninput={markDirty} />
         </div>
       </div>
 
@@ -1594,7 +1746,7 @@
             {#if editingTier.kind === 'tier'}
               <div class="field">
                 <label for="lt-pri">Priority (1 sheds first)</label>
-                <input id="lt-pri" type="number" min="1" class="input mono" bind:value={editingTier.value.priority} oninput={markDirty} />
+                <input id="lt-pri" type="number" min="1" max="99" class="input mono" bind:value={editingTier.value.priority} oninput={markDirty} />
               </div>
               <div class="field">
                 <label for="lt-shed">Shed Below SOC (%)</label>
@@ -1615,12 +1767,12 @@
               </div>
               <div class="field">
                 <label for="lt-surplus">Min Surplus (W)</label>
-                <input id="lt-surplus" type="number" step="100" class="input mono" bind:value={editingTier.value.min_surplus_w} oninput={markDirty} />
+                <input id="lt-surplus" type="number" step="100" min="0" max="100000" class="input mono" bind:value={editingTier.value.min_surplus_w} oninput={markDirty} />
               </div>
             {/if}
             <div class="field">
               <label for="lt-dwell">Min Dwell (s)</label>
-              <input id="lt-dwell" type="number" class="input mono" bind:value={editingTier.value.min_dwell_seconds} oninput={markDirty} />
+              <input id="lt-dwell" type="number" min="0" max="86400" class="input mono" bind:value={editingTier.value.min_dwell_seconds} oninput={markDirty} />
             </div>
             <div class="field">
               <label for="lt-kind">Relay Kind</label>
@@ -1637,7 +1789,7 @@
             </div>
             <div class="field">
               <label for="lt-w">Estimated Watts</label>
-              <input id="lt-w" type="number" step="50" class="input mono" bind:value={editingTier.value.estimated_watts} oninput={markDirty} />
+              <input id="lt-w" type="number" step="50" min="0" max="100000" class="input mono" bind:value={editingTier.value.estimated_watts} oninput={markDirty} />
             </div>
           </div>
           <div style="display:flex; gap:8px;">
@@ -1646,11 +1798,17 @@
           </div>
         </div>
       {/if}
-    </section>
+
+      <div class="danger-zone">
+        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('Load shedding', (d) => { draft.offgrid.load_shedding = d.offgrid.load_shedding; })} disabled={busy}>
+          {dangerArmed === 'Load shedding' ? 'Confirm reset — draft only, Save applies' : 'Reset Load shedding to defaults…'}
+        </button>
+      </div>
+</section>
   {/if}
 
   {#if group === 'power'}
-    <section class="panel">
+    <section class="panel" id="panel-gridtied">
       <div class="panel-header">
         <div>
           <h2 class="panel-title">Grid-Tied</h2>
@@ -1937,7 +2095,13 @@
           <pre class="codebox">{mqttBridgeConf}</pre>
         </div>
       {/if}
-    </section>
+
+      <div class="danger-zone">
+        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('MQTT', (d) => { draft.mqtt = { ...d.mqtt, password: draft.mqtt.password }; })} disabled={busy}>
+          {dangerArmed === 'MQTT' ? 'Confirm reset — draft only, Save applies' : 'Reset MQTT to defaults…'}
+        </button>
+      </div>
+</section>
   {/if}
 
   {#if group === 'connections'}
@@ -1987,9 +2151,13 @@
         </div>
         <p class="kpi-meta" style="margin-top:12px;">
           Tokens are never shown back and never sent as blank over a stored value — the Ecosystem
-          editor and the server both preserve them. To change a token, edit it in the Ecosystem
-          &amp; Pi tab.
+          editor and the server both preserve them.
         </p>
+        <div class="settings-link-rows">
+          <button class="settings-link-row" onclick={() => onShowView?.('settings', 'ecosystem')}>
+            <span>Edit plugin tokens &amp; HDMI apply</span><span class="kpi-meta">Ecosystem &amp; Pi ›</span>
+          </button>
+        </div>
       {:else}
         <p class="kpi-meta">No plugin configuration on this daemon yet.</p>
       {/if}
@@ -2002,10 +2170,18 @@
         <div>
           <h2 class="panel-title">Remote Access</h2>
           <div class="panel-sub">
-            Tailscale remote access and site members live in the Remote &amp; Sites tab above —
+            Tailscale remote access and site members live in Remote &amp; Sites —
             paired-device credentials are under Security.
           </div>
         </div>
+      </div>
+      <div class="settings-link-rows">
+        <button class="settings-link-row" onclick={() => onShowView?.('settings', 'remote')}>
+          <span>Tailscale &amp; site members</span><span class="kpi-meta">Remote &amp; Sites ›</span>
+        </button>
+        <button class="settings-link-row" onclick={() => selectGroup('security')}>
+          <span>Paired-device credentials</span><span class="kpi-meta">Security ›</span>
+        </button>
       </div>
     </section>
   {/if}
@@ -2066,8 +2242,8 @@
             </label>
           </div>
         </div>
-        <div style="border-top:1px solid var(--border); padding-top:14px; margin-bottom:14px;">
-          <h3 class="panel-title" style="margin-bottom:8px;">OTA Signing Key</h3>
+        <div class="danger-zone">
+          <h3 class="panel-title" style="margin-bottom:8px;">Danger zone — OTA Signing Key</h3>
           <p class="kpi-meta" style="margin-bottom:10px;">
             Current key fingerprint:
             <strong class="mono">
@@ -2206,16 +2382,22 @@
           </div>
           <div class="field">
             <label for="bk-keep">Keep Last (backups)</label>
-            <input id="bk-keep" type="number" min="1" class="input mono" bind:value={draft.offgrid.backup.keep_last} oninput={markDirty} />
+            <input id="bk-keep" type="number" min="1" max="1000" class="input mono" bind:value={draft.offgrid.backup.keep_last} oninput={markDirty} />
           </div>
           <div class="field">
             <label for="bk-int">Interval (hours)</label>
-            <input id="bk-int" type="number" min="1" class="input mono" bind:value={draft.offgrid.backup.interval_hours} oninput={markDirty} />
+            <input id="bk-int" type="number" min="1" max="8760" class="input mono" bind:value={draft.offgrid.backup.interval_hours} oninput={markDirty} />
           </div>
         </div>
         <p class="kpi-meta">Run / verify / restore a backup now from the Off-Grid tab.</p>
       </div>
-    </section>
+
+      <div class="danger-zone">
+        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('Backup schedule', (d) => { draft.offgrid.backup = d.offgrid.backup; })} disabled={busy}>
+          {dangerArmed === 'Backup schedule' ? 'Confirm reset — draft only, Save applies' : 'Reset Backup schedule to defaults…'}
+        </button>
+      </div>
+</section>
   {/if}
 
   {#if group === 'devices'}
@@ -2662,4 +2844,6 @@
       </div>
     </section>
   {/if}
+    </div>
+  </div>
 {/if}

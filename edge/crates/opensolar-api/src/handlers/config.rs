@@ -26,6 +26,16 @@ pub(crate) async fn get_config(State(state): State<Arc<SharedState>>) -> impl In
     Json(cfg.to_redacted_json())
 }
 
+/// Factory defaults from the daemon's own config schema
+/// (`AppConfig::default()`), for Settings "Reset to defaults".
+/// The UI copies a panel's slice into its draft; nothing is saved
+/// until the operator presses that panel's Save. Identity fields
+/// (site id/name, devices, channels, remote claim) are never reset
+/// by the UI.
+pub(crate) async fn get_config_defaults() -> impl IntoResponse {
+    Json(AppConfig::default().to_redacted_json())
+}
+
 pub(crate) fn validate_and_clamp_config(
     new_cfg: &mut AppConfig,
     existing: &AppConfig,

@@ -178,6 +178,13 @@ export async function fetchConfig(): Promise<AppConfig> {
   return res.json();
 }
 
+/** Factory defaults from the daemon config schema (Settings reset). */
+export async function fetchConfigDefaults(): Promise<AppConfig> {
+  const res = await apiFetch('/api/v1/config/defaults');
+  if (!res.ok) throw new Error(`Config defaults HTTP ${res.status}`);
+  return res.json();
+}
+
 export async function saveConfig(cfg: AppConfig): Promise<AppConfig> {
   const res = await apiFetch('/api/v1/config', {
     method: 'PUT',
