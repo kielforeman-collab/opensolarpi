@@ -18,6 +18,7 @@ firmware:
 description: >
   Canbat CLI100-48LT — heated 51.2 V LiFePO4. CAN/RS485; no vendor-published Modbus
   register map found — read via the inverter.
+source_reference: "CAN/RS485; no vendor-published Modbus register map found"
 transport_defaults: {}
 
 read_blocks: []

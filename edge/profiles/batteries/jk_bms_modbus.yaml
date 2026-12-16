@@ -14,6 +14,7 @@ description: >
   cell voltages (mV), active balancer current, pack voltage/current/SOC, cycles, and 4 NTC temps.
 wiring_notes: >
   Connect USB-RS485 to JK Inverter BMS RS485-2 port (115200 8N1, DIP address 1 = unit_id 1).
+source_reference: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 transport_defaults:
   baud_rate: 115200
   unit_id: 1

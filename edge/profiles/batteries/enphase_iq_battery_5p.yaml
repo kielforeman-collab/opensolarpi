@@ -29,6 +29,7 @@ description: >
   offset — see the sunspec_common profile.
 wiring_notes: >
   Modbus TCP port 502, unit 1, on the IQ Gateway (Envoy-S Metered / IQ Gateway Metered).
+source_reference: "SunSpec via IQ Gateway (port 502, unit 1); gateway Modbus must be enabled remotely by Enphase Support; battery model 802 at chain-discovered offset; unverified by live scan"
 transport_defaults: {}
 
 read_blocks: []

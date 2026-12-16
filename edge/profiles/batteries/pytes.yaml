@@ -30,6 +30,7 @@ description: >
   Pytes V5° / V5+ / E-Box 48100R 5.12 kWh 51.2V/100Ah LiFePO4 packs.
   Closed-loop CAN to a paired inverter; no vendor-published Modbus
   register map — read via the inverter.
+source_reference: "CAN/RS485 closed-loop to a paired inverter; no vendor-published Modbus register map \u2014 read via the inverter"
 transport_defaults: {}
 
 read_blocks: []

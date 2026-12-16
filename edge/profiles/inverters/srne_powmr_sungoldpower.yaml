@@ -11,6 +11,7 @@ description: >
   Shared SRNE OEM Modbus register map covering SRNE ASF/ASP, SunGoldPower SPH10048P, PowMr, and Anenji hybrid inverters.
 wiring_notes: >
   Connect USB-RS485 adapter to RS485-1 port (Pin 7=A, Pin 8=B, 9600 8N1, Unit ID 1).
+source_reference: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 transport_defaults:
   baud_rate: 9600
   unit_id: 1

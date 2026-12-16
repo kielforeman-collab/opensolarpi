@@ -21,6 +21,7 @@ description: >
 wiring_notes: >
   Enable Settings -> Services -> Modbus TCP on your Victron GX device (TCP port 502).
   Use Unit ID 100 (com.victronenergy.system) for aggregated system telemetry and ESS setpoints.
+source_reference: "register map from Victron GX Modbus-TCP Manual + Modbus-TCP register list (Excel), unverified by live scan"
 transport_defaults:
   baud_rate: 19200
   unit_id: 100

@@ -18,6 +18,7 @@ firmware:
 description: >
   Discover Helios ESS. CAN/RS485 closed-loop via LYNK gateway; no public Modbus
   register map found — read via the inverter.
+source_reference: "CAN/RS485 closed-loop via LYNK gateway; no public Modbus register map found"
 transport_defaults: {}
 
 read_blocks: []

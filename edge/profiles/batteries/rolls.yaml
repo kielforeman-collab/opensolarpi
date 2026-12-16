@@ -80,6 +80,7 @@ description: >
   — support is the published charge-voltage tables + system-level voltage/current/
   temperature sensing. Tables from the Rolls Flooded Maintenance Log Book, Rolls AGM
   Charging Parameters and Surrette OPzV datasheets.
+source_reference: "no BMS, no CAN, no RS485, no Modbus \u2014 support is the published charge-voltage tables + system-level voltage/current/temperature sensing"
 transport_defaults: {}
 
 read_blocks: []

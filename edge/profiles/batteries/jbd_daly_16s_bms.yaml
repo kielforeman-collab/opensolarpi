@@ -14,6 +14,7 @@ description: >
   Exposes pack voltage/current/SOC/cycles, MOSFET status, NTC temperatures, and 16 cell voltages.
 wiring_notes: >
   Connect USB-RS485 to BMS RS485 port (9600 8N1, default unit ID 1 for JBD or 128 for Daly Modbus).
+source_reference: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 transport_defaults:
   baud_rate: 9600
   unit_id: 1

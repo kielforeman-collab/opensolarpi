@@ -39,6 +39,7 @@ description: >
   available, no pinout/baud/map published — request the protocol document from HubPower;
   enclosed models are Bluetooth-app only. The enclosed charge-voltage table (Manual v2,
   Dec 2025) IS the integration surface for the enclosed line.
+source_reference: "RMH: CAN/RS485 fitted, closed-loop available, no pinout/baud/map published \u2014 request the protocol document from HubPower; enclosed models are Bluetooth-app only"
 transport_defaults: {}
 
 read_blocks: []

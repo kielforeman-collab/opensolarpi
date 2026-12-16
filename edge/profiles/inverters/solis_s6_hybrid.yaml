@@ -13,6 +13,7 @@ description: >
 wiring_notes: >
   Connect USB-RS485 to the Solis COM/RS485 4-pin waterproof plug (Pin 3=A, Pin 4=B, 9600 8N1)
   or connect to Solis S2-WL-ST Modbus TCP port 502.
+source_reference: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 transport_defaults:
   baud_rate: 9600
   unit_id: 1

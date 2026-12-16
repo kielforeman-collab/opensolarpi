@@ -12,6 +12,7 @@ description: >
   hybrid inverters (holding register map 500..700).
 wiring_notes: >
   Connect USB-RS485 or Waveshare Modbus TCP gateway to the Modbus RS485 port (Pins 1/2 or 7/8 depending on revision, 9600 8N1, Unit ID 1).
+source_reference: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 transport_defaults:
   baud_rate: 9600
   unit_id: 1

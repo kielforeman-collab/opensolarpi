@@ -11,6 +11,7 @@ description: >
   Growatt SPF off-grid and SPH hybrid inverter series (input registers 0..90, holding registers 0..60).
 wiring_notes: >
   Connect USB-RS485 adapter to Growatt RS485 port (Pin 1=B, Pin 2=A, 9600 8N1, Unit ID 1).
+source_reference: "register map from this YAML; provenance not vendor-cited, unverified by live scan"
 transport_defaults:
   baud_rate: 9600
   unit_id: 1

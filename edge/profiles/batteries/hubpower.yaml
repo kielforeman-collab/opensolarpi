@@ -34,6 +34,7 @@ firmware:
 description: >
   HubPower lead-carbon and AGM lines. No BMS or comms electronics; charge voltages
   published in HubPower FAQ Q13 — voltage-based (shunt) monitoring only.
+source_reference: "no BMS or comms electronics; charge voltages published in HubPower FAQ Q13 \u2014 voltage-based (shunt) monitoring only"
 transport_defaults: {}
 
 read_blocks: []

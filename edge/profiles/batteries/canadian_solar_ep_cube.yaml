@@ -16,6 +16,7 @@ firmware:
 description: >
   Canadian Solar EP Cube. Smart Gateway lists Modbus RTU/TCP; no vendor-published
   register map — watch this one, the hardware path exists.
+source_reference: "Smart Gateway lists Modbus RTU/TCP; no vendor-published register map \u2014 watch this one, the hardware path exists"
 transport_defaults: {}
 
 read_blocks: []
