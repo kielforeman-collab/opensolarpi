@@ -1,0 +1,19 @@
+[package]
+name = "xanbus-scanner"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Standalone listen-only Xanbus capture/decode tool (separate from the OpenSolarPi daemon)"
+
+# Deliberately NOT a member of the OpenSolarPi workspace (see the root
+# Cargo.toml `exclude` list): this is a separate data-gathering program.
+# Kiel's direction: gather the data first, incorporate into OpenSolarPi
+# later. Keeping it out of the workspace means daemon CI/builds never
+# depend on it and it can be copied to a bench Pi on its own.
+[workspace]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 2
