@@ -5,7 +5,9 @@ use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
 use chrono::Utc;
-use opensolar_core::{AgsRelayMode, OffGridConfig, WriteRequest, WriteSource};
+use opensolar_core::{
+    validate_offgrid_bounds, AgsRelayMode, OffGridConfig, WriteRequest, WriteSource,
+};
 use opensolar_drivers::ProfileRegistry;
 use opensolar_offgrid::{
     actuate_circuit_relay, compute_autonomy_forecast, create_encrypted_backup,
@@ -603,6 +605,14 @@ pub async fn put_offgrid_config(
         let mut cfg = state.config.write().await;
         let mut candidate = cfg.clone();
         candidate.offgrid = offgrid.clone();
+        // Same Settings bounds as the full-config endpoint.
+        if let Err(reason) = validate_offgrid_bounds(&candidate.offgrid) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": reason })),
+            )
+                .into_response();
+        }
         if let Err(reason) = validate_ags_relay_support(&candidate, &state.profiles) {
             return (
                 StatusCode::BAD_REQUEST,
