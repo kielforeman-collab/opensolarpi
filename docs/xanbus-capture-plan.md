@@ -452,3 +452,115 @@ Prior work / tools:
 - https://www.mail-archive.com/re-wrenches@lists.re-wrenches.org/msg21927.html
 - https://midniteftp.com/forum/index.php?action=printpage;topic=9790.0;images
 - http://Canable.io/getting-started.html
+
+## 15. PDLite MSI decompile findings (Dec 17, 2026)
+
+Method: archived `PDLite21000.msi` (Wayback capture Dec 7, 2011; 1,046,528
+bytes; SHA-256 `4d13d5d1d145d996929d101eea86b46d8745d8d81a24d5976c3ee6f3fef2b2ed`)
+extracted without installing on the assistant VM; payload decompiled with
+ILSpy. Nothing was executed. The binary is obfuscated (control-flow
+flattening, renamed privates, base64-encoded strings), but class names,
+message names, field names, and numeric constants survive. Facts below are
+reverse-engineered from Lenox's binary — protocol facts only, no copied code.
+Confidence: **reported** (single third-party implementation, 2009-era XW
+generation; verify against live capture).
+
+### Payload inventory
+
+- `PDLite.exe` 1,629,696 B — .NET Framework 2.0 WinForms app, single assembly
+  containing namespaces `PowerDashboard`, `PowerComm`, `PowerComm.Interfaces`,
+  `D2XXAccess`, `PDSmartClient`. All protocol logic is in this one file.
+- `FTD2XX.dll` (FTDI), `DataqSdk.OCX` + two DATAQ interop assemblies,
+  icons, licence RTF, revision history, default INI. No XML register maps —
+  the map is compiled in as one class per PGN.
+- P/Invoke references to `PDLite_nat.dll` / `nr_native_lib.dll` exist but
+  those files are not in this MSI (presumably full PowerDashboard only).
+
+### Adapter / transport (Apox USB-CAN)
+
+- Default INI: `Dongle=Apox Controls`, `Port=USB-CAN`, serial 57600 8N1,
+  `InitString` = blank lines then `S5`, `X1`, `Z0`; open `O`, close `C`.
+  This is the Lawicel/SLCAN command dialect: S5 = 250 kbit/s CAN,
+  X1 = extended (29-bit) frames, Z0 = timestamps off. **Confirms 250 kbps +
+  29-bit IDs from a working third-party implementation.**
+- Also supported: "EasySync CanUSB" / "EasySync Can232" dongles.
+- `D2XXAccess.CAN_USB` talks to the Apox dongle directly via FTDI D2XX at
+  57600 baud, with a binary (nibble-swapped) frame format and single-byte
+  commands (e.g. `R` 0x52, `B` 0x42). The app is receive/monitor-oriented;
+  no Xanbus config-write path was found in PDLite.
+
+### Frame / header model
+
+- J1939-style: header carries Priority (3 bits), reserved bits, PGN
+  (17 bits read), Source Address (8 bits), DLC (4 bits). PacketFormat
+  distinguishes PDU1 (destination-specific, DA = low PGN byte) from PDU2
+  (broadcast, GE = low PGN byte); PGN masked with `0xFFF00` for PDU1.
+- Multi-segment (transport-protocol-style) reassembly exists: messages are
+  sequences of segments with Sequence/FrameNumber/TotalBytes tracking;
+  handlers warn on "truncated message, # segments=".
+- Payload fields are read sequentially from a bit cursor; multi-byte
+  integers are **little-endian**; bit fields via a GetBits reader.
+- Device discovery via PGN `0xEE00` ISO Address Claim with J1939 NAME
+  fields: UniqueNumber, ManufacturerCode, DeviceInstance (upper/lower),
+  DeviceFunction, DeviceClass, SystemInstance, IndustryGroup,
+  SelfCfgAddr. Nodes are tracked by source address (SA) and typed as
+  inverter / charge controller / battery bank etc.
+
+### PGN catalogue implemented in PDLite (20 messages)
+
+| PGN | Name (as in binary) | Key fields |
+|---|---|---|
+| 0xEE00 | ISO Address Claim | J1939 NAME (see above) |
+| 0x10100 | DC Source Configuration – Under Voltage | DcSrcId, UvLvl/Min/Max, UvIntvl/Min/Max, EvtId, RefEvtId, ConcurAccCtr |
+| 0x10200 | DC Source Configuration – Over Voltage | same field set |
+| 0x1DD00 | String Configuration | StringId, CfgType, CharType, Byte, ConcurAccCtr |
+| 0x1F003 | AC Input Status – RMS | AcSrcId, L1/L2/L3 Voltage, Current, Freq, RealPwr, ApparentPwr, Quality, BreakerSz |
+| 0x1F006 | AC Output Status – RMS | AcSrcId, Grid L1/L2 V/I/Real/Apparent, L1/L2 RealPwrPer, CurrentPer, Freq, BreakerSz, Waveform, TotalFlag |
+| 0x1F00E | Charger Status | DcSrcId, CtrlV, CtrlI, CtrlIPer, ChgMode, ChgAlgorithm, ChgEnDis, OpState, EqlzPending, EqlzTimeRemain, BattTempSensorPresent |
+| 0x1F00F | Status | CurrentMode, DesiredMode, LastMode, NetworkState, Fault/Warn flags + changed/new flags, PerTxEnDis |
+| 0x1F011 | AGS Status | AcSrcId, GenState, GenOnReason, GenOffReason, GenSig, OpState, TimeInt |
+| 0x1F01C | User Interface Status | OpState |
+| 0x1F01F | Inverter Statistics – Internal Temperature | TempSensId, TempMax |
+| 0x1F022 | Charger Statistics – Internal Temperature | TempSensId, TempMax |
+| 0x1F0BD | Inverter Status (Deux) | AcSrcId, InvMode, OpState, InvEnDis, GridEnDis, SellToGridEnDis, ForceSellEnDis, PeakLoadShavingEnDis, AntiIslandingEnDis, BattTempSensorPresent |
+| 0x1F0BE | Charger Statistics – Battery (Deux) | DcSrcId, VoltageMin/Max, CurrentMax, PeakPower, Energy, CapacityReturned, FloatTime, LastEqualized, PreviousPeriod(/Count) |
+| 0x1F0BF | AC Transfer Switch Status | XferSwMode, OpState |
+| 0x1F0C4 | Battery Status (Deux) | DcSrcId, Voltage, Current, Pwr, Soc, Soh, BattCapPer, BattCapRemain, EnergyRemain, TimeRemain, TimeToFull, Temp, TempSensId, RippleVoltage, NomBattVoltage, BattType |
+| 0x1F0C5 | DC Source Status (Deux) | DcSrcId, Voltage, Current, Pwr, RippleVoltage, DeratingReason |
+| 0x1F0C6 | Secondary Power Supply Status | OutputId, Voltage, Current, OpState, OnReason, OffReason |
+| 0x1F0C9 | Maximum Power Point Tracker Status | MpptMode |
+| 0x1F809 | Date and Time Status | UtcTime, LocalOffsetMins, LocalDow |
+| 0x1F80E | Software Version Status | ProcessorInst, SwModId, SwVer, SwBldNum |
+
+"(Deux)" suffixes are Lenox's own labels for second-generation variants of
+those messages. These PGNs are in the J1939 proprietary-B range
+(0x1F000–0x1FFFF) plus PDU1 config messages (0x10100/0x10200/0x1DD00) and
+the standard address-claim PGN — consistent with the RV-C/J1939-adjacent
+architecture hypothesised in §7, now with concrete numbers.
+
+### Scaling examples (from Process methods)
+
+- 0x1F0C4 Battery Status: sequential reads Int16, Int8, Int32×0.001,
+  Int32×0.001, UInt32, UInt32×0.001, Int8, UInt16×0.01, … — i.e.
+  milli-unit scaling (mV/mA/mW) on 32-bit fields, centi-units on one
+  16-bit field. Exact field-to-read mapping needs the Print() order
+  cross-checked per class; do this when building the decoder, against
+  live frames.
+- 0x1F0C5 DC Source Status: Int8×3, Int32×0.001, Int32×0.001, Int32,
+  bit fields, UInt16.
+- 0x1F00E Charger Status: Int16, UInt8, Int32×0.001, Int32×0.001, …
+- Sanity checks in code: battery power validated against V×I
+  ("Invalid watts specified … corrupt message?"), DcSrcId checked against
+  expected device role per SA.
+
+### What this settles / what remains unknown
+
+- Settled (reported): 250 kbps, 29-bit extended IDs, J1939 PGN/SA
+  addressing, little-endian payloads, milli-unit scaling, address-claim
+  discovery, multi-segment transport, read-only monitoring by a generic
+  adapter in 2009 — further evidence against bus encryption for status.
+- Unknown: exact bit offsets for every field (recoverable from the
+  decompile with more time, or from live capture using this catalogue as
+  the Rosetta stone); config/write transactions (PDLite doesn't write);
+  whether newer Conext gear (XW Pro, MPPT 100) uses identical PGNs;
+  DeviceFunction/DeviceClass code values per product.
