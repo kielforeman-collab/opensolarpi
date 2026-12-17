@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
+use opensolar_core::validate_settings_bounds;
 use opensolar_core::AppConfig;
 use opensolar_core::RegisterSpace;
 use opensolar_core::TransportConfig;
@@ -93,6 +94,10 @@ pub(crate) fn validate_and_clamp_config(
             }
         }
     }
+
+    // Reject out-of-range Settings numbers (bounds mirror the
+    // Settings UI inputs; see opensolar_core::validate_settings_bounds).
+    validate_settings_bounds(new_cfg)?;
 
     // Clamp control caps and polling/storage intervals to safe bounds
     new_cfg.control.default_daily_write_cap = new_cfg.control.default_daily_write_cap.clamp(1, 500);
