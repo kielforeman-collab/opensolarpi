@@ -121,6 +121,18 @@ pub const CATALOGUE: &[PgnDef] = &[
     PgnDef { pgn: 0x1F80E, name: "Software Version Status",
         fields: fields!["ProcessorInst","SwModId","SwVer","SwBldNum"],
         layout_note: "Offsets unknown." },
+    PgnDef { pgn: 0x1F014, name: "Product Information Status",
+        fields: fields!["DeviceName","Fga"],
+        layout_note: "UNVERIFIED narrow decode (BerryBMS fact table): name @1..17, FGA @17..29, 48-byte fast-packet." },
+    PgnDef { pgn: 0x1F016, name: "AC Status - RMS (AcStsRms)",
+        fields: fields!["Assoc","LoadVLn1","LoadILn1","LoadVLn2","LoadILn2","ApparentPower"],
+        layout_note: "UNVERIFIED narrow decode; apparent-power formula inconsistent in source, both candidates exposed." },
+    PgnDef { pgn: 0x1F01B, name: "Battery Monitor Status",
+        fields: fields!["Voltage","Current","Temperature","CapacityRemoved","CapacityRemaining","Soc","TimeToDischarge"],
+        layout_note: "UNVERIFIED narrow decode (BerryBMS fact table), 41-byte fast-packet." },
+    PgnDef { pgn: 0x1F810, name: "Hardware Revision Status",
+        fields: fields!["SerialNumber"],
+        layout_note: "UNVERIFIED narrow decode: serial string from byte 6, 27-byte fast-packet." },
 ];
 
 pub fn lookup(pgn: u32) -> Option<&'static PgnDef> {
@@ -132,10 +144,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalogue_has_21_entries_no_duplicates() {
-        // 20 PDLite messages + address claim counted in the dossier's 20;
-        // table in §15 lists 21 rows including 0xEE00. Keep all of them.
-        assert_eq!(CATALOGUE.len(), 21);
+    fn catalogue_has_25_entries_no_duplicates() {
+        // 21 PDLite rows (incl. 0xEE00) + 4 PGNs from the BerryBMS
+        // Phase 0 fact table decoded by src/narrow.rs (UNVERIFIED).
+        assert_eq!(CATALOGUE.len(), 25);
         for (i, a) in CATALOGUE.iter().enumerate() {
             for b in &CATALOGUE[i + 1..] {
                 assert_ne!(a.pgn, b.pgn, "duplicate PGN {:#x}", a.pgn);

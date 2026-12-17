@@ -99,3 +99,26 @@ Unknown, deliberately not guessed in code:
   from guided captures and/or SCP firmware work.
 - Whether XW Pro / MPPT 100 reuse identical PGNs.
 - DeviceFunction/DeviceClass code values per product.
+
+## Narrow decoder (UNVERIFIED)
+
+`src/narrow.rs` adds field-level decode for 9 status PGNs —
+DcSrcSts2 (MPPT PV/DC V/A/W, XW charge), AcStsRms apparent power,
+BattMonSts, DateTimeSts, ProdInfoSts, HwRevSts, plus ChgSts / InvSts2
+/ AgsSts leads — with NMEA 2000 fast-packet reassembly for the 11
+fast-packet PGNs. `decode` replay prints these labelled
+**UNVERIFIED**.
+
+Provenance: clean-room Rust from the decode facts (PGNs, offsets,
+scales, enums) in the BerryBMS Phase 0 audit. BerryBMS
+(extrafu/berrybms) is GPL-3.0-or-later; no BerryBMS code was copied or
+translated. Facts are attributed here; this crate stays Apache-2.0.
+
+Not verified, deliberately: no bench capture confirms any layout; the
+source MPPT was an 80 600, not a 60 150 (unknown FGA reports
+`Unknown`, never exits); current/power sign conventions were
+unresolved in the source (raw signed values are preserved); the
+AcStsRms apparent-power formula is inconsistent in the source, so
+both candidate formulas are exposed. Still listen-only: no transmit
+path, no ISO Request — device identity only decodes if ProdInfo/HwRev
+frames are already on the bus.

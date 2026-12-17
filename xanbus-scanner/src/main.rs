@@ -9,6 +9,7 @@ use xanbus_scanner::catalogue::CATALOGUE;
 use xanbus_scanner::decode::decode;
 use xanbus_scanner::frame::Frame;
 use xanbus_scanner::logfmt::{format_event, format_frame};
+use xanbus_scanner::narrow::{decode_message, Reassembler};
 use xanbus_scanner::source::{CaptureSource, ReplaySource};
 
 const USAGE: &str = "\
@@ -176,17 +177,30 @@ fn cmd_decode(args: &[String]) -> io::Result<()> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "decode needs a log path"))?;
     let mut source = ReplaySource::open(path)?;
     let mut count: u64 = 0;
+    // Fast-packet PGNs reassemble across frames; narrow field decode
+    // is UNVERIFIED (see src/narrow.rs). Listen-only: replay only.
+    let mut reassembler = Reassembler::new();
     while let Some(frame) = source.next_frame()? {
         for (ts, text) in source.take_events() {
             println!("[{}.{:06}] EVENT {text}", ts / 1_000_000, ts % 1_000_000);
         }
-        println!(
-            "[{}.{:06}] id={:08X} {}",
-            frame.timestamp_us / 1_000_000,
-            frame.timestamp_us % 1_000_000,
-            frame.id,
-            decode(&frame)
-        );
+        let narrow = reassembler.push(&frame).and_then(|m| decode_message(&m));
+        match narrow {
+            Some(n) => println!(
+                "[{}.{:06}] id={:08X} {}",
+                frame.timestamp_us / 1_000_000,
+                frame.timestamp_us % 1_000_000,
+                frame.id,
+                n
+            ),
+            None => println!(
+                "[{}.{:06}] id={:08X} {}",
+                frame.timestamp_us / 1_000_000,
+                frame.timestamp_us % 1_000_000,
+                frame.id,
+                decode(&frame)
+            ),
+        }
         count += 1;
     }
     for (ts, text) in source.take_events() {
