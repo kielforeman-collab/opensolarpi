@@ -192,7 +192,7 @@
         <a class="btn btn-orange" href="https://github.com/kielforeman-collab/opensolarpi">Get OpenSolarPi — free</a>
         <a class="btn btn-outline" href="#how">See how it works</a>
       </div>
-      <p class="hero-note">Free forever · No passwords — scan the QR to pair · No subscription · Pre-release software</p>
+      <p class="hero-note">Free forever · No passwords — scan the QR to pair · No subscription · Pre-release v0.1.3 · Updated Dec 19, 2026</p>
       <ul class="trust">
         <li>No cloud required</li>
         <li>Your data stays on your Pi</li>
@@ -201,12 +201,12 @@
       </ul>
 
       <!-- Dashboard preview -->
-      <div class="shot" role="img" aria-label="Dashboard preview: solar 4.82 kilowatts, battery 87 percent of a 51.2 kilowatt-hour bank, load 2.31 kilowatts, generator on standby.">
+      <div class="shot" role="img" aria-label="Dashboard preview: solar 4.82 kilowatts, battery 87 percent, load 2.31 kilowatts, generator on standby.">
         <div class="shot-bar"><i></i><i></i><i></i><span>OpenSolarPi · Main Power — Inverter</span></div>
         <div class="shot-body">
           <div class="shot-kpis">
             <div class="kpi solar"><div class="k">Solar</div><div class="v">4.82 <small>kW</small></div><div class="d">Producing now</div></div>
-            <div class="kpi batt"><div class="k">Battery</div><div class="v">87<small>%</small></div><div class="d">51.2 kWh bank · 10 packs · charging</div></div>
+            <div class="kpi batt"><div class="k">Battery</div><div class="v">87<small>%</small></div><div class="d">Pack count auto-detected · charging</div></div>
             <div class="kpi load"><div class="k">Load</div><div class="v">2.31 <small>kW</small></div><div class="d">Home consumption</div></div>
             <div class="kpi gen"><div class="k">Generator</div><div class="v">Standby</div><div class="d">Ready when needed</div></div>
           </div>
@@ -266,8 +266,8 @@
         </div>
         <div class="card">
           <div class="icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d96e0e" stroke-width="2" stroke-linecap="round"><path d="M13 2L4.5 13.5H11L10 22l8.5-11.5H12L13 2z"/></svg></div>
-          <h3>Generator control &amp; load shedding</h3>
-          <p>Automatic generator start/stop with run limits and interlocks, and load shedding that drops non-essential loads when the battery needs protecting — then brings them back.</p>
+          <h3>Generator stays locked — on purpose</h3>
+          <p>There is no Modbus register for generator start/stop on the supported inverters — it is a physical dry-contact relay only. OpenSolarPi shows generator state honestly and ships no software start/stop write path. Load shedding protects the battery by dropping non-essential loads, then brings them back.</p>
         </div>
         <div class="card">
           <div class="icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d96e0e" stroke-width="2" stroke-linecap="round"><rect x="3" y="7" width="18" height="12" rx="2"/><path d="M7 11h.01M11 11h.01M7 15h10"/></svg></div>
@@ -282,11 +282,26 @@
   <section class="soft" id="new">
     <div class="wrap center">
       <span class="eyebrow">What&rsquo;s new</span>
-      <h2>Setup is the feature now</h2>
-      <p class="lede">The latest work is all about getting from a bare Pi to a live dashboard with no passwords, no terminal and no server of your own to run.</p>
+      <h2>December 2026: Xanbus, panels, phone</h2>
+      <p class="lede">Latest state as of Dec 19, 2026. Desk work is merged; anything that needs live hardware is labelled unverified until a bench capture proves it.</p>
     </div>
     <div class="wrap">
       <div class="grid">
+        <div class="card">
+          <span class="flag dev">Unverified — hardware-gated</span>
+          <h3>Schneider Xanbus, without the gateway</h3>
+          <p>Schneider is discontinuing the Conext/Insight gateway line, so a separate capture program now lives in the repo: <b>xanbus-scanner</b> (listen-only capture, 25 catalogued PGNs, narrow status decoder for 9 PGNs, stats/diff/redact analysis) plus <b>xanbus-emu</b>, an offline-bench emulator skeleton with a mandatory bench-only guard. All desk steps are merged. <b>No live bus capture yet</b> — layouts, signs and formulas stay UNVERIFIED until Sessions A–G run on real hardware. The isolated USB-CAN adapter candidate is identified; purchase is not confirmed.</p>
+        </div>
+        <div class="card">
+          <span class="flag">Merged Dec 2026</span>
+          <h3>ESP32 wall panels &amp; phone layout</h3>
+          <p>Native ESP32 panel builds (1280×800, 800×480 and 480×320) share layouts with the web dashboard, drawer-only navigation, no bottom bar on embedded panels. The phone web layout got a bottom bar, swipe navigation and small-screen fixes. Panel hardware verification is still owed on real boards.</p>
+        </div>
+        <div class="card">
+          <span class="flag">Merged Dec 2026</span>
+          <h3>Google sign-in over Tailscale</h3>
+          <p>Optional Google sign-in joins the QR-claimed device token: claim the Pi by QR, reach it over your own tailnet, sign in with Google. Verified live on a real tailnet in December; local fallback stays available offline.</p>
+        </div>
         <div class="card">
           <div class="icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d96e0e" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM21 14v.01M14 21v.01M18 18h.01"/></svg></div>
           <h3>Password-free first boot</h3>
@@ -360,23 +375,24 @@
     <div class="wrap center">
       <span class="eyebrow">Hardware</span>
       <h2>Built for the hardware you actually own</h2>
-      <p class="lede">Twelve supported inverter profiles ship in the repo today, and the list grows with every contribution.</p>
+      <p class="lede">Fourteen inverter/MPPT profiles ship in the repo today. No default inverter is assumed — fresh installs start with an empty device list and you pick your hardware.</p>
     </div>
     <div class="wrap">
       <div class="grid grid-2">
         <div class="card">
-          <h3>RUiXU RX-12K</h3>
-          <p><b>12 kW split-phase hybrid inverter (SAJ H2 platform).</b> Full telemetry, gated writes and four MPPT solar strings, profiled in the repo.</p>
+          <span class="flag">Profiles</span>
+          <h3>Split-phase hybrids</h3>
+          <p><b>12 kW-class split-phase hybrid inverters</b> from several vendors are profiled from vendor documentation, with gated writes. Every register map is manual-derived and unverified until a live hardware scan.</p>
         </div>
         <div class="card">
           <span class="flag">Also supported</span>
-          <h3>EG4 12000XP</h3>
-          <p><b>Luxpower-based hybrid inverter.</b> Profile rebuilt against the official EG4 Modbus protocol for monitoring. Write features stay off until the map is validated on live hardware.</p>
+          <h3>MPPT charge controllers</h3>
+          <p><b>Standalone MPPT profiles</b> ship alongside the hybrids. Schneider Conext gear currently profiles through its gateway's Modbus map; direct Xanbus capture is the in-progress replacement above. Write features stay off until a map is validated on live hardware.</p>
         </div>
         <div class="card">
           <span class="flag">Batteries</span>
           <h3>RX-LFP48100 rack packs</h3>
-          <p><b>5.12 kWh per pack — 51.2 kWh for a ten-pack rack.</b> Each pack reports capacity, state of charge and cell voltages live; the pack count is detected automatically.</p>
+          <p><b>51.2 V rack packs, 5.12 kWh each.</b> Each pack reports capacity, state of charge and cell voltages; the pack count is detected automatically, so bank size follows your rack, not a hardcoded number.</p>
         </div>
         <div class="card">
           <span class="flag">Runs on</span>
@@ -385,7 +401,7 @@
         </div>
       </div>
       <h3 style="margin-top:44px">Supported inverter profiles</h3>
-      <p class="lede" style="font-size:16px">Twelve inverter profiles ship in the repo today — the list grows with every contribution.</p>
+      <p class="lede" style="font-size:16px">Fourteen inverter/MPPT profiles ship in the repo today — the list grows with every contribution.</p>
       <ul class="brands">
         <li>RUiXU RX-12K</li>
         <li>EG4 12000XP</li>
@@ -399,6 +415,8 @@
         <li>SRNE / PowMr / SunGoldPower</li>
         <li>MidNite Classic MPPT</li>
         <li>Epever Tracer MPPT</li>
+        <li>RUiXU Sunon 12 (Sumry)</li>
+        <li>Schneider Conext XW (via gateway)</li>
       </ul>
     </div>
   </section>
@@ -407,13 +425,13 @@
   <section class="soft" id="install">
     <div class="wrap center">
       <span class="eyebrow">Install</span>
-      <h2>Easy install is the goal —<br />source build is the way in today</h2>
-      <p class="lede">A one-command Pi installer and a prebuilt SD-card image are in development, with Pi, Linux and Windows packages planned. Until they land, building from source is the documented path.</p>
+      <h2>v0.1.3 is out — pre-release</h2>
+      <p class="lede">Tagged releases with Pi/Linux/Windows assets are published on GitHub, alongside a one-command Pi installer and a prebuilt SD-card image in the repo. It is still pre-release software: expect rough edges, and verify your register map with a live scan before enabling writes.</p>
       <div class="hero-ctas">
-        <a class="btn btn-orange" href="https://github.com/kielforeman-collab/opensolarpi">Build from source on GitHub</a>
+        <a class="btn btn-orange" href="https://github.com/kielforeman-collab/opensolarpi">Get it on GitHub</a>
         <a class="btn btn-outline" href="https://github.com/kielforeman-collab/opensolarpi/releases">Releases</a>
       </div>
-      <p class="hero-note">Installers for Raspberry Pi, Linux and Windows are in active development — watch the repo for the first release.</p>
+      <p class="hero-note">Latest tag: v0.1.3. Development since then — Xanbus scanner/emulator, ESP32 panels, phone layout — is merged on main and lands in the next release.</p>
     </div>
   </section>
 
@@ -496,7 +514,7 @@
       </details>
       <details>
         <summary>Which inverters work with it?</summary>
-        <p>Twelve inverter profiles ship in the repo — RUiXU RX-12K, EG4 12000XP and 18KPV / FlexBoss, Deye / SunSynk / Sol-Ark, Growatt, GoodWe, Solis, Victron, Voltronic, SRNE / PowMr / SunGoldPower, MidNite Classic and Epever Tracer — and the profile format is open for more.</p>
+        <p>Fourteen inverter/MPPT profiles ship in the repo — including RUiXU RX-12K and Sunon 12, EG4 12000XP and 18KPV / FlexBoss, Deye / SunSynk / Sol-Ark, Growatt, GoodWe, Solis, Victron, Voltronic, SRNE / PowMr / SunGoldPower, MidNite Classic, Epever Tracer and Schneider Conext XW via its gateway — and the profile format is open for more. No inverter is assumed by default.</p>
       </details>
       <details>
         <summary>Can it change inverter settings, or only monitor?</summary>
@@ -508,7 +526,7 @@
       </details>
       <details>
         <summary>Is it finished?</summary>
-        <p>No — OpenSolarPi is pre-release software under active development. The core monitoring path, themes, settings and TOTP two-factor authentication are in; the one-command installer, Pi image and some GUI settings are still landing.</p>
+        <p>No — OpenSolarPi is pre-release software (v0.1.3) under active development. Monitoring, themes, settings, TOTP, Google sign-in, ESP32 panels and the Xanbus capture tools are merged; live-hardware verification of register maps and Xanbus layouts is the open gate.</p>
       </details>
       <details>
         <summary>What hardware do I need?</summary>
@@ -556,7 +574,7 @@
       </div>
     </div>
     <div class="foot-base">
-      <p style="margin:0 0 6px">OpenSolarPi is pre-release software under active development. Features marked in development — the installer, the Pi image and some GUI settings — are not yet released. No inverter register map has been verified against live hardware yet; writes stay gated until a live scan verifies the map.</p>
+      <p style="margin:0 0 6px">OpenSolarPi is pre-release software under active development. Updated Dec 19, 2026 against main. No inverter register map and no Xanbus layout has been verified against live hardware yet; writes stay gated, generator start/stop has no Modbus path and stays locked, and the Xanbus adapter purchase is not confirmed.</p>
       <p style="margin:0">Licensed Apache-2.0 OR MIT · Not affiliated with SolarAssistant or with the Star Trek franchise — LCARS styling is a loving homage.</p>
     </div>
   </div>
