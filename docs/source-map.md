@@ -26,7 +26,7 @@
 | Path | What it is |
 |---|---|
 | `plan.md` | Master architecture & implementation plan (v2.0, decisions locked). §2.1 is the high-level end-to-end topology; §4.2 is the YAML device profiles. |
-| `Cargo.toml` / `Cargo.lock` | Root Rust workspace (resolver 2). Members: the 13 `edge/crates/*`, `simulators/opensolar-sim`, `cli/oscli`. `pi-native` is excluded; firmware crates are standalone workspaces of their own. Workspace version `0.1.2`, Apache-2.0. |
+| `Cargo.toml` / `Cargo.lock` | Root Rust workspace (resolver 2). Members: the 13 `edge/crates/*`, `simulators/opensolar-sim`, `cli/oscli`. `pi-native` is excluded; firmware crates are standalone workspaces of their own. Workspace version `0.1.4`, Apache-2.0. |
 | `README.md`, `LICENSE` | Repo readme; Apache-2.0 (edge/drivers/YAML/CLI). Firmware crates are GPL-3.0-only. |
 | `edge/` | The Raspberry Pi daemon: Rust crates + YAML device profiles. |
 | `firmware/` | ESP32 touchscreen monitor firmware (P4 + S3). Independent of the Pi daemon at runtime. |

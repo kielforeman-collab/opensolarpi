@@ -815,7 +815,7 @@
         </div>
       </div>
       <div class="version mono">
-        OpenSolarPi v{snap?.system.version ?? '0.1.3'}
+        OpenSolarPi v{snap?.system.version ?? '0.1.4'}
       </div>
     </div>
   </aside>
@@ -1793,7 +1793,7 @@
         <div class="menu-row menu-info"><SoundToggle /></div>
       {/if}
       <div class="menu-foot mono">
-        {siteName} · OpenSolarPi v{snap?.system.version ?? '0.1.3'}
+        {siteName} · OpenSolarPi v{snap?.system.version ?? '0.1.4'}
       </div>
     </div>
   {/if}
