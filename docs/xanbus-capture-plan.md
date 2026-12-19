@@ -13,7 +13,8 @@ Confidence labels used throughout:
 - **reported** — single secondary source (forum, blog, vendor page, or
   third-party implementation/binary).
 - **inferred** — our reasoning from verified/reported facts; labelled as such.
-- **unknown** — no source found; bench capture or firmware mining must settle it.
+- **unknown** — no source found; bench capture must settle it (SCP firmware
+  mining is a dead end, §2 step 3).
 
 ---
 
@@ -47,13 +48,29 @@ Confidence labels used throughout:
   now decompiled, §15); Tom Lightfoot built the original protocol at Xantrex
   (architecture described, no spec); **BerryBMS (`extrafu/berrybms`, GPL-3.0)**
   published an open Python sniffer with field layouts for 9 status PGNs (§16);
-  **Gather Energy (2026)** commercially reads AND writes Xanbus directly from a
-  Victron Cerbo GX with no ComBox/Gateway — proof the bus is decodable and
-  writable by a third party today. **reported**
+  **Gather Energy (2026)** claims commercially to read AND write Xanbus
+  directly from a Victron Cerbo GX with no ComBox/Gateway. Vendor claim, not
+  independent proof. **reported**
+- **Gap, exact:** BerryBMS covers exactly **6 MPPT status fields** (PV V/A/W,
+  DC-out V/A/W), **0 of 53** writable MPPT 60-150 settings, ~**44 of ~55**
+  status fields still missing. Settings sweep: ~**212 probes/model**
+  (3–5/setting), ~**35 min** automated capture/model, analysis after. Its
+  source MPPT was an 80 600, not the 60-150 target. **reported**
+- **SCP firmware mining is done and is a dead end** (Dec 16): the `.xf0` image
+  is encrypted (8-byte ECB-like blocks, entropy ~7.99, no strings/tables); no
+  published key, unpacker, or flash-dump writeup exists. Ghidra on the blob
+  yields nothing. Do not spend more time there without a key or a hardware
+  flash dump. **verified** (local analysis) / **reported** (no key found)
+- **Adapter candidate:** DSD TECH SH-C30G at **$29.99** as shown to Kiel
+  (galvanic isolation, candleLight/gs_usb SocketCAN, 120 Ω switch) —
+  **purchase not confirmed**. INNOMAKER direct checked at $134.99 delivered
+  to Vancouver ($34.99 + $100 shipping, duty/tax excluded): non-starter.
+  Waveshare USB-CAN-A/B: not isolated / not native SocketCAN — skip (§12).
 - Encryption: one forum claim of serial-keyed encryption for config/control;
   against it: PDLite read the bus with a generic Apox adapter in 2009, BerryBMS
   decodes live frames in the clear, warranty-void language was policy, and
-  Gather Energy writes settings today with read-back confirmation. Status
+  Gather Energy claims to write settings today with read-back confirmation
+  (vendor-reported). Status
   frames are clearly unencrypted; config-write transactions remain **unknown**
   until captured on the bench.
 
@@ -67,16 +84,46 @@ Confidence labels used throughout:
 |---|---|---|---|
 | 1. Research & prior-art mining | Manuals, Modbus maps, Wayback PDLite decompile (§15), BerryBMS Phase 0 clean-room fact table (§16) | **Done** | 25 PGNs catalogued; clean-room fact table recorded |
 | 2. Standalone listen-only capture tool | `xanbus-scanner/` (SocketCAN + SLCAN capture, `--guided` event markers, `candump -L` log format, `decode`, `catalogue`, UNVERIFIED narrow decoder + fast-packet reassembly) | **Done** (PRs #123, #124 on `main`) | Builds standalone, zero transmit path, unit tests pass |
-| 3. SCP firmware mining | Unpack Conext SCP firmware zip on Kiel's HP laptop + Ghidra search for PGN tables, scaling constants, enum strings, menu XML | **Pending** | Extracted PGN/enum table cross-referenced against §15/§16 |
-| 4. Bench capture sessions (A–F) | Execute the structured 6-session runbook (§13) on live hardware with paired SCP/Modbus ground truth | **Next (needs hardware)** | Clean timestamped logs covering discovery, idle, load steps, and 3-point setting sweeps |
-| 5. Differential decode & verification | Reconcile all UNVERIFIED fields/formulas in §16 against bench ground truth; resolve config-write framing | **Pending Step 4** | Verified PGN spec with ≥2 independent operating points per field |
-| 6. OpenSolarPi integration | Implement read-only Xanbus driver/profile in OpenSolarPi first; gate writes separately | **Pending Step 5** | Live-confirmed profile passing OpenSolarPi validation rules |
+| 3. SCP firmware mining | Conext SCP firmware zip unpacked on Kiel's HP (`.xf0`, 1,149,832 B) | **Done — dead end** | Encrypted image (ECB-like 8-byte blocks, entropy ~7.99, no strings); no published key/tool. Closed unless key or flash dump appears |
+| 3a. Fix `slcan.rs` listen-only | `xanbus-scanner/src/slcan.rs` sends `O\r` (ACKing open), not Lawicel `L\r` (listen-only) | **Prerequisite, not done** | `L\r` default for capture; `O\r` only behind explicit transmit flag; test asserts init string. Until then: SocketCAN `listen-only on` only on live bus |
+| 4. Live-bus snoop (Sessions A/B/E) | Listen-only capture on real bus, paired SCP/Modbus ground truth | **Next (needs adapter + bus access)** | Identity/status layouts, sign/formula answers, per-FGA PGN histogram |
+| 5. Device emulator (Session G) | Spoof an MPPT (address claim + identity + status broadcasts) so SCP offers full config menus | **Pending Step 4** | SCP configures the emulator; no real device at risk |
+| 6. SCP bench write capture (Sessions C/D/F on emulator) | SCP + adapter + emulator only, offline; exercise every setting, capture write frames | **Pending Step 5** | 53-setting map or exact subset captured, with ACK/read-back framing |
+| 7. Differential decode & verification | Reconcile UNVERIFIED fields/formulas (§16) against ground truth; resolve config-write framing | **Pending Steps 4–6** | Verified PGN spec, ≥2 operating points/field, per model |
+| 8. OpenSolarPi integration | Read-only Xanbus driver/profile first; writes gated separately | **Pending Step 7** | Live-confirmed profile passing OpenSolarPi validation rules |
+
+### Gap counts (what remains, MPPT 60-150 target)
+
+| Area | Covered | Missing |
+|---|---|---|
+| MPPT status fields (~55 in Modbus map 503-0248) | 6 published (PV/DC V/A/W); 11 counting parsed-not-stored leads | ~44 |
+| Writable settings (53, +4 identity) | 0 | 53 |
+| Settings sweep | — | ~212 probes/model, ~35 min automated capture/model |
+| PGNs catalogued / narrow-decoded | 25 / 9 | config PGNs undecoded |
+| Models verified on hardware | 0 | 60-150 first; 80 600 / XW separately |
+
+### Decision log
+
+| Date | Decision | Why |
+|---|---|---|
+| Dec 16, 2026 | Separate capture program, not in OpenSolarPi | Verify data before incorporating; no gateway dependency |
+| Dec 16, 2026 | Clean-room from BerryBMS facts, no code | GPL-3.0 vs Apache-2.0 |
+| Dec 16, 2026 | SCP firmware mining closed | `.xf0` encrypted, no key |
+| Dec 17, 2026 | Snoop → emulator → SCP bench sequence | Capture write frames with no real hardware at risk |
+| Dec 17, 2026 | SH-C30G is adapter candidate ($29.99) | Isolated + SocketCAN; INNOMAKER $134.99 delivered, Waveshare not isolated/SocketCAN. Purchase unconfirmed |
 
 ### Safety rules for capture work
 
 - **Listen-only until decoding is understood; never transmit onto a live system
-  powering loads.** `xanbus-scanner` has no transmit path by design.
-  **inferred** (standard CAN RE practice)
+  powering loads.** `xanbus-scanner` has no transmit path by design — except
+  the `slcan.rs` `O\r` bug (step 3a), which ACKs. Fix before any SLCAN use on
+  a live bus. **verified** (code) / **inferred** (practice)
+- **Emulator exception (Session G only):** the emulator must ACK and claim an
+  address, so it is not listen-only. Gates: bench bus only (inverter/MPPT
+  offline and disconnected), SCP powered from bench supply on pins 1/2/7
+  (15 V, current-limited), termination both ends, adapter termination state
+  deliberate, no loads, current limit set before power-on. Never run the
+  emulator on a production bus.
 - **Firmware-update traffic is out of scope for replay:** devices enter standby
   and stop power conversion during updates. **verified**
 - **15 V power hazard on RJ45:** non-CAN pins carry 15 VDC network power; a
@@ -106,9 +153,12 @@ Confidence labels used throughout:
    points** (e.g., idle vs loaded, low vs high PV) within quantization error,
    and (c) sign conventions and scaling are unambiguous.
 2. **Write-path promotion (separate gate):** No write/config PGN is added to
-   OpenSolarPi until guided bench captures prove request/ACK/error PGN framing,
-   `ConcurAccCtr` (or equivalent concurrency/session token) behaviour, bounds
-   enforcement, and safe read-back verification on a non-critical bench setup.
+   OpenSolarPi until emulator-bench captures prove request/ACK/error PGN
+   framing, `ConcurAccCtr` (or equivalent) behaviour, bounds enforcement, and
+   safe read-back verification. Never write a frame not first observed from
+   SCP/Insight. Settings backup/rollback required before any real-device write.
+3. **Per-model gate:** verification on MPPT 80 600 does not verify 60-150, and
+   vice versa. Each FGA needs its own Session A/B pass and field check.
 
 ---
 
@@ -379,11 +429,16 @@ recovered from the Wayback Machine and statically analyzed — full findings in
 §15. **reported**
 
 ### BerryBMS (`extrafu/berrybms`, GPL-3.0-or-later) ⭐ key open finding
-Open-source Python project containing a passive Xanbus sniffer/decoder built
+Open-source Python project containing a Xanbus sniffer/decoder built
 against an XW+ / MPPT 80 600 / SCP / AGS / Battery Monitor system. Establishes
 NMEA 2000 fast-packet framing for 11 PGNs and byte-level status layouts for 9
 PGNs (`0x1F0C5`, `0x1F016`, `0x1F01B`, `0x1F809`, `0x1F014`, `0x1F810`, plus
-leads for `0x1F00E`, `0x1F0BD`, `0x1F011`). Because BerryBMS is GPL-3.0-or-later
+leads for `0x1F00E`, `0x1F0BD`, `0x1F011`). **Not passive:** on first seeing a
+source address it transmits 2 ISO Request frames (`0xEA00`) to elicit
+`ProdInfoSts`/`HwRevSts`, and discards that device's traffic until identity
+arrives. Whether identity is also broadcast periodically — i.e. whether pure
+listen-only identification works — is **unknown** until Session A. Because
+BerryBMS is GPL-3.0-or-later
 while OpenSolarPi / `xanbus-scanner` are Apache-2.0, only **clean-room protocol
 facts** were extracted and documented in §16; no code was copied. **reported**
 
@@ -393,15 +448,16 @@ Python code generation, PyXanBus, XWConfig, calibration tool, Modbus tester,
 Conext View. Page confirms architecture; no protocol spec published.
 **reported** (first-hand)
 
-### Gather Energy — Dashboard Revival (2026) ⭐ key commercial proof
+### Gather Energy — Dashboard Revival (2026) ⭐ commercial claim
 Dutch company; Cerbo GX connects **straight to the Xanbus network**, replaces
 ComBox/Gateway, auto-discovers inverters/chargers, publishes to Victron VRM,
 remote settings changes "written, read back and confirmed against the
 hardware". Supported: XW/XW+/XW Pro, MPPT 60/80/100, RL (with gateway for
 system data). Two live demo sites. Closed/commercial, quote-based.
-Proves a third party has fully decoded Xanbus read+write in 2026 and that no
-serial-keyed encryption blocks it in practice. **reported** (vendor claims; live
-demos linked)
+If the vendor claims hold, a third party has decoded Xanbus read+write in
+2026 and no serial-keyed encryption blocks it in practice. Not independent
+proof: no protocol documentation, no third-party verification found.
+**reported** (vendor claims; live demos linked)
 
 ### ClassicBridge (MidNite forum)
 ESP32 bridge presenting a MidNite Classic as a fake Conext RL to a ComBox
@@ -440,7 +496,8 @@ that cracking it voids warranty. **reported, single source, no detail**
 - BerryBMS (§16) decodes live status PGNs in the clear with no keys.
 - Era statements framed third-party setting changes as warranty policy, which
   implies technical possibility.
-- Gather Energy writes settings over raw Xanbus in 2026 with read-back.
+- Gather Energy claims to write settings over raw Xanbus in 2026 with
+  read-back (vendor-reported, §10).
 - Firmware updates traverse Xanbus from a generic dongle.
 - PDLite config PGNs (`0x10100`, `0x10200`, `0x1DD00`) include a
   `ConcurAccCtr` (concurrent-access counter) field — a state/lock counter that
@@ -462,20 +519,31 @@ SocketCAN on Linux preferred, **galvanic isolation strongly preferred** (15 V
 network power on adjacent pins; unknown ground offsets between 48 V power
 system and capture PC/Pi).
 
-- **CANable 2.0 / CANable Pro** (isolated Pro preferred, ~US$30–55):
-  `candleLight` firmware → native SocketCAN via `gs_usb`; switchable onboard
-  120 Ω termination (**must be OFF**). **reported**
-- **PEAK PCAN-USB Opto-Decoupled / ISO**: native SocketCAN (`peak_usb`),
-  rock-solid listen-only + hardware timestamps, pricier. **reported**
-- **Waveshare Isolated RS485/CAN HAT (MCP2515)** on Raspberry Pi: SocketCAN
-  via `dtoverlay`; disable onboard 120 Ω jumper. **reported**
+- **DSD TECH SH-C30G — current candidate, $29.99 as shown to Kiel, purchase
+  not confirmed.** CANable 1.0 Pro based, galvanic isolation (isolated DC-DC +
+  signal isolation), candleLight/gs_usb → native SocketCAN, classic CAN
+  2.0A/B to 1 Mbit/s (Xanbus needs 250 kbps), 120 Ω termination switch,
+  screw terminals CAN_H/CAN_L/GND. **reported** (listing/specs; not bench-
+  verified by us). Bring-up: termination switch **OFF** on an already-
+  terminated bus, `listen-only on`, confirm `gs_usb` binds and error counters
+  stay zero (§12 checklist) before trusting a capture.
+- **Makerbase CANable 2.0 isolation version — $19.99 listed, uncertain.**
+  candleLight/SocketCAN, termination can be off; isolation kV rating and
+  Canada shipping/delivered total not stated. Verify both before ordering.
+  **reported**
+- **INNOMAKER USB2CAN isolated — skip direct.** $34.99 + $100 shipping =
+  **$134.99 delivered to Vancouver** (checked Dec 17; currency shown only as
+  $, duty/tax excluded). Documented ISO1050 isolation, but shipping kills it.
+  **verified** (cart/checkout check, no purchase)
+- **Waveshare USB-CAN-A / USB-CAN-B — skip.** A is not galvanically isolated
+  (TVS protection only) and not native SocketCAN; B is isolated but
+  proprietary/Windows-first, also not SocketCAN. **reported**
+- **CANable Pro (original) / PEAK PCAN-USB ISO — fallbacks.** SocketCAN,
+  listen-only; Pro was sold out / $60–70 USD, PEAK pricier. **reported**
 - **Apox / EasySync CAN-USB (SLCAN):** supported by `xanbus-scanner` via
-  `--source slcan:/dev/ttyACM0`, **but note:** `xanbus-scanner/src/slcan.rs`
-  currently sends `O\r` (normal ACKing open, mirroring PDLite's INI) rather
-  than Lawicel `L\r` (listen-only). Prefer SocketCAN `listen-only on` on live
-  systems; only use `slcan:` if no SocketCAN adapter is available (or add an
-  `L\r` listen-only mode before touching a production bus). **verified** (from
-  `xanbus-scanner/src/slcan.rs`)
+  `--source slcan:/dev/ttyACM0`, **but** `slcan.rs` sends `O\r` (ACKing)
+  rather than Lawicel `L\r` (listen-only) — step 3a prerequisite. SocketCAN
+  `listen-only on` only on live systems until fixed. **verified** (code)
 
 ### Tap cable & electrical pre-flight (do BEFORE plugging in the adapter)
 
@@ -539,14 +607,30 @@ cargo test
 
 Before starting, sync the capture host's clock (NTP/UTC) and record a short
 **session header note** with: date, exact device FGAs + firmware versions on
-the bus, adapter model, and bus bitrate.
+the bus, adapter model, termination state, and bus bitrate.
+
+**Capture naming:** `YYYYMMDD-HHMM_<session>_<device-fga>_<bitrate>.log`
+(e.g. `20261220-1400_A_865-1030-01_250k.log`), with `.meta.md` (header note),
+`.truth.csv`/photos (ground truth), and `.events` markers alongside. Raw logs
+stay local; redact serials (`0x1F810`) and unique numbers (`0xEE00`) before
+any fixture enters git. Record SHA-256 of each raw log in its `.meta.md`.
+
+**Sequence:** A/B/E snoop the live bus listen-only. C/D/F write-frame capture
+runs **preferably against the Session G emulator** (SCP bench, real gear
+offline); on real gear only for harmless reversible settings, one at a time,
+with restore verified. G depends on A (identity codes + status layouts).
 
 ### Session A — Discovery & Identity (2–3 min)
+*Entry:* §12 pre-flight passed, listen-only confirmed, error counters zero.
+*Exit:* every SA on bus listed with NAME/DeviceFunction, FGA/serial (redacted
+in notes) or explicitly `identity-not-observed`; PGN histogram recorded.
 *Goal:* Capture `0xEE00` ISO Address Claim, `0x1F014` (`ProdInfoSts`),
 `0x1F810` (`HwRevSts`), and `0x1F80E` (`SwVerSts`). Because `xanbus-scanner`
-is strictly listen-only, it will not send `0xEA00` ISO Requests — passive
-identity frames appear when a device boots or when SCP/Insight queries the
-network.
+is strictly listen-only, it will not send `0xEA00` ISO Requests. BerryBMS transmits those
+requests, so whether `ProdInfoSts`/`HwRevSts` appear passively (boot burst, or
+SCP/Insight querying) is **unproven** — this session settles it. If identity
+never appears passively, decide explicitly: transmit 2 ISO Requests (no
+config/control, but not listen-only) or identify by SA + traffic shape.
 
 ```sh
 ./target/release/xanbus-scanner capture --source socketcan:can0 --out sessionA_discovery.log --guided
@@ -557,6 +641,8 @@ network.
   trigger a fresh address-claim + discovery burst.
 
 ### Session B — Quiet Baseline + Ground-Truth Snapshot (3–5 min)
+*Entry:* Session A exit met. *Exit:* each narrow-decoded field marked
+match/mismatch/no-truth against simultaneous ground truth; unknowns listed.
 *Goal:* Establish periodic PGN rates, steady-state noise floor, and cross-check
 all 9 `UNVERIFIED` decoders in `src/narrow.rs` against live readings.
 
@@ -575,6 +661,9 @@ all 9 `UNVERIFIED` decoders in `src/narrow.rs` against live readings.
   - What units/offset does `0x1F01B` (`BattMonSts`) temperature use?
 
 ### Session C — Single-Setting Config Diffs (`--guided`)
+*Entry:* emulator bench (G) preferred; real gear only harmless/reversible.
+*Exit:* setting restored and read-back verified; candidate config PGNs isolated
+or `none-observed` recorded.
 *Goal:* Isolate config-read and config-write PGNs one setting at a time.
 
 ```sh
@@ -593,6 +682,8 @@ all 9 `UNVERIFIED` decoders in `src/narrow.rs` against live readings.
   4. Charger Enable / Disable (if safe on bench).
 
 ### Session D — 3-Point Value Sweep (scaling, endianness & encryption proof)
+*Entry:* Session C isolated a candidate frame. *Exit:* scale/offset solved
+or encryption/framing question explicitly still open with evidence.
 *Goal:* Definitively prove byte offset, endianness, linear scale/bias, and
 whether config payloads are unencrypted.
 
@@ -606,6 +697,8 @@ whether config payloads are unencrypted.
   solved algebraically.
 
 ### Session E — Known Load & PV Step Tests (L1/L2 & sign disambiguation)
+*Entry:* Session B baseline done; load switching safe. *Exit:* L1/L2 and
+sign conventions settled or listed as still ambiguous with the conflicting data.
 *Goal:* Separate L1 vs L2 fields, verify current/power sign conventions, and
 confirm MPPT `assoc` (`0x15` PV vs `0x03` DC output).
 
@@ -619,10 +712,29 @@ confirm MPPT `assoc` (`0x15` PV vs `0x03` DC output).
   to verify `0x1F0C5` `assoc=0x15` drops to ~0 A while `assoc=0x03` follows.
 
 ### Session F — Passive Write-Protocol Observation (SCP vs Insight)
+*Entry:* both SCP and Insight/ComBox present, or emulator equivalent.
+*Exit:* SCP-vs-Insight framing compared; ACK/read-back PGNs named or absent.
 *Goal:* If both an SCP and an Insight/ComBox are present, change the same
 setting once from the SCP and once from Insight while recording. Compare
 Source Addresses, PDU1 destination-addressed frames (`PF < 0xF0`), any J1939
 TP (`0xEC00`/`0xEB00`) or fast-packet config bursts, and read-back ACK frames.
+
+### Session G — Device Emulator + SCP Bench (write capture, no real gear)
+*Entry:* Session A identity/status layouts captured; bench supply, SCP, adapter
+in hand. *Exit:* SCP offers full config menus for the spoofed MPPT; every
+setting exercised; write frames + ACK/read-back captured; settings map drafted.
+
+- Bench bus only: inverter/MPPT **offline and disconnected**. SCP + adapter +
+  emulator, termination both ends, SCP on current-limited 15 V bench supply
+  (pins 1/2/7), no loads. Emulator ACKs and claims an address — never on a
+  production bus (§2 safety gates).
+- Emulator replays captured identity (NAME/DeviceFunction/FGA) and broadcasts
+  status PGNs at observed rates/layouts. Start with MPPT; XW second.
+- Kiel exercises every SCP setting; `--guided` marker per setting with
+  before/after. ~212 probes/model at 3–5/setting if automated; manual SCP
+  pass is slower — record which settings were actually exercised, exact count.
+- Never write a captured frame to real gear from this session. Real-device
+  write is a separate gate (§2) with backup/rollback.
 
 ### Post-capture analysis checklist
 
@@ -633,10 +745,11 @@ TP (`0xEC00`/`0xEB00`) or fast-packet config bursts, and read-back ACK frames.
 3. For Sessions C/D, cluster frames in the ±2 s window around each `EVENT`
    marker and diff against the preceding 15 s baseline to isolate non-periodic
    config PGNs.
-4. *(Suggested small follow-up to `xanbus-scanner` if needed after Session B:)*
-   add a `stats` subcommand (per-PGN/SA frame counts, rates, payload lengths,
-   unknown-PGN list) and a `diff` subcommand (frames appearing within ±3 s of
-   each `EVENT` marker that never occurred in baseline).
+4. **Analysis automation (build after Session B, before C/D/G):** `stats`
+   subcommand (per-PGN/SA counts, rates, payload lengths, unknown list) and
+   `diff` subcommand (frames within ±3 s of each `EVENT` marker absent from
+   baseline; byte-level diff across 3-point sweeps solving scale/offset).
+   Fixture tests from redacted captures; every promoted field gets a fixture.
 
 ---
 
@@ -648,18 +761,34 @@ TP (`0xEC00`/`0xEB00`) or fast-packet config bursts, and read-back ACK frames.
 | 2 | `DcSrcSts2` (`0x1F0C5`) current & power sign conventions (raw signed vs `abs()` vs negated XW charge) | **unknown** (unresolved in BerryBMS) | Session B & E (charge vs discharge + PV step) |
 | 3 | `AcStsRms` (`0x1F016`) apparent-power formula (`p11+pad28` vs `p11+p15`), L1/L2 offsets, and frequency scale (`/100`?) | **unknown** (inconsistent in BerryBMS) | Session B & E (L1/L2 resistive load step) |
 | 4 | `BattMonSts` (`0x1F01B`) temperature units/offset (`u16/1000` vs Kelvin `0.01 K − 273.15`) | **unknown** | Session B ground-truth comparison |
-| 5 | `ChgSts` (`0x1F00E`), `InvSts2` (`0x1F0BD`), `AgsSts` (`0x1F011`) enum values & remaining bit offsets | **reported** (partial leads in §16) | Session B/E + SCP firmware mining |
-| 6 | Config-write mechanism: PDU1 PGNs, `ConcurAccCtr` handshake, ACK/NACK codes, and encryption check | **unknown** | Session C/D/F + SCP firmware mining |
+| 5 | `ChgSts` (`0x1F00E`), `InvSts2` (`0x1F0BD`), `AgsSts` (`0x1F011`) enum values & remaining bit offsets | **reported** (partial leads in §16) | Session B/E |
+| 6 | Config-write mechanism: PDU1 PGNs, `ConcurAccCtr` handshake, ACK/NACK codes, and encryption check | **unknown** | Sessions C/D/F/G (emulator bench) |
 | 7 | MPPT 60 150 (`865-1030-01`) FGA string & PGN parity vs MPPT 80 600 (`865-1032`) / XW Pro | **unknown** | Session A/B on target hardware |
 | 8 | Fast-packet >16-chunk sequence wrap on `0x1F0BE` (`Charger Statistics - Battery`) and any J1939 TP (`0xEC00`/`0xEB00`) usage | **reported** (BerryBMS disabled seq check) | Session B raw frame inspection |
 | 9 | DeviceFunction / DeviceClass values in `0xEE00` ISO Address Claim per Schneider product | **unknown** | Session A |
 | 10 | Pin 4/5 CAN_L/CAN_H polarity conflict (§5) | **verified** (Schneider 4=L/5=H) vs 1 forum conflict | Pre-flight DMM check (§12) |
 | 11 | 250 vs 256 kbps and 40 m vs 1000 m doc conflicts in MPPT Disconnect RS guide (§5/§6) | **inferred** (likely doc typo) | First capture (250 kbps) |
 | 12 | Hibernate / network-power sleep behaviour; whether the bus goes quiet | **unknown** | Extended idle capture |
-| 13 | Bench hardware inventory on hand (exact SCP SKU/firmware zip version on Kiel's HP, inverter/MPPT models) | **unknown** | Kiel confirms before Session A |
+| 13 | Bench hardware inventory on hand (exact SCP/inverter/MPPT models + firmware) | **unknown** | Kiel confirms before Session A |
+| 14 | Identity under pure listen-only (BerryBMS transmits ISO Requests) | **unknown** | Session A; explicit transmit decision if absent |
+| 15 | SH-C30G purchase + bench behaviour (isolation, gs_usb, termination switch) | **reported** (specs only) | Kiel orders; §12 bring-up check |
+| 16 | Emulator acceptance: will SCP offer full menus to a spoofed MPPT? | **unknown** | Session G |
 
-*(Resolved since Dec 16: Wayback capture of `PDLite21000.msi` retrieved and
-decompiled in §15; BerryBMS open-source sniffer audited clean-room in §16.)*
+*(Resolved since Dec 16: PDLite decompiled §15; BerryBMS audited §16; SCP
+firmware `.xf0` encrypted/dead end §2; adapter shortlist §12.)*
+
+## 14a. Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| 15 V on RJ45 / miswired tap | Destroyed port/adapter | Pins 4/5 only, insulate 1/2/7, DMM checks §12 |
+| Third terminator / wrong polarity / 125 vs 250 kbps | Error frames, corrupt capture | Termination OFF, polarity DMM, `candump -e` health check |
+| `slcan.rs` `O\r` ACKing | Not listen-only on live bus | Step 3a fix; SocketCAN listen-only until then |
+| Emulator on production bus | Address conflicts, config writes to real gear | Bench-only gates §2/Session G |
+| Writing unobserved frames | Bricked/misconfigured device, warranty | Write gate §2; backup/rollback; read-back |
+| GPL/proprietary contamination | Licence conflict | Clean-room facts only; no vendor binaries in repo |
+| Serial leakage in logs/fixtures | Privacy | Redact `0x1F810`/`0xEE00`; raw logs local |
+| 80 600 results assumed for 60-150 | Wrong map shipped | Per-model gate §2 |
 
 ---
 
@@ -763,6 +892,9 @@ and the standard address-claim PGN — consistent with §7.
 ---
 
 ## 16. BerryBMS Phase 0 clean-room fact table & `xanbus-scanner` decoder status
+
+**Headline:** 6 MPPT fields covered, 0/53 settings, ~44/~55 status missing,
+source MPPT 80 600 ≠ target 60-150, transmitter of ISO Requests (not passive).
 
 Source: clean-room audit of `extrafu/berrybms` (GPL-3.0-or-later; facts only —
 no code copied or translated) implemented as an **UNVERIFIED** narrow decoder
