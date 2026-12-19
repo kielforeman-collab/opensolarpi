@@ -5,10 +5,31 @@ use crate::frame::Frame;
 use crate::logfmt::{parse_line, LogEntry};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
+use std::time::Duration;
+
+/// Result of a bounded wait for a frame. `Timeout` (quiet live bus) is
+/// distinct from `Eof` (replay exhausted) so `--seconds` can exit on a
+/// quiet bus and guided markers drain promptly.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Poll {
+    Frame(Frame),
+    Timeout,
+    Eof,
+}
 
 pub trait CaptureSource {
+    /// Wait up to `timeout` for a frame.
+    fn poll_frame(&mut self, timeout: Duration) -> io::Result<Poll>;
     /// Next frame, or None at end of stream (replay). Live sources block.
-    fn next_frame(&mut self) -> io::Result<Option<Frame>>;
+    fn next_frame(&mut self) -> io::Result<Option<Frame>> {
+        loop {
+            match self.poll_frame(Duration::from_secs(3600))? {
+                Poll::Frame(f) => return Ok(Some(f)),
+                Poll::Timeout => continue,
+                Poll::Eof => return Ok(None),
+            }
+        }
+    }
     /// Human-readable source name for logs/banners.
     fn describe(&self) -> String;
 }
@@ -38,16 +59,16 @@ impl ReplaySource {
 }
 
 impl CaptureSource for ReplaySource {
-    fn next_frame(&mut self) -> io::Result<Option<Frame>> {
+    fn poll_frame(&mut self, _timeout: Duration) -> io::Result<Poll> {
         let mut line = String::new();
         loop {
             line.clear();
             if self.reader.read_line(&mut line)? == 0 {
-                return Ok(None);
+                return Ok(Poll::Eof);
             }
             self.line_no += 1;
             match parse_line(&line) {
-                Ok(Some(LogEntry::Frame(f))) => return Ok(Some(f)),
+                Ok(Some(LogEntry::Frame(f))) => return Ok(Poll::Frame(f)),
                 Ok(Some(LogEntry::Event { timestamp_us, text })) => {
                     self.pending_events.push((timestamp_us, text));
                 }
@@ -81,8 +102,8 @@ impl VecSource {
 }
 
 impl CaptureSource for VecSource {
-    fn next_frame(&mut self) -> io::Result<Option<Frame>> {
-        Ok(self.frames.pop_front())
+    fn poll_frame(&mut self, _timeout: Duration) -> io::Result<Poll> {
+        Ok(self.frames.pop_front().map_or(Poll::Eof, Poll::Frame))
     }
     fn describe(&self) -> String {
         "synthetic".to_string()
@@ -116,5 +137,11 @@ mod tests {
             vec![(1_500_000, "setting changed: x".to_string())]
         );
         assert_eq!(src.next_frame().unwrap(), None);
+    }
+
+    #[test]
+    fn poll_distinguishes_eof() {
+        let mut src = VecSource::new(vec![]);
+        assert_eq!(src.poll_frame(Duration::ZERO).unwrap(), Poll::Eof);
     }
 }

@@ -34,8 +34,13 @@ extended frames, listen-only capable, SocketCAN on Linux:
 - **Waveshare MCP2515 CAN HAT** (Raspberry Pi): SocketCAN via dtoverlay.
 - **PEAK PCAN-USB** (isolated versions): SocketCAN, pricier.
 - Apox/EasySync USB-CAN dongles speak SLCAN (Lawicel) — supported via
-  the `slcan:` source, but they may ACK frames; SocketCAN listen-only
-  is preferred.
+  the `slcan:` source. Open defaults to Lawicel `L` (listen-only, no
+  ACK); ACKing `O` needs explicit `--slcan-open-ack` (offline bench
+  only). Adapter `L` support is UNVERIFIED per-dongle; SocketCAN
+  listen-only is preferred on a live bus.
+- DSD TECH SH-C30G (candidate, purchase unconfirmed): isolated,
+  candleLight/gs_usb SocketCAN, 120 Ω switch. Leave its `+5 V`
+  terminal unconnected.
 
 ## Build
 
@@ -75,11 +80,15 @@ frames tie to the change that caused them:
 ```
 
 Decode/replay a log (candump `-L` format; also readable by can-utils
-and Wireshark):
+and Wireshark). Non-narrow fast-packet payloads print full reassembled
+hex; `0xFF..` N/A sentinels render as `n/a`:
 
 ```sh
 ./target/release/xanbus-scanner decode guided1.log
 ./target/release/xanbus-scanner catalogue
+./target/release/xanbus-scanner stats guided1.log
+./target/release/xanbus-scanner diff guided1.log --solve 10:105,25:255,55:555
+./target/release/xanbus-scanner redact guided1.log --out guided1.redacted.log
 ```
 
 ## What's known / unknown

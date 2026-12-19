@@ -1,0 +1,21 @@
+[package]
+name = "xanbus-emu"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Offline-bench-only Xanbus device emulator (separate from listen-only xanbus-scanner)"
+
+# Deliberately NOT a workspace member and NOT part of xanbus-scanner:
+# the scanner keeps a hard zero-transmit invariant; this binary is the
+# only TX-capable piece and is gated to the offline SCP bench
+# (docs/xanbus-capture-plan.md Session G).
+[workspace]
+
+[dependencies]
+xanbus-scanner = { path = "../xanbus-scanner" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 2

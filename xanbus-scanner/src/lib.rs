@@ -12,6 +12,7 @@
 //!
 //! Safety: there is no transmit path in this crate.
 
+pub mod analysis;
 pub mod catalogue;
 pub mod decode;
 pub mod frame;

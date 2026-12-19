@@ -8,10 +8,11 @@
 //! flag without netlink, so check `ip -details link show can0`.
 
 use crate::frame::Frame;
-use crate::source::CaptureSource;
+use crate::source::{CaptureSource, Poll};
 use std::ffi::CString;
 use std::io;
 use std::os::unix::io::RawFd;
+use std::time::Duration;
 
 const PF_CAN: libc::c_int = 29;
 const CAN_RAW: libc::c_int = 1;
@@ -93,7 +94,31 @@ impl Drop for SocketCanSource {
 }
 
 impl CaptureSource for SocketCanSource {
-    fn next_frame(&mut self) -> io::Result<Option<Frame>> {
+    fn poll_frame(&mut self, timeout: Duration) -> io::Result<Poll> {
+        // Bounded wait so --seconds exits on a quiet bus.
+        let mut pfd = libc::pollfd {
+            fd: self.fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: pfd valid for the call; timeout clamped to i32 ms.
+        let rc = unsafe {
+            libc::poll(
+                &mut pfd,
+                1,
+                timeout.as_millis().min(i32::MAX as u128) as i32,
+            )
+        };
+        if rc == 0 {
+            return Ok(Poll::Timeout);
+        }
+        if rc < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                return Ok(Poll::Timeout);
+            }
+            return Err(e);
+        }
         loop {
             let mut raw = CanFrame::default();
             // SAFETY: raw is a valid can_frame-sized buffer.
@@ -107,27 +132,27 @@ impl CaptureSource for SocketCanSource {
             if n < 0 {
                 let e = io::Error::last_os_error();
                 if e.kind() == io::ErrorKind::Interrupted {
-                    continue;
+                    return Ok(Poll::Timeout);
                 }
                 return Err(e);
             }
             if (n as usize) < std::mem::size_of::<CanFrame>() {
-                continue; // short read; not a full frame
+                return Ok(Poll::Timeout); // short read
             }
             if raw.can_id & CAN_ERR_FLAG != 0 {
-                continue; // error frame, not bus traffic
+                return Ok(Poll::Timeout); // error frame, not bus traffic
             }
             if raw.can_id & CAN_RTR_FLAG != 0 {
-                continue; // remote-request frame; Xanbus status is broadcast
+                return Ok(Poll::Timeout); // remote-request frame
             }
             if raw.can_id & CAN_EFF_FLAG == 0 {
-                continue; // 11-bit frame: not Xanbus (29-bit established)
+                return Ok(Poll::Timeout); // 11-bit frame: not Xanbus
             }
             let id = raw.can_id & 0x1FFF_FFFF;
             let len = (raw.len as usize).min(8);
             let frame = Frame::now(id, raw.data[..len].to_vec())
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-            return Ok(Some(frame));
+            return Ok(Poll::Frame(frame));
         }
     }
 

@@ -17,7 +17,7 @@ members = [
     "simulators/opensolar-sim",
     "cli/oscli",
 ]
-exclude = ["pi-native", "xanbus-scanner"] # xanbus-scanner: standalone capture tool, deliberately outside the daemon workspace (see xanbus-scanner/README.md)
+exclude = ["pi-native", "xanbus-scanner", "xanbus-emu"] # xanbus-scanner: standalone capture tool, deliberately outside the daemon workspace (see xanbus-scanner/README.md)
 
 [workspace.package]
 version = "0.1.3"

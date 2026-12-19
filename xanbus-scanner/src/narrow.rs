@@ -43,6 +43,8 @@ pub struct Message {
 }
 
 struct Partial {
+    seq: u8,
+    next_frame: u8,
     total_len: usize,
     data: Vec<u8>,
 }
@@ -51,12 +53,11 @@ struct Partial {
 /// returns a [`Message`] when one completes (immediately for
 /// single-frame PGNs).
 ///
-/// Wire shape (UNVERIFIED): first frame byte 0 = sequence<<4 |
-/// frame-id (0), byte 1 = total payload length, payload from byte 2;
-/// continuation frames carry 7 payload bytes from byte 1 with an
-/// incrementing frame-id in byte 0's low nibble. Sequence-id checking
-/// is deliberately tolerant (the source disables it: PGN 0x1F0BE sends
-/// more than 16 chunks, wrapping the 4-bit sequence).
+/// Wire shape (UNVERIFIED on Xanbus; standard NMEA 2000): byte 0 =
+/// 3-bit sequence << 5 | 5-bit frame counter. First frame byte 1 =
+/// total payload length, payload from byte 2 (6 bytes); continuation
+/// frames carry 7 payload bytes from byte 1. Up to 32 chunks / 223 B.
+/// The old 4+4 parse reset at chunk 16 on >111 B messages (0x1F0BE).
 #[derive(Default)]
 pub struct Reassembler {
     partials: HashMap<(u32, u8), Partial>,
@@ -77,7 +78,8 @@ impl Reassembler {
             });
         }
         let key = (h.pgn, h.source_address);
-        let frame_id = frame.data.first().map(|b| b & 0x0F)?;
+        let b0 = *frame.data.first()?;
+        let (seq, frame_id) = (b0 >> 5, b0 & 0x1F);
         if frame_id == 0 {
             let total_len = *frame.data.get(1)? as usize;
             if total_len == 0 {
@@ -94,10 +96,24 @@ impl Reassembler {
                     payload: data,
                 });
             }
-            self.partials.insert(key, Partial { total_len, data });
+            self.partials.insert(
+                key,
+                Partial {
+                    seq,
+                    next_frame: 1,
+                    total_len,
+                    data,
+                },
+            );
             return None;
         }
         let partial = self.partials.get_mut(&key)?;
+        if partial.seq != seq || partial.next_frame != frame_id {
+            // Gap / interleaved sequence: drop rather than corrupt.
+            self.partials.remove(&key);
+            return None;
+        }
+        partial.next_frame += 1;
         partial
             .data
             .extend_from_slice(&frame.data[1.min(frame.data.len())..]);
@@ -122,9 +138,6 @@ fn u8_at(p: &[u8], off: usize) -> Option<u8> {
 fn u16_at(p: &[u8], off: usize) -> Option<u16> {
     Some(u16::from_le_bytes([*p.get(off)?, *p.get(off + 1)?]))
 }
-fn i16_at(p: &[u8], off: usize) -> Option<i16> {
-    u16_at(p, off).map(|v| v as i16)
-}
 fn u32_at(p: &[u8], off: usize) -> Option<u32> {
     Some(u32::from_le_bytes([
         *p.get(off)?,
@@ -133,8 +146,22 @@ fn u32_at(p: &[u8], off: usize) -> Option<u32> {
         *p.get(off + 3)?,
     ]))
 }
-fn i32_at(p: &[u8], off: usize) -> Option<i32> {
-    u32_at(p, off).map(|v| v as i32)
+// J1939/NMEA 2000 not-available sentinels are all-ones at field width.
+// Guard them so 0xFFFF_FFFF never renders as -0.001 V / 65.535 C.
+fn u8_na(p: &[u8], off: usize) -> Option<u8> {
+    u8_at(p, off).filter(|v| *v != 0xFF)
+}
+fn u16_na(p: &[u8], off: usize) -> Option<u16> {
+    u16_at(p, off).filter(|v| *v != 0xFFFF)
+}
+fn i16_na(p: &[u8], off: usize) -> Option<i16> {
+    u16_na(p, off).map(|v| v as i16)
+}
+fn u32_na(p: &[u8], off: usize) -> Option<u32> {
+    u32_at(p, off).filter(|v| *v != 0xFFFF_FFFF)
+}
+fn i32_na(p: &[u8], off: usize) -> Option<i32> {
+    u32_na(p, off).map(|v| v as i32)
 }
 fn milli(v: i32) -> f64 {
     v as f64 / 1000.0
@@ -177,18 +204,18 @@ pub fn class_for_fga(fga: &str) -> DeviceClass {
 pub struct DcSrcSts2 {
     pub status: u8,
     pub assoc: u8,
-    pub voltage_v: f64,
-    pub current_a_raw: f64,
-    pub power_w: i32,
+    pub voltage_v: Option<f64>,
+    pub current_a_raw: Option<f64>,
+    pub power_w: Option<i32>,
 }
 impl DcSrcSts2 {
     /// MPPT PV/DC-output current as the source published it: abs().
-    pub fn current_a_abs(&self) -> f64 {
-        self.current_a_raw.abs()
+    pub fn current_a_abs(&self) -> Option<f64> {
+        self.current_a_raw.map(f64::abs)
     }
     /// XW charge current as the source published it: negated.
-    pub fn xw_charge_current_a(&self) -> f64 {
-        -self.current_a_raw
+    pub fn xw_charge_current_a(&self) -> Option<f64> {
+        self.current_a_raw.map(|v| -v)
     }
     pub fn is_pv_input(&self) -> bool {
         self.assoc == 0x15
@@ -231,8 +258,8 @@ pub struct AcStsRms {
 pub struct BattMonSts {
     pub status: u8,
     pub assoc: u8,
-    pub voltage_v: f64,
-    pub current_a: f64,
+    pub voltage_v: Option<f64>,
+    pub current_a: Option<f64>,
     pub temperature_c: Option<f64>,
     pub capacity_removed_ah: Option<u16>,
     pub capacity_remaining_ah: Option<u16>,
@@ -244,13 +271,13 @@ pub struct BattMonSts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DateTimeSts {
     pub status: u8,
-    pub epoch_seconds: u32,
-    pub offset_minutes: i16,
+    pub epoch_seconds: Option<u32>,
+    pub offset_minutes: Option<i16>,
 }
 impl DateTimeSts {
     /// Local epoch as the source computed it: epoch + offset*60.
-    pub fn local_epoch_seconds(&self) -> i64 {
-        self.epoch_seconds as i64 + self.offset_minutes as i64 * 60
+    pub fn local_epoch_seconds(&self) -> Option<i64> {
+        Some(self.epoch_seconds? as i64 + self.offset_minutes? as i64 * 60)
     }
 }
 
@@ -347,17 +374,17 @@ pub enum Narrow {
 pub fn decode_message(msg: &Message) -> Option<Narrow> {
     let p = &msg.payload;
     match msg.pgn {
-        0x1F0C5 => Some(Narrow::DcSrcSts2(DcSrcSts2 {
+        0x1F0C5 if p.len() >= 14 => Some(Narrow::DcSrcSts2(DcSrcSts2 {
             status: u8_at(p, 0)?,
             assoc: u8_at(p, 1)?,
-            voltage_v: milli(u32_at(p, 2)? as i32),
-            current_a_raw: milli(i32_at(p, 6)?),
-            power_w: i32_at(p, 10)?,
+            voltage_v: u32_na(p, 2).map(|v| milli(v as i32)),
+            current_a_raw: i32_na(p, 6).map(milli),
+            power_w: i32_na(p, 10),
         })),
         0x1F016 => {
-            let p11 = i16_at(p, 18);
-            let p15 = i16_at(p, 22);
-            let pad28 = i16_at(p, 43);
+            let p11 = i16_na(p, 18);
+            let p15 = i16_na(p, 22);
+            let pad28 = i16_na(p, 43);
             let by_pad28 = match (p11, pad28) {
                 (Some(a), Some(b)) => Some(a as i32 + b as i32),
                 _ => None,
@@ -380,12 +407,12 @@ pub fn decode_message(msg: &Message) -> Option<Narrow> {
                 status: u8_at(p, 0)?,
                 assoc,
                 payload_len: p.len(),
-                load_v_ln1_v: u32_at(p, 5).map(|v| milli(v as i32)),
-                load_i_ln1_a: i16_at(p, 9).map(|v| v as f64 / 1000.0),
-                load_v_ln2_v: u32_at(p, 30).map(|v| milli(v as i32)),
-                load_i_ln2_a: i16_at(p, 34).map(|v| v as f64 / 1000.0),
-                gen1_f_raw: i16_at(p, 14),
-                load_f_raw: i16_at(p, 39),
+                load_v_ln1_v: u32_na(p, 5).map(|v| milli(v as i32)),
+                load_i_ln1_a: i16_na(p, 9).map(|v| v as f64 / 1000.0),
+                load_v_ln2_v: u32_na(p, 30).map(|v| milli(v as i32)),
+                load_i_ln2_a: i16_na(p, 34).map(|v| v as f64 / 1000.0),
+                gen1_f_raw: i16_na(p, 14),
+                load_f_raw: i16_na(p, 39),
                 p11,
                 p15,
                 pad28,
@@ -393,21 +420,21 @@ pub fn decode_message(msg: &Message) -> Option<Narrow> {
                 apparent_w_alt: alt,
             }))
         }
-        0x1F01B => Some(Narrow::BattMonSts(BattMonSts {
+        0x1F01B if p.len() >= 10 => Some(Narrow::BattMonSts(BattMonSts {
             status: u8_at(p, 0)?,
             assoc: u8_at(p, 1)?,
-            voltage_v: milli(u32_at(p, 2)? as i32),
-            current_a: milli(i32_at(p, 6)?),
-            temperature_c: u16_at(p, 10).map(|v| v as f64 / 1000.0),
-            capacity_removed_ah: u16_at(p, 12),
-            capacity_remaining_ah: u16_at(p, 14),
-            soc_percent: p.get(16).map(|b| *b as i8),
-            time_to_discharge_min: u16_at(p, 18),
+            voltage_v: u32_na(p, 2).map(|v| milli(v as i32)),
+            current_a: i32_na(p, 6).map(milli),
+            temperature_c: u16_na(p, 10).map(|v| v as f64 / 1000.0),
+            capacity_removed_ah: u16_na(p, 12),
+            capacity_remaining_ah: u16_na(p, 14),
+            soc_percent: u8_na(p, 16).map(|b| b as i8),
+            time_to_discharge_min: u16_na(p, 18),
         })),
         0x1F809 => Some(Narrow::DateTimeSts(DateTimeSts {
             status: u8_at(p, 0)?,
-            epoch_seconds: u32_at(p, 1)?,
-            offset_minutes: i16_at(p, 5)?,
+            epoch_seconds: u32_na(p, 1),
+            offset_minutes: i16_na(p, 5),
         })),
         0x1F014 => {
             if p.len() < 29 {
@@ -431,26 +458,36 @@ pub fn decode_message(msg: &Message) -> Option<Narrow> {
         0x1F00E => Some(Narrow::ChgSts(ChgSts {
             status: u8_at(p, 0)?,
             assoc: u8_at(p, 1)?,
-            field_at_2_raw: u16_at(p, 2),
-            charger_enabled: u8_at(p, 11),
-            charger_status: u16_at(p, 12),
-            charger_mode: u8_at(p, 14),
+            field_at_2_raw: u16_na(p, 2),
+            charger_enabled: u8_na(p, 11),
+            charger_status: u16_na(p, 12),
+            charger_mode: u8_na(p, 14),
         })),
         0x1F0BD => Some(Narrow::InvSts2(InvSts2 {
             status: u8_at(p, 0)?,
             assoc: u8_at(p, 1)?,
-            inverter_status: u16_at(p, 2),
-            inverter_configuration: u8_at(p, 5),
+            inverter_status: u16_na(p, 2),
+            inverter_configuration: u8_na(p, 5),
         })),
         0x1F011 => Some(Narrow::AgsSts(AgsSts {
             status: u8_at(p, 0)?,
             assoc: u8_at(p, 1)?,
-            gen_action: u8_at(p, 4),
-            on_reason: u8_at(p, 5),
-            off_reason: u8_at(p, 6),
+            gen_action: u8_na(p, 4),
+            on_reason: u8_na(p, 5),
+            off_reason: u8_na(p, 6),
         })),
         _ => None,
     }
+}
+
+fn opt(v: Option<f64>, unit: &str) -> String {
+    v.map_or_else(|| "n/a".into(), |x| format!("{x:.3} {unit}"))
+}
+fn opt_hz(raw: Option<i16>) -> String {
+    raw.map_or_else(
+        || "n/a".into(),
+        |x| format!("{:.2} Hz? (raw {x})", x as f64 / 100.0),
+    )
 }
 
 impl fmt::Display for Narrow {
@@ -460,30 +497,34 @@ impl fmt::Display for Narrow {
         match self {
             Narrow::DcSrcSts2(d) => write!(
                 f,
-                "UNVERIFIED DcSrcSts2 assoc={:#04x} {:.3} V {:.3} A (raw {:+.3} A) {} W",
+                "UNVERIFIED DcSrcSts2 assoc={:#04x} {} {} (raw {}) {}",
                 d.assoc,
-                d.voltage_v,
-                d.current_a_abs(),
-                d.current_a_raw,
-                d.power_w
+                opt(d.voltage_v, "V"),
+                opt(d.current_a_abs(), "A"),
+                d.current_a_raw.map_or_else(|| "n/a".into(), |v| format!("{v:+.3} A")),
+                d.power_w.map_or_else(|| "n/a".into(), |v| format!("{v} W"))
             ),
             Narrow::AcStsRms(a) => write!(
                 f,
-                "UNVERIFIED AcStsRms assoc={:#04x} len={} apparent={:?} W \
-                 (alt formula {:?} W — formula UNVERIFIED)",
-                a.assoc, a.payload_len, a.apparent_w_source, a.apparent_w_alt
+                "UNVERIFIED AcStsRms assoc={:#04x} len={} L1 {} {} L2 {} {} gen_f={} load_f={} apparent={:?} W (alt formula {:?} W — formula UNVERIFIED)",
+                a.assoc, a.payload_len,
+                opt(a.load_v_ln1_v, "V"), opt(a.load_i_ln1_a, "A"),
+                opt(a.load_v_ln2_v, "V"), opt(a.load_i_ln2_a, "A"),
+                opt_hz(a.gen1_f_raw), opt_hz(a.load_f_raw),
+                a.apparent_w_source, a.apparent_w_alt
             ),
             Narrow::BattMonSts(b) => write!(
                 f,
-                "UNVERIFIED BattMonSts {:.3} V {:+.3} A SOC={:?}% temp={:?} C",
-                b.voltage_v, b.current_a, b.soc_percent, b.temperature_c
+                "UNVERIFIED BattMonSts {} {} SOC={:?}% temp={}",
+                opt(b.voltage_v, "V"),
+                b.current_a.map_or_else(|| "n/a".into(), |v| format!("{v:+.3} A")),
+                b.soc_percent,
+                opt(b.temperature_c, "C")
             ),
             Narrow::DateTimeSts(d) => write!(
                 f,
-                "UNVERIFIED DateTimeSts epoch={} offset={} min local_epoch={}",
-                d.epoch_seconds,
-                d.offset_minutes,
-                d.local_epoch_seconds()
+                "UNVERIFIED DateTimeSts epoch={:?} offset={:?} min local_epoch={:?}",
+                d.epoch_seconds, d.offset_minutes, d.local_epoch_seconds()
             ),
             Narrow::ProdInfoSts(p) => write!(
                 f,
@@ -555,10 +596,10 @@ mod tests {
         match n {
             Narrow::DcSrcSts2(d) => {
                 assert!(d.is_pv_input());
-                assert!((d.voltage_v - 266.560).abs() < 1e-9);
-                assert!((d.current_a_abs() - 5.090).abs() < 1e-9);
-                assert!((d.current_a_raw + 5.090).abs() < 1e-9);
-                assert_eq!(d.power_w, 1356);
+                assert!((d.voltage_v.unwrap() - 266.560).abs() < 1e-9);
+                assert!((d.current_a_abs().unwrap() - 5.090).abs() < 1e-9);
+                assert!((d.current_a_raw.unwrap() + 5.090).abs() < 1e-9);
+                assert_eq!(d.power_w, Some(1356));
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -570,10 +611,10 @@ mod tests {
         match n {
             Narrow::DcSrcSts2(d) => {
                 assert!(d.is_dc_side());
-                assert!((d.voltage_v - 54.160).abs() < 1e-9);
-                assert!((d.current_a_abs() - 29.080).abs() < 1e-9);
-                assert!((d.xw_charge_current_a() - 29.080).abs() < 1e-9);
-                assert_eq!(d.power_w, 1574);
+                assert!((d.voltage_v.unwrap() - 54.160).abs() < 1e-9);
+                assert!((d.current_a_abs().unwrap() - 29.080).abs() < 1e-9);
+                assert!((d.xw_charge_current_a().unwrap() - 29.080).abs() < 1e-9);
+                assert_eq!(d.power_w, Some(1574));
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -625,8 +666,8 @@ mod tests {
         p[18..20].copy_from_slice(&1157u16.to_le_bytes());
         match decode_message(&msg(0x1F01B, p)).unwrap() {
             Narrow::BattMonSts(b) => {
-                assert!((b.voltage_v - 54.230).abs() < 1e-9);
-                assert!((b.current_a - 91.380).abs() < 1e-9);
+                assert!((b.voltage_v.unwrap() - 54.230).abs() < 1e-9);
+                assert!((b.current_a.unwrap() - 91.380).abs() < 1e-9);
                 assert!((b.temperature_c.unwrap() - 29.8).abs() < 1e-9);
                 assert_eq!(b.soc_percent, Some(88));
                 assert_eq!(b.time_to_discharge_min, Some(1157));
@@ -643,9 +684,9 @@ mod tests {
         p[5..7].copy_from_slice(&(-480i16).to_le_bytes());
         match decode_message(&msg(0x1F809, p)).unwrap() {
             Narrow::DateTimeSts(d) => {
-                assert_eq!(d.epoch_seconds, 1_700_000_000);
-                assert_eq!(d.offset_minutes, -480);
-                assert_eq!(d.local_epoch_seconds(), 1_700_000_000 - 480 * 60);
+                assert_eq!(d.epoch_seconds, Some(1_700_000_000));
+                assert_eq!(d.offset_minutes, Some(-480));
+                assert_eq!(d.local_epoch_seconds(), Some(1_700_000_000 - 480 * 60));
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -736,13 +777,13 @@ mod tests {
         let id = (6 << 26) | (0x1F0C5 << 8) | 0x02;
         let mut r = Reassembler::new();
         // First frame: seq 1, frame-id 0, total 27, 6 payload bytes.
-        let mut first = vec![0x10, 27];
+        let mut first = vec![0x20, 27];
         first.extend_from_slice(&payload[..6]);
         assert!(r.push(&Frame::new(0, id, first).unwrap()).is_none());
         // Continuations: 7 bytes each.
         let mut out = None;
         for (i, chunk) in payload[6..].chunks(7).enumerate() {
-            let mut f = vec![0x10 | (i as u8 + 1)];
+            let mut f = vec![0x20 | (i as u8 + 1)];
             f.extend_from_slice(chunk);
             out = r.push(&Frame::new(0, id, f).unwrap());
         }
@@ -751,7 +792,7 @@ mod tests {
         assert_eq!(m.source_address, 2);
         assert_eq!(m.payload, payload);
         match decode_message(&m).unwrap() {
-            Narrow::DcSrcSts2(d) => assert_eq!(d.power_w, 1356),
+            Narrow::DcSrcSts2(d) => assert_eq!(d.power_w, Some(1356)),
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -766,6 +807,87 @@ mod tests {
         assert_eq!(m.pgn, 0x1F809);
         assert!(decode_message(&msg(0x1F0C5, vec![0x03, 0x15])).is_none());
         assert!(decode_message(&msg(0x1F0C9, vec![0x03; 8])).is_none());
+    }
+
+    #[test]
+    fn fast_packet_over_111_bytes_17_plus_chunks() {
+        // 0x1F0BE-sized 118 B payload: 6 + 16*7 = 118, chunk 16 is
+        // frame_id 0x10 under 3+5. Old 4+4 parse reset here.
+        let payload: Vec<u8> = (0..118u8).collect();
+        let id = (6 << 26) | (0x1F0BE << 8) | 0x02;
+        let mut r = Reassembler::new();
+        let mut first = vec![0x40, 118]; // seq 2, frame 0
+        first.extend_from_slice(&payload[..6]);
+        assert!(r.push(&Frame::new(0, id, first).unwrap()).is_none());
+        let mut out = None;
+        for (i, chunk) in payload[6..].chunks(7).enumerate() {
+            let mut f = vec![0x40 | (i as u8 + 1)];
+            f.extend_from_slice(chunk);
+            out = r.push(&Frame::new(0, id, f).unwrap());
+        }
+        assert_eq!(out.unwrap().payload, payload);
+    }
+
+    #[test]
+    fn fast_packet_gap_drops_partial() {
+        let id = (6 << 26) | (0x1F0C5 << 8) | 0x02;
+        let mut r = Reassembler::new();
+        assert!(r
+            .push(&Frame::new(0, id, vec![0x20, 27, 1, 2, 3, 4, 5, 6]).unwrap())
+            .is_none());
+        // frame 2 without frame 1: drop, no corrupt message.
+        assert!(r
+            .push(&Frame::new(0, id, vec![0x22, 1, 2, 3, 4, 5, 6, 7]).unwrap())
+            .is_none());
+        assert!(r
+            .push(&Frame::new(0, id, vec![0x21, 1, 2, 3, 4, 5, 6, 7]).unwrap())
+            .is_none());
+    }
+
+    #[test]
+    fn na_sentinels_render_na_not_bogus() {
+        let mut p = vec![0xFFu8; 27];
+        p[0] = 0x03;
+        p[1] = 0x15;
+        match decode_message(&msg(0x1F0C5, p)).unwrap() {
+            Narrow::DcSrcSts2(d) => {
+                assert_eq!(d.voltage_v, None);
+                assert_eq!(d.current_a_raw, None);
+                assert_eq!(d.power_w, None);
+                let text = Narrow::DcSrcSts2(d).to_string();
+                assert!(text.contains("n/a") && !text.contains("-0.001"), "{text}");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let mut p = vec![0xFFu8; 41];
+        p[0] = 0x03;
+        match decode_message(&msg(0x1F01B, p)).unwrap() {
+            Narrow::BattMonSts(b) => {
+                assert_eq!(b.temperature_c, None);
+                assert_eq!(b.soc_percent, None);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ac_display_includes_v_i_freq() {
+        let mut p = vec![0u8; 55];
+        p[1] = 0x33;
+        p[5..9].copy_from_slice(&120_000u32.to_le_bytes());
+        p[9..11].copy_from_slice(&5_000i16.to_le_bytes());
+        p[30..34].copy_from_slice(&121_000u32.to_le_bytes());
+        p[34..36].copy_from_slice(&4_000i16.to_le_bytes());
+        p[39..41].copy_from_slice(&5_999i16.to_le_bytes());
+        let text = decode_message(&msg(0x1F016, p)).unwrap().to_string();
+        assert!(
+            text.contains("120.000 V") && text.contains("5.000 A"),
+            "{text}"
+        );
+        assert!(
+            text.contains("121.000 V") && text.contains("59.99 Hz"),
+            "{text}"
+        );
     }
 
     #[test]
