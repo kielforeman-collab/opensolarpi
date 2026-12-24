@@ -10,7 +10,7 @@ pub struct AppConfig {
     pub poll_interval_ms: u64,
     #[serde(default = "default_flush_s")]
     pub storage_flush_interval_s: u64,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub read_only_mode: bool,
     #[serde(default)]
     pub control: ControlConfig,
@@ -258,11 +258,11 @@ fn redact_secret_keys_in_json(val: &mut serde_json::Value) {
 /// Phase 2 bidirectional control & EEPROM wear guard settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ControlConfig {
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub allow_ui_writes: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub allow_rest_writes: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub allow_automation_writes: bool,
     #[serde(default)]
     pub global_dry_run: bool,
@@ -280,9 +280,9 @@ fn default_daily_device_cap() -> u32 {
 impl Default for ControlConfig {
     fn default() -> Self {
         Self {
-            allow_ui_writes: true,
-            allow_rest_writes: true,
-            allow_automation_writes: true,
+            allow_ui_writes: false,
+            allow_rest_writes: false,
+            allow_automation_writes: false,
             global_dry_run: false,
             allow_unverified_register_writes: false,
             default_daily_write_cap: default_daily_device_cap(),
@@ -297,7 +297,7 @@ pub struct DeviceConfig {
     pub profile_id: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub allow_writes: bool,
     pub transport: TransportConfig,
 }
@@ -357,6 +357,8 @@ pub struct MqttConfig {
     pub topic_prefix: String,
     pub ha_discovery: bool,
     pub allow_setting_writes: bool,
+    #[serde(default)]
+    pub use_tls: bool,
 }
 
 impl Default for MqttConfig {
@@ -370,6 +372,7 @@ impl Default for MqttConfig {
             topic_prefix: "opensolar".into(),
             ha_discovery: true,
             allow_setting_writes: false,
+            use_tls: false,
         }
     }
 }
@@ -1144,7 +1147,7 @@ fn default_heater_off_c() -> f64 {
 impl Default for VirtualCanBmsConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             interface: default_can_iface(),
             protocol: CanBmsProtocol::PylontechCan,
             target_charge_voltage_v: default_can_v(),
@@ -1203,15 +1206,15 @@ pub struct DumpLoadConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadSheddingConfig {
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default = "default_imbalance_w")]
     pub split_phase_max_imbalance_w: f64,
     #[serde(default = "default_leg_overload_w")]
     pub leg_overload_w: f64,
-    #[serde(default = "default_shed_tiers")]
+    #[serde(default)]
     pub tiers: Vec<LoadShedTier>,
-    #[serde(default = "default_dump_loads")]
+    #[serde(default)]
     pub dump_loads: Vec<DumpLoadConfig>,
 }
 
@@ -1222,80 +1225,14 @@ fn default_leg_overload_w() -> f64 {
     5500.0
 }
 
-fn default_shed_tiers() -> Vec<LoadShedTier> {
-    vec![
-        LoadShedTier {
-            id: "tier_shop_hvac".into(),
-            name: "Workshop Mini-Split / Pool Pump".into(),
-            priority: 1,
-            shed_below_soc_pct: 40.0,
-            restore_above_soc_pct: 52.0,
-            min_dwell_seconds: 300,
-            relay_kind: "shelly_gen2".into(),
-            endpoint: "http://192.168.1.61".into(),
-            estimated_watts: 1800.0,
-        },
-        // NOTE: a third default tier used to shed the water heater via the
-        // inverter smart-load port (`relay_kind: "inverter_smart_load"`,
-        // endpoint `inverter_2`, writing `smart_load_enable`). It is removed:
-        // no shipped profile defines a `smart_load_enable` setting — the
-        // rebuilt EG4 map has no smart-load enable (its thresholds live in
-        // hold 199-232, which are not in the official protocol PDF, and
-        // FuncEn is a bitfield the schema cannot represent) — so the write
-        // was always rejected and the tier only generated failure alerts
-        // below 28% SOC. Wire the water heater to a Shelly/Tasmota tier
-        // instead if it needs shedding. The `inverter_smart_load` relay
-        // kind itself is kept for custom profiles that do define the
-        // setting.
-        LoadShedTier {
-            id: "tier_non_critical".into(),
-            name: "Laundry & Secondary Circuits".into(),
-            priority: 2,
-            shed_below_soc_pct: 18.0,
-            restore_above_soc_pct: 28.0,
-            min_dwell_seconds: 180,
-            relay_kind: "tasmota".into(),
-            endpoint: "http://192.168.1.62".into(),
-            estimated_watts: 1200.0,
-        },
-    ]
-}
-
-fn default_dump_loads() -> Vec<DumpLoadConfig> {
-    vec![
-        DumpLoadConfig {
-            id: "dump_dhw_tank".into(),
-            name: "Thermal Storage / Water Heater Boost".into(),
-            enable_above_soc_pct: 92.0,
-            disable_below_soc_pct: 86.0,
-            min_surplus_w: 1500.0,
-            min_dwell_seconds: 300,
-            relay_kind: "shelly_gen2".into(),
-            endpoint: "http://192.168.1.63".into(),
-            estimated_watts: 2200.0,
-        },
-        DumpLoadConfig {
-            id: "dump_cistern_pump".into(),
-            name: "Well Pump / Water Cistern Top-Off".into(),
-            enable_above_soc_pct: 95.0,
-            disable_below_soc_pct: 89.0,
-            min_surplus_w: 1200.0,
-            min_dwell_seconds: 300,
-            relay_kind: "shelly_gen2".into(),
-            endpoint: "http://192.168.1.64".into(),
-            estimated_watts: 1100.0,
-        },
-    ]
-}
-
 impl Default for LoadSheddingConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             split_phase_max_imbalance_w: default_imbalance_w(),
             leg_overload_w: default_leg_overload_w(),
-            tiers: default_shed_tiers(),
-            dump_loads: default_dump_loads(),
+            tiers: Vec::new(),
+            dump_loads: Vec::new(),
         }
     }
 }
@@ -1482,7 +1419,7 @@ impl Default for LocalAlertingConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HardwareGuardConfig {
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub socketcan_tx_enabled: bool,
     #[serde(default = "default_true")]
     pub watchdog_enabled: bool,
@@ -1510,7 +1447,7 @@ fn default_lvd_dwell() -> u64 {
 impl Default for HardwareGuardConfig {
     fn default() -> Self {
         Self {
-            socketcan_tx_enabled: true,
+            socketcan_tx_enabled: false,
             watchdog_enabled: true,
             watchdog_timeout_seconds: default_wd_timeout(),
             low_voltage_shutdown_enabled: false, // Safety opt-in before powering off host Pi
@@ -1660,32 +1597,32 @@ pub fn validate_offgrid_bounds(o: &OffGridConfig) -> Result<(), String> {
     check(
         "offgrid.can_bms.target_charge_voltage_v",
         b.target_charge_voltage_v,
-        0.0,
-        100.0,
+        40.0,
+        60.0,
     )?;
     check(
         "offgrid.can_bms.max_charge_current_a",
         b.max_charge_current_a,
         0.0,
-        1000.0,
+        400.0,
     )?;
     check(
         "offgrid.can_bms.max_discharge_current_a",
         b.max_discharge_current_a,
         0.0,
-        1000.0,
+        400.0,
     )?;
     check(
         "offgrid.can_bms.cell_taper_start_mv",
         b.cell_taper_start_mv as f64,
-        2000.0,
-        4500.0,
+        2500.0,
+        3650.0,
     )?;
     check(
         "offgrid.can_bms.cell_hard_cutoff_mv",
         b.cell_hard_cutoff_mv as f64,
-        2000.0,
-        4500.0,
+        2500.0,
+        3650.0,
     )?;
     check(
         "offgrid.can_bms.cold_charge_cutoff_c",
@@ -1695,6 +1632,12 @@ pub fn validate_offgrid_bounds(o: &OffGridConfig) -> Result<(), String> {
     )?;
     check("offgrid.can_bms.heater_on_c", b.heater_on_c, -40.0, 60.0)?;
     check("offgrid.can_bms.heater_off_c", b.heater_off_c, -40.0, 60.0)?;
+    if b.cell_taper_start_mv >= b.cell_hard_cutoff_mv {
+        return Err("offgrid.can_bms.cell_taper_start_mv must be < cell_hard_cutoff_mv".into());
+    }
+    if b.heater_on_c >= b.heater_off_c {
+        return Err("offgrid.can_bms.heater_on_c must be < heater_off_c".into());
+    }
 
     check(
         "offgrid.shunt.parallel_divergence_alert_pct",
@@ -2007,7 +1950,7 @@ mod tests {
         cfg.offgrid.ags.start_soc_pct = 0.0;
         cfg.offgrid.ags.stop_soc_pct = 100.0;
         cfg.offgrid.ags.quiet_hours_start = 23;
-        cfg.offgrid.can_bms.cell_hard_cutoff_mv = 4500;
+        cfg.offgrid.can_bms.cell_hard_cutoff_mv = 3650;
         assert!(validate_settings_bounds(&cfg).is_ok());
         cfg.tz_offset_hours = 14;
         assert!(validate_settings_bounds(&cfg).is_ok());

@@ -391,10 +391,7 @@ impl WritePipeline {
         let today = Utc::now().format("%Y-%m-%d").to_string();
         {
             let g = self.guard.lock().unwrap();
-            if let Some(last) = g
-                .last_write
-                .get(&(dev.id.clone(), setting.key.clone()))
-            {
+            if let Some(last) = g.last_write.get(&(dev.id.clone(), setting.key.clone())) {
                 let elapsed = last.elapsed().as_secs();
                 if elapsed < setting.eeprom_cooldown_s {
                     let rem = setting.eeprom_cooldown_s - elapsed;
@@ -719,6 +716,9 @@ mod tests {
 
         // 3. Opt in to bidirectional control — still rejected because profile register map is unverified
         cfg.read_only_mode = false;
+        cfg.control.allow_ui_writes = true;
+        cfg.control.allow_rest_writes = true;
+        cfg.control.allow_automation_writes = true;
         let res_unverified = pipeline
             .execute_write(&req, &cfg, &dev, &profile, false)
             .await;
@@ -818,6 +818,9 @@ mod tests {
         };
         let mut cfg = AppConfig::default();
         cfg.read_only_mode = false;
+        cfg.control.allow_ui_writes = true;
+        cfg.control.allow_rest_writes = true;
+        cfg.control.allow_automation_writes = true;
         cfg.control.allow_unverified_register_writes = true;
 
         let arb = BusArbitrator::new();
@@ -841,12 +844,9 @@ mod tests {
 
         // Bus lock MUST be acquirable well before the 300ms settle finishes
         let t0 = Instant::now();
-        let guard = tokio::time::timeout(
-            Duration::from_millis(120),
-            arb.lock_bus(&dev.transport),
-        )
-        .await
-        .expect("Bus lock must NOT be held across verify_delay_ms settle sleep");
+        let guard = tokio::time::timeout(Duration::from_millis(120), arb.lock_bus(&dev.transport))
+            .await
+            .expect("Bus lock must NOT be held across verify_delay_ms settle sleep");
         drop(guard);
         assert!(t0.elapsed() < Duration::from_millis(120));
 
@@ -889,6 +889,9 @@ mod tests {
         };
         let mut cfg = AppConfig::default();
         cfg.read_only_mode = false;
+        cfg.control.allow_ui_writes = true;
+        cfg.control.allow_rest_writes = true;
+        cfg.control.allow_automation_writes = true;
         cfg.control.allow_unverified_register_writes = true;
 
         let pipeline = WritePipeline::new(BusArbitrator::new());

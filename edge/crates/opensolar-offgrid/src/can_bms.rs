@@ -68,6 +68,14 @@ impl VirtualCanBmsEngine {
         snap: Option<&SiteSnapshot>,
     ) -> VirtualCanBmsStatus {
         let min_temp_c = extract_min_temp_c(snap);
+        if snap.is_none()
+            || snap
+                .map(|s| s.battery_bank.packs.is_empty())
+                .unwrap_or(true)
+        {
+            self.heater_pad_active = false;
+            return self.status(cfg, snap);
+        }
 
         // Cold-weather warming pad hysteresis (e.g. ON < 2.0°C, OFF >= 8.0°C)
         if min_temp_c < cfg.heater_on_c {
@@ -85,38 +93,55 @@ impl VirtualCanBmsEngine {
         cfg: &VirtualCanBmsConfig,
         snap: Option<&SiteSnapshot>,
     ) -> VirtualCanBmsStatus {
-        let socketcan_present = Path::new("/sys/class/net")
-            .join(&cfg.interface)
-            .exists();
+        let socketcan_present = Path::new("/sys/class/net").join(&cfg.interface).exists();
 
-        let (packs_count, soc, soh, voltage_v, current_a, min_cell_mv, max_cell_mv, min_temp_c, max_temp_c) =
-            if let Some(s) = snap {
-                let packs = &s.battery_bank.packs;
-                let min_t = extract_min_temp_c(snap);
-                let max_t = packs
-                    .iter()
-                    .flat_map(|p| p.temperatures_c.iter().copied())
-                    .fold(f64::NEG_INFINITY, f64::max);
-                let avg_soh = if packs.is_empty() {
-                    100.0
-                } else {
-                    packs.iter().map(|p| p.soh_pct).sum::<f64>() / packs.len() as f64
-                };
-                (
-                    packs.len().max(1),
-                    s.battery_bank.soc_pct,
-                    avg_soh,
-                    s.battery_bank.voltage_v,
-                    s.battery_bank.current_a,
-                    s.battery_bank.cell_min_mv.unwrap_or(3300),
-                    s.battery_bank.cell_max_mv.unwrap_or(3310),
-                    min_t,
-                    if max_t.is_finite() { max_t } else { s.battery_bank.max_temp_c },
-                )
+        let (
+            packs_count,
+            soc,
+            soh,
+            voltage_v,
+            current_a,
+            min_cell_mv,
+            max_cell_mv,
+            min_temp_c,
+            max_temp_c,
+        ) = if let Some(s) = snap {
+            let packs = &s.battery_bank.packs;
+            let min_t = extract_min_temp_c(snap);
+            let max_t = packs
+                .iter()
+                .flat_map(|p| p.temperatures_c.iter().copied())
+                .fold(f64::NEG_INFINITY, f64::max);
+            let avg_soh = if packs.is_empty() {
+                100.0
             } else {
-                (0, 50.0, 100.0, 52.8, 0.0, 3300, 3310, 22.0, 22.0)
+                packs.iter().map(|p| p.soh_pct).sum::<f64>() / packs.len() as f64
             };
+            (
+                packs.len(),
+                s.battery_bank.soc_pct,
+                avg_soh,
+                s.battery_bank.voltage_v,
+                s.battery_bank.current_a,
+                s.battery_bank.cell_min_mv.unwrap_or(0),
+                s.battery_bank.cell_max_mv.unwrap_or(0),
+                min_t,
+                if max_t.is_finite() {
+                    max_t
+                } else {
+                    s.battery_bank.max_temp_c
+                },
+            )
+        } else {
+            (0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0.0, 0.0)
+        };
 
+        let telemetry_valid = cfg.enabled
+            && packs_count > 0
+            && min_cell_mv > 0
+            && max_cell_mv >= min_cell_mv
+            && voltage_v > 0.0
+            && soc.is_finite();
         let delta_mv = max_cell_mv.saturating_sub(min_cell_mv);
 
         // Dynamic Charge Current Limit (CCL) & Target Voltage calculation
@@ -144,7 +169,10 @@ impl VirtualCanBmsEngine {
                 cfg.cell_hard_cutoff_mv
             );
         } else if max_cell_mv >= cfg.cell_taper_start_mv {
-            let span = (cfg.cell_hard_cutoff_mv.saturating_sub(cfg.cell_taper_start_mv)).max(1) as f64;
+            let span = (cfg
+                .cell_hard_cutoff_mv
+                .saturating_sub(cfg.cell_taper_start_mv))
+            .max(1) as f64;
             let excess = (max_cell_mv - cfg.cell_taper_start_mv) as f64;
             let frac: f64 = (1.0_f64 - (excess / span)).clamp(0.05, 1.0);
             ccl = (cfg.max_charge_current_a * frac).round();
@@ -158,7 +186,9 @@ impl VirtualCanBmsEngine {
             // Mild balance protection when pack imbalance exceeds 80mV
             ccl = (cfg.max_charge_current_a * 0.6).round();
             cell_taper_active = true;
-            derate_reason = format!("BALANCE GUARD: cell delta {delta_mv}mV > 80mV -> CCL limited to {ccl:.0}A");
+            derate_reason = format!(
+                "BALANCE GUARD: cell delta {delta_mv}mV > 80mV -> CCL limited to {ccl:.0}A"
+            );
         }
 
         // Low-cell discharge cutoff & taper to prevent sudden LVD blackout
@@ -168,19 +198,31 @@ impl VirtualCanBmsEngine {
             dcl = (cfg.max_discharge_current_a * 0.25).round();
         }
 
-        let frames = encode_pylontech_can_frames(
-            cvl,
-            ccl,
-            dcl,
-            46.4, // safe 16S LFP discharge cutoff voltage
-            soc,
-            soh,
-            voltage_v,
-            current_a,
-            max_temp_c,
-            charge_blocked_cold,
-            max_cell_mv >= cfg.cell_hard_cutoff_mv,
-        );
+        if !telemetry_valid {
+            ccl = 0.0;
+            dcl = 0.0;
+            cvl = 0.0;
+            derate_reason =
+                "No fresh complete battery telemetry (or CAN-BMS disabled) — no limits transmitted"
+                    .into();
+        }
+        let frames = if telemetry_valid {
+            encode_pylontech_can_frames(
+                cvl,
+                ccl,
+                dcl,
+                46.4, // safe 16S LFP discharge cutoff voltage
+                soc,
+                soh,
+                voltage_v,
+                current_a,
+                max_temp_c,
+                charge_blocked_cold,
+                max_cell_mv >= cfg.cell_hard_cutoff_mv,
+            )
+        } else {
+            Vec::new()
+        };
 
         VirtualCanBmsStatus {
             enabled: cfg.enabled,
@@ -365,7 +407,8 @@ mod tests {
 
     #[test]
     fn can_bms_tapers_high_cell_and_locks_out_cold_charging_with_heater_hysteresis() {
-        let cfg = VirtualCanBmsConfig::default();
+        let mut cfg = VirtualCanBmsConfig::default();
+        cfg.enabled = true;
         let mut engine = VirtualCanBmsEngine::default();
 
         // High cell (3500mV midway between 3450 and 3550) -> CCL tapers to ~50% (100A)
@@ -393,7 +436,8 @@ mod tests {
 
     #[test]
     fn can_bms_cuts_discharge_to_zero_below_2800mv_and_tapers_below_2950mv() {
-        let cfg = VirtualCanBmsConfig::default();
+        let mut cfg = VirtualCanBmsConfig::default();
+        cfg.enabled = true;
         let mut engine = VirtualCanBmsEngine::default();
 
         // 2700 mV/cell -> hard discharge cutoff DCL = 0A

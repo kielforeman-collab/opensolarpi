@@ -1948,14 +1948,6 @@ pub fn is_public_route(method: &Method, path: &str) -> bool {
                 | "/api/v1/auth/google/callback"
                 | "/api/v1/setup/state"
                 | "/api/v1/setup/onboarding-qr.svg"
-                | "/api/v1/metrics"
-                | "/api/v1/metrics/topics"
-                | "/api/v1/history"
-                | "/api/v1/totals"
-                | "/api/v1/forecast"
-                | "/api/v1/profiles"
-                | "/api/v1/tariffs"
-                | "/api/v1/tariffs/presets"
         );
     }
     false
@@ -3124,7 +3116,7 @@ mod tests {
 
         // Verify default-deny route policy
         assert!(is_public_route(&Method::GET, "/api/v1/health"));
-        assert!(is_public_route(&Method::GET, "/api/v1/metrics"));
+        assert!(!is_public_route(&Method::GET, "/api/v1/metrics"));
         assert!(!is_public_route(&Method::PUT, "/api/v1/config"));
         assert!(!is_public_route(&Method::GET, "/api/v1/config"));
         assert!(!is_public_route(&Method::POST, "/api/v1/settings/write"));

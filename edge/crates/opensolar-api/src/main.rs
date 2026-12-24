@@ -19,8 +19,8 @@ pub(crate) use handlers::automation::{
     post_evaluate_automations, put_automation,
 };
 pub(crate) use handlers::config::{
-    get_config, get_config_defaults, get_mqtt_bridge, get_serial_ports, list_profiles, post_modbus_scan, put_config,
-    validate_and_clamp_config,
+    get_config, get_config_defaults, get_mqtt_bridge, get_serial_ports, list_profiles,
+    post_modbus_scan, put_config, validate_and_clamp_config,
 };
 pub(crate) use handlers::metrics::{
     export_history_csv, export_totals_csv, get_forecast, get_health, get_history,
@@ -133,6 +133,28 @@ struct Args {
 /// cache a shell under a fixed name, so a rebuild would otherwise keep rendering
 /// the previous UI until the cache is manually cleared. Hashed JS/CSS assets
 /// stay cacheable as usual.
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::X_FRAME_OPTIONS,
+        header::HeaderValue::from_static("DENY"),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        header::HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(
+        header::HeaderName::from_static("permissions-policy"),
+        header::HeaderValue::from_static("camera=(self), microphone=(self), geolocation=()"),
+    );
+    res
+}
 async fn no_cache_shell(req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
     let mut res = next.run(req).await;
@@ -391,7 +413,8 @@ async fn main() -> Result<()> {
         );
         let web_router = Router::new()
             .fallback_service(ServeDir::new(&args.web_dir).fallback(ServeFile::new(index_file)))
-            .layer(axum::middleware::from_fn(no_cache_shell));
+            .layer(axum::middleware::from_fn(no_cache_shell))
+            .layer(axum::middleware::from_fn(security_headers));
         api_router.fallback_service(web_router)
     } else {
         tracing::warn!(
@@ -408,6 +431,18 @@ async fn main() -> Result<()> {
     // LAN-only first-boot setup / claim gates see the real client IP through the proxy.
     // Over plain HTTP LANs, the PWA uses the Bearer token
     // returned in the login/refresh JSON body (`Authorization: Bearer` + `Sec-WebSocket-Protocol`).
+    if std::env::var("OPENSOLAR_DISABLE_AUTH")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+    {
+        let ip = args.bind.rsplit(':').nth(1).unwrap_or("");
+        if !matches!(ip, "127.0.0.1" | "::1" | "[::1]" | "localhost") {
+            anyhow::bail!(
+                "OPENSOLAR_DISABLE_AUTH=1 refused on non-loopback bind {}",
+                args.bind
+            );
+        }
+    }
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;
     if !rolled_back_on_boot {
         if let Err(e) = opensolar_sys::confirm_ota_boot_health(&state.data_dir) {
@@ -604,6 +639,8 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
             Arc::clone(&state),
             require_edge_auth,
         ))
+        .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
+        .layer(axum::middleware::from_fn(security_headers))
         .layer(build_cors_layer())
         .with_state(state)
 }

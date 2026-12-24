@@ -50,14 +50,35 @@ pub fn spawn_mqtt_publisher(
             return;
         }
 
+        let loopback = matches!(cfg.host.as_str(), "127.0.0.1" | "::1" | "localhost");
+        if !cfg.use_tls
+            && !loopback
+            && (cfg.username.is_some() || cfg.password.is_some() || cfg.allow_setting_writes)
+        {
+            tracing::error!("Refusing MQTT credentials/write topics over plaintext to non-loopback broker; enable use_tls");
+            connected_flag.store(false, Ordering::Relaxed);
+            return;
+        }
+        if cfg.topic_prefix.contains(['+', '#']) || cfg.topic_prefix.trim().is_empty() {
+            tracing::error!("Invalid MQTT topic prefix");
+            return;
+        }
         let client_id = format!("opensolarpi-{site_id}");
         let mut opts = MqttOptions::new(client_id, &cfg.host, cfg.port);
         opts.set_keep_alive(Duration::from_secs(20));
+        if cfg.use_tls {
+            opts.set_transport(rumqttc::Transport::tls_with_default_config());
+        }
         if let (Some(u), Some(p)) = (&cfg.username, &cfg.password) {
             opts.set_credentials(u, p);
         }
         let status_topic = format!("{}/status", cfg.topic_prefix);
-        opts.set_last_will(LastWill::new(&status_topic, "offline", QoS::AtLeastOnce, true));
+        opts.set_last_will(LastWill::new(
+            &status_topic,
+            "offline",
+            QoS::AtLeastOnce,
+            true,
+        ));
 
         let (client, mut eventloop) = AsyncClient::new(opts, 128);
 
@@ -203,17 +224,94 @@ async fn publish_ha_discovery(
     });
 
     let sensors = [
-        ("pv_power", "PV Power", "total/pv_power", "W", "power", "measurement"),
-        ("grid_power", "Grid Power", "total/grid_power", "W", "power", "measurement"),
-        ("load_power", "Load Power", "total/load_power", "W", "power", "measurement"),
-        ("battery_power", "Battery Power", "total/battery_power", "W", "power", "measurement"),
-        ("battery_soc", "Battery SOC", "total/battery_state_of_charge", "%", "battery", "measurement"),
-        ("battery_voltage", "Battery Voltage", "total/battery_voltage", "V", "voltage", "measurement"),
-        ("battery_current", "Battery Current", "total/battery_current", "A", "current", "measurement"),
-        ("pv_energy_today", "PV Energy Today", "total/pv_energy_today", "kWh", "energy", "total_increasing"),
-        ("grid_import_today", "Grid Import Today", "total/grid_import_today", "kWh", "energy", "total_increasing"),
-        ("grid_export_today", "Grid Export Today", "total/grid_export_today", "kWh", "energy", "total_increasing"),
-        ("load_energy_today", "Load Energy Today", "total/load_energy_today", "kWh", "energy", "total_increasing"),
+        (
+            "pv_power",
+            "PV Power",
+            "total/pv_power",
+            "W",
+            "power",
+            "measurement",
+        ),
+        (
+            "grid_power",
+            "Grid Power",
+            "total/grid_power",
+            "W",
+            "power",
+            "measurement",
+        ),
+        (
+            "load_power",
+            "Load Power",
+            "total/load_power",
+            "W",
+            "power",
+            "measurement",
+        ),
+        (
+            "battery_power",
+            "Battery Power",
+            "total/battery_power",
+            "W",
+            "power",
+            "measurement",
+        ),
+        (
+            "battery_soc",
+            "Battery SOC",
+            "total/battery_state_of_charge",
+            "%",
+            "battery",
+            "measurement",
+        ),
+        (
+            "battery_voltage",
+            "Battery Voltage",
+            "total/battery_voltage",
+            "V",
+            "voltage",
+            "measurement",
+        ),
+        (
+            "battery_current",
+            "Battery Current",
+            "total/battery_current",
+            "A",
+            "current",
+            "measurement",
+        ),
+        (
+            "pv_energy_today",
+            "PV Energy Today",
+            "total/pv_energy_today",
+            "kWh",
+            "energy",
+            "total_increasing",
+        ),
+        (
+            "grid_import_today",
+            "Grid Import Today",
+            "total/grid_import_today",
+            "kWh",
+            "energy",
+            "total_increasing",
+        ),
+        (
+            "grid_export_today",
+            "Grid Export Today",
+            "total/grid_export_today",
+            "kWh",
+            "energy",
+            "total_increasing",
+        ),
+        (
+            "load_energy_today",
+            "Load Energy Today",
+            "total/load_energy_today",
+            "kWh",
+            "energy",
+            "total_increasing",
+        ),
     ];
 
     for (key, name, state_sub, unit, dev_class, state_class) in sensors {

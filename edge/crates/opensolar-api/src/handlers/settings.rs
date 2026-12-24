@@ -33,8 +33,9 @@ pub(crate) async fn get_settings(State(state): State<Arc<SharedState>>) -> impl 
 
 pub(crate) async fn post_write_setting(
     State(state): State<Arc<SharedState>>,
-    Json(req): Json<WriteRequest>,
+    Json(mut req): Json<WriteRequest>,
 ) -> Response {
+    req.source = WriteSource::Rest;
     let res = execute_audited_write(&state, req).await;
     let status_code = match res.status {
         WriteStatus::Applied | WriteStatus::Unchanged | WriteStatus::DryRun => StatusCode::OK,
@@ -53,6 +54,7 @@ pub(crate) struct PutSettingBody {
     #[serde(default)]
     dry_run: bool,
     #[serde(default)]
+    #[allow(dead_code)]
     source: Option<WriteSource>,
     #[serde(default)]
     reason: Option<String>,
@@ -67,7 +69,7 @@ pub(crate) async fn put_device_setting(
         device_id,
         setting_key: key,
         value: body.value,
-        source: body.source.unwrap_or(WriteSource::Rest),
+        source: WriteSource::Rest, // server-derived; client source ignored
         dry_run: body.dry_run,
         reason: body.reason,
     };

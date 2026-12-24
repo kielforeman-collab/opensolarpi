@@ -1,12 +1,12 @@
 use anyhow::{anyhow, Context, Result};
 use base64::Engine;
 use chrono::{DateTime, Utc};
-use ml_dsa::{
-    Generate, KeyExport, KeyInit, Keypair, MlDsa87, Signature, SignatureEncoding, SigningKey,
-    Signer, Verifier, VerifyingKey,
-};
 use flate2::read::GzDecoder;
 use futures_util::StreamExt;
+use ml_dsa::{
+    Generate, KeyExport, KeyInit, Keypair, MlDsa87, Signature, SignatureEncoding, Signer,
+    SigningKey, Verifier, VerifyingKey,
+};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -79,6 +79,8 @@ pub struct OtaReleaseManifest {
     /// Base64-encoded ML-DSA-87 signature over canonical payload:
     /// `{version}\n{channel}\n{artifact_url}\n{sha256_hex}`
     pub signature_b64: String,
+    #[serde(default)]
+    pub arch: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,13 +107,24 @@ pub struct OtaActionResult {
 }
 
 pub fn canonical_manifest_message(m: &OtaReleaseManifest) -> String {
-    format!(
-        "{}\n{}\n{}\n{}",
-        m.version.trim(),
-        m.channel.trim(),
-        m.artifact_url.trim(),
-        m.sha256_hex.trim().to_lowercase()
-    )
+    if m.arch.trim().is_empty() {
+        format!(
+            "{}\n{}\n{}\n{}",
+            m.version.trim(),
+            m.channel.trim(),
+            m.artifact_url.trim(),
+            m.sha256_hex.trim().to_lowercase()
+        )
+    } else {
+        format!(
+            "{}\n{}\n{}\n{}\n{}",
+            m.version.trim(),
+            m.channel.trim(),
+            m.artifact_url.trim(),
+            m.sha256_hex.trim().to_lowercase(),
+            m.arch.trim()
+        )
+    }
 }
 
 /// Sign an OTA manifest using an ML-DSA-87 signing key (used by release CI
@@ -267,9 +280,12 @@ fn load_or_init_meta(root: &Path) -> Result<PersistedOtaMeta> {
     let meta_path = root.join("ota-state.json");
     if meta_path.exists() {
         let raw = std::fs::read_to_string(&meta_path)?;
-        if let Ok(m) = serde_json::from_str::<PersistedOtaMeta>(&raw) {
-            return Ok(m);
-        }
+        return serde_json::from_str::<PersistedOtaMeta>(&raw).map_err(|e| {
+            anyhow!(
+                "Corrupt OTA state file {}: {e} — refusing to reset",
+                meta_path.display()
+            )
+        });
     }
     let current_ver = env!("CARGO_PKG_VERSION").to_string();
     let vdir = root.join(&current_ver);
@@ -399,7 +415,10 @@ pub fn extract_tar_gz_safely(
     let mut entry_count: usize = 0;
     let mut total_bytes: usize = 0;
 
-    for entry_res in archive.entries().context("Failed reading tar archive entries")? {
+    for entry_res in archive
+        .entries()
+        .context("Failed reading tar archive entries")?
+    {
         entry_count += 1;
         if entry_count > max_entries {
             anyhow::bail!("OTA archive exceeds maximum entry count ({max_entries})");
@@ -523,8 +542,12 @@ pub async fn apply_signed_ota_update_with_options(
     public_key_encoded: Option<&str>,
     opts: &OtaApplyOptions,
 ) -> Result<OtaActionResult> {
-    let parsed_ver = Version::parse(manifest.version.trim())
-        .with_context(|| format!("Invalid SemVer version '{}' in OTA manifest", manifest.version))?;
+    let parsed_ver = Version::parse(manifest.version.trim()).with_context(|| {
+        format!(
+            "Invalid SemVer version '{}' in OTA manifest",
+            manifest.version
+        )
+    })?;
     let ver_str = parsed_ver.to_string();
 
     let pk = public_key_encoded
@@ -534,7 +557,30 @@ pub async fn apply_signed_ota_update_with_options(
                 "OTA signing public key is not configured; configure appliance.ota_mldsa87_public_key_hex before applying OTA updates"
             )
         })?;
+    if manifest.channel.trim() != "stable" {
+        anyhow::bail!("OTA channel '{}' refused (stable only)", manifest.channel);
+    }
+    if !manifest.arch.trim().is_empty() && manifest.arch.trim() != std::env::consts::ARCH {
+        anyhow::bail!(
+            "OTA arch '{}' does not match {}",
+            manifest.arch,
+            std::env::consts::ARCH
+        );
+    }
     verify_ota_manifest_signature(manifest, pk)?;
+    {
+        let root0 = resolve_ota_root(data_dir);
+        let meta0 = load_or_init_meta(&root0)?;
+        if let Ok(active) = Version::parse(meta0.active_version.trim()) {
+            if parsed_ver <= active {
+                anyhow::bail!(
+                    "OTA downgrade/replay refused: {} <= active {}",
+                    parsed_ver,
+                    active
+                );
+            }
+        }
+    }
 
     // Download & strictly verify SHA-256 before touching disk slots
     let artifact_bytes = fetch_artifact_bytes(&manifest.artifact_url, opts).await?;
@@ -590,7 +636,10 @@ pub async fn apply_signed_ota_update_with_options(
 
     let target_dir = root.join(&ver_str);
     if target_dir.exists() {
-        let _ = std::fs::remove_dir_all(&target_dir);
+        anyhow::bail!(
+            "OTA slot {} already exists — refusing to delete/replace",
+            ver_str
+        );
     }
     std::fs::rename(&staging_dir, &target_dir)?;
 
@@ -762,6 +811,10 @@ pub fn enforce_ota_boot_watchdog(
     if !meta.pending_health_confirm {
         return Ok(None);
     }
+    if meta.last_updated_at.is_none() {
+        let rolled = rollback_ota_version(data_dir, public_key_encoded)?;
+        return Ok(Some(rolled));
+    }
     if let Some(ts_str) = &meta.last_updated_at {
         if let Ok(updated) = DateTime::parse_from_rfc3339(ts_str) {
             let elapsed = (now - updated.with_timezone(&Utc)).num_seconds().max(0) as u64;
@@ -800,7 +853,10 @@ pub fn rollback_ota_version(
 
     let prev_dir = root.join(&prev_clean);
     if !prev_dir.exists() {
-        anyhow::bail!("Previous version directory {} not found", prev_dir.display());
+        anyhow::bail!(
+            "Previous version directory {} not found",
+            prev_dir.display()
+        );
     }
 
     // Verify previous slot's signed manifest AND on-disk artifact hash before rolling back
@@ -957,8 +1013,12 @@ pub async fn check_ota_update(
     } else {
         false
     };
-    let latest = Version::parse(manifest.version.trim())
-        .with_context(|| format!("Invalid SemVer version '{}' in OTA manifest", manifest.version))?;
+    let latest = Version::parse(manifest.version.trim()).with_context(|| {
+        format!(
+            "Invalid SemVer version '{}' in OTA manifest",
+            manifest.version
+        )
+    })?;
     let current = Version::parse(current_version.trim()).unwrap_or_else(|_| Version::new(0, 0, 0));
     Ok(OtaCheckResult {
         current_version,
@@ -985,7 +1045,8 @@ mod tests {
     fn craft_raw_tar_gz(entry_name: &str, typeflag: u8, payload: &[u8]) -> Vec<u8> {
         let mut header = [0u8; 512];
         let name_bytes = entry_name.as_bytes();
-        header[..name_bytes.len().min(100)].copy_from_slice(&name_bytes[..name_bytes.len().min(100)]);
+        header[..name_bytes.len().min(100)]
+            .copy_from_slice(&name_bytes[..name_bytes.len().min(100)]);
         header[100..108].copy_from_slice(b"0000755\0");
         header[108..116].copy_from_slice(b"0000000\0");
         header[116..124].copy_from_slice(b"0000000\0");
@@ -1049,6 +1110,7 @@ mod tests {
             released_at: Utc::now().to_rfc3339(),
             release_notes: "v0.4.0".into(),
             signature_b64: String::new(),
+            arch: String::new(),
         };
         sign_ota_manifest(&mut m1, &signing_key);
 
@@ -1071,6 +1133,7 @@ mod tests {
             released_at: Utc::now().to_rfc3339(),
             release_notes: "v0.5.0".into(),
             signature_b64: String::new(),
+            arch: String::new(),
         };
         sign_ota_manifest(&mut m2, &signing_key);
 
@@ -1135,11 +1198,12 @@ mod tests {
                 released_at: Utc::now().to_rfc3339(),
                 release_notes: String::new(),
                 signature_b64: String::new(),
+                arch: String::new(),
             };
             sign_ota_manifest(&mut manifest, &signing_key);
 
-            let res = apply_signed_ota_update_with_options(&tmp, &manifest, Some(&pub_hex), &opts)
-                .await;
+            let res =
+                apply_signed_ota_update_with_options(&tmp, &manifest, Some(&pub_hex), &opts).await;
             assert!(
                 res.is_err(),
                 "Expected tar-slip / unsafe archive `{entry_name}` to be rejected"
@@ -1158,6 +1222,7 @@ mod tests {
             released_at: Utc::now().to_rfc3339(),
             release_notes: String::new(),
             signature_b64: String::new(),
+            arch: String::new(),
         };
         sign_ota_manifest(&mut clean_m, &signing_key);
         let ok = apply_signed_ota_update_with_options(&tmp, &clean_m, Some(&pub_hex), &opts)
@@ -1190,6 +1255,7 @@ mod tests {
             released_at: Utc::now().to_rfc3339(),
             release_notes: String::new(),
             signature_b64: String::new(),
+            arch: String::new(),
         };
         sign_ota_manifest(&mut big_m, &signing_key);
 
@@ -1264,6 +1330,7 @@ mod tests {
             released_at: Utc::now().to_rfc3339(),
             release_notes: String::new(),
             signature_b64: String::new(),
+            arch: String::new(),
         };
         sign_ota_manifest(&mut corrupt_m, &signing_key);
         let err_sha = apply_signed_ota_update_with_options(&tmp, &corrupt_m, Some(&pub_hex), &opts)
@@ -1285,6 +1352,7 @@ mod tests {
             released_at: Utc::now().to_rfc3339(),
             release_notes: String::new(),
             signature_b64: String::new(),
+            arch: String::new(),
         };
         sign_ota_manifest(&mut tampered_url_m, &signing_key);
         tampered_url_m.artifact_url = format!("file://{}", corrupted_file.display());
@@ -1309,6 +1377,7 @@ mod tests {
             released_at: Utc::now().to_rfc3339(),
             release_notes: String::new(),
             signature_b64: String::new(),
+            arch: String::new(),
         };
         sign_ota_manifest(&mut m1, &signing_key);
         apply_signed_ota_update_with_options(&tmp, &m1, Some(&pub_hex), &opts)
@@ -1327,6 +1396,7 @@ mod tests {
             released_at: Utc::now().to_rfc3339(),
             release_notes: String::new(),
             signature_b64: String::new(),
+            arch: String::new(),
         };
         sign_ota_manifest(&mut m2, &signing_key);
         apply_signed_ota_update_with_options(&tmp, &m2, Some(&pub_hex), &opts)
@@ -1387,6 +1457,7 @@ mod tests {
             released_at: Utc::now().to_rfc3339(),
             release_notes: String::new(),
             signature_b64: String::new(),
+            arch: String::new(),
         };
         // Unsigned manifest must be rejected
         assert!(verify_ota_manifest_signature(&m, &pub_hex).is_err());
@@ -1435,6 +1506,7 @@ mod tests {
             released_at: Utc::now().to_rfc3339(),
             release_notes: String::new(),
             signature_b64: String::new(),
+            arch: String::new(),
         };
         sign_ota_manifest(&mut m, &sk);
         let opts = OtaApplyOptions {

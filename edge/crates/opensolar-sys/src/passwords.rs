@@ -196,34 +196,7 @@ pub fn set_hotspot_password(data_dir: &Path, password: &str) -> Result<HotspotPa
     validate_hotspot_password(password).map_err(anyhow::Error::msg)?;
     write_secret_file_0600(&hotspot_password_path(data_dir), password)?;
 
-    let mut applied_live = false;
-    if nmcli_connection_exists(HOTSPOT_CONNECTION_NAME) {
-        let modified = Command::new("nmcli")
-            .args([
-                "connection",
-                "modify",
-                HOTSPOT_CONNECTION_NAME,
-                "wifi-sec.psk",
-                password,
-            ])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if modified {
-            applied_live = true;
-            if nmcli_connection_active(HOTSPOT_CONNECTION_NAME) {
-                let _ = Command::new("nmcli")
-                    .args(["connection", "down", HOTSPOT_CONNECTION_NAME])
-                    .output();
-                let up = Command::new("nmcli")
-                    .args(["connection", "up", HOTSPOT_CONNECTION_NAME])
-                    .output()
-                    .map(|o| o.status.success())
-                    .unwrap_or(false);
-                applied_live = up;
-            }
-        }
-    }
+    let applied_live = false; // PSK never on nmcli argv; softap script applies file at start
 
     Ok(HotspotPasswordResult {
         applied_live,

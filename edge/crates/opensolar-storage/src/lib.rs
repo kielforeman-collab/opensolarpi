@@ -50,6 +50,8 @@ pub struct ProfileVerificationRecord {
     pub evidence: Vec<String>,
     pub verified_at: String,
     pub method: String,
+    #[serde(default)]
+    pub profile_content_hash: String,
 }
 
 impl ProfileVerificationRecord {
@@ -61,6 +63,8 @@ impl ProfileVerificationRecord {
         self.device_id == dev.id
             && self.profile_id == dev.profile_id
             && self.transport_fingerprint == dev.transport.fingerprint()
+            && self.confidence >= 0.6
+            && !self.profile_content_hash.is_empty()
     }
 }
 
@@ -698,7 +702,9 @@ impl Storage {
     /// actually matched this device — never by a manual write path.
     pub fn record_profile_verification(&self, rec: &ProfileVerificationRecord) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        let evidence_json = serde_json::to_string(&rec.evidence)?;
+        let mut ev = rec.evidence.clone();
+        ev.push(format!("profile_content_hash:{}", rec.profile_content_hash));
+        let evidence_json = serde_json::to_string(&ev)?;
         conn.execute(
             "INSERT OR REPLACE INTO profile_verifications
              (device_id, profile_id, transport_fingerprint, scan_id, confidence,
@@ -720,7 +726,15 @@ impl Storage {
 
     fn verification_from_row(r: &rusqlite::Row) -> rusqlite::Result<ProfileVerificationRecord> {
         let evidence_json: String = r.get(5)?;
-        let evidence: Vec<String> = serde_json::from_str(&evidence_json).unwrap_or_default();
+        let mut evidence: Vec<String> = serde_json::from_str(&evidence_json).unwrap_or_default();
+        let profile_content_hash = evidence
+            .iter()
+            .find_map(|e| {
+                e.strip_prefix("profile_content_hash:")
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_default();
+        evidence.retain(|e| !e.starts_with("profile_content_hash:"));
         Ok(ProfileVerificationRecord {
             device_id: r.get(0)?,
             profile_id: r.get(1)?,
@@ -730,6 +744,7 @@ impl Storage {
             evidence,
             verified_at: r.get(6)?,
             method: r.get(7)?,
+            profile_content_hash,
         })
     }
 
@@ -769,11 +784,11 @@ impl Storage {
     /// a verification row exists for it AND still matches its current
     /// profile + transport. This is the write-gate check the pipeline
     /// consults alongside the shipped `register_map_verified` flag.
-    pub fn device_map_verified(&self, dev: &DeviceConfig) -> bool {
+    pub fn device_map_verified(&self, dev: &DeviceConfig, profile_content_hash: &str) -> bool {
         self.profile_verification(&dev.id)
             .ok()
             .flatten()
-            .map(|rec| rec.matches_device(dev))
+            .map(|rec| rec.matches_device(dev) && rec.profile_content_hash == profile_content_hash)
             .unwrap_or(false)
     }
 
@@ -864,9 +879,8 @@ impl Storage {
 
     pub fn load_automation_rules(&self) -> Result<Vec<AutomationRule>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT rule_json FROM automation_rules ORDER BY priority ASC, id ASC",
-        )?;
+        let mut stmt =
+            conn.prepare("SELECT rule_json FROM automation_rules ORDER BY priority ASC, id ASC")?;
         let mut rows = stmt.query([])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
@@ -910,7 +924,13 @@ impl Storage {
         conn.execute(
             "INSERT INTO automation_audit_log (timestamp, rule_id, rule_name, event_kind, summary)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![Utc::now().to_rfc3339(), rule_id, rule_name, event_kind, summary],
+            params![
+                Utc::now().to_rfc3339(),
+                rule_id,
+                rule_name,
+                event_kind,
+                summary
+            ],
         )?;
         Ok(())
     }
@@ -1070,10 +1090,8 @@ mod tests {
 
     #[test]
     fn telemetry_retention_downsamples_old_rows_and_preserves_recent_raw_points() {
-        let tmp = std::env::temp_dir().join(format!(
-            "osp_retention_test_{}.db",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("osp_retention_test_{}.db", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
         let db = Storage::open(&tmp).unwrap();
 
@@ -1108,7 +1126,11 @@ mod tests {
         let mut batch = Vec::new();
         // 10 high-frequency raw points in old bucket A (avg pv = 1000..1900 -> 1450, max delta = 39)
         for i in 0..10 {
-            batch.push(make_snap(old_bucket_a + i * 2, 1000.0 + (i as f64) * 100.0, 30 + i as u16));
+            batch.push(make_snap(
+                old_bucket_a + i * 2,
+                1000.0 + (i as f64) * 100.0,
+                30 + i as u16,
+            ));
         }
         // 10 high-frequency raw points in old bucket B (pv = 2000)
         for i in 0..10 {
@@ -1125,8 +1147,14 @@ mod tests {
         assert_eq!(rep.downsampled_inserted, 2);
         assert!(rep.vacuumed);
 
-        let old_pts = db.query_history(old_bucket_a - 10, old_bucket_b + 300, 1).unwrap();
-        assert_eq!(old_pts.len(), 2, "Old raw rows must be collapsed into 2 five-minute buckets");
+        let old_pts = db
+            .query_history(old_bucket_a - 10, old_bucket_b + 300, 1)
+            .unwrap();
+        assert_eq!(
+            old_pts.len(),
+            2,
+            "Old raw rows must be collapsed into 2 five-minute buckets"
+        );
         assert_eq!(old_pts[0].ts, old_bucket_a);
         assert!((old_pts[0].pv_w - 1450.0).abs() < 1e-6);
         assert!((old_pts[0].cell_delta_mv - 39.0).abs() < 1e-6);
@@ -1134,7 +1162,11 @@ mod tests {
         assert!((old_pts[1].pv_w - 2000.0).abs() < 1e-6);
 
         let recent_pts = db.query_history(recent_base - 10, now_ts, 1).unwrap();
-        assert_eq!(recent_pts.len(), 5, "Recent (<30d) raw 2s points must be preserved");
+        assert_eq!(
+            recent_pts.len(),
+            5,
+            "Recent (<30d) raw 2s points must be preserved"
+        );
 
         // Second run is a no-op (no unnecessary SD-card rewrite)
         let rep2 = db.run_telemetry_retention(now_ts, 30, true).unwrap();
@@ -1201,6 +1233,7 @@ mod tests {
             evidence: vec!["holding@16384: 12/12 sane".into()],
             verified_at: "2026-12-07T00:00:00Z".into(),
             method: "live-scan".into(),
+            profile_content_hash: "testhash".into(),
         }
     }
 
@@ -1222,11 +1255,11 @@ mod tests {
                 unit_id: 1,
             },
         };
-        assert!(!db.device_map_verified(&dev));
+        assert!(!db.device_map_verified(&dev, "testhash"));
 
         let rec = test_verification_record(&dev.id);
         db.record_profile_verification(&rec).unwrap();
-        assert!(db.device_map_verified(&dev));
+        assert!(db.device_map_verified(&dev, "testhash"));
         assert_eq!(db.list_profile_verifications().unwrap().len(), 1);
 
         // Same device, different transport (port moved) -> no longer verified.
@@ -1236,12 +1269,12 @@ mod tests {
             port: 15021,
             unit_id: 1,
         };
-        assert!(!db.device_map_verified(&moved));
+        assert!(!db.device_map_verified(&moved, "testhash"));
 
         // Same transport, different profile -> no longer verified.
         let mut swapped = dev.clone();
         swapped.profile_id = "eg4_12000xp_luxpower".into();
-        assert!(!db.device_map_verified(&swapped));
+        assert!(!db.device_map_verified(&swapped, "testhash"));
 
         // A re-scan replaces the row (INSERT OR REPLACE).
         let mut rec2 = rec.clone();

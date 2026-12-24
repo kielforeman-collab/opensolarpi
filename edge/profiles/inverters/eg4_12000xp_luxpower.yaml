@@ -797,6 +797,8 @@ settings:
     address: 25
     data_type: u16
     scale: 0.1
+    min: 90
+    max: 240
     eeprom_cooldown_s: 30
     daily_write_limit: 24
 
@@ -808,6 +810,8 @@ settings:
     address: 26
     data_type: u16
     scale: 0.1
+    min: 100
+    max: 280
     eeprom_cooldown_s: 30
     daily_write_limit: 24
 
@@ -819,6 +823,8 @@ settings:
     address: 27
     data_type: u16
     scale: 0.01
+    min: 45
+    max: 60
     eeprom_cooldown_s: 30
     daily_write_limit: 24
 
@@ -830,6 +836,8 @@ settings:
     address: 28
     data_type: u16
     scale: 0.01
+    min: 50
+    max: 65
     eeprom_cooldown_s: 30
     daily_write_limit: 24
 

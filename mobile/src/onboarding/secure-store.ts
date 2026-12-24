@@ -109,9 +109,7 @@ export async function storeOwnerCredential(
       // Keychain unavailable (e.g. no lock screen set up): fall through to
       // Preferences rather than stranding the user mid-onboarding.
     }
-    const { Preferences } = await import('@capacitor/preferences');
-    await Preferences.set({ key: CREDENTIAL_KEY, value: JSON.stringify(full) });
-    return 'preferences';
+    throw new Error('Secure keychain unavailable — owner credential was not saved');
   }
 
   localStorage.setItem(CREDENTIAL_KEY, JSON.stringify(full));
@@ -130,7 +128,7 @@ export async function loadOwnerCredential(): Promise<OwnerCredential | null> {
       // URL as `server` (see storeOwnerCredential); the Preferences copy
       // holds only metadata (token blanked) so the app knows which entry
       // to ask the keychain for. getCredentials prompts biometrics.
-      if (meta.token) return meta; // 'preferences' tier fallback (see store)
+      if (meta.token) return null; // refuse legacy plaintext-tier token
       try {
         const { NativeBiometric } = await import('@capgo/capacitor-native-biometric');
         const creds = await NativeBiometric.getCredentials({ server: meta.baseUrl });

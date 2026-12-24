@@ -128,7 +128,20 @@ pub fn build_onboarding_payload(cfg: &opensolar_core::AppConfig) -> OnboardingPa
     payload
 }
 
-pub async fn get_setup_state(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+pub async fn get_setup_state(
+    State(state): State<Arc<SharedState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let loopback = state
+        .auth
+        .client_ip(peer, &headers)
+        .parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+        && !headers.contains_key("x-forwarded-for")
+        && !headers.contains_key("x-real-ip")
+        && !headers.contains_key("forwarded");
     let cfg = ensure_fresh_claim(&state).await;
     let claimed = cfg.remote.claimed;
     let owner_exists = state.auth.owner_exists().await;
@@ -145,7 +158,7 @@ pub async fn get_setup_state(State(state): State<Arc<SharedState>>) -> impl Into
     // flow also needs the expiry (shown honestly), the host/LAN IP,
     // and whether the Pi is on its setup hotspot — the Wi-Fi step
     // appears only then (Dec 11 2026 decision).
-    if !claimed {
+    if !claimed && loopback {
         let payload = build_onboarding_payload(&cfg);
         let wifi = opensolar_sys::detect_wifi_status(&cfg.appliance.softap_ssid_prefix, false);
         body["claim_code"] = serde_json::json!(cfg.remote.claim_code);
@@ -161,7 +174,23 @@ pub async fn get_setup_state(State(state): State<Arc<SharedState>>) -> impl Into
     Json(body)
 }
 
-pub async fn get_onboarding_qr_svg(State(state): State<Arc<SharedState>>) -> Response {
+pub async fn get_onboarding_qr_svg(
+    State(state): State<Arc<SharedState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let loopback = state
+        .auth
+        .client_ip(peer, &headers)
+        .parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+        && !headers.contains_key("x-forwarded-for")
+        && !headers.contains_key("x-real-ip")
+        && !headers.contains_key("forwarded");
+    if !loopback {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error":"Onboarding QR is available on the device screen only."}))).into_response();
+    }
     let cfg = ensure_fresh_claim(&state).await;
     if cfg.remote.claimed {
         return (

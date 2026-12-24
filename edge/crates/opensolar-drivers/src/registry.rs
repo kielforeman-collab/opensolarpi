@@ -63,6 +63,7 @@ impl ProfileRegistry {
         for raw in BUILTIN_PROFILES {
             let prof: DeviceProfile =
                 serde_yaml::from_str(raw).context("Failed parsing built-in YAML profile")?;
+            Self::validate_profile_yaml_ex(raw, false)?;
             reg.profiles.insert(prof.id.clone(), prof);
         }
 
@@ -86,6 +87,10 @@ impl ProfileRegistry {
                 let text = std::fs::read_to_string(&path)?;
                 match Self::validate_profile_yaml_ex(&text, true) {
                     Ok(prof) => {
+                        if self.profiles.contains_key(&prof.id) {
+                            tracing::warn!("Skipping custom profile {}: id collides with existing/built-in profile", prof.id);
+                            continue;
+                        }
                         tracing::info!(
                             "Loaded external profile {} from {}",
                             prof.id,
@@ -125,14 +130,42 @@ impl ProfileRegistry {
         raw_yaml: &str,
         is_custom_writable_dir: bool,
     ) -> Result<DeviceProfile> {
+        if raw_yaml.len() > 512 * 1024
+            || raw_yaml.contains("<<:")
+            || raw_yaml.matches('&').count() > 20
+        {
+            anyhow::bail!("Profile YAML too large or uses excessive anchors/aliases");
+        }
         let prof: DeviceProfile =
             serde_yaml::from_str(raw_yaml).context("YAML syntax or schema error")?;
+        {
+            let mut seen = std::collections::BTreeSet::new();
+            for s in &prof.settings {
+                if !seen.insert(s.key.clone()) {
+                    anyhow::bail!("Duplicate setting key {}", s.key);
+                }
+                if s.min.map(|v| !v.is_finite()).unwrap_or(false)
+                    || s.max.map(|v| !v.is_finite()).unwrap_or(false)
+                    || (!s.scale.is_finite() || s.scale == 0.0)
+                {
+                    anyhow::bail!("Setting {} has non-finite bound/scale", s.key);
+                }
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for m in &prof.metrics {
+                if !seen.insert(m.field.clone()) {
+                    anyhow::bail!("Duplicate metric {}", m.field);
+                }
+            }
+        }
         if prof.id.trim().is_empty()
             || prof.id.contains('/')
             || prof.id.contains("..")
             || prof.id.contains(' ')
         {
-            anyhow::bail!("Profile `id` must be a non-empty slug without spaces or path separators");
+            anyhow::bail!(
+                "Profile `id` must be a non-empty slug without spaces or path separators"
+            );
         }
         if prof.register_map_verified && is_custom_writable_dir {
             anyhow::bail!(
@@ -204,10 +237,7 @@ impl ProfileRegistry {
         }
         for block in &prof.settings_blocks {
             if block.space != opensolar_core::RegisterSpace::Holding {
-                anyhow::bail!(
-                    "Settings block `{}` must use `space: holding`",
-                    block.name
-                );
+                anyhow::bail!("Settings block `{}` must use `space: holding`", block.name);
             }
             if block.count == 0 || block.count > 125 {
                 anyhow::bail!(
@@ -420,7 +450,10 @@ settings:
         assert!(ProfileRegistry::validate_profile_yaml_ex(&bad_bounds, false).is_err());
 
         // Setting with scale == 0 MUST fail
-        let zero_scale = base_ok.replace("    scale: 1.0\n    min: 0.0", "    scale: 0.0\n    min: 0.0");
+        let zero_scale = base_ok.replace(
+            "    scale: 1.0\n    min: 0.0",
+            "    scale: 0.0\n    min: 0.0",
+        );
         assert!(ProfileRegistry::validate_profile_yaml_ex(&zero_scale, false).is_err());
 
         // Setting address outside declared read_block MUST fail

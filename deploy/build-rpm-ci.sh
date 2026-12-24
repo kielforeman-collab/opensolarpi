@@ -18,7 +18,7 @@ dnf install -y --setopt=install_weak_deps=False \
   gcc rust cargo nodejs npm rpm-build systemd-rpm-macros pkg-config
 
 cd web
-npm ci || npm install
+npm ci
 npm run build
 cd ..
 

@@ -6,8 +6,8 @@ const config: CapacitorConfig = {
   webDir: '../web/build',
   server: {
     // Allow direct LAN HTTP connections to http://opensolar.local:8080 and 192.168.x.x Pis
-    cleartext: true,
-    androidScheme: 'http'
+    cleartext: false,
+    androidScheme: 'https'
   },
   plugins: {
     PushNotifications: {
@@ -26,7 +26,7 @@ const config: CapacitorConfig = {
     contentInset: 'automatic'
   },
   android: {
-    allowMixedContent: true
+    allowMixedContent: false
   }
 };
 

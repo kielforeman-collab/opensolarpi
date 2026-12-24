@@ -579,6 +579,7 @@ fn run_ota_sign_manifest(
         released_at: chrono::Utc::now().to_rfc3339(),
         release_notes: format!("OpenSolarPi {}", version.trim()),
         signature_b64: String::new(),
+        arch: std::env::consts::ARCH.into(),
     };
     opensolar_sys::sign_ota_manifest(&mut manifest, &sk);
     // Self-check before writing anything: the manifest must verify against

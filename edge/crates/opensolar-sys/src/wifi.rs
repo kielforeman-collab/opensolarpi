@@ -92,52 +92,37 @@ pub fn detect_wifi_status(softap_prefix: &str, ble_enabled: bool) -> WifiProvisi
 /// Provisions Wi-Fi credentials via NetworkManager (`nmcli`) or writes a fallback profile under
 /// `<data_dir>/sys/wifi-provisioning.json` when running in dev/container environments.
 pub fn provision_wifi(data_dir: &Path, req: &WifiProvisionRequest) -> Result<WifiProvisionResult> {
-    if req.ssid.trim().is_empty() {
+    if req.ssid.trim().is_empty()
+        || req.ssid.trim().starts_with('-')
+        || req.password.starts_with('-')
+        || req.ssid.chars().any(|c| c.is_control())
+    {
         anyhow::bail!("Wi-Fi SSID cannot be empty");
     }
 
-    let nmcli_out = Command::new("nmcli")
-        .args([
-            "device",
-            "wifi",
-            "connect",
-            req.ssid.trim(),
-            "password",
-            &req.password,
-        ])
-        .output();
-
-    if let Ok(out) = nmcli_out {
-        if out.status.success() {
-            return Ok(WifiProvisionResult {
-                applied_live: true,
-                ssid: req.ssid.clone(),
-                message: format!(
-                    "Connected to Wi-Fi SSID `{}` via NetworkManager. SoftAP will shut down automatically.",
-                    req.ssid
-                ),
-            });
-        }
-    }
-
-    // Store sanitized provisioning intent (without plaintext PSK in logs) for appliance boot helper
+    // Never put the PSK on nmcli argv (visible in /proc). Persist 0600 for the boot helper.
+    // Store provisioning intent provisioning intent (without plaintext PSK in logs) for appliance boot helper
     let sys_dir = data_dir.join("sys");
     std::fs::create_dir_all(&sys_dir)?;
     let record = serde_json::json!({
         "ssid": req.ssid,
+        "password": req.password,
         "country": req.country.clone().unwrap_or_else(|| "US".into()),
         "configured_at": chrono::Utc::now().to_rfc3339(),
     });
-    std::fs::write(
-        sys_dir.join("wifi-provisioning.json"),
-        serde_json::to_string_pretty(&record)?,
-    )?;
+    let prov_path = sys_dir.join("wifi-provisioning.json");
+    std::fs::write(&prov_path, serde_json::to_string_pretty(&record)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&prov_path, std::fs::Permissions::from_mode(0o600));
+    }
 
     Ok(WifiProvisionResult {
         applied_live: false,
         ssid: req.ssid.clone(),
         message: format!(
-            "Saved Wi-Fi provisioning profile for `{}` (nmcli unavailable in non-Pi host). On the Pi SD image, opensolar-softap applies this automatically.",
+            "Saved Wi-Fi provisioning profile for `{}` (0600, PSK never on argv). Applies on next boot/helper run.",
             req.ssid
         ),
     })
