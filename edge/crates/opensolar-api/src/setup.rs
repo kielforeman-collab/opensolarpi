@@ -6,9 +6,10 @@
 //!   while unclaimed.
 //! - `GET /api/v1/setup/onboarding-qr.svg` — public while unclaimed;
 //!   renders the versioned plain-link setup QR
-//!   (`http://<lan-ip>:8080/setup?...`) at error-correction H.
-//! - `POST /api/v1/setup/claim` — public, LAN/SoftAP only, never via
-//!   remote access. The phone presents the 8-char claim code (scanned or typed)
+//!   (`http://<lan-ip>:<serving-port>/setup?...`) at error-correction H.
+//! - `POST /api/v1/setup/claim` — public, LAN/SoftAP or tailnet
+//!   (100.64/10) while unclaimed, never via the public internet.
+//!   The phone presents the 8-char claim code (scanned or typed)
 //!   plus its device public key; the daemon verifies it, marks the site
 //!   claimed, rotates the code (single-use), and mints the owner's
 //!   device-bound credential behind the scenes.
@@ -104,7 +105,10 @@ pub async fn ensure_fresh_claim(state: &Arc<SharedState>) -> opensolar_core::App
 /// Builds the current onboarding payload. Its `exp` is the claim
 /// code's own expiry (10-minute rotation), not a fresh window per
 /// render — the QR on screen and the code under it die together.
-pub fn build_onboarding_payload(cfg: &opensolar_core::AppConfig) -> OnboardingPayload {
+pub fn build_onboarding_payload(
+    cfg: &opensolar_core::AppConfig,
+    serving_port: u16,
+) -> OnboardingPayload {
     let ttl = if cfg.remote.claim_expires_at_unix > 0 {
         (cfg.remote.claim_expires_at_unix - now_unix()).max(0)
     } else {
@@ -125,7 +129,9 @@ pub fn build_onboarding_payload(cfg: &opensolar_core::AppConfig) -> OnboardingPa
     if cfg.remote.claim_expires_at_unix > 0 {
         payload.exp = cfg.remote.claim_expires_at_unix;
     }
-    payload
+    // The QR link must use the port the daemon actually bound
+    // (e.g. 18081), never a hardcoded 8080.
+    payload.with_port(serving_port)
 }
 
 pub async fn get_setup_state(
@@ -159,12 +165,13 @@ pub async fn get_setup_state(
     // and whether the Pi is on its setup hotspot — the Wi-Fi step
     // appears only then (Dec 11 2026 decision).
     if !claimed && loopback {
-        let payload = build_onboarding_payload(&cfg);
+        let payload = build_onboarding_payload(&cfg, state.serving_port());
         let wifi = opensolar_sys::detect_wifi_status(&cfg.appliance.softap_ssid_prefix, false);
         body["claim_code"] = serde_json::json!(cfg.remote.claim_code);
         body["claim_expires_at_unix"] = serde_json::json!(cfg.remote.claim_expires_at_unix);
         body["onboarding_uri"] = serde_json::json!(payload.to_uri());
         body["onboarding_payload"] = serde_json::json!(payload.to_uri());
+        body["serving_port"] = serde_json::json!(payload.serving_port());
         body["host"] = serde_json::json!(payload.host);
         body["lan_ip"] = serde_json::json!(payload.ip);
         body["softap_active"] = serde_json::json!(wifi.softap_active);
@@ -201,7 +208,7 @@ pub async fn get_onboarding_qr_svg(
         )
             .into_response();
     }
-    let payload = build_onboarding_payload(&cfg);
+    let payload = build_onboarding_payload(&cfg, state.serving_port());
     match render_onboarding_qr_svg(&payload) {
         Ok(svg) => (
             [(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")],
@@ -249,21 +256,45 @@ pub async fn post_setup_claim(
     headers: HeaderMap,
     Json(req): Json<ClaimRequest>,
 ) -> Response {
-    // Claims are accepted only from the local network (loopback, RFC1918
-    // private, or link-local — see `is_local_request`). There is no relay
-    // or remote proxy anymore that could forward a claim: the old
-    // tunnel-token guard is gone with the relay, and this LAN check is
-    // now the only gate. Note it also rejects tailnet (100.64/10) peers —
-    // CGNAT space is not RFC1918 — so a claim over Tailscale is refused
-    // exactly like any other non-LAN source.
-    if !state.auth.is_local_request(peer, &headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": "Owner claims are accepted from the local network only.",
-            })),
-        )
-            .into_response();
+    // Claims are accepted from the local network (loopback, RFC1918
+    // private, or link-local) and — while the device is unclaimed —
+    // from tailnet peers (100.64/10 CGNAT, WireGuard-authenticated
+    // by Tailscale): pairing over your own tailnet is a first-class
+    // path. The single-use rotating claim code from the device
+    // screen is still required either way. When a tailnet owner
+    // login is configured, `tailscale whois` must resolve the peer
+    // to that login (and a verified owner may also re-pair). Public
+    // internet sources are always refused. See
+    // `EdgeAuthManager::claim_source_allowed`.
+    let local = state.auth.is_local_request(peer, &headers);
+    if !local {
+        let claimed = state.config.read().await.remote.claimed;
+        let tailnet = state
+            .auth
+            .claim_peer_ip(peer, &headers)
+            .map(crate::auth::EdgeAuthManager::is_tailnet_ip)
+            .unwrap_or(false);
+        let whois_owner = if tailnet && state.auth.tailnet_identity_configured() {
+            let auth = Arc::clone(&state.auth);
+            let peer_ip = state.auth.claim_peer_ip(peer, &headers).unwrap();
+            Some(
+                tokio::task::spawn_blocking(move || auth.verify_tailnet_owner(peer_ip))
+                    .await
+                    .unwrap_or(false),
+            )
+        } else {
+            None
+        };
+        if !crate::auth::EdgeAuthManager::claim_source_allowed(local, tailnet, claimed, whois_owner)
+        {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "Owner claims are accepted from the local network or your tailnet only.",
+                })),
+            )
+                .into_response();
+        }
     }
 
     let ip_key = format!("ip:{}", state.auth.client_ip(peer, &headers));

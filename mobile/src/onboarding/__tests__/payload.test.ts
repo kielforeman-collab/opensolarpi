@@ -26,7 +26,8 @@ describe('parseOnboardingPayload', () => {
       siteName: 'Home',
       devicePublicKey: 'ed25519:AAA',
       claimCode: 'OSP-ABCD-EFGH',
-      exp: 1795003600
+      exp: 1795003600,
+      port: 8080
     });
   });
 
@@ -34,6 +35,19 @@ describe('parseOnboardingPayload', () => {
     expect(parseOnboardingPayload(LEGACY_GOOD, NOW)).toEqual(
       parseOnboardingPayload(GOOD, NOW)
     );
+  });
+
+  it('accepts a non-default serving port and uses it for base URLs', () => {
+    const p = parseOnboardingPayload(
+      GOOD.replace(':8080/', ':18081/') + '&port=18081',
+      NOW
+    );
+    expect(p.port).toBe(18081);
+    expect(payloadBaseUrl(p)).toBe('http://opensolar.local:18081');
+    expect(payloadBaseUrlCandidates(p)).toEqual([
+      'http://opensolar.local:18081',
+      'http://192.168.1.42:18081'
+    ]);
   });
 
   it('accepts a host-only payload (mDNS fallback path)', () => {

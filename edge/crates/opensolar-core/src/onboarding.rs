@@ -6,7 +6,7 @@
 //! test showed a custom `osp://` scheme scans as "app not found" on a
 //! phone with no app installed):
 //! ```text
-//! http://<lan-ip>:8080/setup?v=1&host=opensolar.local&ip=<lan-ip>
+//! http://<lan-ip>:<serving-port>/setup?v=1&host=opensolar.local&ip=<lan-ip>
 //!     &site=<site-id>&pub=<ed25519 device key>&claim=OSP-XXXX-XXXX
 //!     &exp=<unix-expiry>
 //! ```
@@ -47,7 +47,10 @@ pub const ONBOARDING_PAYLOAD_TTL_SECS: i64 = 900;
 /// [`OnboardingPayload::parse`] still accepts it.
 pub const ONBOARDING_LEGACY_URI_SCHEME: &str = "osp://onboard";
 
-/// Port the daemon serves the PWA on; the QR link points here.
+/// Default port the daemon serves the PWA on. The QR link must carry
+/// the daemon's *actual* serving port (see
+/// [`OnboardingPayload::with_port`]) — this is only the fallback for
+/// payloads that do not name one (legacy `osp://` codes, defaults).
 pub const ONBOARDING_SETUP_PORT: u16 = 8080;
 
 /// Path of the daemon-served setup screen the QR link opens.
@@ -74,13 +77,8 @@ pub fn normalize_claim_code(input: &str) -> Result<String, String> {
             bare.len()
         ));
     }
-    if !bare
-        .bytes()
-        .all(|b| CLAIM_CODE_ALPHABET.contains(&b))
-    {
-        return Err(
-            "claim code uses only 2-9 and A-Z except I and O".into(),
-        );
+    if !bare.bytes().all(|b| CLAIM_CODE_ALPHABET.contains(&b)) {
+        return Err("claim code uses only 2-9 and A-Z except I and O".into());
     }
     Ok(format!("OSP-{}-{}", &bare[..4], &bare[4..]))
 }
@@ -153,6 +151,15 @@ pub struct OnboardingPayload {
     pub claim_code: String,
     /// Unix expiry of this rendered payload.
     pub exp: i64,
+    /// Port the daemon is actually serving on; the QR link authority
+    /// uses it. Defaults to [`ONBOARDING_SETUP_PORT`] for payloads
+    /// that predate the field.
+    #[serde(default = "default_setup_port")]
+    pub port: u16,
+}
+
+fn default_setup_port() -> u16 {
+    ONBOARDING_SETUP_PORT
 }
 
 impl OnboardingPayload {
@@ -177,11 +184,32 @@ impl OnboardingPayload {
             device_public_key: device_public_key.into(),
             claim_code: claim_code.into(),
             exp: Utc::now().timestamp() + ttl_secs.unwrap_or(ONBOARDING_PAYLOAD_TTL_SECS),
+            port: ONBOARDING_SETUP_PORT,
+        }
+    }
+
+    /// Sets the daemon's actual serving port for the QR link. Port 0
+    /// (unknown / not yet bound) keeps the default. Callers that know
+    /// the bind address MUST pass it: a daemon on e.g. 18081 that
+    /// renders an :8080 QR sends the phone to a dead port.
+    pub fn with_port(mut self, port: u16) -> Self {
+        if port != 0 {
+            self.port = port;
+        }
+        self
+    }
+
+    /// Effective serving port (0 in a hand-built payload = default).
+    pub fn serving_port(&self) -> u16 {
+        if self.port == 0 {
+            ONBOARDING_SETUP_PORT
+        } else {
+            self.port
         }
     }
 
     /// Serializes to the canonical plain web link
-    /// `http://<ip-or-host>:8080/setup?...` a phone camera can open
+    /// `http://<ip-or-host>:<serving-port>/setup?...` a phone camera can open
     /// with no app installed. The pairing parameters are unchanged
     /// from the legacy `osp://onboard` form.
     pub fn to_uri(&self) -> String {
@@ -200,19 +228,28 @@ impl OnboardingPayload {
         if let Some(name) = &self.site_name {
             q.push_str(&format!("&name={}", percent_encode(name)));
         }
+        // Non-default port also rides in the query so parsers that
+        // only see the parameters (legacy form, typed fallback) still
+        // reach the right port.
+        if self.serving_port() != ONBOARDING_SETUP_PORT {
+            q.push_str(&format!("&port={}", self.serving_port()));
+        }
         // Authority: LAN IP when known (reachable even where mDNS is
         // not), else the mDNS host. Both stay in the query as well so
         // parsers keep the full reach-order information.
         let authority = self.ip.as_deref().unwrap_or(&self.host);
-        format!("http://{authority}:{ONBOARDING_SETUP_PORT}{ONBOARDING_SETUP_PATH}?{q}")
+        format!(
+            "http://{authority}:{}{ONBOARDING_SETUP_PATH}?{q}",
+            self.serving_port()
+        )
     }
 
     /// Parses and validates an onboarding payload: the canonical plain
-    /// link `http://<ip-or-host>:8080/setup?...`, or the legacy
+    /// link `http://<ip-or-host>:<port>/setup?...` (any serving port), or the legacy
     /// `osp://onboard?...` form. Rejects unknown versions, malformed
     /// claim codes, missing required fields, and expired payloads.
     pub fn parse(uri: &str) -> Result<Self, String> {
-        let query = extract_query(uri)?;
+        let (query, authority_port) = extract_query(uri)?;
 
         let mut get = |key: &str| -> Option<String> {
             query.split('&').find_map(|pair| {
@@ -256,6 +293,27 @@ impl OnboardingPayload {
             return Err("onboarding payload has expired — rescan the QR code".into());
         }
 
+        // Port: the link authority wins; `port=` (emitted for
+        // non-default ports) covers the legacy form. A mismatch is a
+        // tampered/confused payload — reject rather than guess.
+        let query_port = match get("port") {
+            Some(raw) => Some(
+                raw.parse::<u16>()
+                    .ok()
+                    .filter(|p| *p != 0)
+                    .ok_or_else(|| "onboarding payload 'port' is not a valid port".to_string())?,
+            ),
+            None => None,
+        };
+        let port = match (authority_port, query_port) {
+            (Some(a), Some(q)) if a != q => {
+                return Err("onboarding payload port mismatch".into());
+            }
+            (Some(a), _) => a,
+            (None, Some(q)) => q,
+            (None, None) => ONBOARDING_SETUP_PORT,
+        };
+
         Ok(Self {
             version,
             host,
@@ -265,17 +323,21 @@ impl OnboardingPayload {
             device_public_key,
             claim_code,
             exp,
+            port,
         })
     }
 }
 
-/// Extracts the query string from either payload form, validating the
-/// envelope: legacy `osp://onboard?...`, or
-/// `http://<authority>:8080/setup?...` with a non-empty authority.
-fn extract_query(uri: &str) -> Result<&str, String> {
+/// Extracts the query string and the link-authority port (when the
+/// plain-link form carries one), validating the envelope: legacy
+/// `osp://onboard?...` (no authority port), or
+/// `http://<authority>:<port>/setup?...` with a non-empty authority
+/// and any valid serving port — the daemon is not always on 8080.
+fn extract_query(uri: &str) -> Result<(&str, Option<u16>), String> {
     if let Some(rest) = uri.strip_prefix(ONBOARDING_LEGACY_URI_SCHEME) {
         return rest
             .strip_prefix('?')
+            .map(|q| (q, None))
             .ok_or_else(|| "onboarding payload has no query string".to_string());
     }
     let (base, query) = uri
@@ -283,13 +345,20 @@ fn extract_query(uri: &str) -> Result<&str, String> {
         .ok_or_else(|| "onboarding payload has no query string".to_string())?;
     let authority = base
         .strip_prefix("http://")
-        .and_then(|rest| rest.strip_suffix(ONBOARDING_SETUP_PATH))
-        .and_then(|rest| rest.strip_suffix(&format!(":{ONBOARDING_SETUP_PORT}")))
-        .filter(|a| !a.is_empty() && !a.contains(['/', ':', '@']));
-    match authority {
-        Some(_) => Ok(query),
+        .and_then(|rest| rest.strip_suffix(ONBOARDING_SETUP_PATH));
+    let parsed = authority.and_then(|rest| {
+        let (host, port) = rest.rsplit_once(':')?;
+        let port: u16 = port.parse().ok().filter(|p| *p != 0)?;
+        // Host is a hostname / IPv4, or a bracketed IPv6 literal.
+        let host_ok = !host.is_empty()
+            && !host.contains(['/', '@'])
+            && (!host.contains(':') || (host.starts_with('[') && host.ends_with(']')));
+        host_ok.then_some(port)
+    });
+    match parsed {
+        Some(port) => Ok((query, Some(port))),
         None => Err(format!(
-            "onboarding payload must be http://<host>:{ONBOARDING_SETUP_PORT}{ONBOARDING_SETUP_PATH}?... (or legacy {ONBOARDING_LEGACY_URI_SCHEME}?...)"
+            "onboarding payload must be http://<host>:<port>{ONBOARDING_SETUP_PATH}?... (or legacy {ONBOARDING_LEGACY_URI_SCHEME}?...)"
         )),
     }
 }
@@ -361,6 +430,31 @@ mod tests {
     }
 
     #[test]
+    fn non_default_serving_port_round_trips() {
+        // Daemon serving on e.g. 18081: the QR must point there, not
+        // at the 8080 default, and parsers must recover the port.
+        let p = sample().with_port(18081);
+        let uri = p.to_uri();
+        assert!(
+            uri.starts_with("http://192.168.1.42:18081/setup?v=1&"),
+            "unexpected payload link: {uri}"
+        );
+        assert!(uri.contains("&port=18081"), "port param missing: {uri}");
+        assert_eq!(OnboardingPayload::parse(&uri).unwrap(), p);
+        // Legacy form keeps the port via the query parameter.
+        let legacy = uri.replacen("http://192.168.1.42:18081/setup", "osp://onboard", 1);
+        assert_eq!(OnboardingPayload::parse(&legacy).unwrap().port, 18081);
+        // Port 0 = unknown: default stands, no port parameter emitted.
+        let d = sample().with_port(0);
+        assert_eq!(d.serving_port(), ONBOARDING_SETUP_PORT);
+        assert!(!d.to_uri().contains("&port="));
+        // Authority/query port mismatch and junk ports are rejected.
+        assert!(OnboardingPayload::parse(&uri.replacen(":18081/", ":8080/", 1)).is_err());
+        assert!(OnboardingPayload::parse(&uri.replacen(":18081/", ":0/", 1)).is_err());
+        assert!(OnboardingPayload::parse(&uri.replacen(":18081/", ":99999/", 1)).is_err());
+    }
+
+    #[test]
     fn parse_still_accepts_legacy_osp_scheme() {
         let p = sample();
         let legacy = p
@@ -411,7 +505,10 @@ mod tests {
             "OSP-2345-6789"
         );
         assert_eq!(normalize_claim_code("23456789").unwrap(), "OSP-2345-6789");
-        assert_eq!(normalize_claim_code(" 2345 6789 ").unwrap(), "OSP-2345-6789");
+        assert_eq!(
+            normalize_claim_code(" 2345 6789 ").unwrap(),
+            "OSP-2345-6789"
+        );
         assert!(normalize_claim_code("OSP-2345-678").is_err());
         assert!(normalize_claim_code("OSP-2345-678O").is_err());
         assert!(normalize_claim_code("OSP-2345-678I").is_err());

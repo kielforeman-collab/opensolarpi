@@ -18,11 +18,13 @@
     changeOsPassword,
     checkOtaUpdates,
     deleteCustomProfile,
+    deleteGoogleConfig,
     disableEdgeTotp,
     enableEdgeTotp,
     fetchConfigDefaults,
     fetchCustomProfiles,
     fetchEdgeAuthStatus,
+    fetchGoogleConfig,
     fetchMqttBridge,
     fetchPairedDevices,
     fetchSysStatus,
@@ -32,6 +34,7 @@
     revokeTotpRecoveryCodes,
     rollbackOtaVersion,
     rotateOtaKey,
+    saveGoogleConfig,
     saveConfig,
     saveOffGridConfig,
     setupEdgeAdmin,
@@ -46,6 +49,7 @@
     CustomProfileEntry,
     DeviceConfig,
     DeviceProfileSummary,
+    GoogleConfigInfo,
     PairedDeviceInfo,
     SiteSnapshot,
     TotpRecoveryCodeInfo
@@ -178,6 +182,88 @@
   let recoveryNewCodes = $state<string[] | null>(null);
   let recoveryCopied = $state(false);
   let recoveryMsg = $state<string | null>(null);
+
+  // Google sign-in client config (Settings-saved; secret never returned).
+  let googleConfig = $state<GoogleConfigInfo | null>(null);
+  let googleClientId = $state('');
+  let googleClientSecret = $state('');
+  let googleRedirectUris = $state('');
+  let googleAllowedEmail = $state('');
+  let googleMsg = $state<string | null>(null);
+
+  function applyGoogleConfig(info: GoogleConfigInfo) {
+    googleConfig = info;
+    googleClientId = info.client_id ?? '';
+    googleClientSecret = '';
+    googleRedirectUris = info.redirect_uris.join('\n');
+    googleAllowedEmail = info.allowed_email ?? '';
+  }
+
+  async function refreshGoogleConfig() {
+    try {
+      applyGoogleConfig(await fetchGoogleConfig());
+    } catch {
+      googleConfig = null;
+    }
+  }
+
+  /** The redirect URI for the address this UI is open at right now. */
+  function currentGoogleRedirectUri(): string {
+    return `${location.origin}/api/v1/auth/google/callback`;
+  }
+
+  function addCurrentGoogleRedirectUri() {
+    const uri = currentGoogleRedirectUri();
+    const lines = googleRedirectUris.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (!lines.includes(uri)) lines.push(uri);
+    googleRedirectUris = lines.join('\n');
+  }
+
+  async function handleSaveGoogleConfig() {
+    if (busy) return;
+    const redirectUris = googleRedirectUris
+      .split(/[\n,;]/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (!googleClientId.trim() || redirectUris.length === 0) {
+      googleMsg = 'Enter the client ID and at least one redirect URI.';
+      return;
+    }
+    busy = true;
+    googleMsg = null;
+    try {
+      const info = await saveGoogleConfig({
+        clientId: googleClientId,
+        clientSecret: googleClientSecret,
+        redirectUris,
+        allowedEmail: googleAllowedEmail
+      });
+      applyGoogleConfig(info);
+      googleMsg =
+        'Google sign-in configured — the “Sign in with Google” button is now available. Register every redirect URI above in Google Cloud Console too.';
+    } catch (e: any) {
+      googleMsg = e?.message ?? 'Could not save the Google config.';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleDeleteGoogleConfig() {
+    if (busy) return;
+    busy = true;
+    googleMsg = null;
+    try {
+      const info = await deleteGoogleConfig();
+      applyGoogleConfig(info);
+      googleMsg = info.configured
+        ? 'Saved config removed — the environment fallback is now in effect.'
+        : 'Google sign-in config removed — the sign-in button is hidden again.';
+    } catch (e: any) {
+      googleMsg = e?.message ?? 'Could not remove the Google config.';
+    } finally {
+      busy = false;
+    }
+  }
 
   // Device passwords (Phase 2 #15): OS user + setup hotspot, changed
   // from the UI instead of a terminal. Both re-authenticate with the
@@ -388,6 +474,7 @@
 
   onMount(() => {
     refreshTotpStatus();
+    refreshGoogleConfig();
   });
 
   function handleTotpEnabled(freshToken?: string) {
@@ -2589,6 +2676,114 @@
       </div>
       {#if securityMsg}
         <p class="kpi-meta" style="margin-top:10px; margin-bottom:0;">{securityMsg}</p>
+      {/if}
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Google Sign-In</h2>
+          <div class="panel-sub">
+            Optional online sign-in with your Google account (the Gmail
+            address is the username; offline, the local password still
+            works). Create an OAuth <em>Web application</em> client in
+            Google Cloud Console, register each redirect URI below there,
+            then enter the client ID and secret here. The secret is stored
+            encrypted on this device and is never shown again.
+            <span class="mono">OPENSOLAR_GOOGLE_*</span> environment
+            variables still work as a fallback when nothing is saved here.
+          </div>
+        </div>
+      </div>
+      {#if googleConfig === null}
+        <p class="kpi-meta">Loading Google sign-in config…</p>
+      {:else}
+        <p class="kpi-meta" style="margin-bottom:10px;">
+          {#if googleConfig.configured && googleConfig.source === 'stored'}
+            Google sign-in is <strong style="color:var(--battery);">configured</strong>
+            from Settings — the sign-in button is shown.
+          {:else if googleConfig.configured}
+            Google sign-in is <strong style="color:var(--battery);">configured</strong>
+            via environment variables. Saving here takes precedence.
+          {:else}
+            Google sign-in is <strong>not configured</strong> — the sign-in
+            button stays hidden until you save a client below.
+          {/if}
+        </p>
+        <div style="display:grid; gap:10px;">
+          <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
+            <div class="field" style="flex:1; min-width:220px;">
+              <label for="google-client-id">Google client ID</label>
+              <input
+                id="google-client-id"
+                class="input mono"
+                type="text"
+                autocomplete="off"
+                placeholder="…apps.googleusercontent.com"
+                bind:value={googleClientId}
+              />
+            </div>
+            <div class="field" style="flex:1; min-width:220px;">
+              <label for="google-client-secret">Google client secret</label>
+              <input
+                id="google-client-secret"
+                class="input"
+                type="password"
+                autocomplete="new-password"
+                placeholder={googleConfig.source === 'stored' && googleConfig.client_secret_configured
+                  ? 'Saved — leave blank to keep it'
+                  : '••••••••••••'}
+                bind:value={googleClientSecret}
+              />
+            </div>
+            <div class="field" style="flex:1; min-width:220px;">
+              <label for="google-allowed-email">Allowed Gmail (optional)</label>
+              <input
+                id="google-allowed-email"
+                class="input"
+                type="email"
+                autocomplete="off"
+                placeholder="you@gmail.com"
+                bind:value={googleAllowedEmail}
+              />
+            </div>
+          </div>
+          <div class="field">
+            <label for="google-redirect-uris">
+              Redirect URIs — one per line (tailnet, localhost, LAN…)
+            </label>
+            <textarea
+              id="google-redirect-uris"
+              class="input mono"
+              rows="3"
+              style="width:100%; resize:vertical; box-sizing:border-box;"
+              placeholder="https://your-pi.your-tailnet.ts.net/api/v1/auth/google/callback"
+              bind:value={googleRedirectUris}
+            ></textarea>
+          </div>
+          <p class="kpi-meta" style="margin:0;">
+            Sign-in uses the URI matching the address you open this UI at,
+            so add one per address (each must also be registered in Google
+            Cloud Console). This address:
+            <span class="mono">{currentGoogleRedirectUri()}</span>
+          </p>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn" onclick={handleSaveGoogleConfig} disabled={busy || !googleClientId.trim()}>
+              Save Google Sign-In
+            </button>
+            <button class="btn" onclick={addCurrentGoogleRedirectUri} disabled={busy}>
+              Add This Address
+            </button>
+            {#if googleConfig.source === 'stored'}
+              <button class="btn" onclick={handleDeleteGoogleConfig} disabled={busy}>
+                Remove Saved Config
+              </button>
+            {/if}
+          </div>
+          {#if googleMsg}
+            <p class="kpi-meta" style="margin:0;">{googleMsg}</p>
+          {/if}
+        </div>
       {/if}
     </section>
 

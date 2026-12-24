@@ -4,7 +4,7 @@
 //! site is claimed. Two QRs, both EcLevel H with the UFP centre emblem
 //! (see `auth::qr_image_with_logo`):
 //! - Left: the onboarding payload (plain link
-//!   `http://<lan-ip>:8080/setup?v=1&host=…&ip=…&site=…&pub=…
+//!   `http://<lan-ip>:<serving-port>/setup?v=1&host=…&ip=…&site=…&pub=…
 //!   &claim=OSP-XXXX-XXXX&exp=…`, openable by any phone camera) +
 //!   the 8-char claim code in
 //!   large type as the no-camera fallback.
@@ -18,7 +18,7 @@
 //! - `GET /api/v1/setup/state` ->
 //!   `{claimed, owner_exists, setup_required, site_id, site_name,
 //!     claim_code?, onboarding_uri?}` — the URI is the canonical
-//!   `http://<lan-ip>:8080/setup?v=1&host=…&site=…&pub=…&claim=…&exp=…&ip=…`
+//!   `http://<lan-ip>:<serving-port>/setup?v=1&host=…&site=…&pub=…&claim=…&exp=…&ip=…`
 //!   (optional `&name=…`), fresh 15-minute expiry per call.
 //! - `POST /api/v1/remote/tailscale/login/start` `{}` and
 //!   `GET /api/v1/remote/tailscale/login/status` ->
@@ -157,14 +157,16 @@ pub fn build_onboarding_payload(
     pubkey: &str,
     claim: &str,
     exp_unix: u64,
+    port: u16,
 ) -> String {
+    let port = if port == 0 { 8080 } else { port };
     // Plain web link (Dec 7 phone test: a custom osp:// scheme scans
     // as "app not found" with no app installed). Authority is the LAN
     // IP when known, else the mDNS host — same rule as the daemon's
     // OnboardingPayload::to_uri.
     let authority = if ip.is_empty() { host } else { ip };
     let mut uri = format!(
-        "http://{authority}:8080/setup?v=1&host={}&site={}&pub={}&claim={}&exp={}",
+        "http://{authority}:{port}/setup?v=1&host={}&site={}&pub={}&claim={}&exp={}",
         api::url_encode(host),
         api::url_encode(site),
         api::url_encode(pubkey),
@@ -174,11 +176,14 @@ pub fn build_onboarding_payload(
     if !ip.is_empty() {
         uri.push_str(&format!("&ip={}", api::url_encode(ip)));
     }
+    if port != 8080 {
+        uri.push_str(&format!("&port={port}"));
+    }
     uri
 }
 
 /// Rewrite a legacy `osp://onboard?...` payload (older daemon) as the
-/// plain web link `http://<ip-or-host>:8080/setup?...` (Dec 7 phone
+/// plain web link `http://<ip-or-host>:<port>/setup?...` (Dec 7 phone
 /// test: osp:// scans as "app not found"). http(s) passes through.
 pub fn normalize_onboarding_uri(uri: &str) -> String {
     let Some(query) = uri.strip_prefix("osp://onboard?") else {
@@ -195,7 +200,12 @@ pub fn normalize_onboarding_uri(uri: &str) -> String {
         .filter(|s| !s.is_empty())
         .or_else(|| param("host"))
         .unwrap_or_else(|| "opensolar.local".to_string());
-    format!("http://{authority}:8080/setup?{query}")
+    // Serving port rides in `port=` for non-default daemons.
+    let port = param("port")
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|p| *p != 0)
+        .unwrap_or(8080);
+    format!("http://{authority}:{port}/setup?{query}")
 }
 
 /// True when two payloads differ only in the `exp=` value.
@@ -220,12 +230,18 @@ fn is_not_found(err: &str) -> bool {
     err.contains("HTTP 404")
 }
 
-/// Split a `lan_hint` like `http://192.168.1.42:8080` into
-/// (host, ip). Returns the raw hint as host when it cannot be parsed.
-fn split_lan_hint(hint: &str) -> (String, String) {
+/// Split a `lan_hint` like `http://192.168.1.42:18081` into
+/// (host, ip, port). Returns the raw hint as host when it cannot be
+/// parsed; port defaults to 8080 when the hint names none.
+fn split_lan_hint(hint: &str) -> (String, String, u16) {
     let no_scheme = hint.split("://").nth(1).unwrap_or(hint);
     let hostport = no_scheme.split('/').next().unwrap_or(no_scheme);
     let host = hostport.split(':').next().unwrap_or(hostport).to_string();
+    let port = hostport
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok())
+        .filter(|p| *p != 0)
+        .unwrap_or(8080);
     let ip = if host
         .chars()
         .next()
@@ -236,7 +252,17 @@ fn split_lan_hint(hint: &str) -> (String, String) {
     } else {
         String::new()
     };
-    (host, ip)
+    (host, ip, port)
+}
+
+/// Explicit `:port` in a URL authority, if present.
+fn explicit_port(url: &str) -> Option<u16> {
+    let no_scheme = url.split("://").nth(1).unwrap_or(url);
+    let hostport = no_scheme.split('/').next().unwrap_or(no_scheme);
+    hostport
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok())
+        .filter(|p| *p != 0)
 }
 
 /// Poll the daemon once for setup state. Tries the Phase 1 endpoint
@@ -323,7 +349,10 @@ pub fn poll_setup(api: &Api) -> SetupPoll {
         .and_then(|s| s.as_str())
         .unwrap_or("http://opensolar.local:8080")
         .to_string();
-    let (host, ip) = split_lan_hint(&lan_hint);
+    let (host, ip, hint_port) = split_lan_hint(&lan_hint);
+    // The daemon URL this panel is actually talking to names the
+    // real serving port; lan_hint may still say 8080.
+    let port = explicit_port(&api.base).unwrap_or(hint_port);
     let payload = claim_code.as_ref().map(|claim| {
         build_onboarding_payload(
             &host,
@@ -332,6 +361,7 @@ pub fn poll_setup(api: &Api) -> SetupPoll {
             &pubkey,
             claim,
             now_unix() + FALLBACK_PAYLOAD_TTL_SECS,
+            port,
         )
     });
     SetupPoll {
@@ -475,6 +505,7 @@ impl FirstRun {
                     "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                     "OSP-AB12-CD34",
                     now_unix() + FALLBACK_PAYLOAD_TTL_SECS,
+                    8080,
                 )),
                 claim_code: Some("OSP-AB12-CD34".to_string()),
                 claim_expires_at_unix: Some(now_unix() + FALLBACK_PAYLOAD_TTL_SECS),
@@ -948,6 +979,7 @@ mod tests {
             "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             "OSP-AB12-CD34",
             1790000000,
+            8080,
         );
         // Plain web link; authority is the LAN IP when known.
         assert!(p.starts_with("http://192.168.1.42:8080/setup?v=1&"));
@@ -977,15 +1009,34 @@ mod tests {
     fn lan_hint_split() {
         assert_eq!(
             split_lan_hint("http://192.168.1.42:8080"),
-            ("192.168.1.42".to_string(), "192.168.1.42".to_string())
+            ("192.168.1.42".to_string(), "192.168.1.42".to_string(), 8080)
         );
         assert_eq!(
             split_lan_hint("http://opensolar.local:8080"),
-            ("opensolar.local".to_string(), String::new())
+            ("opensolar.local".to_string(), String::new(), 8080)
         );
         assert_eq!(
+            split_lan_hint("http://192.168.1.42:18081"),
+            (
+                "192.168.1.42".to_string(),
+                "192.168.1.42".to_string(),
+                18081
+            )
+        );
+        let p2 = build_onboarding_payload(
+            "opensolar.local",
+            "192.168.1.42",
+            "osp-home",
+            "ed25519:AAAA",
+            "OSP-AB12-CD34",
+            1790000000,
+            18081,
+        );
+        assert!(p2.starts_with("http://192.168.1.42:18081/setup?"), "{p2}");
+        assert!(p2.ends_with("&port=18081"), "{p2}");
+        assert_eq!(
             split_lan_hint("opensolar.local"),
-            ("opensolar.local".to_string(), String::new())
+            ("opensolar.local".to_string(), String::new(), 8080)
         );
     }
 
@@ -1081,11 +1132,13 @@ mod tests {
 
     #[test]
     fn exp_only_change_is_same_payload() {
-        let a = "http://192.168.1.42:8080/setup?v=1&claim=OSP-AB12-CD34&exp=1790000000&ip=192.168.1.42";
-        let b = "http://192.168.1.42:8080/setup?v=1&claim=OSP-AB12-CD34&exp=1790000001&ip=192.168.1.42";
-        let c = "http://192.168.1.42:8080/setup?v=1&claim=OSP-ZZ99-YY88&exp=1790000600&ip=192.168.1.42";
+        let a =
+            "http://192.168.1.42:8080/setup?v=1&claim=OSP-AB12-CD34&exp=1790000000&ip=192.168.1.42";
+        let b =
+            "http://192.168.1.42:8080/setup?v=1&claim=OSP-AB12-CD34&exp=1790000001&ip=192.168.1.42";
+        let c =
+            "http://192.168.1.42:8080/setup?v=1&claim=OSP-ZZ99-YY88&exp=1790000600&ip=192.168.1.42";
         assert!(same_payload_except_exp(a, b));
         assert!(!same_payload_except_exp(a, c));
     }
-
 }

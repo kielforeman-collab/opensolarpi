@@ -86,8 +86,31 @@ fallback when the Pi has no internet.
   keep working unchanged.
 - **First-claim guard:** the first Google account to sign in becomes
   the owner, so that first sign-in must come from the LAN/tailnet —
-  unless `OPENSOLAR_GOOGLE_ALLOWED_EMAIL` is set, in which case only
-  that Gmail may ever claim or sign in (recommended).
+  unless an allowed email is configured (Settings, or
+  `OPENSOLAR_GOOGLE_ALLOWED_EMAIL`), in which case only that Gmail may
+  ever claim or sign in (recommended).
+- **Configuration:** entered in **Settings → Security → Google
+  Sign-In** (client ID, client secret, redirect URIs, optional allowed
+  Gmail) and effective immediately — the sign-in button appears once
+  saved. The secret is stored on device **encrypted** (AES-256-GCM
+  under the same independent wrap key as the TOTP secret), is never
+  returned to the browser, logged, or committed, and a blank secret on
+  re-save keeps the saved one. The `OPENSOLAR_GOOGLE_*` env vars remain
+  as a **fallback** when nothing is saved in Settings; a saved config
+  takes precedence, and removing it reverts to the env fallback.
+  Reading/saving/removing the config is admin-gated like TOTP setup
+  (`GET|PUT|DELETE /api/v1/auth/google/config`, owner credential
+  required).
+- **Multiple redirect URIs:** register one per address you open the UI
+  at — tailnet hostname, `localhost`, LAN — in Google Cloud Console
+  *and* in Settings (one per line). Starting sign-in picks the URI
+  matching the request's origin/host; the callback validates that the
+  URI pinned for the flow is still configured and that the flow did
+  not return on a different configured address. With a single URI it
+  is used unconditionally, as before. Env form:
+  `OPENSOLAR_GOOGLE_REDIRECT_URIS` (comma/semicolon/newline separated);
+  the original single `OPENSOLAR_GOOGLE_REDIRECT_URI` still works and
+  is merged in when both are set.
 - `OPENSOLAR_DISABLE_AUTH=1` still disables all gating (demo mode).
 
 ### One-time Google Cloud Console setup (owner does this)
@@ -103,24 +126,34 @@ you. Exact steps:
    for a single-owner device, no Google verification needed).
 3. **APIs & Services → Credentials → Create credentials → OAuth client
    ID**: Application type **Web application**, name `OpenSolarPi`.
-4. **Authorized redirect URIs** — add exactly the address you open the
-   UI at, plus the callback path. Tailscale HTTPS example:
+4. **Authorized redirect URIs** — add every address you open the UI
+   at, plus the callback path. Tailscale HTTPS example:
    `https://<your-pi>.<your-tailnet>.ts.net/api/v1/auth/google/callback`
    (enable HTTPS certs + `tailscale serve` on the Pi so that name
    reaches the daemon). For desktop dev also add:
    `http://localhost:18081/api/v1/auth/google/callback`
    (Google allows plain HTTP only for localhost.)
-5. Copy the **Client ID** and **Client secret** into the daemon
-   environment (never commit them):
+5. In the UI, open **Settings → Security → Google Sign-In**, enter the
+   **Client ID** and **Client secret**, the same redirect URIs (one per
+   line — **Add This Address** fills in the current one), and
+   optionally your Gmail as the allowed account, then save. No restart
+   needed; the secret is stored encrypted on the Pi and never shown
+   again.
+
+   Alternatively (fallback, e.g. for provisioning), set the daemon
+   environment instead — never commit these values:
 
    ```sh
    OPENSOLAR_GOOGLE_CLIENT_ID=<client id>
    OPENSOLAR_GOOGLE_CLIENT_SECRET=<client secret>
-   OPENSOLAR_GOOGLE_REDIRECT_URI=https://<your-pi>.<your-tailnet>.ts.net/api/v1/auth/google/callback
+   OPENSOLAR_GOOGLE_REDIRECT_URIS=https://<your-pi>.<your-tailnet>.ts.net/api/v1/auth/google/callback,http://localhost:18081/api/v1/auth/google/callback
    OPENSOLAR_GOOGLE_ALLOWED_EMAIL=<your gmail>
    ```
 
-6. Restart the daemon, open the UI at that same address, click
-   **Sign in with Google**, consent, then set the local password when
-   prompted. Done — online is Google, offline is Gmail + local
-   password.
+   (`OPENSOLAR_GOOGLE_REDIRECT_URI` with a single URI still works.) A
+   config saved in Settings takes precedence over these; removing the
+   saved config reverts to them.
+
+6. Open the UI at one of the configured addresses, click **Sign in
+   with Google**, consent, then set the local password when prompted.
+   Done — online is Google, offline is Gmail + local password.
