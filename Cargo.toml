@@ -45,7 +45,7 @@ libc = "0.2"
 # CVE-2026-24850 (signature malleability via a hint-verification bug).
 # NOTE: the RustCrypto implementation is unaudited - see ota.rs.
 ml-dsa = "0.1.2"
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 rumqttc = "0.24"
