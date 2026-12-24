@@ -22,7 +22,7 @@
     "@capacitor/ios": "^6.2.0",
     "@capacitor/preferences": "^6.0.2",
     "@capacitor/push-notifications": "^6.0.3",
-    "@capgo/capacitor-native-biometric": "^6.0.4",
+    "@capgo/capacitor-native-biometric": "^9.0.2",
     "jsqr": "^1.4.0"
   },
   "devDependencies": {
