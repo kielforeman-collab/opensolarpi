@@ -68,7 +68,9 @@ export const TAILSCALE_ANDROID_APP_URL =
 export const DAEMON_PORT = 18081;
 
 export function tailnetDashboardUrl(dnsName: string, port = DAEMON_PORT): string {
-  return `http://${dnsName.replace(/\.$/, '')}:${port}`;
+  const host = dnsName.replace(/\.$/, '');
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(host) || !host.endsWith('.ts.net')) throw new Error('Invalid tailnet DNS name');
+  return `https://${host}:${port}`;
 }
 
 export function keyExpiryFromStatus(
@@ -134,7 +136,7 @@ export function tailnetInfoFromStatus(status: PiTailscaleStatus): TailnetInfo | 
     tailnetIp: status.ip_addresses?.[0],
     dashboardUrl: tailnetDashboardUrl(dnsName),
     keyExpiry: keyExpiryFromStatus(status),
-    disableKeyExpiryUrl: status.disable_key_expiry_url ?? undefined
+    disableKeyExpiryUrl: (()=>{try{const u=new URL(status.disable_key_expiry_url??'');return u.protocol==='https:'&&u.hostname==='login.tailscale.com'?u.toString():undefined}catch{return undefined}})()
   };
 }
 

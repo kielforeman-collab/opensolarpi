@@ -61,7 +61,8 @@ pub async fn execute_audited_write(state: &SharedState, req: WriteRequest) -> Wr
     let map_verified_by_scan = {
         let storage = Arc::clone(&state.storage);
         let dev_clone = dev.clone();
-        tokio::task::spawn_blocking(move || storage.device_map_verified(&dev_clone))
+        let hash = profile.content_hash();
+        tokio::task::spawn_blocking(move || storage.device_map_verified(&dev_clone, &hash))
             .await
             .unwrap_or(false)
     };
@@ -359,7 +360,12 @@ async fn execute_rule_action(
             token,
             payload_note,
         } => {
-            if dry_run {
+            if !(url.starts_with("https://") || url.starts_with("http://"))
+                || url.contains("169.254.169.254")
+                || url.contains("metadata.google")
+            {
+                format!("webhook refused: invalid/metadata URL {url}")
+            } else if dry_run {
                 format!("would POST webhook {url}")
             } else {
                 let mut req = state.http_client.post(&url).json(&serde_json::json!({
@@ -380,7 +386,9 @@ async fn execute_rule_action(
             }
         }
         RuleAction::MqttPublish { topic, payload } => {
-            if dry_run {
+            if topic.contains(['+', '#']) || topic.trim().is_empty() || topic.len() > 256 {
+                format!("MQTT publish refused: invalid topic {topic}")
+            } else if dry_run {
                 format!("would MQTT publish {topic}={payload}")
             } else {
                 let _ = state.mqtt_pub_tx.try_send(MqttPublishCommand {

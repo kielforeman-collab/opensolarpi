@@ -79,7 +79,7 @@ const EDGE_TOKEN_KEY = 'opensolarpi_edge_token_v1';
 
 export function loadEdgeToken(): string | null {
   try {
-    return localStorage.getItem(EDGE_TOKEN_KEY);
+    const v = sessionStorage.getItem(EDGE_TOKEN_KEY); localStorage.removeItem(EDGE_TOKEN_KEY); return v;
   } catch {
     return null;
   }
@@ -92,14 +92,14 @@ export function isDeviceToken(token: string | null | undefined): boolean {
 export function saveEdgeToken(token: string | null) {
   try {
     if (!token) {
-      localStorage.removeItem(EDGE_TOKEN_KEY);
+      sessionStorage.removeItem(EDGE_TOKEN_KEY); localStorage.removeItem(EDGE_TOKEN_KEY);
     } else if (isDeviceToken(loadEdgeToken()) && !isDeviceToken(token)) {
       // A paired-device token is the durable owner credential; never let
       // a 1h session token (login/refresh/TOTP rotation) overwrite it.
       // Explicit sign-out (null) and a fresh claim still replace it.
       return;
     } else {
-      localStorage.setItem(EDGE_TOKEN_KEY, token);
+      sessionStorage.setItem(EDGE_TOKEN_KEY, token); localStorage.removeItem(EDGE_TOKEN_KEY);
     }
   } catch {
     // ignore storage quota errors

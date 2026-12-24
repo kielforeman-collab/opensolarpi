@@ -69,7 +69,13 @@ struct EncryptedBackupEnvelope {
 pub fn resolve_backup_dir(data_dir: &Path, cfg: &OfflineBackupConfig) -> PathBuf {
     if let Some(custom) = cfg.target_dir.as_deref().filter(|s| !s.trim().is_empty()) {
         let p = PathBuf::from(custom.trim());
-        if p.exists() || std::fs::create_dir_all(&p).is_ok() {
+        let forbidden = [
+            "/etc", "/usr", "/bin", "/sbin", "/boot", "/proc", "/sys", "/dev",
+        ];
+        if p.is_absolute()
+            && !forbidden.iter().any(|f| p.starts_with(f))
+            && (p.exists() || std::fs::create_dir_all(&p).is_ok())
+        {
             return p;
         }
     }
@@ -92,8 +98,9 @@ pub const BACKUP_DOWNLOAD_PASSPHRASE_LABEL: &str = "opensolarpi/backup-download/
 /// `resolve_backup_passphrase`). 64 hex chars, well above the 12-char
 /// minimum in `create_encrypted_backup`.
 pub fn device_download_passphrase(data_dir: &Path) -> Result<String> {
-    let identity =
-        opensolar_core::DeviceIdentity::load_or_generate(&data_dir.join("keys").join("device.key"))?;
+    let identity = opensolar_core::DeviceIdentity::load_or_generate(
+        &data_dir.join("keys").join("device.key"),
+    )?;
     let key = identity.derive_wrapping_key(BACKUP_DOWNLOAD_PASSPHRASE_LABEL);
     Ok(key.iter().map(|b| format!("{b:02x}")).collect())
 }
@@ -314,8 +321,7 @@ pub fn cleanup_stale_backup_temps(data_dir: &Path, cfg: &OfflineBackupConfig) ->
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if (name.starts_with(".tmp-") && name.ends_with(".db"))
-            || name.starts_with(".tmp-staging-")
+        if (name.starts_with(".tmp-") && name.ends_with(".db")) || name.starts_with(".tmp-staging-")
         {
             let p = entry.path();
             let ok = if p.is_dir() {
@@ -451,8 +457,10 @@ pub fn create_encrypted_backup(
     let now = Utc::now();
     let stamp = now.format("%Y%m%dT%H%M%SZ").to_string();
     let nonce_suffix: u32 = rand::random();
-    let staging_dir =
-        create_private_staging_dir(&target_dir, &format!(".tmp-staging-{stamp}-{nonce_suffix:08x}"))?;
+    let staging_dir = create_private_staging_dir(
+        &target_dir,
+        &format!(".tmp-staging-{stamp}-{nonce_suffix:08x}"),
+    )?;
     let _staging_guard = TempCleanupGuard::new(staging_dir.clone());
     let tmp_db = staging_dir.join(format!(".tmp-{stamp}.db"));
     storage.backup_to_file(&tmp_db)?;
@@ -481,7 +489,17 @@ pub fn create_encrypted_backup(
     };
 
     let out_bytes = encrypt_bundle_v2(&bundle, passphrase)?;
-    let out_path = target_dir.join(format!("opensolar-{}-{stamp}.ospbak", cfg.site_id));
+    let out_path = target_dir.join(format!(
+        "opensolar-{}-{stamp}.ospbak",
+        cfg.site_id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            })
+            .collect::<String>()
+    ));
     write_file_0600(&out_path, &out_bytes)?;
 
     // Prune older snapshots beyond `keep_last`
@@ -494,7 +512,11 @@ pub fn create_encrypted_backup(
 
     let mut hasher = Sha256::new();
     hasher.update(&out_bytes);
-    let sha256_hex: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let sha256_hex: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
 
     Ok(BackupActionResult {
         ok: true,
@@ -527,7 +549,11 @@ pub fn verify_encrypted_backup(path: &Path, passphrase: &str) -> Result<BackupAc
 
     let mut hasher = Sha256::new();
     hasher.update(&raw);
-    let sha256_hex: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let sha256_hex: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
 
     let scheme = if env_ver == 1 {
         "legacy v1 (HMAC-SHA256 + SHA-256-CTR — re-encrypt on restore recommended)"
@@ -618,7 +644,11 @@ pub fn restore_encrypted_backup(
 
     let mut hasher = Sha256::new();
     hasher.update(&raw);
-    let sha256_hex: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let sha256_hex: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
 
     let migration_note = if migrated_to_v2 {
         " Legacy v1 archive migrated in-place to v2 (Argon2id + ChaCha20-Poly1305)."
@@ -709,13 +739,9 @@ mod tests {
 
         // Restore writes restored device.key with 0600 permissions
         let restore_dir = tmp.join("restored");
-        let restored = restore_encrypted_backup(
-            &bak_path,
-            "cabin-secret-passphrase-42",
-            &restore_dir,
-            false,
-        )
-        .unwrap();
+        let restored =
+            restore_encrypted_backup(&bak_path, "cabin-secret-passphrase-42", &restore_dir, false)
+                .unwrap();
         assert!(restored.ok);
         let restored_key = restore_dir.join("keys").join("device.key");
         assert!(restored_key.exists());
@@ -807,7 +833,10 @@ mod tests {
             assert_eq!(file_mode, 0o600, "Temp plaintext DB must be 0600");
         }
         drop(TempCleanupGuard::new(staging.clone()));
-        assert!(!staging.exists(), "TempCleanupGuard must remove staging dir on drop");
+        assert!(
+            !staging.exists(),
+            "TempCleanupGuard must remove staging dir on drop"
+        );
 
         // 2. Synthesize an authentic legacy v1 `.ospbak` envelope (iterated SHA-256 + SHA-256-CTR + HMAC)
         let bundle = BackupBundlePlaintext {
@@ -869,7 +898,9 @@ mod tests {
         // 3. Failed backup (e.g., unreadable/missing device.key via directory at keys/device.key) leaves zero temp DBs
         let fail_dir = tmp.join("fail_data");
         std::fs::create_dir_all(fail_dir.join("keys").join("device.key")).unwrap(); // dir instead of file -> read error after VACUUM INTO
-        assert!(create_encrypted_backup(&storage, &fail_dir, &cfg, "valid-passphrase-1234").is_err());
+        assert!(
+            create_encrypted_backup(&storage, &fail_dir, &cfg, "valid-passphrase-1234").is_err()
+        );
         let backup_dir = resolve_backup_dir(&fail_dir, &cfg.offgrid.backup);
         let leftovers: Vec<_> = std::fs::read_dir(&backup_dir)
             .unwrap()
@@ -887,7 +918,10 @@ mod tests {
 
         // 4. Startup stale temp cleanup removes simulated crash leftovers
         std::fs::write(backup_dir.join(".tmp-crash-leftover.db"), b"plaintext").unwrap();
-        assert_eq!(cleanup_stale_backup_temps(&fail_dir, &cfg.offgrid.backup), 1);
+        assert_eq!(
+            cleanup_stale_backup_temps(&fail_dir, &cfg.offgrid.backup),
+            1
+        );
         assert!(!backup_dir.join(".tmp-crash-leftover.db").exists());
 
         let _ = std::fs::remove_dir_all(&tmp);

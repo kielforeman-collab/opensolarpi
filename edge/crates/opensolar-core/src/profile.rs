@@ -493,3 +493,14 @@ fn default_verify_ms() -> u64 {
 fn default_daily_write_limit() -> u32 {
     24
 }
+
+impl DeviceProfile {
+    pub fn content_hash(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let raw = serde_json::to_vec(self).unwrap_or_default();
+        Sha256::digest(&raw)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+}

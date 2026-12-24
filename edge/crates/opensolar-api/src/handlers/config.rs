@@ -168,6 +168,13 @@ pub(crate) struct ModbusScanRequest {
 }
 
 pub(crate) async fn post_modbus_scan(Json(req): Json<ModbusScanRequest>) -> Response {
+    if req.count == 0 || req.count > 256 || req.timeout_ms.map(|v| v > 10000).unwrap_or(false) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":"count must be 1..=256 and timeout_ms <= 10000"})),
+        )
+            .into_response();
+    }
     match scan_registers(
         &req.transport,
         req.space,

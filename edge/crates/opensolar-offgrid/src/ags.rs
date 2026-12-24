@@ -151,7 +151,11 @@ impl AgsController {
         }
     }
 
-    pub fn is_quiet_hours(now_utc: DateTime<Utc>, tz_offset_hours: i32, cfg: &GeneratorAgsConfig) -> bool {
+    pub fn is_quiet_hours(
+        now_utc: DateTime<Utc>,
+        tz_offset_hours: i32,
+        cfg: &GeneratorAgsConfig,
+    ) -> bool {
         let local = now_utc + Duration::hours(i64::from(tz_offset_hours));
         let h = local.hour() as u8;
         if cfg.quiet_hours_start == cfg.quiet_hours_end {
@@ -165,18 +169,31 @@ impl AgsController {
         }
     }
 
-    pub fn apply_manual_command(&mut self, cmd: &str, fuel_units: Option<f64>, now: DateTime<Utc>) -> String {
+    pub fn apply_manual_command(
+        &mut self,
+        cmd: &str,
+        fuel_units: Option<f64>,
+        now: DateTime<Utc>,
+    ) -> String {
         match cmd {
             "start" => {
                 self.manual_override = Some("force_start".into());
-                self.transition(AgsRunState::WarmingUp, "Manual generator start requested", now);
+                self.transition(
+                    AgsRunState::WarmingUp,
+                    "Manual generator start requested",
+                    now,
+                );
                 self.run_started_at = Some(now);
                 self.stats.total_starts += 1;
                 "Manual generator start initiated (warming up).".into()
             }
             "exercise" => {
                 self.manual_override = Some("exercise".into());
-                self.transition(AgsRunState::ExerciseRun, "Manual scheduled exercise run", now);
+                self.transition(
+                    AgsRunState::ExerciseRun,
+                    "Manual scheduled exercise run",
+                    now,
+                );
                 self.run_started_at = Some(now);
                 self.stats.total_starts += 1;
                 self.stats.last_exercise_utc = Some(now);
@@ -184,8 +201,15 @@ impl AgsController {
             }
             "stop" => {
                 self.manual_override = Some("force_stop".into());
-                if matches!(self.state, AgsRunState::Running | AgsRunState::ExerciseRun | AgsRunState::WarmingUp) {
-                    self.transition(AgsRunState::CoolingDown, "Manual stop — entering cool-down", now);
+                if matches!(
+                    self.state,
+                    AgsRunState::Running | AgsRunState::ExerciseRun | AgsRunState::WarmingUp
+                ) {
+                    self.transition(
+                        AgsRunState::CoolingDown,
+                        "Manual stop — entering cool-down",
+                        now,
+                    );
                 } else {
                     self.transition(AgsRunState::Stopped, "Manual stop active", now);
                 }
@@ -241,7 +265,10 @@ impl AgsController {
         fuel_pct: Option<f64>,
         gen_temp_c: Option<f64>,
     ) -> AgsStatus {
-        let dt_secs = (now - self.last_tick_at).num_milliseconds().clamp(0, 60_000) as f64 / 1000.0;
+        let dt_secs = (now - self.last_tick_at)
+            .num_milliseconds()
+            .clamp(0, 60_000) as f64
+            / 1000.0;
         self.last_tick_at = now;
 
         // Phase 4 #24 — telemetry staleness is a hard fail-safe gate: a
@@ -331,7 +358,8 @@ impl AgsController {
         // Hard safety interlocks (override EVEN manual `force_start`)
         let fuel_interlock = fuel_pct.filter(|&f| f <= cfg.min_fuel_cutoff_pct);
         let temp_interlock = gen_temp_c.filter(|&t| t >= cfg.max_temp_cutoff_c);
-        let max_run_exceeded = cfg.max_run_minutes > 0 && run_elapsed_min >= f64::from(cfg.max_run_minutes);
+        let max_run_exceeded =
+            cfg.max_run_minutes > 0 && run_elapsed_min >= f64::from(cfg.max_run_minutes);
 
         if matches!(
             self.state,
@@ -379,19 +407,31 @@ impl AgsController {
         match self.state {
             AgsRunState::WarmingUp => {
                 if elapsed_in_state_s >= cfg.warmup_seconds {
-                    self.transition(AgsRunState::Running, "Generator warmed up — active bulk charge/assist", now);
+                    self.transition(
+                        AgsRunState::Running,
+                        "Generator warmed up — active bulk charge/assist",
+                        now,
+                    );
                 }
             }
             AgsRunState::CoolingDown => {
                 if elapsed_in_state_s >= cfg.cooldown_seconds {
                     self.run_started_at = None;
-                    self.transition(AgsRunState::Stopped, "Cool-down complete — generator stopped", now);
+                    self.transition(
+                        AgsRunState::Stopped,
+                        "Cool-down complete — generator stopped",
+                        now,
+                    );
                 }
             }
             AgsRunState::ExerciseRun => {
                 if elapsed_in_state_s >= u64::from(cfg.exercise_duration_min) * 60 {
                     self.manual_override = None;
-                    self.transition(AgsRunState::CoolingDown, "Scheduled exercise complete — cooling down", now);
+                    self.transition(
+                        AgsRunState::CoolingDown,
+                        "Scheduled exercise complete — cooling down",
+                        now,
+                    );
                 }
             }
             AgsRunState::Running => {
@@ -403,7 +443,10 @@ impl AgsController {
                     if soc >= cfg.stop_soc_pct && !overload_triggered {
                         self.transition(
                             AgsRunState::CoolingDown,
-                            format!("Bulk-Only Fuel Saver reached {:.0}% SOC — cooling down", cfg.stop_soc_pct),
+                            format!(
+                                "Bulk-Only Fuel Saver reached {:.0}% SOC — cooling down",
+                                cfg.stop_soc_pct
+                            ),
                             now,
                         );
                     } else if quiet && !emergency_low && soc >= cfg.start_soc_pct + 5.0 {
@@ -442,7 +485,10 @@ impl AgsController {
                         self.stats.total_starts += 1;
                         self.transition(
                             AgsRunState::WarmingUp,
-                            format!("EMERGENCY SOC ({soc:.1}% ≤ {:.0}%) overriding quiet hours", cfg.emergency_soc_pct),
+                            format!(
+                                "EMERGENCY SOC ({soc:.1}% ≤ {:.0}%) overriding quiet hours",
+                                cfg.emergency_soc_pct
+                            ),
                             now,
                         );
                     } else if low_soc_or_v || overload_triggered {
@@ -459,7 +505,10 @@ impl AgsController {
                             self.run_started_at = Some(now);
                             self.stats.total_starts += 1;
                             let why = if overload_triggered {
-                                format!("Sustained overload ({load_w:.0}W ≥ {:.0}W)", cfg.overload_assist_w)
+                                format!(
+                                    "Sustained overload ({load_w:.0}W ≥ {:.0}W)",
+                                    cfg.overload_assist_w
+                                )
                             } else {
                                 format!("Low battery trigger (SOC {soc:.1}%, {batt_v:.1}V)")
                             };
@@ -469,9 +518,17 @@ impl AgsController {
                         self.run_started_at = Some(now);
                         self.stats.total_starts += 1;
                         self.stats.last_exercise_utc = Some(now);
-                        self.transition(AgsRunState::ExerciseRun, "Scheduled periodic generator exercise", now);
+                        self.transition(
+                            AgsRunState::ExerciseRun,
+                            "Scheduled periodic generator exercise",
+                            now,
+                        );
                     } else if self.state == AgsRunState::QuietHoursDeferred {
-                        self.transition(AgsRunState::Stopped, "Standby — battery recovered above threshold", now);
+                        self.transition(
+                            AgsRunState::Stopped,
+                            "Standby — battery recovered above threshold",
+                            now,
+                        );
                     }
                 }
             }
@@ -499,7 +556,7 @@ impl AgsController {
         };
         let relay_energized = matches!(
             self.state,
-            AgsRunState::WarmingUp | AgsRunState::Running | AgsRunState::ExerciseRun | AgsRunState::CoolingDown
+            AgsRunState::WarmingUp | AgsRunState::Running | AgsRunState::ExerciseRun
         );
 
         let current_run_minutes = self
@@ -509,12 +566,14 @@ impl AgsController {
             .unwrap_or(0.0);
 
         let cost_per_kwh_usd = if self.stats.total_kwh_generated > 0.1 {
-            (self.stats.total_fuel_consumed * cfg.fuel_price_per_unit) / self.stats.total_kwh_generated
+            (self.stats.total_fuel_consumed * cfg.fuel_price_per_unit)
+                / self.stats.total_kwh_generated
         } else {
             (cfg.fuel_rate_full_load_per_hr * cfg.fuel_price_per_unit) / cfg.rated_kw.max(1.0)
         };
 
-        let hours_until_oil_change = (cfg.oil_change_interval_hours - self.stats.hours_since_oil_change).max(0.0);
+        let hours_until_oil_change =
+            (cfg.oil_change_interval_hours - self.stats.hours_since_oil_change).max(0.0);
 
         AgsStatus {
             enabled: cfg.enabled,
@@ -637,21 +696,46 @@ mod tests {
         assert!(!st1.relay_energized);
 
         // Critical Emergency SOC (11%) overrides quiet hours -> WarmingUp
-        let st2 = ags.evaluate(&cfg, Some(&mock_snap(11.0, 49.5, 900.0, night + Duration::seconds(10))), 0, night + Duration::seconds(10));
+        let st2 = ags.evaluate(
+            &cfg,
+            Some(&mock_snap(11.0, 49.5, 900.0, night + Duration::seconds(10))),
+            0,
+            night + Duration::seconds(10),
+        );
         assert_eq!(st2.state, AgsRunState::WarmingUp);
         assert!(st2.relay_energized);
 
         // After 35s warm-up -> Running
-        let st3 = ags.evaluate(&cfg, Some(&mock_snap(35.0, 52.8, 900.0, night + Duration::seconds(45))), 0, night + Duration::seconds(45));
+        let st3 = ags.evaluate(
+            &cfg,
+            Some(&mock_snap(35.0, 52.8, 900.0, night + Duration::seconds(45))),
+            0,
+            night + Duration::seconds(45),
+        );
         assert_eq!(st3.state, AgsRunState::Running);
 
         // Daytime Bulk-Only Fuel Saver reached (86% >= 85%) -> CoolingDown
         let morning = Utc.with_ymd_and_hms(2026, 12, 3, 9, 0, 0).unwrap();
-        let st4 = ags.evaluate(&cfg, Some(&mock_snap(86.0, 54.4, 900.0, morning)), 0, morning);
+        let st4 = ags.evaluate(
+            &cfg,
+            Some(&mock_snap(86.0, 54.4, 900.0, morning)),
+            0,
+            morning,
+        );
         assert_eq!(st4.state, AgsRunState::CoolingDown);
 
         // After cool-down -> Stopped
-        let st5 = ags.evaluate(&cfg, Some(&mock_snap(86.0, 54.0, 900.0, morning + Duration::seconds(65))), 0, morning + Duration::seconds(65));
+        let st5 = ags.evaluate(
+            &cfg,
+            Some(&mock_snap(
+                86.0,
+                54.0,
+                900.0,
+                morning + Duration::seconds(65),
+            )),
+            0,
+            morning + Duration::seconds(65),
+        );
         assert_eq!(st5.state, AgsRunState::Stopped);
         assert!(!st5.relay_energized);
     }
@@ -681,7 +765,10 @@ mod tests {
         assert!(!st1.relay_energized);
         assert!(st1.telemetry_stale);
         assert!(st1.active_reason.contains("Telemetry stale"));
-        assert_eq!(ags.stats.total_starts, 0, "stale input must not count a start");
+        assert_eq!(
+            ags.stats.total_starts, 0,
+            "stale input must not count a start"
+        );
 
         // 2. No snapshot at all is equally stale — same fail-safe.
         let st2 = ags.evaluate(&cfg, None, 0, t0 + Duration::seconds(5));
@@ -737,7 +824,10 @@ mod tests {
             "stale SOC 96% must not satisfy the bulk-only stop"
         );
         assert!(st_stale.telemetry_stale);
-        assert_eq!(st_stale.estimated_gen_power_w, 0.0, "stale gen power is never reported");
+        assert_eq!(
+            st_stale.estimated_gen_power_w, 0.0,
+            "stale gen power is never reported"
+        );
 
         // 3. …but the time-based max-runtime interlock still fires on stale
         // telemetry: it runs on the clock, not on the frozen snapshot.
@@ -787,7 +877,14 @@ mod tests {
         // 2. Low fuel interlock forces CoolingDown even under force_start
         let mut ags2 = AgsController::new(AgsPersistedStats::default());
         ags2.apply_manual_command("start", None, t0);
-        let _ = ags2.evaluate_with_interlocks(&cfg, Some(&mock_snap(50.0, 52.0, 1000.0, t0 + Duration::seconds(20))), 0, t0 + Duration::seconds(20), Some(80.0), Some(55.0));
+        let _ = ags2.evaluate_with_interlocks(
+            &cfg,
+            Some(&mock_snap(50.0, 52.0, 1000.0, t0 + Duration::seconds(20))),
+            0,
+            t0 + Duration::seconds(20),
+            Some(80.0),
+            Some(55.0),
+        );
         let st_fuel = ags2.evaluate_with_interlocks(
             &cfg,
             Some(&mock_snap(50.0, 52.0, 1000.0, t0 + Duration::seconds(20))),
@@ -803,7 +900,14 @@ mod tests {
         // 3. Over-temperature interlock forces CoolingDown even under force_start
         let mut ags3 = AgsController::new(AgsPersistedStats::default());
         ags3.apply_manual_command("start", None, t0);
-        let _ = ags3.evaluate_with_interlocks(&cfg, Some(&mock_snap(50.0, 52.0, 1000.0, t0 + Duration::seconds(20))), 0, t0 + Duration::seconds(20), Some(80.0), Some(55.0));
+        let _ = ags3.evaluate_with_interlocks(
+            &cfg,
+            Some(&mock_snap(50.0, 52.0, 1000.0, t0 + Duration::seconds(20))),
+            0,
+            t0 + Duration::seconds(20),
+            Some(80.0),
+            Some(55.0),
+        );
         let st_temp = ags3.evaluate_with_interlocks(
             &cfg,
             Some(&mock_snap(50.0, 52.0, 1000.0, t0 + Duration::seconds(20))),
@@ -819,12 +923,28 @@ mod tests {
         // 4. Failed actuation records fault, forces CoolingDown, and triggers alert at 3 failures
         let mut ags4 = AgsController::new(AgsPersistedStats::default());
         ags4.apply_manual_command("start", None, t0);
-        assert!(!ags4.record_actuation_result(false, "Modbus write rejected", t0 + Duration::seconds(5)));
+        assert!(!ags4.record_actuation_result(
+            false,
+            "Modbus write rejected",
+            t0 + Duration::seconds(5)
+        ));
         assert_eq!(ags4.state, AgsRunState::CoolingDown);
         assert_eq!(ags4.actuation_failures, 1);
-        assert!(ags4.fault_reason.as_deref().unwrap().contains("Modbus write rejected"));
-        assert!(!ags4.record_actuation_result(false, "Modbus write rejected", t0 + Duration::seconds(10)));
-        assert!(ags4.record_actuation_result(false, "Modbus write rejected", t0 + Duration::seconds(15)));
+        assert!(ags4
+            .fault_reason
+            .as_deref()
+            .unwrap()
+            .contains("Modbus write rejected"));
+        assert!(!ags4.record_actuation_result(
+            false,
+            "Modbus write rejected",
+            t0 + Duration::seconds(10)
+        ));
+        assert!(ags4.record_actuation_result(
+            false,
+            "Modbus write rejected",
+            t0 + Duration::seconds(15)
+        ));
         assert_eq!(ags4.actuation_failures, 3);
         // Recovery clears fault and counter
         assert!(!ags4.record_actuation_result(true, "ok", t0 + Duration::seconds(20)));

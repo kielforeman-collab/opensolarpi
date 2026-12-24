@@ -252,6 +252,37 @@ pub async fn post_detection_scan(
         }
     }
 
+    if req.tcp_hosts.as_ref().map(|v| v.len()).unwrap_or(0) > 16
+        || req.serial_ports.as_ref().map(|v| v.len()).unwrap_or(0) > 16
+        || req.unit_ids.as_ref().map(|v| v.len()).unwrap_or(0) > 16
+    {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "scan target lists are capped at 16 entries",
+        );
+    }
+    if req
+        .unit_ids
+        .as_ref()
+        .map(|v| v.iter().any(|u| *u == 0 || *u > 247))
+        .unwrap_or(false)
+    {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "unit_ids must be 1..=247 (0 is Modbus broadcast)",
+        );
+    }
+    if req
+        .serial_ports
+        .as_ref()
+        .map(|v| {
+            v.iter()
+                .any(|p| !p.starts_with("/dev/") || p.contains(".."))
+        })
+        .unwrap_or(false)
+    {
+        return err(StatusCode::BAD_REQUEST, "serial_ports must be /dev/ paths");
+    }
     let tcp_hosts: Vec<(String, u16)> = match req.tcp_hosts {
         Some(hosts) => hosts.into_iter().map(|h| (h.host, h.port)).collect(),
         None => {
@@ -449,6 +480,7 @@ pub async fn post_detection_confirm(
         evidence: candidate.evidence.clone(),
         verified_at: Utc::now().to_rfc3339(),
         method: "live-scan".into(),
+        profile_content_hash: profile.content_hash(),
     };
     let storage = Arc::clone(&state.storage);
     let verification_to_save = verification.clone();
@@ -523,7 +555,14 @@ pub async fn get_profile_verifications(State(state): State<Arc<SharedState>>) ->
                 .devices
                 .iter()
                 .find(|d| d.id == rec.device_id)
-                .map(|d| rec.matches_device(d))
+                .map(|d| {
+                    rec.matches_device(d)
+                        && state
+                            .profiles
+                            .get(&d.profile_id)
+                            .map(|prof| prof.content_hash() == rec.profile_content_hash)
+                            .unwrap_or(false)
+                })
                 .unwrap_or(false);
             let mut v = serde_json::to_value(&rec).unwrap_or(serde_json::Value::Null);
             if let Some(obj) = v.as_object_mut() {

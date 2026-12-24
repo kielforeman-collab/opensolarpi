@@ -4,11 +4,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 // Minimal localStorage stub before importing the compiled module.
-const store = new Map();
-globalThis.localStorage = {
+const store = new Map(); const localStore = new Map();
+globalThis.sessionStorage = {
   getItem: (k) => (store.has(k) ? store.get(k) : null),
   setItem: (k, v) => store.set(k, String(v)),
   removeItem: (k) => store.delete(k)
+};
+globalThis.localStorage = {
+  getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+  setItem: (k, v) => localStore.set(k, String(v)),
+  removeItem: (k) => localStore.delete(k)
 };
 
 const { loadEdgeToken, saveEdgeToken, isDeviceToken } = await import(

@@ -819,6 +819,7 @@ async fn ota_boot_watchdog_rolls_back_expired_unconfirmed_slot() {
             sha256_hex: opensolar_sys::sha256_hex(bytes),
             release_notes: "test".into(),
             signature_b64: String::new(),
+            arch: String::new(),
         };
         opensolar_sys::sign_ota_manifest(&mut m, &signing_key);
         m
@@ -830,14 +831,14 @@ async fn ota_boot_watchdog_rolls_back_expired_unconfirmed_slot() {
     };
 
     // Install v0.1.0 and confirm it healthy
-    let m1 = sign_manifest("0.1.0", &p1, bin_v1);
+    let m1 = sign_manifest("0.2.0", &p1, bin_v1);
     opensolar_sys::apply_signed_ota_update_with_options(&dir, &m1, Some(&pub_hex), &offline_opts)
         .await
         .unwrap();
     opensolar_sys::confirm_ota_boot_health(&dir).unwrap();
 
     // Install v0.2.0 and do NOT confirm healthy (simulating crash-looping bad upgrade)
-    let m2 = sign_manifest("0.2.0", &p2, bin_v2);
+    let m2 = sign_manifest("0.3.0", &p2, bin_v2);
     opensolar_sys::apply_signed_ota_update_with_options(&dir, &m2, Some(&pub_hex), &offline_opts)
         .await
         .unwrap();
@@ -859,11 +860,11 @@ async fn ota_boot_watchdog_rolls_back_expired_unconfirmed_slot() {
         run_ota_boot_watchdog_check(&dir, &appliance, Utc::now() + chrono::Duration::seconds(90))
             .unwrap()
             .expect("Expired unconfirmed OTA slot must roll back");
-    assert_eq!(rolled.active_version, "0.1.0");
+    assert_eq!(rolled.active_version, "0.2.0");
     assert!(rolled.verified_signature);
 
     let st = opensolar_sys::get_ota_state(&dir, 60).unwrap();
-    assert_eq!(st.active_version, "0.1.0");
+    assert_eq!(st.active_version, "0.2.0");
     assert!(!st.pending_health_confirm);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -1571,6 +1572,8 @@ async fn ags_interlocks_ignore_offline_fuel_and_inverter_temp_and_fire_on_manual
     {
         let mut c = state.config.write().await;
         c.offgrid.ags.enabled = true;
+        c.read_only_mode = false;
+        c.control.allow_ui_writes = true;
         c.offgrid.ags.min_fuel_cutoff_pct = 10.0;
         c.offgrid.homestead.enabled = true;
         c.offgrid.homestead.fuel_tank_endpoint = Some(format!("http://{fuel_addr}/sensor/fuel"));
@@ -2831,6 +2834,9 @@ async fn detection_scan_to_confirm_flow_over_http() {
     );
     let mut enabled_cfg = state.config.read().await.clone();
     enabled_cfg.read_only_mode = false;
+    enabled_cfg.control.allow_ui_writes = true;
+    enabled_cfg.control.allow_rest_writes = true;
+    enabled_cfg.control.allow_automation_writes = true;
     enabled_cfg.devices[0].allow_writes = true;
     let put_cfg = client
         .put(format!("http://{addr}/api/v1/config"))

@@ -157,7 +157,10 @@ impl OffGridLoadManager {
             } else if !cfg.enabled {
                 "Load shedding disabled".into()
             } else if shed {
-                format!("Shed active (restores at {:.0}% SOC)", tier.restore_above_soc_pct)
+                format!(
+                    "Shed active (restores at {:.0}% SOC)",
+                    tier.restore_above_soc_pct
+                )
             } else {
                 format!("Powered (sheds below {:.0}% SOC)", tier.shed_below_soc_pct)
             };
@@ -194,7 +197,10 @@ impl OffGridLoadManager {
             } else if !cfg.enabled {
                 "Standby (disabled)".into()
             } else if active {
-                format!("Diverting excess PV (stops below {:.0}% SOC)", dl.disable_below_soc_pct)
+                format!(
+                    "Diverting excess PV (stops below {:.0}% SOC)",
+                    dl.disable_below_soc_pct
+                )
             } else {
                 format!(
                     "Standby (enables at SOC ≥ {:.0}% & surplus ≥ {:.0}W)",
@@ -297,11 +303,14 @@ impl OffGridLoadManager {
         let mut shed_watts_total = 0.0;
 
         for tier in &cfg.tiers {
-            let mem = self.shed_mem.entry(tier.id.clone()).or_insert(CircuitMemory {
-                state: false,
-                last_changed: None,
-                manual_override: None,
-            });
+            let mem = self
+                .shed_mem
+                .entry(tier.id.clone())
+                .or_insert(CircuitMemory {
+                    state: false,
+                    last_changed: None,
+                    manual_override: None,
+                });
             let elapsed_s = mem
                 .last_changed
                 .map(|t| (now - t).num_seconds().max(0) as u64)
@@ -331,12 +340,18 @@ impl OffGridLoadManager {
                 if dwell_rem == 0 {
                     mem.state = false;
                     mem.last_changed = Some(now);
-                    format!("RESTORED: SOC {soc:.1}% ≥ {:.0}%", tier.restore_above_soc_pct)
+                    format!(
+                        "RESTORED: SOC {soc:.1}% ≥ {:.0}%",
+                        tier.restore_above_soc_pct
+                    )
                 } else {
                     format!("Holding shed ({dwell_rem}s compressor dwell remaining)")
                 }
             } else if mem.state {
-                format!("Shed active (restores at {:.0}% SOC)", tier.restore_above_soc_pct)
+                format!(
+                    "Shed active (restores at {:.0}% SOC)",
+                    tier.restore_above_soc_pct
+                )
             } else {
                 format!("Powered (sheds below {:.0}% SOC)", tier.shed_below_soc_pct)
             };
@@ -390,7 +405,8 @@ impl OffGridLoadManager {
                     mem.last_changed = Some(now);
                 }
                 "PAUSED: Cistern level full — well pump dump load gated".into()
-            } else if !mem.state && soc >= dl.enable_above_soc_pct && surplus_w >= dl.min_surplus_w {
+            } else if !mem.state && soc >= dl.enable_above_soc_pct && surplus_w >= dl.min_surplus_w
+            {
                 if dwell_rem == 0 {
                     mem.state = true;
                     mem.last_changed = Some(now);
@@ -410,7 +426,10 @@ impl OffGridLoadManager {
                     format!("Active dump ({dwell_rem}s min-dwell remaining)")
                 }
             } else if mem.state {
-                format!("Diverting excess PV (stops below {:.0}% SOC)", dl.disable_below_soc_pct)
+                format!(
+                    "Diverting excess PV (stops below {:.0}% SOC)",
+                    dl.disable_below_soc_pct
+                )
             } else {
                 format!(
                     "Standby (enables at SOC ≥ {:.0}% & surplus ≥ {:.0}W)",
@@ -528,7 +547,43 @@ mod tests {
 
     #[test]
     fn load_manager_sheds_tiers_detects_split_phase_overload_and_runs_dump_loads() {
-        let cfg = LoadSheddingConfig::default();
+        let mut cfg = LoadSheddingConfig::default();
+        cfg.enabled = true;
+        cfg.tiers = vec![
+            opensolar_core::LoadShedTier {
+                id: "tier1".into(),
+                name: "Tier 1".into(),
+                priority: 1,
+                shed_below_soc_pct: 40.0,
+                restore_above_soc_pct: 52.0,
+                min_dwell_seconds: 300,
+                relay_kind: "shelly_gen2".into(),
+                endpoint: "http://127.0.0.1".into(),
+                estimated_watts: 1000.0,
+            },
+            opensolar_core::LoadShedTier {
+                id: "tier2".into(),
+                name: "Tier 2".into(),
+                priority: 2,
+                shed_below_soc_pct: 18.0,
+                restore_above_soc_pct: 28.0,
+                min_dwell_seconds: 180,
+                relay_kind: "shelly_gen2".into(),
+                endpoint: "http://127.0.0.1".into(),
+                estimated_watts: 1000.0,
+            },
+        ];
+        cfg.dump_loads = vec![opensolar_core::DumpLoadConfig {
+            id: "dump1".into(),
+            name: "Dump".into(),
+            enable_above_soc_pct: 92.0,
+            disable_below_soc_pct: 86.0,
+            min_surplus_w: 1500.0,
+            min_dwell_seconds: 300,
+            relay_kind: "shelly_gen2".into(),
+            endpoint: "http://127.0.0.1".into(),
+            estimated_watts: 2000.0,
+        }];
         let mut mgr = OffGridLoadManager::default();
         let t0 = Utc::now();
 
@@ -538,21 +593,37 @@ mod tests {
         assert!(!s1.tiers[1].shed);
 
         // SOC recovers to 55% within 60s -> dwell holds shed for compressor safety
-        let s2 = mgr.evaluate(&cfg, Some(&snap_with(55.0, 4000.0, 900.0, 900.0)), t0 + Duration::seconds(60));
+        let s2 = mgr.evaluate(
+            &cfg,
+            Some(&snap_with(55.0, 4000.0, 900.0, 900.0)),
+            t0 + Duration::seconds(60),
+        );
         assert!(s2.tiers[0].shed);
 
         // After 310s dwell -> restores cleanly
-        let s3 = mgr.evaluate(&cfg, Some(&snap_with(55.0, 4000.0, 900.0, 900.0)), t0 + Duration::seconds(310));
+        let s3 = mgr.evaluate(
+            &cfg,
+            Some(&snap_with(55.0, 4000.0, 900.0, 900.0)),
+            t0 + Duration::seconds(310),
+        );
         assert!(!s3.tiers[0].shed);
 
         // Split-phase L1 overload (5800W vs 600W) triggers warning and sheds Priority 1
-        let s4 = mgr.evaluate(&cfg, Some(&snap_with(80.0, 3000.0, 5800.0, 600.0)), t0 + Duration::seconds(620));
+        let s4 = mgr.evaluate(
+            &cfg,
+            Some(&snap_with(80.0, 3000.0, 5800.0, 600.0)),
+            t0 + Duration::seconds(620),
+        );
         assert!(s4.split_phase.leg_overload_warning);
         assert!(s4.split_phase.imbalance_warning);
         assert!(s4.tiers[0].shed);
 
         // Full battery (94%) + 4000W surplus PV activates DHW opportunity dump load
-        let s5 = mgr.evaluate(&cfg, Some(&snap_with(94.0, 5500.0, 700.0, 700.0)), t0 + Duration::seconds(950));
+        let s5 = mgr.evaluate(
+            &cfg,
+            Some(&snap_with(94.0, 5500.0, 700.0, 700.0)),
+            t0 + Duration::seconds(950),
+        );
         assert!(s5.dump_loads[0].active);
         assert!(s5.active_dump_watts_total > 0.0);
     }

@@ -79,6 +79,9 @@ pub fn validate_ags_relay_support(
 
 /// Execute one AGS actuation step with one-shot refusal latching for unsupported `InverterDryContact`
 /// configs (fails once with a clear fault + single alert, never loops alerts every 5s).
+pub(crate) fn automation_actuation_allowed(cfg: &opensolar_core::AppConfig) -> bool {
+    !cfg.read_only_mode && !cfg.control.global_dry_run && cfg.control.allow_automation_writes
+}
 pub(crate) async fn run_ags_actuation_tick(
     state: &SharedState,
     cfg: &opensolar_core::AppConfig,
@@ -114,6 +117,9 @@ pub(crate) async fn run_ags_actuation_tick(
     }
     *unsupported_dry_contact_latched = None;
 
+    if ags_status.relay_energized && !automation_actuation_allowed(cfg) {
+        return;
+    }
     if *last_ags_relay == Some(ags_status.relay_energized) {
         return;
     }
@@ -296,7 +302,9 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
             {
-                if last_heater_state != Some(can_status.heater_pad_active) {
+                if (!can_status.heater_pad_active || automation_actuation_allowed(&cfg))
+                    && last_heater_state != Some(can_status.heater_pad_active)
+                {
                     let ok = dispatch_shelly_relay(heater_ep, can_status.heater_pad_active).await;
                     if ok {
                         tracing::info!(
@@ -334,7 +342,15 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                 let hw_lock = Arc::clone(&state.offgrid_hw_guard);
                 let hw_cfg = cfg.offgrid.hardware_guard.clone();
                 let can_iface = cfg.offgrid.can_bms.interface.clone();
-                let frames = can_status.frames.clone();
+                let frames = if cfg.offgrid.can_bms.enabled
+                    && cfg.offgrid.hardware_guard.socketcan_tx_enabled
+                    && automation_actuation_allowed(&cfg)
+                    && snap_for_control.is_some()
+                {
+                    can_status.frames.clone()
+                } else {
+                    Vec::new()
+                };
                 // Phase 4 #24: the LVD safe-shutdown dwell guard reads bus
                 // voltage from this snapshot — a frozen low voltage must
                 // not arm a shutdown countdown, so it gets the filtered
@@ -367,9 +383,11 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                 )
             };
 
-            if cfg.offgrid.load_shedding.enabled {
+            if cfg.offgrid.load_shedding.enabled && snap_for_control.is_some() {
                 for tier in &load_status.tiers {
-                    if last_tier_shed.get(&tier.id).copied() != Some(tier.shed) {
+                    if (tier.shed || automation_actuation_allowed(&cfg))
+                        && last_tier_shed.get(&tier.id).copied() != Some(tier.shed)
+                    {
                         let energized = !tier.shed;
                         let ok = if tier.relay_kind == "inverter_smart_load" {
                             let req = WriteRequest {
@@ -427,7 +445,9 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                     }
                 }
                 for dl in &load_status.dump_loads {
-                    if last_dump_active.get(&dl.id).copied() != Some(dl.active) {
+                    if (!dl.active || automation_actuation_allowed(&cfg))
+                        && last_dump_active.get(&dl.id).copied() != Some(dl.active)
+                    {
                         let ok =
                             actuate_circuit_relay(&dl.relay_kind, &dl.endpoint, dl.active).await;
                         if ok {
@@ -658,6 +678,11 @@ pub async fn post_ags_command(
         poll_homestead_sensors(&cfg.offgrid.homestead, &cfg.offgrid.ags, None, None).await;
     let (fuel_pct, gen_temp_c, interlock_warnings) = resolve_ags_interlock_inputs(&cfg, &homestead);
 
+    if matches!(body.command.as_str(), "start" | "exercise")
+        && (cfg.read_only_mode || cfg.control.global_dry_run || !cfg.control.allow_ui_writes)
+    {
+        return Json(serde_json::json!({"ok": false, "message": "Manual AGS start refused by write policy or safety interlock", "status": null})).into_response();
+    }
     let (message, status, stats) = {
         let mut ags = state.offgrid_ags.write().await;
         ags.set_interlock_warnings(interlock_warnings);
@@ -824,7 +849,12 @@ pub async fn post_offgrid_backup_verify(
     State(state): State<Arc<SharedState>>,
     Json(body): Json<VerifyBackupBody>,
 ) -> impl IntoResponse {
-    if body.filename.contains('/') || body.filename.contains("..") {
+    if body.filename.contains('/')
+        || body.filename.contains('\\')
+        || body.filename.contains("..")
+        || std::path::Path::new(&body.filename).is_absolute()
+        || body.filename.contains(':')
+    {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "Invalid backup filename" })),
@@ -869,7 +899,12 @@ pub async fn post_offgrid_backup_restore(
     State(state): State<Arc<SharedState>>,
     Json(body): Json<RestoreBackupBody>,
 ) -> impl IntoResponse {
-    if body.filename.contains('/') || body.filename.contains("..") {
+    if body.filename.contains('/')
+        || body.filename.contains('\\')
+        || body.filename.contains("..")
+        || std::path::Path::new(&body.filename).is_absolute()
+        || body.filename.contains(':')
+    {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "Invalid backup filename" })),
