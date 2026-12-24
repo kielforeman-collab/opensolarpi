@@ -282,6 +282,20 @@ export interface EdgeAuthStatus {
   local_password_required?: boolean;
 }
 
+/** Google sign-in client config as shown in Settings → Security.
+ *  The client secret is never returned — only whether one is set. */
+export interface GoogleConfigInfo {
+  configured: boolean;
+  /** 'stored' = saved in Settings; 'env' = OPENSOLAR_GOOGLE_* fallback. */
+  source: 'stored' | 'env' | null;
+  client_id: string | null;
+  redirect_uris: string[];
+  allowed_email: string | null;
+  client_secret_configured: boolean;
+  /** Env vars also provide a config (fallback if the saved one is removed). */
+  env_configured: boolean;
+}
+
 export interface TotpSetupData {
   secret: string;
   otpauth_uri: string;

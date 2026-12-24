@@ -21,7 +21,7 @@ use opensolar_plugins::SpotTariffSchedule;
 use opensolar_storage::Storage;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, RwLock};
@@ -66,6 +66,17 @@ pub struct SharedState {
     /// are single-user resources, and concurrent turns would
     /// interleave audio.
     pub voice_turn_lock: tokio::sync::Mutex<()>,
+    /// Actual TCP port the daemon bound (set from the listener in
+    /// main; 8080 default until then). The onboarding QR must point
+    /// at this port — a daemon serving on e.g. 18081 must not render
+    /// an :8080 setup link.
+    pub serving_port: AtomicU16,
+}
+
+impl SharedState {
+    pub fn serving_port(&self) -> u16 {
+        self.serving_port.load(Ordering::Relaxed)
+    }
 }
 
 /// Group enabled devices by physical bus key and poll distinct buses concurrently.
@@ -751,6 +762,7 @@ mod tests {
             tailscale_login: Arc::new(TailscaleLoginManager::new()),
             ota_lock: tokio::sync::Mutex::new(()),
             voice_turn_lock: tokio::sync::Mutex::new(()),
+            serving_port: AtomicU16::new(8080),
         };
 
         let refreshed = refresh_settings_cache(&state).await;

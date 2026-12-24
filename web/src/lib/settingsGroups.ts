@@ -74,7 +74,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
   {
     id: 'security',
     label: 'Security',
-    contents: 'Paired devices · Password · Two-factor',
+    contents: 'Paired devices · Google sign-in · Password · Two-factor',
     legacySections: ['security']
   }
 ];
@@ -210,6 +210,8 @@ export const SETTINGS_FIELD_INDEX: SettingsFieldRef[] = [
   { label: "Backup Target Dir (blank = data dir)", group: 'system', fieldId: 'bk-dir' },
   { label: "Keep Last (backups)", group: 'system', fieldId: 'bk-keep' },
   { label: "Interval (hours)", group: 'system', fieldId: 'bk-int' },
+  { label: "Google client ID", group: 'security', fieldId: 'google-client-id' },
+  { label: "Google client secret", group: 'security', fieldId: 'google-client-secret' },
   { label: "Admin password (min 8 chars)", group: 'security', fieldId: 'fallback-pw' },
   { label: "Confirm password", group: 'security', fieldId: 'fallback-pw2' },
   { label: "Admin password (to turn 2FA off)", group: 'security', fieldId: 'totp-disable-pw' },
@@ -239,6 +241,7 @@ export const SETTINGS_FIELD_INDEX: SettingsFieldRef[] = [
   { label: "Appearance", group: 'display', fieldId: '' },
   { label: "Voice", group: 'display', fieldId: '' },
   { label: "Paired Devices", group: 'security', fieldId: '' },
+  { label: "Google Sign-In", group: 'security', fieldId: '' },
   { label: "Security & Two-Factor Sign-In", group: 'security', fieldId: '' },
   { label: "Device Passwords", group: 'security', fieldId: '' },
 ];

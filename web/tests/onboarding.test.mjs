@@ -43,6 +43,16 @@ test('buildOnboardingPayload: plain web link, LAN IP authority', () => {
   assert.ok(built.startsWith('http://192.168.1.42:8080/setup?v=1&'), built);
 });
 
+test('non-default serving port parses and round-trips', () => {
+  const p = parseOnboardingPayload(SAMPLE.replace(':8080/', ':18081/') + '&port=18081');
+  assert.ok(p);
+  assert.equal(p.port, 18081);
+  const built = buildOnboardingPayload(p);
+  assert.ok(built.startsWith('http://192.168.1.42:18081/setup?'), built);
+  assert.equal(parseOnboardingPayload(built).port, 18081);
+  assert.equal(parseOnboardingPayload(SAMPLE).port, 8080);
+});
+
 test('parseOnboardingPayload: rejects non-onboarding text', () => {
   assert.equal(parseOnboardingPayload('https://login.tailscale.com/a/abc'), null);
   assert.equal(parseOnboardingPayload('OSP-7K2Q-9X4M'), null);

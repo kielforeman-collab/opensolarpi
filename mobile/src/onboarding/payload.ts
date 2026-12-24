@@ -4,7 +4,7 @@
  * Canonical shape (single source of truth: the daemon's
  * `edge/crates/opensolar-core/src/onboarding.rs`, Phase 1 #3):
  *
- *   http://<lan-ip>:8080/setup?v=1&host=opensolar.local&ip=<lan-ip>
+ *   http://<lan-ip>:<serving-port>/setup?v=1&host=opensolar.local&ip=<lan-ip>
  *     &site=<site-id>&pub=<ed25519 device key>&claim=OSP-XXXX-XXXX
  *     &exp=<unix-expiry>
  *
@@ -49,6 +49,8 @@ export interface OnboardingPayload {
   claimCode: string;
   /** Unix expiry (seconds). Absent = no expiry stated (treat as valid). */
   exp?: number;
+  /** Daemon serving port from the link authority (8080 default). */
+  port?: number;
 }
 
 export type PayloadParseErrorCode =
@@ -102,7 +104,7 @@ function isValidIpv4(s: string): boolean {
 
 /**
  * Parse an onboarding QR payload: the canonical plain link
- * `http://<ip-or-host>:8080/setup?...` or the legacy
+ * `http://<ip-or-host>:<port>/setup?...` (any serving port) or the legacy
  * `osp://onboard?...`. `nowSeconds` is injectable for tests (defaults
  * to the current time).
  *
@@ -118,11 +120,11 @@ export function parseOnboardingPayload(raw: string, nowSeconds?: number): Onboar
   }
   const isLegacy = url.protocol === 'osp:' && url.hostname.toLowerCase() === 'onboard';
   const isSetupLink =
-    url.protocol === 'http:' && url.port === '8080' && url.pathname === '/setup';
+    url.protocol === 'http:' && url.port !== '' && url.pathname === '/setup';
   if (!isLegacy && !isSetupLink) {
     throw new PayloadParseError(
       url.protocol === 'osp:' || url.protocol === 'http:' ? 'not-osp-url' : 'wrong-scheme',
-      'Not an OpenSolarPi setup code (expected an http://…:8080/setup link)'
+      'Not an OpenSolarPi setup code (expected an http://…:<port>/setup link)'
     );
   }
   const q = url.searchParams;
@@ -174,18 +176,22 @@ export function parseOnboardingPayload(raw: string, nowSeconds?: number): Onboar
     siteName: q.get('name') ?? undefined,
     devicePublicKey: q.get('pub') ?? undefined,
     claimCode,
-    exp
+    exp,
+    port: Number(url.port) || Number(q.get('port')) || 8080
   };
 }
 
 /** Preferred base URL for daemon API calls: mDNS host first, LAN IP fallback (daemon spec). */
-export function payloadBaseUrl(payload: OnboardingPayload, port = 8080): string {
+export function payloadBaseUrl(payload: OnboardingPayload, port = payload.port ?? 8080): string {
   if (payload.host) return `http://${payload.host}:${port}`;
   return `http://${payload.ip}:${port}`;
 }
 
 /** Candidate base URLs to try in order (mDNS host, then LAN IP). */
-export function payloadBaseUrlCandidates(payload: OnboardingPayload, port = 8080): string[] {
+export function payloadBaseUrlCandidates(
+  payload: OnboardingPayload,
+  port = payload.port ?? 8080
+): string[] {
   const out: string[] = [];
   if (payload.host) out.push(`http://${payload.host}:${port}`);
   if (payload.ip) out.push(`http://${payload.ip}:${port}`);

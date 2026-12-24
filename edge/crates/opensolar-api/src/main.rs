@@ -34,11 +34,12 @@ pub(crate) use handlers::ws::ws_stream;
 
 use anyhow::Result;
 use auth::{
-    build_cors_layer, get_auth_status, get_google_callback, get_google_start,
-    get_totp_recovery_codes, post_auth_login, post_auth_logout, post_auth_refresh, post_auth_setup,
-    post_auth_totp_disable, post_auth_totp_enable, post_auth_totp_setup, post_local_password,
-    post_totp_recovery_codes_regenerate, post_totp_recovery_codes_revoke, require_edge_auth,
-    EdgeAuthManager,
+    build_cors_layer, delete_google_config, get_auth_status, get_google_callback,
+    get_google_config, get_google_start, get_totp_recovery_codes, post_auth_login,
+    post_auth_logout, post_auth_refresh, post_auth_setup, post_auth_totp_disable,
+    post_auth_totp_enable, post_auth_totp_setup, post_local_password,
+    post_totp_recovery_codes_regenerate, post_totp_recovery_codes_revoke, put_google_config,
+    require_edge_auth, EdgeAuthManager,
 };
 use axum::extract::Request;
 use axum::http::header;
@@ -331,6 +332,7 @@ async fn main() -> Result<()> {
         tailscale_login: Arc::new(TailscaleLoginManager::new()),
         ota_lock: tokio::sync::Mutex::new(()),
         voice_turn_lock: tokio::sync::Mutex::new(()),
+        serving_port: std::sync::atomic::AtomicU16::new(opensolar_core::ONBOARDING_SETUP_PORT),
     });
 
     // Phase 1 #1: first-boot kiosk — an unclaimed Pi boots into the kiosk
@@ -444,6 +446,14 @@ async fn main() -> Result<()> {
         }
     }
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;
+    // Record the *actual* bound port (handles `--bind …:0` too) so
+    // the onboarding QR / setup link points at the serving port,
+    // not a hardcoded 8080.
+    if let Ok(addr) = listener.local_addr() {
+        state
+            .serving_port
+            .store(addr.port(), std::sync::atomic::Ordering::Relaxed);
+    }
     if !rolled_back_on_boot {
         if let Err(e) = opensolar_sys::confirm_ota_boot_health(&state.data_dir) {
             tracing::warn!("OTA boot health confirmation check warning: {e}");
@@ -468,6 +478,14 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         .route("/api/v1/auth/logout", post(post_auth_logout))
         .route("/api/v1/auth/google/start", get(get_google_start))
         .route("/api/v1/auth/google/callback", get(get_google_callback))
+        // Admin-gated (not in the public allowlist): Settings → Security
+        // Google client config; the secret is never returned.
+        .route(
+            "/api/v1/auth/google/config",
+            get(get_google_config)
+                .put(put_google_config)
+                .delete(delete_google_config),
+        )
         .route("/api/v1/auth/local-password", post(post_local_password))
         .route("/api/v1/auth/totp/setup", post(post_auth_totp_setup))
         .route("/api/v1/auth/totp/enable", post(post_auth_totp_enable))

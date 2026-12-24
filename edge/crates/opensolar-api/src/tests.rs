@@ -63,6 +63,7 @@ pub(crate) fn make_test_state(dir: &std::path::Path) -> Arc<SharedState> {
         tailscale_login: Arc::new(TailscaleLoginManager::new()),
         ota_lock: tokio::sync::Mutex::new(()),
         voice_turn_lock: tokio::sync::Mutex::new(()),
+        serving_port: std::sync::atomic::AtomicU16::new(8080),
     })
 }
 
@@ -2495,12 +2496,11 @@ async fn setup_claim_flow_single_use_and_device_token() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Phase 1c: the relay and its tunnel internal token are gone, so the
-/// claim guard is the LAN/loopback check alone — and it must still
-/// refuse non-LAN sources. The old relay-token test is replaced by a
-/// direct check of that gate: loopback and RFC1918 peers pass, a
-/// public (and a tailnet 100.64/10 CGNAT) peer does not. The
-/// end-to-end loopback claim is covered by
+/// Claim-source gate: loopback/RFC1918 pass `is_local_request`;
+/// public peers never claim. Tailnet (100.64/10 CGNAT) peers are
+/// not "local" but may claim while unclaimed via
+/// `claim_source_allowed` (whois-gated when an owner login is
+/// configured). End-to-end loopback claim is covered by
 /// `setup_claim_flow_single_use_and_device_token`.
 #[test]
 fn setup_claim_guard_rejects_non_lan_peers() {
@@ -2513,9 +2513,24 @@ fn setup_claim_guard_rejects_non_lan_peers() {
     assert!(state.auth.is_local_request(peer("192.168.1.42"), &headers));
     assert!(state.auth.is_local_request(peer("10.0.0.5"), &headers));
     assert!(!state.auth.is_local_request(peer("203.0.113.5"), &headers));
-    // Tailnet CGNAT space is not RFC1918: claims over Tailscale are
-    // refused exactly like any other non-LAN source.
+    // Tailnet CGNAT is not RFC1918-local, but claim-eligible while
+    // unclaimed (claim code still required); public is not.
     assert!(!state.auth.is_local_request(peer("100.64.0.7"), &headers));
+    assert_eq!(
+        state.auth.claim_peer_ip(peer("100.64.0.7"), &headers),
+        Some("100.64.0.7".parse().unwrap())
+    );
+    assert!(crate::auth::EdgeAuthManager::is_tailnet_ip(
+        "100.64.0.7".parse().unwrap()
+    ));
+    assert!(crate::auth::EdgeAuthManager::claim_source_allowed(
+        false, true, false, None
+    ));
+    // Proxy headers from an untrusted peer hide the real caller:
+    // claim_peer_ip fails closed even for a CGNAT peer.
+    let mut proxied = axum::http::HeaderMap::new();
+    proxied.insert("x-forwarded-for", HeaderValue::from_static("100.64.0.7"));
+    assert_eq!(state.auth.claim_peer_ip(peer("100.64.0.7"), &proxied), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

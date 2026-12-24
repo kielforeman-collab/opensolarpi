@@ -100,13 +100,30 @@ const PAIRED_DEVICES_KV_KEY: &str = "edge_paired_devices_json";
 /// are stored — never a Google password or refresh token.
 const OWNER_EMAIL_KV_KEY: &str = "edge_owner_email";
 const OWNER_GOOGLE_SUB_KV_KEY: &str = "edge_owner_google_sub";
+/// GUI-saved Google OIDC client config (Settings → Security): one JSON KV
+/// value holding client id, redirect URIs, optional allowed email, and the
+/// client secret **encrypted** (AES-256-GCM under the same independent
+/// wrap key as the TOTP secret — see [`encrypt_secret_at_rest`]). The
+/// plaintext secret is never returned to a client, logged, or committed.
+/// A saved config takes precedence; the `OPENSOLAR_GOOGLE_*` env vars are
+/// the fallback when nothing is saved (deleting the saved config reverts
+/// to them).
+const GOOGLE_CONFIG_KV_KEY: &str = "edge_google_config_json";
+/// The one callback path every redirect URI must end with.
+pub const GOOGLE_CALLBACK_PATH: &str = "/api/v1/auth/google/callback";
 /// RFC 6265bis `__Host-` cookie prefix requires `Secure`, `Path=/`, and no `Domain`.
 /// TLS termination is expected at a reverse proxy (e.g., Caddy/nginx) in front of `:8080`.
 pub const SESSION_COOKIE_NAME: &str = "__Host-osp_session";
 /// Edge session token TTL: 1 hour (paired with `POST /api/v1/auth/refresh`).
 pub const SESSION_TTL_SECS: i64 = 3600;
-/// On-disk bootstrap admin token expires 24h after creation (and immediately once a password is set,
-/// unless explicitly pinned via `OPENSOLAR_ADMIN_TOKEN`).
+/// Bootstrap-token rotation interval while the device is UNCLAIMED:
+/// on startup, a token older than this is rotated (fresh token file +
+/// timestamp) so a stale leaked copy dies — but expiry must never
+/// brick setup, so while no owner exists the bootstrap path and the
+/// token-free local setup stay available indefinitely (the claim
+/// code/QR already rotates every 10 minutes; the panel is the root
+/// of trust). Once an owner exists the token retires immediately,
+/// unless explicitly pinned via `OPENSOLAR_ADMIN_TOKEN`.
 const BOOTSTRAP_TOKEN_TTL_SECS: i64 = 24 * 3600;
 const RATE_LIMIT_FREE_ATTEMPTS: u32 = 5;
 const RATE_LIMIT_MAX_BACKOFF_SECS: u64 = 900;
@@ -236,13 +253,14 @@ pub(crate) fn is_loopback_or_private_ip(ip: IpAddr) -> bool {
 /// - Short-lived (1h) HMAC-SHA256 session tokens with unique `jti`, epoch rotation on password
 ///   change, and SQLite-persisted `jti` revocation on logout/refresh (survives restart).
 /// - `__Host-osp_session` cookies with `HttpOnly; Secure; SameSite=Strict`.
-/// - Time-limited (24h) bootstrap admin token (`<data_dir>/keys/admin.token`, mode `0600`) that
-///   retires automatically once an Argon2id admin password is set (unless `OPENSOLAR_ADMIN_TOKEN`
-///   is explicitly pinned).
+/// - Bootstrap admin token (`<data_dir>/keys/admin.token`, mode `0600`) that rotates
+///   every 24h while unclaimed (on startup) and retires automatically once an owner
+///   exists (unless `OPENSOLAR_ADMIN_TOKEN` is explicitly pinned). While unclaimed it
+///   never expires into a brick: setup stays reachable until first claim.
 /// - GUI-only first-boot setup: while no admin password exists, `POST /api/v1/auth/setup`
 ///   also accepts a password with no token at all — but ONLY from a loopback or private
-///   (RFC1918 / link-local) client IP, and ONLY within 24h of first boot (the same window
-///   as the bootstrap token). This is what lets a user open the UI, set a password, and
+///   (RFC1918 / link-local) client IP, for as long as the device stays unclaimed
+///   (no 24h trap). This is what lets a user open the UI, set a password, and
 ///   be done, with no terminal and no copied keys. Set `OPENSOLAR_ALLOW_LAN_SETUP=0` to
 ///   disable it and require the bootstrap token always. Behind a reverse proxy the real
 ///   client IP comes from `X-Forwarded-For` only when the proxy is listed in
@@ -257,7 +275,6 @@ pub(crate) fn is_loopback_or_private_ip(ip: IpAddr) -> bool {
 pub struct EdgeAuthManager {
     bootstrap_token: String,
     bootstrap_pinned_by_env: bool,
-    bootstrap_created_at_ts: i64,
     allow_lan_setup: bool,
     /// Kiel's direction (Dec 14 2026): password/auth gating can be turned
     /// off entirely with `OPENSOLAR_DISABLE_AUTH=1` — simpler for now,
@@ -305,10 +322,17 @@ pub struct EdgeAuthManager {
     paired_devices: RwLock<Vec<PairedDevice>>,
     /// Google owner account, once the first Google sign-in creates it.
     owner_account: RwLock<Option<OwnerAccount>>,
-    /// Google OIDC client config from env (None = Google sign-in off).
-    google: Option<GoogleConfig>,
-    /// In-flight OAuth flows: state -> (nonce, PKCE verifier, expiry).
-    google_pending: Mutex<HashMap<String, (String, String, i64)>>,
+    /// Effective Google OIDC client config (None = Google sign-in off):
+    /// the GUI-saved config when present, else the env fallback. Behind a
+    /// lock so Settings can save/clear it without a daemon restart.
+    google: RwLock<Option<GoogleConfig>>,
+    /// Env-provided Google config, kept so clearing the GUI-saved config
+    /// reverts to it live.
+    google_env: Option<GoogleConfig>,
+    /// In-flight OAuth flows: state -> (nonce, PKCE verifier, the redirect
+    /// URI chosen for this flow, expiry). The callback must present the
+    /// same redirect URI to Google's token endpoint, so it is pinned here.
+    google_pending: Mutex<HashMap<String, (String, String, String, i64)>>,
 }
 
 /// The single owner account created by the first Google sign-in.
@@ -318,16 +342,229 @@ pub struct OwnerAccount {
     pub google_sub: String,
 }
 
-/// Google OIDC client configuration, from environment only — the client
-/// secret is never committed or invented; Kiel creates it in Google
-/// Cloud Console (see docs/auth.md).
+/// Where the effective Google config came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GoogleConfigSource {
+    /// Saved in Settings → Security, stored on device (secret encrypted).
+    Stored,
+    /// `OPENSOLAR_GOOGLE_*` environment variables (fallback).
+    Env,
+}
+
+/// Google OIDC client configuration. Entered in Settings → Security
+/// (stored on device, secret encrypted at rest) or via the
+/// `OPENSOLAR_GOOGLE_*` env vars as a fallback — the secret is never
+/// committed, invented, returned to a client, or logged; the owner
+/// creates the client in Google Cloud Console (see docs/auth.md).
+/// Multiple redirect URIs are supported (tailnet hostname, localhost,
+/// LAN): the flow picks the one matching the address the user opened
+/// the UI at, and every URI must also be registered in Google Cloud.
 #[derive(Debug, Clone)]
 pub struct GoogleConfig {
     pub client_id: String,
     pub client_secret: String,
-    pub redirect_uri: String,
+    pub redirect_uris: Vec<String>,
     /// Optional allowlist: when set, only this Gmail may claim/sign in.
     pub allowed_email: Option<String>,
+    pub source: GoogleConfigSource,
+}
+
+/// On-disk form of the GUI-saved config. The secret rides inside as an
+/// AES-256-GCM envelope so config + secret persist in one KV write.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredGoogleConfig {
+    client_id: String,
+    client_secret_enc: String,
+    redirect_uris: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allowed_email: Option<String>,
+}
+
+/// Public view of the Google config for Settings. Never carries the
+/// client secret — only whether one is set.
+#[derive(Debug, Clone, Serialize)]
+pub struct GoogleConfigInfo {
+    pub configured: bool,
+    /// "stored" (Settings) or "env" (fallback); null when unconfigured.
+    pub source: Option<GoogleConfigSource>,
+    pub client_id: Option<String>,
+    pub redirect_uris: Vec<String>,
+    pub allowed_email: Option<String>,
+    pub client_secret_configured: bool,
+    /// True when `OPENSOLAR_GOOGLE_*` env vars also provide a config
+    /// (the fallback a deleted saved config reverts to).
+    pub env_configured: bool,
+}
+
+/// Split a redirect-URI list from env or the Settings textarea: entries
+/// separated by commas, semicolons, or newlines; trimmed, de-duplicated,
+/// order preserved.
+fn parse_redirect_uri_list(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in raw.split([',', ';', '\n', '\r']) {
+        let uri = part.trim().to_string();
+        if !uri.is_empty() && !out.contains(&uri) {
+            out.push(uri);
+        }
+    }
+    out
+}
+
+/// Parsed pieces of a redirect URI / origin we care about.
+struct UriParts {
+    scheme: String,
+    /// Lowercased host, brackets kept for IPv6.
+    host: String,
+    /// Explicit port, if any.
+    port: Option<u16>,
+    path: String,
+}
+
+impl UriParts {
+    /// `scheme://host[:port]` with default ports dropped, for matching.
+    fn origin(&self) -> String {
+        match self.port {
+            Some(port)
+                if !(self.scheme == "https" && port == 443)
+                    && !(self.scheme == "http" && port == 80) =>
+            {
+                format!("{}://{}:{}", self.scheme, self.host, port)
+            }
+            _ => format!("{}://{}", self.scheme, self.host),
+        }
+    }
+
+    /// `host[:port]` with default ports dropped, for matching when the
+    /// scheme differs (TLS-terminating proxy in front of the daemon).
+    fn hostport(&self) -> String {
+        match self.port {
+            Some(port)
+                if !(self.scheme == "https" && port == 443)
+                    && !(self.scheme == "http" && port == 80) =>
+            {
+                format!("{}:{}", self.host, port)
+            }
+            _ => self.host.clone(),
+        }
+    }
+}
+
+/// Minimal absolute-URI parse (no new dependency): scheme, host, port,
+/// path. Rejects userinfo, fragments, and whitespace — none belong in a
+/// redirect URI.
+fn parse_uri_parts(uri: &str) -> Option<UriParts> {
+    let uri = uri.trim();
+    if uri.is_empty() || uri.chars().any(|c| c.is_whitespace() || c == '#') {
+        return None;
+    }
+    let (scheme, rest) = uri.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let (authority, path) = match rest.split_once('/') {
+        Some((a, p)) => (a, format!("/{p}")),
+        None => (rest, String::new()),
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let (host, port) = if let Some(rest6) = authority.strip_prefix('[') {
+        let (h, tail) = rest6.split_once(']')?;
+        let port = match tail.strip_prefix(':') {
+            Some(p) => Some(p.parse::<u16>().ok()?),
+            None if tail.is_empty() => None,
+            None => return None,
+        };
+        (format!("[{}]", h.to_ascii_lowercase()), port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        (h.to_ascii_lowercase(), Some(p.parse::<u16>().ok()?))
+    } else {
+        (authority.to_ascii_lowercase(), None)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    // Path may carry a query in an Origin/Referer; a redirect URI's may not.
+    let path = path.split('?').next().unwrap_or("").to_string();
+    Some(UriParts {
+        scheme,
+        host,
+        port,
+        path,
+    })
+}
+
+/// True when plain HTTP is acceptable for this host: loopback, private /
+/// link-local LAN addresses, mDNS `.local`, tailnet `.ts.net`, or a bare
+/// LAN hostname. Google itself only accepts http for localhost, but the
+/// daemon does not second-guess an explicitly configured LAN/tailnet
+/// entry — Google's console is the authority there.
+fn http_host_allowed(host: &str) -> bool {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare == "localhost" || bare.ends_with(".local") || bare.ends_with(".ts.net") {
+        return true;
+    }
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return is_loopback_or_private_ip(ip);
+    }
+    !bare.contains('.')
+}
+
+/// Validate one GUI-entered redirect URI. Env values are not run through
+/// this (backward compatibility); only Settings input is.
+fn validate_redirect_uri(uri: &str) -> Result<String> {
+    let uri = uri.trim().to_string();
+    let parts = parse_uri_parts(&uri)
+        .ok_or_else(|| anyhow!("Redirect URI {uri:?} is not a valid http(s) URL"))?;
+    if parts.path != GOOGLE_CALLBACK_PATH {
+        return Err(anyhow!(
+            "Redirect URI must end with {GOOGLE_CALLBACK_PATH} (got {uri:?})"
+        ));
+    }
+    if parts.scheme == "http" && !http_host_allowed(&parts.host) {
+        return Err(anyhow!(
+            "Plain-http redirect URIs are only accepted for localhost, LAN, .local or tailnet hosts (got {uri:?}) — use https"
+        ));
+    }
+    Ok(uri)
+}
+
+/// Validate Settings input into the fields to persist (secret handled by
+/// the caller, which knows whether an existing one is being kept).
+fn validate_google_config_input(
+    client_id: &str,
+    redirect_uris: &[String],
+    allowed_email: Option<&str>,
+) -> Result<(String, Vec<String>, Option<String>)> {
+    let client_id = client_id.trim().to_string();
+    if client_id.is_empty() || client_id.len() > 512 || client_id.chars().any(char::is_whitespace) {
+        return Err(anyhow!("Google client ID is required (no spaces)"));
+    }
+    if redirect_uris.is_empty() || redirect_uris.len() > 10 {
+        return Err(anyhow!(
+            "Enter between 1 and 10 redirect URIs (one per line)"
+        ));
+    }
+    let mut uris: Vec<String> = Vec::new();
+    for uri in redirect_uris {
+        let uri = validate_redirect_uri(uri)?;
+        if !uris.contains(&uri) {
+            uris.push(uri);
+        }
+    }
+    let allowed_email = match allowed_email.map(str::trim).filter(|e| !e.is_empty()) {
+        Some(email) => {
+            let email = email.to_ascii_lowercase();
+            if !email.contains('@') || email.chars().any(char::is_whitespace) {
+                return Err(anyhow!("Allowed email {email:?} is not an email address"));
+            }
+            Some(email)
+        }
+        None => None,
+    };
+    Ok((client_id, uris, allowed_email))
 }
 
 impl GoogleConfig {
@@ -338,26 +575,175 @@ impl GoogleConfig {
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
         };
-        match (
+        Self::from_env_values(
             get("OPENSOLAR_GOOGLE_CLIENT_ID"),
             get("OPENSOLAR_GOOGLE_CLIENT_SECRET"),
             get("OPENSOLAR_GOOGLE_REDIRECT_URI"),
-        ) {
-            (Some(client_id), Some(client_secret), Some(redirect_uri)) => Some(Self {
+            get("OPENSOLAR_GOOGLE_REDIRECT_URIS"),
+            get("OPENSOLAR_GOOGLE_ALLOWED_EMAIL"),
+        )
+    }
+
+    /// Env parsing, split out for tests. `OPENSOLAR_GOOGLE_REDIRECT_URIS`
+    /// (comma/semicolon/newline separated) is the multi-URI form; the
+    /// original single `OPENSOLAR_GOOGLE_REDIRECT_URI` still works and is
+    /// merged in when both are set.
+    fn from_env_values(
+        client_id: Option<String>,
+        client_secret: Option<String>,
+        redirect_uri: Option<String>,
+        redirect_uris: Option<String>,
+        allowed_email: Option<String>,
+    ) -> Option<Self> {
+        let mut uris = redirect_uris
+            .as_deref()
+            .map(parse_redirect_uri_list)
+            .unwrap_or_default();
+        if let Some(single) = redirect_uri.as_deref() {
+            for uri in parse_redirect_uri_list(single) {
+                if !uris.contains(&uri) {
+                    uris.push(uri);
+                }
+            }
+        }
+        match (client_id, client_secret) {
+            (Some(client_id), Some(client_secret)) if !uris.is_empty() => Some(Self {
                 client_id,
                 client_secret,
-                redirect_uri,
-                allowed_email: get("OPENSOLAR_GOOGLE_ALLOWED_EMAIL")
-                    .map(|e| e.to_ascii_lowercase()),
+                redirect_uris: uris,
+                allowed_email: allowed_email.map(|e| e.to_ascii_lowercase()),
+                source: GoogleConfigSource::Env,
             }),
-            (None, None, None) => None,
+            (None, None) if uris.is_empty() => None,
             _ => {
                 tracing::warn!(
-                    "Google sign-in partially configured: set OPENSOLAR_GOOGLE_CLIENT_ID, OPENSOLAR_GOOGLE_CLIENT_SECRET and OPENSOLAR_GOOGLE_REDIRECT_URI together — Google sign-in stays off"
+                    "Google sign-in partially configured in env: set OPENSOLAR_GOOGLE_CLIENT_ID, OPENSOLAR_GOOGLE_CLIENT_SECRET and OPENSOLAR_GOOGLE_REDIRECT_URI (or OPENSOLAR_GOOGLE_REDIRECT_URIS) together — env Google sign-in stays off"
                 );
                 None
             }
         }
+    }
+
+    /// Load the GUI-saved config, decrypting the secret. A malformed or
+    /// undecryptable entry is logged (never the secret) and ignored, so
+    /// the env fallback still applies.
+    fn load_stored(storage: &Storage, wrap_key: &[u8; 32]) -> Option<Self> {
+        let raw = storage.load_kv(GOOGLE_CONFIG_KV_KEY).ok()??;
+        if raw.trim().is_empty() {
+            return None;
+        }
+        let stored: StoredGoogleConfig = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("Stored Google sign-in config is unreadable, ignoring it: {e}");
+                return None;
+            }
+        };
+        let client_secret = match decrypt_secret_at_rest(wrap_key, &stored.client_secret_enc) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(
+                    "Stored Google client secret failed to decrypt, ignoring saved config: {e}"
+                );
+                return None;
+            }
+        };
+        if stored.client_id.trim().is_empty() || stored.redirect_uris.is_empty() {
+            tracing::warn!("Stored Google sign-in config is incomplete, ignoring it");
+            return None;
+        }
+        Some(Self {
+            client_id: stored.client_id,
+            client_secret,
+            redirect_uris: stored.redirect_uris,
+            allowed_email: stored.allowed_email,
+            source: GoogleConfigSource::Stored,
+        })
+    }
+
+    fn info(&self, env_configured: bool) -> GoogleConfigInfo {
+        GoogleConfigInfo {
+            configured: true,
+            source: Some(self.source),
+            client_id: Some(self.client_id.clone()),
+            redirect_uris: self.redirect_uris.clone(),
+            allowed_email: self.allowed_email.clone(),
+            client_secret_configured: !self.client_secret.is_empty(),
+            env_configured,
+        }
+    }
+
+    /// Pick the redirect URI for a flow starting from this request: the
+    /// configured URI whose origin matches the request's Origin/Referer,
+    /// else one whose host:port matches the Host (or X-Forwarded-Host)
+    /// header — the TLS-terminating-proxy case, where the scheme the
+    /// daemon sees differs from the browser's. Header values only ever
+    /// *select among* the configured list, never introduce a new URI, so
+    /// spoofing them cannot redirect a code anywhere unconfigured. With
+    /// a single configured URI it is used unconditionally (the original
+    /// behaviour); with several and no match, `None` — the caller errors
+    /// clearly instead of sending the user to a Google mismatch page.
+    fn select_redirect_uri(&self, headers: &HeaderMap) -> Option<String> {
+        let header = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        // Candidate origins from Origin, then Referer.
+        let mut origins: Vec<String> = Vec::new();
+        for raw in [header("origin"), header("referer")].into_iter().flatten() {
+            if let Some(parts) = parse_uri_parts(&raw) {
+                origins.push(parts.origin());
+            }
+        }
+        // Candidate host:ports from Host / X-Forwarded-Host, combined
+        // with X-Forwarded-Proto when present for an origin candidate.
+        let mut hostports: Vec<String> = Vec::new();
+        for raw in [header("host"), header("x-forwarded-host")]
+            .into_iter()
+            .flatten()
+        {
+            // X-Forwarded-Host may be a comma list; the first is the client-facing one.
+            let host = raw.split(',').next().unwrap_or("").trim();
+            if let Some(parts) = parse_uri_parts(&format!("https://{host}")) {
+                hostports.push(parts.hostport());
+                if let Some(proto) = header("x-forwarded-proto") {
+                    let proto = proto
+                        .split(',')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    if proto == "http" || proto == "https" {
+                        if let Some(p) = parse_uri_parts(&format!("{proto}://{host}")) {
+                            origins.push(p.origin());
+                        }
+                    }
+                }
+            }
+        }
+        let parsed: Vec<(&String, UriParts)> = self
+            .redirect_uris
+            .iter()
+            .filter_map(|uri| parse_uri_parts(uri).map(|p| (uri, p)))
+            .collect();
+        for origin in &origins {
+            if let Some((uri, _)) = parsed.iter().find(|(_, p)| &p.origin() == origin) {
+                return Some((*uri).clone());
+            }
+        }
+        for hostport in &hostports {
+            if let Some((uri, _)) = parsed.iter().find(|(_, p)| &p.hostport() == hostport) {
+                return Some((*uri).clone());
+            }
+        }
+        if self.redirect_uris.len() == 1 {
+            return self.redirect_uris.first().cloned();
+        }
+        None
     }
 }
 
@@ -553,7 +939,7 @@ impl EdgeAuthManager {
         let bootstrap_pinned_by_env = env_token.is_some();
 
         let token_file_path = keys_dir.join("admin.token");
-        let bootstrap_token =
+        let mut bootstrap_token =
             load_or_create_secret_file(&token_file_path, env_token.as_deref(), "osp_admin_")?;
 
         let now_ts = Utc::now().timestamp();
@@ -762,11 +1148,40 @@ impl EdgeAuthManager {
             }
             _ => None,
         };
-        let google = GoogleConfig::from_env();
-        if google.is_some() {
+        // Google sign-in config: GUI-saved (Settings → Security) wins;
+        // OPENSOLAR_GOOGLE_* env vars are the fallback.
+        let google_env = GoogleConfig::from_env();
+        let google =
+            GoogleConfig::load_stored(storage, &totp_wrap_key).or_else(|| google_env.clone());
+        if let Some(cfg) = &google {
             tracing::info!(
-                "Google sign-in configured (owner account: {})",
+                "Google sign-in configured via {} ({} redirect URI(s), owner account: {})",
+                match cfg.source {
+                    GoogleConfigSource::Stored => "Settings",
+                    GoogleConfigSource::Env => "environment",
+                },
+                cfg.redirect_uris.len(),
                 owner_account.is_some()
+            );
+        }
+
+        // Unclaimed-device renewal (never brick setup): if no owner
+        // exists yet and the bootstrap token is past its rotation
+        // interval, rotate it now — fresh token on disk (panel /
+        // filesystem is the recovery path), fresh timestamp. The
+        // old copy stops working; setup itself never expires while
+        // unclaimed (see `is_bootstrap_active_sync`).
+        if !bootstrap_pinned_by_env
+            && password_hash.is_none()
+            && paired_devices.is_empty()
+            && owner_account.is_none()
+            && now_ts.saturating_sub(bootstrap_created_at_ts) > BOOTSTRAP_TOKEN_TTL_SECS
+        {
+            bootstrap_token = generate_secret("osp_admin_");
+            write_secret_file_0600(&token_file_path, &bootstrap_token)?;
+            storage.save_kv(BOOTSTRAP_CREATED_AT_KV_KEY, &now_ts.to_string())?;
+            tracing::info!(
+                "Rotated bootstrap admin token (device still unclaimed past 24h; setup window renewed)"
             );
         }
 
@@ -783,7 +1198,6 @@ impl EdgeAuthManager {
         Ok(Self {
             bootstrap_token,
             bootstrap_pinned_by_env,
-            bootstrap_created_at_ts,
             allow_lan_setup,
             auth_disabled,
             session_secret,
@@ -806,7 +1220,8 @@ impl EdgeAuthManager {
             recovery_codes: RwLock::new(recovery_codes),
             paired_devices: RwLock::new(paired_devices),
             owner_account: RwLock::new(owner_account),
-            google,
+            google: RwLock::new(google),
+            google_env,
             google_pending: Mutex::new(HashMap::new()),
         })
     }
@@ -863,6 +1278,49 @@ impl EdgeAuthManager {
             .unwrap_or(false)
     }
 
+    /// Resolved client IP for claim-source checks, with the same
+    /// fail-closed proxy rule as `is_local_request`: forwarding
+    /// headers from an untrusted peer mean the real caller cannot be
+    /// verified, so `None`.
+    pub fn claim_peer_ip(&self, peer: SocketAddr, headers: &HeaderMap) -> Option<IpAddr> {
+        let has_proxy_header = headers.contains_key("x-forwarded-for")
+            || headers.contains_key("x-real-ip")
+            || headers.contains_key("forwarded");
+        if has_proxy_header && !self.trusted_proxies.contains(&peer.ip()) {
+            return None;
+        }
+        self.client_ip(peer, headers).parse::<IpAddr>().ok()
+    }
+
+    /// Whether a claim may come from this source. LAN/loopback always
+    /// may (the claim code is the credential). Tailnet peers
+    /// (100.64/10, WireGuard-authenticated by Tailscale) may claim
+    /// while the device is UNCLAIMED — the owner pairing over their
+    /// own tailnet is a first-class path, not a remote attacker; the
+    /// single-use rotating claim code from the device screen is
+    /// still required. When `OPENSOLAR_TAILNET_OWNER_LOGIN` is
+    /// configured, `whois_owner` carries the `tailscale whois`
+    /// verdict and only that login may claim from the tailnet (even
+    /// unclaimed); a verified owner may also re-pair after claiming.
+    /// `whois_owner: None` = no owner login configured.
+    pub fn claim_source_allowed(
+        local: bool,
+        tailnet: bool,
+        claimed: bool,
+        whois_owner: Option<bool>,
+    ) -> bool {
+        if local {
+            return true;
+        }
+        if !tailnet {
+            return false;
+        }
+        match whois_owner {
+            Some(verified) => verified,
+            None => !claimed,
+        }
+    }
+
     /// True when an owner exists: an admin password is set, or at least one
     /// phone has been paired by the claim flow. Drives the first-run screen
     /// (`GET /api/v1/setup/state`).
@@ -876,9 +1334,113 @@ impl EdgeAuthManager {
         self.has_paired_devices().await
     }
 
-    /// Whether Google sign-in is configured (client id/secret/redirect).
-    pub fn google_configured(&self) -> bool {
-        self.google.is_some()
+    /// Whether Google sign-in is configured (client id/secret/redirects),
+    /// via Settings or the env fallback. Drives the sign-in button.
+    pub async fn google_configured(&self) -> bool {
+        self.google.read().await.is_some()
+    }
+
+    /// The effective Google config, if any.
+    pub async fn google_config(&self) -> Option<GoogleConfig> {
+        self.google.read().await.clone()
+    }
+
+    /// Public view for Settings — never includes the client secret.
+    pub async fn google_config_info(&self) -> GoogleConfigInfo {
+        match self.google.read().await.as_ref() {
+            Some(cfg) => cfg.info(self.google_env.is_some()),
+            None => GoogleConfigInfo {
+                configured: false,
+                source: None,
+                client_id: None,
+                redirect_uris: Vec::new(),
+                allowed_email: None,
+                client_secret_configured: false,
+                env_configured: self.google_env.is_some(),
+            },
+        }
+    }
+
+    /// Save the GUI-entered Google config: secret encrypted at rest
+    /// (AES-256-GCM, device wrap key), effective immediately, and taking
+    /// precedence over the env fallback. A blank secret keeps the
+    /// previously saved one (editing URIs must not require re-entering
+    /// it — it is never sent back to the client to prefill). The env
+    /// secret is never copied into storage: with only env config, a
+    /// secret must be entered explicitly.
+    pub async fn save_google_config(
+        &self,
+        storage: &Storage,
+        client_id: &str,
+        client_secret: Option<&str>,
+        redirect_uris: &[String],
+        allowed_email: Option<&str>,
+    ) -> Result<GoogleConfigInfo> {
+        let (client_id, redirect_uris, allowed_email) =
+            validate_google_config_input(client_id, redirect_uris, allowed_email)?;
+        let entered = client_secret.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(secret) = entered {
+            if secret.len() > 512 || secret.chars().any(char::is_whitespace) {
+                return Err(anyhow!("Google client secret looks malformed (no spaces)"));
+            }
+        }
+        let mut guard = self.google.write().await;
+        let client_secret = match entered {
+            Some(secret) => secret.to_string(),
+            None => match guard.as_ref() {
+                Some(cfg) if cfg.source == GoogleConfigSource::Stored => cfg.client_secret.clone(),
+                _ => {
+                    return Err(anyhow!(
+                        "Enter the Google client secret (it is stored encrypted on this device and never shown again)"
+                    ))
+                }
+            },
+        };
+        let stored = StoredGoogleConfig {
+            client_id: client_id.clone(),
+            client_secret_enc: encrypt_secret_at_rest(&self.totp_wrap_key, &client_secret)?,
+            redirect_uris: redirect_uris.clone(),
+            allowed_email: allowed_email.clone(),
+        };
+        storage.save_kv(GOOGLE_CONFIG_KV_KEY, &serde_json::to_string(&stored)?)?;
+        let cfg = GoogleConfig {
+            client_id,
+            client_secret,
+            redirect_uris,
+            allowed_email,
+            source: GoogleConfigSource::Stored,
+        };
+        let info = cfg.info(self.google_env.is_some());
+        *guard = Some(cfg);
+        tracing::info!(
+            "Google sign-in config saved from Settings ({} redirect URI(s))",
+            info.redirect_uris.len()
+        );
+        Ok(info)
+    }
+
+    /// Clear the GUI-saved Google config; the env fallback (if any)
+    /// becomes effective again.
+    pub async fn clear_google_config(&self, storage: &Storage) -> Result<GoogleConfigInfo> {
+        storage.save_kv(GOOGLE_CONFIG_KV_KEY, "")?;
+        let mut guard = self.google.write().await;
+        *guard = self.google_env.clone();
+        tracing::info!(
+            "Saved Google sign-in config cleared (env fallback: {})",
+            self.google_env.is_some()
+        );
+        Ok(match guard.as_ref() {
+            Some(cfg) => cfg.info(self.google_env.is_some()),
+            None => GoogleConfigInfo {
+                configured: false,
+                source: None,
+                client_id: None,
+                redirect_uris: Vec::new(),
+                allowed_email: None,
+                client_secret_configured: false,
+                env_configured: self.google_env.is_some(),
+            },
+        })
     }
 
     /// The owner account, if the first Google sign-in has created it.
@@ -909,11 +1471,7 @@ impl EdgeAuthManager {
         first_claim_allowed: bool,
     ) -> Result<bool> {
         let email = email.trim().to_ascii_lowercase();
-        if let Some(allowed) = self
-            .google
-            .as_ref()
-            .and_then(|g| g.allowed_email.as_deref())
-        {
+        if let Some(allowed) = self.google_config().await.and_then(|g| g.allowed_email) {
             if allowed != email {
                 return Err(anyhow!("This Google account is not the configured owner"));
             }
@@ -1065,9 +1623,9 @@ impl EdgeAuthManager {
     /// All of these must hold:
     /// - no admin password exists yet (`setup_required`);
     /// - `OPENSOLAR_ALLOW_LAN_SETUP` is not disabled;
-    /// - still inside the 24h first-boot window (same TTL as the bootstrap
-    ///   token, so the token-free window is never wider than the token's
-    ///   own lifetime — after that, only the bootstrap token works);
+    /// - (no time limit while unclaimed: an unclaimed device must
+    ///   never become unclaimable — the 24h bootstrap interval only
+    ///   rotates the token on startup, it does not close setup);
     /// - the resolved client IP is loopback, RFC1918-private, or link-local.
     ///   The IP comes from `client_ip()`, which only trusts `X-Forwarded-For`
     ///   when the direct peer is a configured trusted proxy; otherwise the
@@ -1078,12 +1636,6 @@ impl EdgeAuthManager {
             return false;
         }
         if !self.setup_required().await {
-            return false;
-        }
-        let age_s = Utc::now()
-            .timestamp()
-            .saturating_sub(self.bootstrap_created_at_ts);
-        if !(0..=BOOTSTRAP_TOKEN_TTL_SECS).contains(&age_s) {
             return false;
         }
         self.is_local_request(peer, headers)
@@ -1113,10 +1665,11 @@ impl EdgeAuthManager {
         if has_pw || has_paired || has_owner {
             return false;
         }
-        let age_s = Utc::now()
-            .timestamp()
-            .saturating_sub(self.bootstrap_created_at_ts);
-        (0..=BOOTSTRAP_TOKEN_TTL_SECS).contains(&age_s)
+        // Unclaimed: never expires. Crossing the 24h rotation
+        // interval mid-run must not brick setup; the token rotates
+        // on the next startup instead (see load_or_init), and the
+        // claim code/QR rotates every 10 minutes regardless.
+        true
     }
 
     pub fn matches_bootstrap_token(&self, candidate: &str) -> bool {
@@ -1563,12 +2116,16 @@ fn load_or_create_secret_file(
             return Ok(trimmed.to_string());
         }
     }
+    let secret = generate_secret(prefix);
+    write_secret_file_0600(path, &secret)?;
+    Ok(secret)
+}
+
+fn generate_secret(prefix: &str) -> String {
     let mut raw = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut raw);
     let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-    let secret = format!("{prefix}{hex}");
-    write_secret_file_0600(path, &secret)?;
-    Ok(secret)
+    format!("{prefix}{hex}")
 }
 
 fn write_secret_file_0600(path: &Path, content: &str) -> Result<()> {
@@ -1611,22 +2168,47 @@ pub(crate) fn generate_totp_secret() -> String {
     base32_encode(&raw)
 }
 
-/// Encrypt a TOTP secret for storage at rest: AES-256-GCM (CNSA 2.0
+/// Encrypt a secret for storage at rest: AES-256-GCM (CNSA 2.0
 /// highest category) under the independent random wrap key, fresh
 /// 12-byte nonce per encryption. Stored as
 /// `v2.aes-256-gcm.<base64(nonce || ciphertext)>` — version and
-/// algorithm explicit in the envelope (crypto agility).
-fn encrypt_totp_secret(wrap_key: &[u8; 32], secret: &str) -> Result<String> {
+/// algorithm explicit in the envelope (crypto agility). Used for the
+/// TOTP secret and the GUI-saved Google client secret.
+fn encrypt_secret_at_rest(wrap_key: &[u8; 32], secret: &str) -> Result<String> {
     use aes_gcm::aead::{Aead, KeyInit};
     let cipher = aes_gcm::Aes256Gcm::new(aes_gcm::Key::<aes_gcm::Aes256Gcm>::from_slice(wrap_key));
     let mut nonce_bytes = [0u8; 12];
     rand::thread_rng().fill_bytes(&mut nonce_bytes);
     let ciphertext = cipher
         .encrypt(aes_gcm::Nonce::from_slice(&nonce_bytes), secret.as_bytes())
-        .map_err(|_| anyhow!("TOTP secret encryption failed"))?;
+        .map_err(|_| anyhow!("Secret encryption failed"))?;
     let mut blob = nonce_bytes.to_vec();
     blob.extend_from_slice(&ciphertext);
     Ok(format!("v2.{CNSA_SYMMETRIC_ALG}.{}", B64.encode(blob)))
+}
+
+fn encrypt_totp_secret(wrap_key: &[u8; 32], secret: &str) -> Result<String> {
+    encrypt_secret_at_rest(wrap_key, secret)
+}
+
+/// Decrypt a v2 `encrypt_secret_at_rest` envelope.
+fn decrypt_secret_at_rest(wrap_key: &[u8; 32], stored: &str) -> Result<String> {
+    let b64 = stored
+        .strip_prefix("v2.aes-256-gcm.")
+        .ok_or_else(|| anyhow!("Unknown encrypted secret format"))?;
+    use aes_gcm::aead::{Aead, KeyInit};
+    let blob = B64
+        .decode(b64)
+        .context("Invalid base64 in encrypted secret")?;
+    if blob.len() < 12 + 16 {
+        return Err(anyhow!("Encrypted secret too short"));
+    }
+    let (nonce_bytes, ciphertext) = blob.split_at(12);
+    let cipher = aes_gcm::Aes256Gcm::new(aes_gcm::Key::<aes_gcm::Aes256Gcm>::from_slice(wrap_key));
+    let plaintext = cipher
+        .decrypt(aes_gcm::Nonce::from_slice(nonce_bytes), ciphertext)
+        .map_err(|_| anyhow!("Secret decryption failed — wrong wrapping key or corrupted value"))?;
+    String::from_utf8(plaintext).context("Decrypted secret is not valid UTF-8")
 }
 
 /// Decrypt a stored TOTP secret. v2 envelopes use AES-256-GCM under the
@@ -2095,7 +2677,7 @@ pub async fn get_auth_status(
     let authenticated = auth_disabled || state.auth.is_request_authenticated(&headers);
     let setup_required = !auth_disabled && state.auth.setup_required().await;
     // Lets the UI say whether GUI-only first-boot setup works from this
-    // device (local network, inside the 24h window) or the user must be
+    // device (local network, while unclaimed) or the user must be
     // on the LAN. `token_file` is kept for API clients; the UI no longer
     // shows it.
     let local_setup_available = state.auth.local_setup_available(peer, &headers).await;
@@ -2108,7 +2690,7 @@ pub async fn get_auth_status(
         "username": if authenticated {
             Some(state.auth.owner_account().await.map(|o| o.email).unwrap_or_else(|| "admin".to_string()))
         } else { None },
-        "google_sign_in_available": state.auth.google_configured(),
+        "google_sign_in_available": state.auth.google_configured().await,
         "local_login_available": state.auth.owner_account().await.is_some() && state.auth.password_configured().await,
         "token_file": state.auth.token_file_path().display().to_string(),
         "local_setup_available": local_setup_available,
@@ -2179,7 +2761,7 @@ pub async fn post_auth_setup(
         .map(|t| state.auth.matches_bootstrap_token(t))
         .unwrap_or(false);
     // GUI-only first-boot path: no token needed when the caller is on the
-    // local network inside the 24h first-boot window (see
+    // local network while the device is unclaimed (see
     // `local_setup_available`). This is the "open the UI, set a password,
     // done" flow — no terminal, no copied keys.
     let local_setup_ok = state.auth.local_setup_available(peer, &headers).await;
@@ -2191,7 +2773,7 @@ pub async fn post_auth_setup(
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({
                     "error": format!(
-                        "Setting the optional admin password before any owner exists requires the bootstrap admin token from {} (pass bootstrap_token or Authorization: Bearer <token>), or the local network within 24 hours of first boot. The normal path needs no password at all: scan the first-run QR to pair your phone.",
+                        "Setting the optional admin password before any owner exists requires the bootstrap admin token from {} (pass bootstrap_token or Authorization: Bearer <token>), or the local network while the device is unclaimed. The normal path needs no password at all: scan the first-run QR to pair your phone.",
                         state.auth.token_file_path().display()
                     )
                 })),
@@ -2392,7 +2974,10 @@ pub async fn post_auth_logout(
 // First sign-in creates the owner account (username = Gmail address)
 // and the UI then prompts once for a local fallback password.
 // Offline: POST /api/v1/auth/login {email, password} against the
-// Argon2id hash. Config is env-only (docs/auth.md); unconfigured =
+// Argon2id hash. Config is entered in Settings → Security (secret
+// encrypted on device) with OPENSOLAR_GOOGLE_* env vars as fallback,
+// and supports several redirect URIs — the one matching the address
+// the UI was opened at is used per flow (docs/auth.md). Unconfigured =
 // Google button hidden, everything else unchanged.
 
 fn url_encode(s: &str) -> String {
@@ -2420,11 +3005,17 @@ fn pkce_challenge(verifier: &str) -> String {
 }
 
 /// Builds the Google authorization URL for one flow (pure; unit-tested).
-fn google_authorize_url(cfg: &GoogleConfig, state: &str, nonce: &str, challenge: &str) -> String {
+fn google_authorize_url(
+    cfg: &GoogleConfig,
+    redirect_uri: &str,
+    state: &str,
+    nonce: &str,
+    challenge: &str,
+) -> String {
     format!(
         "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&state={}&nonce={}&code_challenge={}&code_challenge_method=S256&prompt=select_account",
         url_encode(&cfg.client_id),
-        url_encode(&cfg.redirect_uri),
+        url_encode(redirect_uri),
         url_encode("openid email"),
         url_encode(state),
         url_encode(nonce),
@@ -2483,15 +3074,25 @@ fn google_error_redirect(message: &str) -> Response {
         .into_response()
 }
 
-pub async fn get_google_start(State(state): State<Arc<SharedState>>) -> Response {
-    let Some(cfg) = state.auth.google.clone() else {
+pub async fn get_google_start(
+    State(state): State<Arc<SharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(cfg) = state.auth.google_config().await else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({
-                "error": "Google sign-in is not configured on this daemon (see docs/auth.md)"
+                "error": "Google sign-in is not configured on this daemon (Settings → Security, or see docs/auth.md)"
             })),
         )
             .into_response();
+    };
+    // Several redirect URIs may be configured (tailnet / localhost /
+    // LAN): use the one matching the address this request came in on.
+    let Some(redirect_uri) = cfg.select_redirect_uri(&headers) else {
+        return google_error_redirect(
+            "Google sign-in is not set up for this address — open the UI at a configured address, or add this address's redirect URI in Settings → Security (and in Google Cloud Console)",
+        );
     };
     let flow_state = random_url_token();
     let nonce = random_url_token();
@@ -2500,17 +3101,84 @@ pub async fn get_google_start(State(state): State<Arc<SharedState>>) -> Response
     {
         let mut pending = state.auth.google_pending.lock().unwrap();
         let now = Utc::now().timestamp();
-        pending.retain(|_, (_, _, exp)| *exp > now);
-        pending.insert(flow_state.clone(), (nonce.clone(), verifier, now + 600));
+        pending.retain(|_, (_, _, _, exp)| *exp > now);
+        pending.insert(
+            flow_state.clone(),
+            (nonce.clone(), verifier, redirect_uri.clone(), now + 600),
+        );
     }
     (
         StatusCode::FOUND,
         [(
             header::LOCATION,
-            google_authorize_url(&cfg, &flow_state, &nonce, &challenge),
+            google_authorize_url(&cfg, &redirect_uri, &flow_state, &nonce, &challenge),
         )],
     )
         .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct GoogleConfigRequest {
+    pub client_id: String,
+    /// Omit/blank to keep the previously saved secret.
+    #[serde(default)]
+    pub client_secret: Option<String>,
+    /// One URI per entry (the UI sends its textarea lines split).
+    #[serde(default)]
+    pub redirect_uris: Vec<String>,
+    #[serde(default)]
+    pub allowed_email: Option<String>,
+}
+
+/// Settings → Security: read the Google config (never the secret).
+/// Admin-gated like the TOTP routes: not in the public allowlist, so
+/// `require_edge_auth` demands an owner credential (session, paired
+/// device, or tailnet owner) — the single-admin RBAC used throughout.
+pub async fn get_google_config(State(state): State<Arc<SharedState>>) -> Response {
+    Json(serde_json::json!(state.auth.google_config_info().await)).into_response()
+}
+
+/// Save the Google config from Settings; effective immediately.
+pub async fn put_google_config(
+    State(state): State<Arc<SharedState>>,
+    Json(req): Json<GoogleConfigRequest>,
+) -> Response {
+    // Accept comma/newline-joined entries too, not just one per element.
+    let redirect_uris: Vec<String> = req
+        .redirect_uris
+        .iter()
+        .flat_map(|entry| parse_redirect_uri_list(entry))
+        .collect();
+    match state
+        .auth
+        .save_google_config(
+            &state.storage,
+            &req.client_id,
+            req.client_secret.as_deref(),
+            &redirect_uris,
+            req.allowed_email.as_deref(),
+        )
+        .await
+    {
+        Ok(info) => Json(serde_json::json!({"ok": true, "config": info})).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+/// Clear the saved Google config (env fallback, if any, takes over).
+pub async fn delete_google_config(State(state): State<Arc<SharedState>>) -> Response {
+    match state.auth.clear_google_config(&state.storage).await {
+        Ok(info) => Json(serde_json::json!({"ok": true, "config": info})).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -2535,7 +3203,7 @@ pub async fn get_google_callback(
     let (Some(code), Some(flow_state)) = (q.code, q.state) else {
         return google_error_redirect("Google sign-in callback missing code/state");
     };
-    let Some(cfg) = state.auth.google.clone() else {
+    let Some(cfg) = state.auth.google_config().await else {
         return google_error_redirect("Google sign-in is not configured on this daemon");
     };
     let pending = state
@@ -2544,11 +3212,29 @@ pub async fn get_google_callback(
         .lock()
         .unwrap()
         .remove(&flow_state);
-    let Some((nonce, verifier, exp)) = pending else {
+    let Some((nonce, verifier, redirect_uri, exp)) = pending else {
         return google_error_redirect("Google sign-in session expired — try again");
     };
     if exp <= Utc::now().timestamp() {
         return google_error_redirect("Google sign-in session expired — try again");
+    }
+    // The redirect URI pinned at flow start must still be configured
+    // (config may have been edited mid-flow), and when the callback
+    // arrives on a *different configured* address than the flow started
+    // on, refuse — a code minted for one origin must not be redeemed
+    // through another. An unconfigured callback host (proxy rewriting
+    // Host) is tolerated: state + PKCE still bind the flow.
+    if !cfg.redirect_uris.contains(&redirect_uri) {
+        return google_error_redirect(
+            "Google sign-in redirect URI is no longer configured — try again",
+        );
+    }
+    if let Some(callback_uri) = cfg.select_redirect_uri(&headers) {
+        if callback_uri != redirect_uri {
+            return google_error_redirect(
+                "Google sign-in returned on a different address than it started — try again",
+            );
+        }
     }
 
     // Exchange the code (PKCE verifier proves this daemon started it).
@@ -2565,7 +3251,7 @@ pub async fn get_google_callback(
             ("code", code.as_str()),
             ("client_id", cfg.client_id.as_str()),
             ("client_secret", cfg.client_secret.as_str()),
-            ("redirect_uri", cfg.redirect_uri.as_str()),
+            ("redirect_uri", redirect_uri.as_str()),
             ("grant_type", "authorization_code"),
             ("code_verifier", verifier.as_str()),
         ])
@@ -3121,6 +3807,13 @@ mod tests {
         assert!(!is_public_route(&Method::GET, "/api/v1/config"));
         assert!(!is_public_route(&Method::POST, "/api/v1/settings/write"));
         assert!(!is_public_route(&Method::POST, "/api/v1/sys/ota/apply"));
+        // Google config (Settings) is admin-gated on every method.
+        assert!(!is_public_route(&Method::GET, "/api/v1/auth/google/config"));
+        assert!(!is_public_route(&Method::PUT, "/api/v1/auth/google/config"));
+        assert!(!is_public_route(
+            &Method::DELETE,
+            "/api/v1/auth/google/config"
+        ));
         // Panel firmware files: public GET for known variants only.
         assert!(is_public_route(
             &Method::GET,
@@ -3362,7 +4055,7 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_token_ttl_uses_persisted_sqlite_timestamp_not_file_mtime() {
+    fn bootstrap_token_rotates_while_unclaimed_never_bricks() {
         let dir = std::env::temp_dir().join(format!("osp_boot_ttl_{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let storage = Storage::open(&dir.join("test.db")).unwrap();
@@ -3371,21 +4064,73 @@ mod tests {
         let tok = mgr.bootstrap_token().to_string();
         assert!(mgr.matches_bootstrap_token(&tok));
 
-        // Backdate persisted SQLite creation timestamp beyond 24h TTL, then rewrite admin.token
-        // so its filesystem mtime is brand-new (simulating a backup restore / file copy).
+        // Backdate the persisted creation timestamp past the 24h
+        // rotation interval (demo daemon left unclaimed): on restart
+        // the token ROTATES — old copy dies, fresh token on disk
+        // works, setup is not bricked.
         let expired_ts = Utc::now().timestamp() - (BOOTSTRAP_TOKEN_TTL_SECS + 3600);
         storage
             .save_kv(BOOTSTRAP_CREATED_AT_KV_KEY, &expired_ts.to_string())
             .unwrap();
-        std::fs::write(mgr.token_file_path(), format!("{tok}\n")).unwrap();
-
         let reloaded = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
-        assert!(
-            !reloaded.matches_bootstrap_token(&tok),
-            "Bootstrap token must remain expired based on persisted SQLite timestamp even with a fresh file mtime"
-        );
+        let fresh = reloaded.bootstrap_token().to_string();
+        assert_ne!(fresh, tok, "stale unclaimed bootstrap token must rotate");
+        assert!(!reloaded.matches_bootstrap_token(&tok));
+        assert!(reloaded.matches_bootstrap_token(&fresh));
+        // Timestamp renewed: another restart keeps the fresh token.
+        let again = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
+        assert_eq!(again.bootstrap_token(), fresh);
+        assert!(again.matches_bootstrap_token(&fresh));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn unclaimed_setup_never_expires_but_closes_once_owned() {
+        let dir = std::env::temp_dir().join(format!("osp_unclaimed_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Storage::open(&dir.join("test.db")).unwrap();
+        // Device first booted long ago, never claimed.
+        storage
+            .save_kv(
+                BOOTSTRAP_CREATED_AT_KV_KEY,
+                &(Utc::now().timestamp() - 30 * 24 * 3600).to_string(),
+            )
+            .unwrap();
+        let mgr = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
+        let loopback: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+        let empty = HeaderMap::new();
+        assert!(mgr.setup_required().await);
+        assert!(
+            mgr.local_setup_available(loopback, &empty).await,
+            "token-free local setup must survive past 24h while unclaimed"
+        );
+        assert!(mgr.matches_bootstrap_token(mgr.bootstrap_token()));
+        // Once an owner exists both paths close for good.
+        mgr.set_password(&storage, "ClaimedAtLast2026!")
+            .await
+            .unwrap();
+        assert!(!mgr.local_setup_available(loopback, &empty).await);
+        assert!(!mgr.matches_bootstrap_token(mgr.bootstrap_token()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claim_source_tailnet_rules() {
+        use EdgeAuthManager as A;
+        // LAN always; public never.
+        assert!(A::claim_source_allowed(true, false, true, None));
+        assert!(!A::claim_source_allowed(false, false, false, None));
+        assert!(!A::claim_source_allowed(false, false, false, Some(true)));
+        // Tailnet, no owner login configured: claim while unclaimed
+        // only — re-pair after claiming stays LAN/whois-gated.
+        assert!(A::claim_source_allowed(false, true, false, None));
+        assert!(!A::claim_source_allowed(false, true, true, None));
+        // Owner login configured: whois verdict decides, both ways.
+        assert!(A::claim_source_allowed(false, true, false, Some(true)));
+        assert!(A::claim_source_allowed(false, true, true, Some(true)));
+        assert!(!A::claim_source_allowed(false, true, false, Some(false)));
+        assert!(!A::claim_source_allowed(false, true, true, Some(false)));
     }
 
     /// Phase 4 #22: recovery codes — generation, verification, single-use
@@ -3821,10 +4566,14 @@ mod tests {
         let cfg = GoogleConfig {
             client_id: "cid".into(),
             client_secret: "unused".into(),
-            redirect_uri: "https://pi.example.ts.net/api/v1/auth/google/callback".into(),
+            redirect_uris: vec![
+                "https://pi.example.ts.net/api/v1/auth/google/callback".into(),
+                "http://localhost:8080/api/v1/auth/google/callback".into(),
+            ],
             allowed_email: None,
+            source: GoogleConfigSource::Stored,
         };
-        let url = google_authorize_url(&cfg, "st", "no", "ch");
+        let url = google_authorize_url(&cfg, &cfg.redirect_uris[0], "st", "no", "ch");
         assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
         assert!(url.contains("scope=openid%20email"));
         assert!(url.contains("code_challenge_method=S256"));
@@ -3880,6 +4629,262 @@ mod tests {
             !mgr.verify_local_login("owner@gmail.com", "wrong-password")
                 .await
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    fn multi_uri_google_config() -> GoogleConfig {
+        GoogleConfig {
+            client_id: "cid".into(),
+            client_secret: "test-secret".into(),
+            redirect_uris: vec![
+                "https://pi.example.ts.net/api/v1/auth/google/callback".into(),
+                "http://localhost:8080/api/v1/auth/google/callback".into(),
+                "http://192.168.1.50:8080/api/v1/auth/google/callback".into(),
+            ],
+            allowed_email: None,
+            source: GoogleConfigSource::Stored,
+        }
+    }
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (k, v) in pairs {
+            map.insert(
+                HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                HeaderValue::from_str(v).unwrap(),
+            );
+        }
+        map
+    }
+
+    /// Multi-URI selection: origin, referer, host (proxy scheme change),
+    /// no-match refusal, and the single-URI backward-compatible path.
+    #[test]
+    fn google_redirect_uri_selection() {
+        let cfg = multi_uri_google_config();
+        // Referer origin (link click from the UI) picks the tailnet URI.
+        assert_eq!(
+            cfg.select_redirect_uri(&headers(&[(
+                "referer",
+                "https://pi.example.ts.net/settings"
+            )]))
+            .as_deref(),
+            Some("https://pi.example.ts.net/api/v1/auth/google/callback")
+        );
+        // Origin picks localhost.
+        assert_eq!(
+            cfg.select_redirect_uri(&headers(&[("origin", "http://localhost:8080")]))
+                .as_deref(),
+            Some("http://localhost:8080/api/v1/auth/google/callback")
+        );
+        // Host only, scheme differs behind a TLS proxy: LAN URI by host:port.
+        assert_eq!(
+            cfg.select_redirect_uri(&headers(&[("host", "192.168.1.50:8080")]))
+                .as_deref(),
+            Some("http://192.168.1.50:8080/api/v1/auth/google/callback")
+        );
+        assert_eq!(
+            cfg.select_redirect_uri(&headers(&[("host", "pi.example.ts.net")]))
+                .as_deref(),
+            Some("https://pi.example.ts.net/api/v1/auth/google/callback")
+        );
+        // Unconfigured address with several URIs: no silent mismatch.
+        assert_eq!(
+            cfg.select_redirect_uri(&headers(&[("host", "evil.example.com")]))
+                .as_deref(),
+            None
+        );
+        assert_eq!(cfg.select_redirect_uri(&headers(&[])).as_deref(), None);
+        // Single URI: always used (original env behaviour).
+        let mut single = multi_uri_google_config();
+        single.redirect_uris.truncate(1);
+        assert_eq!(
+            single
+                .select_redirect_uri(&headers(&[("host", "anything.example")]))
+                .as_deref(),
+            Some("https://pi.example.ts.net/api/v1/auth/google/callback")
+        );
+    }
+
+    /// Env: plural list, legacy single var, both merged, partial = off.
+    #[test]
+    fn google_env_config_multi_uri() {
+        let cfg = GoogleConfig::from_env_values(
+            Some("cid".into()),
+            Some("sec".into()),
+            None,
+            Some(
+                "https://pi.example.ts.net/api/v1/auth/google/callback, http://localhost:8080/api/v1/auth/google/callback"
+                    .into(),
+            ),
+            Some("Owner@Gmail.com".into()),
+        )
+        .unwrap();
+        assert_eq!(cfg.redirect_uris.len(), 2);
+        assert_eq!(cfg.allowed_email.as_deref(), Some("owner@gmail.com"));
+        assert_eq!(cfg.source, GoogleConfigSource::Env);
+
+        // Legacy single var alone still works.
+        let cfg = GoogleConfig::from_env_values(
+            Some("cid".into()),
+            Some("sec".into()),
+            Some("https://pi.example.ts.net/api/v1/auth/google/callback".into()),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(cfg.redirect_uris.len(), 1);
+
+        // Both set: merged, de-duplicated.
+        let cfg = GoogleConfig::from_env_values(
+            Some("cid".into()),
+            Some("sec".into()),
+            Some("http://localhost:8080/api/v1/auth/google/callback".into()),
+            Some(
+                "https://pi.example.ts.net/api/v1/auth/google/callback;http://localhost:8080/api/v1/auth/google/callback"
+                    .into(),
+            ),
+            None,
+        )
+        .unwrap();
+        assert_eq!(cfg.redirect_uris.len(), 2);
+
+        // Partial config stays off; nothing set stays off.
+        assert!(GoogleConfig::from_env_values(
+            Some("cid".into()),
+            None,
+            Some("https://pi.example.ts.net/api/v1/auth/google/callback".into()),
+            None,
+            None,
+        )
+        .is_none());
+        assert!(GoogleConfig::from_env_values(None, None, None, None, None).is_none());
+    }
+
+    /// Settings input validation: callback path pinned, http only for
+    /// local hosts, client id / allowed email sanity.
+    #[test]
+    fn google_config_input_validation() {
+        let ok = validate_google_config_input(
+            "cid.apps.googleusercontent.com",
+            &[
+                "https://pi.example.ts.net/api/v1/auth/google/callback".into(),
+                "http://localhost:8080/api/v1/auth/google/callback".into(),
+                "http://192.168.1.50:8080/api/v1/auth/google/callback".into(),
+            ],
+            Some("Owner@Gmail.com"),
+        )
+        .unwrap();
+        assert_eq!(ok.1.len(), 3);
+        assert_eq!(ok.2.as_deref(), Some("owner@gmail.com"));
+
+        for bad in [
+            "https://pi.example.ts.net/wrong/path",
+            "http://evil.example.com/api/v1/auth/google/callback",
+            "ftp://pi.example.ts.net/api/v1/auth/google/callback",
+            "https://user@pi.example.ts.net/api/v1/auth/google/callback",
+            "not a url",
+        ] {
+            assert!(
+                validate_google_config_input("cid", &[bad.into()], None).is_err(),
+                "should reject {bad}"
+            );
+        }
+        assert!(validate_google_config_input(
+            "",
+            &["https://a.ts.net/api/v1/auth/google/callback".into()],
+            None
+        )
+        .is_err());
+        assert!(validate_google_config_input("cid", &[], None).is_err());
+        assert!(validate_google_config_input(
+            "cid",
+            &["https://a.ts.net/api/v1/auth/google/callback".into()],
+            Some("not-an-email"),
+        )
+        .is_err());
+    }
+
+    /// GUI save: secret encrypted at rest and never in the public view,
+    /// blank-secret edit keeps it, reload restores it, clear removes it.
+    #[tokio::test]
+    async fn google_config_save_encrypts_secret_and_reloads() {
+        let dir = std::env::temp_dir().join(format!("osp_auth_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Storage::open(&dir.join("test.db")).unwrap();
+        let mgr = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
+        assert!(!mgr.google_configured().await);
+
+        // First save requires a secret.
+        assert!(mgr
+            .save_google_config(
+                &storage,
+                "cid",
+                None,
+                &["https://pi.example.ts.net/api/v1/auth/google/callback".into()],
+                None,
+            )
+            .await
+            .is_err());
+
+        let info = mgr
+            .save_google_config(
+                &storage,
+                "cid",
+                Some("super-secret-value"),
+                &[
+                    "https://pi.example.ts.net/api/v1/auth/google/callback".into(),
+                    "http://localhost:8080/api/v1/auth/google/callback".into(),
+                ],
+                Some("owner@gmail.com"),
+            )
+            .await
+            .unwrap();
+        assert!(info.configured);
+        assert_eq!(info.source, Some(GoogleConfigSource::Stored));
+        assert!(info.client_secret_configured);
+        assert_eq!(info.redirect_uris.len(), 2);
+        // The public view must never carry the secret.
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(!json.contains("super-secret-value"), "{json}");
+        // Nor may the stored KV value (encrypted envelope only).
+        let raw = storage.load_kv(GOOGLE_CONFIG_KV_KEY).unwrap().unwrap();
+        assert!(!raw.contains("super-secret-value"), "{raw}");
+        assert!(raw.contains("v2.aes-256-gcm."), "{raw}");
+        assert!(mgr.google_configured().await);
+
+        // Blank-secret edit (add a LAN URI) keeps the saved secret.
+        let info = mgr
+            .save_google_config(
+                &storage,
+                "cid",
+                Some(""),
+                &[
+                    "https://pi.example.ts.net/api/v1/auth/google/callback".into(),
+                    "http://192.168.1.50:8080/api/v1/auth/google/callback".into(),
+                ],
+                Some("owner@gmail.com"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(info.redirect_uris.len(), 2);
+        assert_eq!(
+            mgr.google_config().await.unwrap().client_secret,
+            "super-secret-value"
+        );
+
+        // Reload from disk: stored config (and decrypted secret) returns.
+        let reloaded = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
+        let cfg = reloaded.google_config().await.unwrap();
+        assert_eq!(cfg.source, GoogleConfigSource::Stored);
+        assert_eq!(cfg.client_secret, "super-secret-value");
+        assert_eq!(cfg.redirect_uris.len(), 2);
+
+        // Clear: gone (no env fallback in this test process).
+        let info = reloaded.clear_google_config(&storage).await.unwrap();
+        if !info.env_configured {
+            assert!(!info.configured);
+            assert!(!reloaded.google_configured().await);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

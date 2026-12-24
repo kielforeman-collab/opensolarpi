@@ -1242,3 +1242,43 @@ export async function refreshEdgeAdmin(): Promise<{
 export async function logoutEdgeAdmin(): Promise<void> {
   await apiFetch('/api/v1/auth/logout', { method: 'POST' });
 }
+
+/** Google sign-in config for Settings → Security. Admin-gated; the
+ *  client secret is never returned, only whether one is set. */
+export async function fetchGoogleConfig(): Promise<import('./types').GoogleConfigInfo> {
+  const res = await apiFetch('/api/v1/auth/google/config');
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Google config HTTP ${res.status}`);
+  return body;
+}
+
+/** Save the Google client config. A blank secret keeps the saved one.
+ *  Takes effect immediately; the sign-in button appears once configured. */
+export async function saveGoogleConfig(params: {
+  clientId: string;
+  clientSecret?: string;
+  redirectUris: string[];
+  allowedEmail?: string;
+}): Promise<import('./types').GoogleConfigInfo> {
+  const res = await apiFetch('/api/v1/auth/google/config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client_id: params.clientId.trim(),
+      client_secret: params.clientSecret?.trim() || null,
+      redirect_uris: params.redirectUris,
+      allowed_email: params.allowedEmail?.trim() || null
+    })
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Save Google config HTTP ${res.status}`);
+  return body.config;
+}
+
+/** Remove the saved Google config (env fallback, if any, takes over). */
+export async function deleteGoogleConfig(): Promise<import('./types').GoogleConfigInfo> {
+  const res = await apiFetch('/api/v1/auth/google/config', { method: 'DELETE' });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Remove Google config HTTP ${res.status}`);
+  return body.config;
+}

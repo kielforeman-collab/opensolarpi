@@ -12,18 +12,18 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 /// The re-pair QR shown in Remote settings is the same versioned onboarding
-/// QR the first-run screen shows (`http://<lan-ip>:8080/setup?...`):
+/// QR the first-run screen shows (`http://<lan-ip>:<serving-port>/setup?...`):
 /// scanning it opens the setup page in the phone browser (or
 /// typing the claim code under it) re-pairs another phone through the same
 /// `POST /api/v1/setup/claim` handshake. There is no relay anymore, so
 /// there is no relay-flavoured pairing payload.
-fn pairing_qr_svg(cfg: &opensolar_core::AppConfig) -> String {
-    render_onboarding_qr_svg(&build_onboarding_payload(cfg)).unwrap_or_default()
+fn pairing_qr_svg(cfg: &opensolar_core::AppConfig, serving_port: u16) -> String {
+    render_onboarding_qr_svg(&build_onboarding_payload(cfg, serving_port)).unwrap_or_default()
 }
 
 pub async fn get_remote_status(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
     let cfg = state.config.read().await.clone();
-    let pairing_qr_svg = pairing_qr_svg(&cfg);
+    let pairing_qr_svg = pairing_qr_svg(&cfg, state.serving_port());
     let tailscale = detect_tailscale_status();
 
     Json(serde_json::json!({
@@ -52,7 +52,7 @@ pub async fn post_rotate_claim_code(State(state): State<Arc<SharedState>>) -> Re
         )
             .into_response();
     }
-    let qr_svg = pairing_qr_svg(&cfg);
+    let qr_svg = pairing_qr_svg(&cfg, state.serving_port());
     Json(serde_json::json!({
         "claim_code": new_code,
         "pairing_qr_svg": qr_svg,

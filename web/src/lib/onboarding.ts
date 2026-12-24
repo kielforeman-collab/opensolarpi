@@ -2,7 +2,7 @@
  * Phase 1 first-boot QR pairing + Phase 1b Tailscale — pure helpers.
  *
  * Single source of truth for the onboarding payload shape (plan §Phase 1 #3):
- *   http://<lan-ip>:8080/setup?v=1&host=opensolar.local&ip=<lan-ip>
+ *   http://<lan-ip>:<serving-port>/setup?v=1&host=opensolar.local&ip=<lan-ip>
  *     &site=<site-id>&pub=<ed25519 device key>&claim=OSP-XXXX-XXXX
  *     &exp=<unix-expiry>
  * A plain web link any phone camera can open (the legacy osp://onboard
@@ -26,10 +26,12 @@ export interface OnboardingPayload {
   pub: string | null;
   claim: string | null;
   exp: number | null;
+  /** Daemon serving port from the link authority (8080 default). */
+  port?: number;
 }
 
 /** Parse an onboarding payload: the canonical plain link
- *  `http://<ip-or-host>:8080/setup?...` or the legacy
+ *  `http://<ip-or-host>:<port>/setup?...` (any serving port) or the legacy
  *  `osp://onboard?...`. Returns null when the text is not an onboarding
  *  payload at all (so callers can fall back to treating the scan as a
  *  bare claim code or a Tailscale login URL). */
@@ -37,7 +39,7 @@ export function parseOnboardingPayload(text: string): OnboardingPayload | null {
   const trimmed = text.trim();
   const lower = trimmed.toLowerCase();
   const isLegacy = lower.startsWith('osp://onboard');
-  const isSetupLink = /^http:\/\/[^/?#]+:8080\/setup(?:[?#]|$)/.test(lower);
+  const isSetupLink = /^http:\/\/[^/?#]+:\d{1,5}\/setup(?:[?#]|$)/.test(lower);
   if (!isLegacy && !isSetupLink) return null;
   let url: URL;
   try {
@@ -55,7 +57,8 @@ export function parseOnboardingPayload(text: string): OnboardingPayload | null {
     site: q.get('site'),
     pub: q.get('pub'),
     claim: q.get('claim') ? normaliseClaimCode(q.get('claim')!) : null,
-    exp
+    exp,
+    port: Number(url.port) || Number(q.get('port')) || 8080
   };
 }
 
@@ -73,7 +76,9 @@ export function buildOnboardingPayload(p: OnboardingPayload): string {
   if (p.claim) q.set('claim', p.claim);
   if (p.exp !== null) q.set('exp', String(p.exp));
   const authority = p.ip || p.host || 'opensolar.local';
-  return `http://${authority}:8080/setup?${q.toString()}`;
+  const port = p.port && p.port !== 8080 ? p.port : 8080;
+  if (port !== 8080) q.set('port', String(port));
+  return `http://${authority}:${port}/setup?${q.toString()}`;
 }
 
 /** True when the payload's expiry (unix seconds) has passed. Null expiry
