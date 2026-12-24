@@ -17,7 +17,7 @@
     "uplot": "^1.6.31"
   },
   "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "^5.0.0",
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
     "@types/qrcode": "^1.5.5",
     "svelte": "^5.2.0",
     "typescript": "^5.6.0",
