@@ -17,7 +17,7 @@ jobs:
     name: Rust Workspace Tests & Svelte 5 PWA Build
     runs-on: groundbox-4vcpu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -85,7 +85,7 @@ jobs:
     name: ESP32 Profile Validation (YAML discipline)
     runs-on: groundbox-4vcpu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -110,7 +110,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [rust-and-web-ci]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -273,7 +273,7 @@ jobs:
     runs-on: groundbox-4vcpu
     needs: [rust-and-web-ci]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build Fedora 45 RPM (in container)
         run: |
@@ -321,7 +321,7 @@ jobs:
     runs-on: groundbox-windows-4vcpu
     needs: [rust-and-web-ci]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # dtolnay/rust-toolchain is a pure-JavaScript action. Do NOT swap in a
       # bash-based toolchain action: Groundbox Windows runners have no bash
