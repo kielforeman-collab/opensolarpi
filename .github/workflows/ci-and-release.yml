@@ -217,7 +217,7 @@ jobs:
 
       - name: Build 64-bit Raspberry Pi SD Image via pi-gen
         id: pigen
-        uses: usimd/pi-gen-action@v1
+        uses: usimd/pi-gen-action@v2
         with:
           # Inputs mapped from os-image/config — the action has no `config`,
           # `custom-stages` or `arm64` inputs, and `image-name` is required.
