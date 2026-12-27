@@ -367,7 +367,7 @@ opensolarpi/
 │   │   ├── opensolar-automation/  # Local rule-table engine, Open-Meteo/Solcast forecast & TOU schedules
 │   │   ├── opensolar-mqtt/        # Mosquitto integration, HA Auto-Discovery & /set handler
 │   │   ├── opensolar-api/         # Axum REST + WebSocket server + embedded SvelteKit static UI
-│   │   ├── identity.rs + providers.rs (in opensolar-core/)  # Ed25519 device identity, QR rendering, Tailscale helpers
+│   │   ├── identity.rs (in opensolar-core/)  # Ed25519 device identity, QR rendering; Tailscale providers live in opensolar-sys (Phase 2.1)
 │   │   └── opensolar-sys/         # Pi Wi-Fi/SoftAP/BLE/HDMI/OTA rollback manager (Phase 4)
 │   └── profiles/                  # Community YAML register maps (Apache-2.0)
 │       ├── inverters/             # ruixu_rx12k_saj_h2.yaml, eg4_12000xp_luxpower.yaml ...
