@@ -1083,10 +1083,12 @@ export interface OffGridDashboardResponse {
       name: string;
       priority: number;
       shed: boolean;
+      shed_below_soc_pct: number;
       manual_override: string | null;
       dwell_remaining_s: number;
       reason: string;
       estimated_watts: number;
+      relay_kind: string;
       endpoint: string;
     }>;
     dump_loads: Array<{
@@ -1178,6 +1180,7 @@ export interface OffGridDashboardResponse {
     fuel_tank_remaining_units: number;
     fuel_tank_capacity_units: number;
     fuel_tank_low_alert: boolean;
+    fuel_tank_source: string;
     estimated_gen_hours_remaining: number;
     battery_room_temp_c: number;
     battery_room_source: string;

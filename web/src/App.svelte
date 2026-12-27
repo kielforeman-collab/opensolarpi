@@ -859,7 +859,7 @@
         {#if activeConn.transport === 'lan' && edgeAuth}
           <button
             class="icon-btn"
-            onclick={() => (edgeAuth.authenticated ? handleEdgeLogout() : (showAuthPanel = !showAuthPanel))}
+            onclick={() => (edgeAuth?.authenticated ? handleEdgeLogout() : (showAuthPanel = !showAuthPanel))}
             title={edgeAuth.authenticated ? 'Signed in as Edge Admin — click to lock session' : edgeAuth.setup_required ? 'Optional admin password (or scan the QR to pair)' : 'Sign in as Edge Admin'}
             aria-label="Edge Admin session"
           >
@@ -1773,7 +1773,7 @@
           role="menuitem"
           onclick={() => {
             menuOpen = false;
-            if (edgeAuth.authenticated) handleEdgeLogout();
+            if (edgeAuth?.authenticated) handleEdgeLogout();
             else {
               showAuthPanel = true;
               window.scrollTo({ top: 0 });

@@ -1073,7 +1073,7 @@
         </button>
       </div>
       <div class="danger-zone">
-        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('Site & polling', (d) => { draft.tz_offset_hours = d.tz_offset_hours; draft.poll_interval_ms = d.poll_interval_ms; draft.storage_flush_interval_s = d.storage_flush_interval_s; })} disabled={busy}>
+        <button class="btn sm" style="color:var(--danger);" onclick={() => { const cur = draft; if (cur) void resetPanel('Site & polling', (d) => { cur.tz_offset_hours = d.tz_offset_hours; cur.poll_interval_ms = d.poll_interval_ms; cur.storage_flush_interval_s = d.storage_flush_interval_s; }); }} disabled={busy}>
           {dangerArmed === 'Site & polling' ? 'Confirm reset — draft only, Save applies' : 'Reset Site & polling to defaults…'}
         </button>
       </div>
@@ -1298,7 +1298,7 @@
       </div>
 
       <div class="danger-zone">
-        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('Homestead sensors', (d) => { draft.offgrid.homestead = d.offgrid.homestead; })} disabled={busy}>
+        <button class="btn sm" style="color:var(--danger);" onclick={() => { const cur = draft; if (cur) void resetPanel('Homestead sensors', (d) => { cur.offgrid.homestead = d.offgrid.homestead; }); }} disabled={busy}>
           {dangerArmed === 'Homestead sensors' ? 'Confirm reset — draft only, Save applies' : 'Reset Homestead sensors to defaults…'}
         </button>
       </div>
@@ -1394,7 +1394,7 @@
       {/if}
 
       <div class="danger-zone">
-        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('Write safety', (d) => { draft.read_only_mode = d.read_only_mode; draft.control = d.control; safetyAck = false; })} disabled={busy}>
+        <button class="btn sm" style="color:var(--danger);" onclick={() => { const cur = draft; if (cur) void resetPanel('Write safety', (d) => { cur.read_only_mode = d.read_only_mode; cur.control = d.control; safetyAck = false; }); }} disabled={busy}>
           {dangerArmed === 'Write safety' ? 'Confirm reset — draft only, Save applies' : 'Reset Write safety to defaults…'}
         </button>
       </div>
@@ -1450,7 +1450,7 @@
       </div>
 
       <div class="danger-zone">
-        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('Hardware guard', (d) => { draft.offgrid.hardware_guard = d.offgrid.hardware_guard; })} disabled={busy}>
+        <button class="btn sm" style="color:var(--danger);" onclick={() => { const cur = draft; if (cur) void resetPanel('Hardware guard', (d) => { cur.offgrid.hardware_guard = d.offgrid.hardware_guard; }); }} disabled={busy}>
           {dangerArmed === 'Hardware guard' ? 'Confirm reset — draft only, Save applies' : 'Reset Hardware guard to defaults…'}
         </button>
       </div>
@@ -1481,6 +1481,7 @@
           <button
             class="btn sm"
             onclick={() => {
+              if (!draft) return;
               draft.offgrid.battery_bank_capacity_kwh = 51.2;
               markDirty();
             }}
@@ -1570,7 +1571,7 @@
       </div>
 
       <div class="danger-zone">
-        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('Battery', (d) => { draft.offgrid.battery_bank_capacity_kwh = d.offgrid.battery_bank_capacity_kwh; draft.offgrid.autonomy_reserve_soc_pct = d.offgrid.autonomy_reserve_soc_pct; draft.offgrid.can_bms = d.offgrid.can_bms; draft.offgrid.shunt = d.offgrid.shunt; })} disabled={busy}>
+        <button class="btn sm" style="color:var(--danger);" onclick={() => { const cur = draft; if (cur) void resetPanel('Battery', (d) => { cur.offgrid.battery_bank_capacity_kwh = d.offgrid.battery_bank_capacity_kwh; cur.offgrid.autonomy_reserve_soc_pct = d.offgrid.autonomy_reserve_soc_pct; cur.offgrid.can_bms = d.offgrid.can_bms; cur.offgrid.shunt = d.offgrid.shunt; }); }} disabled={busy}>
           {dangerArmed === 'Battery' ? 'Confirm reset — draft only, Save applies' : 'Reset Battery to defaults…'}
         </button>
       </div>
@@ -1708,7 +1709,7 @@
       </div>
 
       <div class="danger-zone">
-        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('Generator', (d) => { draft.offgrid.ags = d.offgrid.ags; })} disabled={busy}>
+        <button class="btn sm" style="color:var(--danger);" onclick={() => { const cur = draft; if (cur) void resetPanel('Generator', (d) => { cur.offgrid.ags = d.offgrid.ags; }); }} disabled={busy}>
           {dangerArmed === 'Generator' ? 'Confirm reset — draft only, Save applies' : 'Reset Generator to defaults…'}
         </button>
       </div>
@@ -1769,6 +1770,7 @@
                     class="btn sm"
                     style="color:var(--danger);"
                     onclick={() => {
+                      if (!draft) return;
                       draft.offgrid.load_shedding.tiers.splice(i, 1);
                       markDirty();
                     }}
@@ -1806,6 +1808,7 @@
                     class="btn sm"
                     style="color:var(--danger);"
                     onclick={() => {
+                      if (!draft) return;
                       draft.offgrid.load_shedding.dump_loads.splice(i, 1);
                       markDirty();
                     }}
@@ -1887,7 +1890,7 @@
       {/if}
 
       <div class="danger-zone">
-        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('Load shedding', (d) => { draft.offgrid.load_shedding = d.offgrid.load_shedding; })} disabled={busy}>
+        <button class="btn sm" style="color:var(--danger);" onclick={() => { const cur = draft; if (cur) void resetPanel('Load shedding', (d) => { cur.offgrid.load_shedding = d.offgrid.load_shedding; }); }} disabled={busy}>
           {dangerArmed === 'Load shedding' ? 'Confirm reset — draft only, Save applies' : 'Reset Load shedding to defaults…'}
         </button>
       </div>
@@ -1958,6 +1961,7 @@
                         class="btn sm"
                         style="color:var(--danger);"
                         onclick={() => {
+                          if (!draft) return;
                           draft.alert_channels = draft.alert_channels.filter((x) => x.id !== c.id);
                           confirmDeleteId = null;
                           markDirty();
@@ -2184,7 +2188,7 @@
       {/if}
 
       <div class="danger-zone">
-        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('MQTT', (d) => { draft.mqtt = { ...d.mqtt, password: draft.mqtt.password }; })} disabled={busy}>
+        <button class="btn sm" style="color:var(--danger);" onclick={() => { const cur = draft; if (cur) void resetPanel('MQTT', (d) => { cur.mqtt = { ...d.mqtt, password: cur.mqtt.password }; }); }} disabled={busy}>
           {dangerArmed === 'MQTT' ? 'Confirm reset — draft only, Save applies' : 'Reset MQTT to defaults…'}
         </button>
       </div>
@@ -2480,7 +2484,7 @@
       </div>
 
       <div class="danger-zone">
-        <button class="btn sm" style="color:var(--danger);" onclick={() => resetPanel('Backup schedule', (d) => { draft.offgrid.backup = d.offgrid.backup; })} disabled={busy}>
+        <button class="btn sm" style="color:var(--danger);" onclick={() => { const cur = draft; if (cur) void resetPanel('Backup schedule', (d) => { cur.offgrid.backup = d.offgrid.backup; }); }} disabled={busy}>
           {dangerArmed === 'Backup schedule' ? 'Confirm reset — draft only, Save applies' : 'Reset Backup schedule to defaults…'}
         </button>
       </div>

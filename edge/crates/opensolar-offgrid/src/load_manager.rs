@@ -9,6 +9,7 @@ pub struct TierRuntimeState {
     pub name: String,
     pub priority: u8,
     pub shed: bool,
+    pub shed_below_soc_pct: f64,
     pub manual_override: Option<String>,
     pub dwell_remaining_s: u64,
     pub reason: String,
@@ -172,6 +173,7 @@ impl OffGridLoadManager {
                 name: tier.name.clone(),
                 priority: tier.priority,
                 shed,
+                shed_below_soc_pct: tier.shed_below_soc_pct,
                 manual_override,
                 dwell_remaining_s: dwell_rem,
                 reason,
@@ -364,6 +366,7 @@ impl OffGridLoadManager {
                 name: tier.name.clone(),
                 priority: tier.priority,
                 shed: mem.state,
+                shed_below_soc_pct: tier.shed_below_soc_pct,
                 manual_override: mem.manual_override.clone(),
                 dwell_remaining_s: dwell_rem,
                 reason,
@@ -591,6 +594,10 @@ mod tests {
         let s1 = mgr.evaluate(&cfg, Some(&snap_with(35.0, 200.0, 900.0, 900.0)), t0);
         assert!(s1.tiers[0].shed);
         assert!(!s1.tiers[1].shed);
+        // 1.7: runtime tiers carry the configured shed threshold for the UI
+        // (was rendered as `Shed below undefined%`).
+        assert_eq!(s1.tiers[0].shed_below_soc_pct, 40.0);
+        assert_eq!(s1.tiers[1].shed_below_soc_pct, 18.0);
 
         // SOC recovers to 55% within 60s -> dwell holds shed for compressor safety
         let s2 = mgr.evaluate(

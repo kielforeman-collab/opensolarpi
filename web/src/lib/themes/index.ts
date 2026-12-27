@@ -1,4 +1,6 @@
 import type { ThemePlugin } from './types';
+
+export type { ThemePlugin } from './types';
 import { lcarsTheme } from './lcars';
 import { classicTheme } from './classic';
 import { nemesisBlueTheme } from './nemesis-blue';

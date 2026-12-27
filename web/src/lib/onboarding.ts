@@ -88,10 +88,14 @@ export function isPayloadExpired(p: OnboardingPayload, nowUnix = Math.floor(Date
 }
 
 // ---------------------------------------------------------------------------
-// Claim codes: OSP-XXXX-XXXX. Alphabet per daemon onboarding.rs CLAIM_CODE_ALPHABET: 23456789ABCDEFGHJKLMNPQRSTUVWXYZ (no 0/1, no I/O/L).
+// Claim codes: OSP-XXXX-XXXX. Alphabet per daemon onboarding.rs
+// CLAIM_CODE_ALPHABET (no 0/1, no I/O; L IS allowed). The web test suite
+// reads the Rust constant and asserts this string matches it exactly.
 // ---------------------------------------------------------------------------
 
-const CROCKFORD_GROUP = '[2-9A-HJKMNP-Z]{4}';
+export const CLAIM_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+const CROCKFORD_GROUP = '[2-9A-HJ-NP-Z]{4}';
 
 /** Normalise user input / scanned text to canonical `OSP-XXXX-XXXX` form. */
 export function normaliseClaimCode(raw: string): string {

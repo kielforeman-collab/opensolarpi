@@ -713,6 +713,41 @@ pre.codebox {
   line-height: 1.5;
 }
 
+/* Status badges (Settings profile verification, automation states).
+   Without these, VERIFIED inherited the alert-count red above. */
+.badge.active,
+.badge.muted,
+.badge.dry,
+.badge.dwell {
+  margin-left: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.badge.active {
+  background: var(--battery-soft);
+  color: var(--battery);
+}
+
+.badge.muted {
+  background: var(--surface-elevated);
+  color: var(--text-muted);
+}
+
+.badge.dry {
+  background: var(--grid-soft);
+  color: var(--grid);
+}
+
+.badge.dwell {
+  background: var(--solar-soft);
+  color: var(--solar);
+}
+
 .side-tou {
   font-size: 11.5px;
   color: var(--text-muted);
@@ -1015,6 +1050,32 @@ pre.codebox {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 14px;
+}
+
+.grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.grid-4 > * {
+  min-width: 0;
+}
+
+/* KPI / inset primitives used by Off-Grid, Ecosystem, Settings, TOTP. */
+.kpi-card {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+}
+
+.subbox {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
 }
 
 .grid-2b {
@@ -1613,7 +1674,8 @@ pre.codebox {
 }
 
 @media (max-width: 1080px) {
-  .kpi-grid {
+  .kpi-grid,
+  .grid-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .grid-3 {

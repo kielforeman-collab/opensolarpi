@@ -502,8 +502,15 @@
         st.confirmed = {
           id: `demo-manual-${kind}`,
           name: `${manualName.trim() || kind} (demo data — not saved)`,
-          kind,
-          profile_id: manualProfileId
+          profile_id: manualProfileId,
+          enabled: true,
+          allow_writes: false,
+          transport: {
+            type: 'modbus_rtu',
+            port: manualPort.trim(),
+            baud_rate: Number(manualBaud) || 9600,
+            unit_id: Number(manualUnitId) || 1
+          }
         };
         return;
       }
@@ -523,7 +530,7 @@
         }
       };
       await saveConfig({ ...cfg, devices: [...(cfg.devices ?? []), dev] });
-      st.confirmed = { id, name: dev.name, kind, profile_id: manualProfileId };
+      st.confirmed = dev;
     } catch (e: any) {
       manualError = e?.message ?? 'Could not save the device.';
     } finally {

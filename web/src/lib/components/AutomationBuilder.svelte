@@ -196,7 +196,7 @@
 
   async function toggleRuleField(rule: AutomationRule, field: 'enabled' | 'dry_run') {
     const updated: AutomationRule = { ...rule, [field]: !rule[field] };
-    await saveAutomation(updated);
+    await updateAutomation(rule.id, updated);
     await refreshAll();
   }
 
