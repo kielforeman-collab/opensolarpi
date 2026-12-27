@@ -61,7 +61,7 @@ pub async fn execute_audited_write(state: &SharedState, req: WriteRequest) -> Wr
     let map_verified_by_scan = {
         let storage = Arc::clone(&state.storage);
         let dev_clone = dev.clone();
-        let hash = profile.content_hash();
+        let hash = profile.content_hash().to_owned();
         tokio::task::spawn_blocking(move || storage.device_map_verified(&dev_clone, &hash))
             .await
             .unwrap_or(false)

@@ -31,8 +31,33 @@ pub struct MqttSettingMeta {
     pub setting: SettingBinding,
 }
 
+/// Next broadcast snapshot, skipping over `Lagged` instead of dying:
+/// a slow publisher that falls behind the 64-deep snapshot channel
+/// must drop stale snapshots and keep going, not terminate MQTT
+/// publishing for the life of the process (the old `while let Ok(..)`
+/// loop exited permanently on the first lag).
+async fn next_snapshot<T: Clone>(rx: &mut broadcast::Receiver<T>) -> Option<T> {
+    loop {
+        match rx.recv().await {
+            Ok(v) => return Some(v),
+            Err(broadcast::error::RecvError::Lagged(n)) => {
+                tracing::warn!("MQTT publisher lagged, dropped {n} stale snapshots");
+                continue;
+            }
+            Err(broadcast::error::RecvError::Closed) => return None,
+        }
+    }
+}
+
 /// Spawn background MQTT publisher with Home Assistant MQTT Auto-Discovery
 /// and Phase 2 opt-in `{prefix}/{device_id}/{setting_key}/set` subscriber.
+///
+/// All sub-tasks (eventloop, ConnAck/discovery, outbound, snapshot) live
+/// in one `JoinSet` owned by the returned handle's task: aborting the
+/// handle (config reload / shutdown) tears every sub-task down instead
+/// of leaking detached eventloop/outbound tasks that keep publishing
+/// with the old config. Writes stay opt-in (`allow_setting_writes`,
+/// default off) and are refused over plaintext to non-loopback brokers.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_mqtt_publisher(
     cfg: MqttConfig,
@@ -80,78 +105,109 @@ pub fn spawn_mqtt_publisher(
             true,
         ));
 
+        // 128-deep request channel: anything that publishes more than
+        // 128 messages must not run on the eventloop task, or it blocks
+        // waiting for channel space only the eventloop can free.
         let (client, mut eventloop) = AsyncClient::new(opts, 128);
+        let writable_settings = Arc::new(writable_settings);
+        // ConnAck is handed to a dedicated task (capacity 1: reconnect
+        // flaps coalesce) so status/subscribe/discovery publishing —
+        // easily >128 messages with writable settings — happens off
+        // the eventloop while it keeps draining the request channel.
+        let (connack_tx, mut connack_rx) = mpsc::channel::<()>(1);
 
-        let flag_ev = Arc::clone(&connected_flag);
-        let client_ev = client.clone();
-        let prefix_ev = cfg.topic_prefix.clone();
-        let ha_discovery = cfg.ha_discovery;
-        let allow_writes = cfg.allow_setting_writes;
-        let sid_ev = site_id.clone();
-        let sname_ev = site_name.clone();
+        #[derive(PartialEq)]
+        enum Task {
+            Eventloop,
+            ConnAck,
+            Outbound,
+            Snapshot,
+        }
+        let mut tasks = tokio::task::JoinSet::new();
 
-        tokio::spawn(async move {
-            loop {
-                match eventloop.poll().await {
-                    Ok(Event::Incoming(Packet::ConnAck(_))) => {
-                        flag_ev.store(true, Ordering::Relaxed);
-                        tracing::info!("Connected to MQTT broker");
-                        let _ = client_ev
-                            .publish(
-                                format!("{prefix_ev}/status"),
-                                QoS::AtLeastOnce,
-                                true,
-                                "online",
-                            )
-                            .await;
-                        if allow_writes {
-                            let set_filter = format!("{prefix_ev}/+/+/set");
-                            if let Err(e) = client_ev.subscribe(&set_filter, QoS::AtLeastOnce).await
-                            {
-                                tracing::warn!("Failed subscribing to {set_filter}: {e}");
-                            } else {
-                                tracing::info!(
-                                    "Subscribed to opt-in MQTT control topic {set_filter}"
-                                );
-                            }
+        {
+            let flag_ev = Arc::clone(&connected_flag);
+            let allow_writes = cfg.allow_setting_writes;
+            let prefix_ev = cfg.topic_prefix.clone();
+            tasks.spawn(async move {
+                loop {
+                    match eventloop.poll().await {
+                        Ok(Event::Incoming(Packet::ConnAck(_))) => {
+                            flag_ev.store(true, Ordering::Relaxed);
+                            tracing::info!("Connected to MQTT broker");
+                            let _ = connack_tx.try_send(());
                         }
-                        if ha_discovery {
-                            let _ = publish_ha_discovery(
-                                &client_ev,
-                                &prefix_ev,
-                                &sid_ev,
-                                &sname_ev,
-                                allow_writes,
-                                &writable_settings,
-                            )
-                            .await;
-                        }
-                    }
-                    Ok(Event::Incoming(Packet::Publish(p))) => {
-                        if allow_writes {
-                            if let Some(cmd) = parse_set_topic(&prefix_ev, &p.topic, &p.payload) {
-                                if let Some(tx) = &set_tx {
-                                    let _ = tx.try_send(cmd);
+                        Ok(Event::Incoming(Packet::Publish(p))) => {
+                            if allow_writes {
+                                if let Some(cmd) = parse_set_topic(&prefix_ev, &p.topic, &p.payload)
+                                {
+                                    if let Some(tx) = &set_tx {
+                                        let _ = tx.try_send(cmd);
+                                    }
                                 }
                             }
                         }
-                    }
-                    Ok(_) => {}
-                    Err(e) => {
-                        flag_ev.store(false, Ordering::Relaxed);
-                        tracing::warn!("MQTT connection error: {e} (retrying in 5s)");
-                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        Ok(_) => {}
+                        Err(e) => {
+                            flag_ev.store(false, Ordering::Relaxed);
+                            tracing::warn!("MQTT connection error: {e} (retrying in 5s)");
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                        }
                     }
                 }
-            }
-        });
+                #[allow(unreachable_code)]
+                Task::Eventloop
+            });
+        }
+
+        {
+            let client_ca = client.clone();
+            let prefix_ca = cfg.topic_prefix.clone();
+            let ha_discovery = cfg.ha_discovery;
+            let allow_writes = cfg.allow_setting_writes;
+            let sid_ca = site_id.clone();
+            let sname_ca = site_name.clone();
+            let settings_ca = Arc::clone(&writable_settings);
+            tasks.spawn(async move {
+                while connack_rx.recv().await.is_some() {
+                    let _ = client_ca
+                        .publish(
+                            format!("{prefix_ca}/status"),
+                            QoS::AtLeastOnce,
+                            true,
+                            "online",
+                        )
+                        .await;
+                    if allow_writes {
+                        let set_filter = format!("{prefix_ca}/+/+/set");
+                        if let Err(e) = client_ca.subscribe(&set_filter, QoS::AtLeastOnce).await {
+                            tracing::warn!("Failed subscribing to {set_filter}: {e}");
+                        } else {
+                            tracing::info!("Subscribed to opt-in MQTT control topic {set_filter}");
+                        }
+                    }
+                    if ha_discovery {
+                        let _ = publish_ha_discovery(
+                            &client_ca,
+                            &prefix_ca,
+                            &sid_ca,
+                            &sname_ca,
+                            allow_writes,
+                            &settings_ca,
+                        )
+                        .await;
+                    }
+                }
+                Task::ConnAck
+            });
+        }
 
         // Outbound ad-hoc publish task (automation actions + /set_result acknowledgements)
         if let Some(mut outbound) = pub_rx.take() {
             let client_pub = client.clone();
             let flag_pub = Arc::clone(&connected_flag);
             let prefix_pub = cfg.topic_prefix.clone();
-            tokio::spawn(async move {
+            tasks.spawn(async move {
                 while let Some(msg) = outbound.recv().await {
                     if !flag_pub.load(Ordering::Relaxed) {
                         continue;
@@ -165,27 +221,50 @@ pub fn spawn_mqtt_publisher(
                         .publish(topic, QoS::AtLeastOnce, msg.retain, msg.payload)
                         .await;
                 }
+                Task::Outbound
             });
         }
 
-        while let Ok(snap) = rx.recv().await {
-            if !connected_flag.load(Ordering::Relaxed) {
-                continue;
-            }
-            for (topic, val) in snap.to_topic_map() {
-                let full_topic = format!("{}/{topic}", cfg.topic_prefix);
-                let payload = match val {
-                    serde_json::Value::String(s) => s,
-                    other => other.to_string(),
-                };
-                if let Err(e) = client
-                    .publish(full_topic, QoS::AtMostOnce, false, payload)
-                    .await
-                {
-                    tracing::debug!("MQTT publish failed: {e}");
+        {
+            let flag_snap = Arc::clone(&connected_flag);
+            let prefix_snap = cfg.topic_prefix.clone();
+            tasks.spawn(async move {
+                while let Some(snap) = next_snapshot(&mut rx).await {
+                    if !flag_snap.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    for (topic, val) in snap.to_topic_map() {
+                        let full_topic = format!("{prefix_snap}/{topic}");
+                        let payload = match val {
+                            serde_json::Value::String(s) => s,
+                            other => other.to_string(),
+                        };
+                        if let Err(e) = client
+                            .publish(full_topic, QoS::AtMostOnce, false, payload)
+                            .await
+                        {
+                            tracing::debug!("MQTT publish failed: {e}");
+                        }
+                    }
+                }
+                Task::Snapshot
+            });
+        }
+
+        // Supervise: the outbound channel closing only ends that task;
+        // any other task ending (broadcast closed, eventloop gone)
+        // tears the whole publisher down. Aborting this outer task
+        // drops the JoinSet, which aborts every sub-task (reload).
+        while let Some(done) = tasks.join_next().await {
+            match done {
+                Ok(Task::Outbound) => continue,
+                _ => {
+                    tasks.abort_all();
+                    break;
                 }
             }
         }
+        connected_flag.store(false, Ordering::Relaxed);
     })
 }
 
@@ -340,9 +419,8 @@ async fn publish_ha_discovery(
             let state_topic = format!("{prefix}/{}/{}/state", meta.device_id, s.key);
 
             if !s.enum_values.is_empty() {
-                let mut opts: Vec<(&u16, &String)> = s.enum_values.iter().collect();
-                opts.sort_by_key(|(k, _)| *k);
-                let options: Vec<String> = opts.into_iter().map(|(_, v)| v.clone()).collect();
+                // BTreeMap: values are already in raw-value order.
+                let options: Vec<String> = s.enum_values.values().cloned().collect();
                 let disc_topic = format!("homeassistant/select/{uid}/config");
                 let payload = json!({
                     "name": format!("{} {}", meta.device_name, s.label),
@@ -420,5 +498,193 @@ mod tests {
         assert_eq!(cmd.payload, "1");
 
         assert!(parse_set_topic("opensolar", "opensolar/total/pv_power", b"1200").is_none());
+    }
+
+    /// Regression (1.5): a lagged broadcast receiver must skip stale
+    /// snapshots and keep receiving, not end the publisher.
+    #[tokio::test]
+    async fn lagged_receiver_skips_and_continues() {
+        let (tx, mut rx) = broadcast::channel::<i32>(2);
+        for i in 0..10 {
+            let _ = tx.send(i);
+        }
+        // Receiver is far behind: first recv reports Lagged, the
+        // helper must surface a recent value instead of None/death.
+        let v = next_snapshot(&mut rx).await.expect("must not die on lag");
+        assert!(v >= 8, "expected a recent snapshot, got {v}");
+        tx.send(99).unwrap();
+        // Drain any still-buffered values; 99 must arrive (the
+        // receiver survived the lag).
+        let mut seen = Vec::new();
+        while seen.last() != Some(&99) {
+            seen.push(next_snapshot(&mut rx).await.expect("receiver alive"));
+        }
+        drop(tx);
+        assert_eq!(next_snapshot(&mut rx).await, None);
+    }
+
+    fn test_cfg(port: u16) -> MqttConfig {
+        MqttConfig {
+            enabled: true,
+            host: "127.0.0.1".into(),
+            port,
+            username: None,
+            password: None,
+            topic_prefix: "opensolar".into(),
+            ha_discovery: true,
+            allow_setting_writes: true,
+            use_tls: false,
+        }
+    }
+
+    fn writable(n: usize) -> Vec<MqttSettingMeta> {
+        (0..n)
+            .map(|i| MqttSettingMeta {
+                device_id: "inv1".into(),
+                device_name: "Inverter".into(),
+                setting: SettingBinding {
+                    key: format!("setting_{i}"),
+                    label: format!("Setting {i}"),
+                    category: "test".into(),
+                    unit: None,
+                    description: None,
+                    address: i as u16,
+                    data_type: Default::default(),
+                    scale: 1.0,
+                    min: Some(0.0),
+                    max: Some(10.0),
+                    enum_values: Default::default(),
+                    eeprom_cooldown_s: 30,
+                    verify_delay_ms: 400,
+                    daily_write_limit: 24,
+                },
+            })
+            .collect()
+    }
+
+    /// Read one MQTT packet: returns (packet type, body).
+    async fn read_packet(stream: &mut tokio::net::TcpStream) -> Option<(u8, u8, Vec<u8>)> {
+        use tokio::io::AsyncReadExt;
+        let mut first = [0u8; 1];
+        stream.read_exact(&mut first).await.ok()?;
+        let mut remaining: usize = 0;
+        let mut shift = 0;
+        loop {
+            let mut b = [0u8; 1];
+            stream.read_exact(&mut b).await.ok()?;
+            remaining |= ((b[0] & 0x7f) as usize) << shift;
+            shift += 7;
+            if b[0] & 0x80 == 0 {
+                break;
+            }
+        }
+        let mut body = vec![0u8; remaining];
+        stream.read_exact(&mut body).await.ok()?;
+        Some((first[0] >> 4, first[0] & 0x0f, body))
+    }
+
+    /// Regression (1.5): ConnAck discovery with >128 writable settings
+    /// must complete. Discovery used to run on the eventloop task and
+    /// deadlock once the 128-deep request channel filled, because only
+    /// the eventloop could drain it. A minimal fake broker counts the
+    /// publishes: status + 11 sensors + 200 settings = 212.
+    #[tokio::test]
+    async fn connack_discovery_over_128_messages_completes() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (snap_tx, snap_rx) = broadcast::channel::<SiteSnapshot>(4);
+        let (pub_tx, pub_rx) = mpsc::channel::<MqttPublishCommand>(4);
+        let flag = Arc::new(AtomicBool::new(false));
+        let handle = spawn_mqtt_publisher(
+            test_cfg(port),
+            "site1".into(),
+            "Site".into(),
+            snap_rx,
+            Arc::clone(&flag),
+            None,
+            Some(pub_rx),
+            writable(200),
+        );
+        let broker = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            // CONNECT, then CONNACK (accepted).
+            let (kind, _, _) = read_packet(&mut stream).await.unwrap();
+            assert_eq!(kind, 1, "first packet must be CONNECT");
+            stream.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
+            let mut publishes = 0usize;
+            while publishes < 212 {
+                match tokio::time::timeout(Duration::from_secs(10), read_packet(&mut stream)).await
+                {
+                    Ok(Some((3, flags, body))) => {
+                        publishes += 1; // PUBLISH
+                                        // PUBACK QoS1 publishes or rumqttc's inflight
+                                        // window (100) stalls the stream.
+                        if flags & 0x06 != 0 {
+                            let tlen = u16::from_be_bytes([body[0], body[1]]) as usize;
+                            let id = &body[2 + tlen..4 + tlen];
+                            stream.write_all(&[0x40, 0x02, id[0], id[1]]).await.unwrap();
+                        }
+                    }
+                    Ok(Some((8, _, body))) => {
+                        // SUBSCRIBE -> SUBACK granted QoS1.
+                        stream
+                            .write_all(&[0x90, 0x03, body[0], body[1], 0x01])
+                            .await
+                            .unwrap();
+                    }
+                    Ok(Some(_)) => {}
+                    other => panic!("broker read failed at {publishes} publishes: {other:?}"),
+                }
+            }
+            publishes
+        });
+        let publishes = tokio::time::timeout(Duration::from_secs(15), broker)
+            .await
+            .expect("discovery must not deadlock")
+            .unwrap();
+        assert_eq!(publishes, 212);
+        assert!(flag.load(Ordering::Relaxed));
+        handle.abort();
+        drop(snap_tx);
+        drop(pub_tx);
+    }
+
+    /// Regression (1.5): aborting the publisher handle (reload) must
+    /// tear down every sub-task — the snapshot receiver and the
+    /// outbound receiver are dropped, not leaked as detached tasks
+    /// publishing with the old config.
+    #[tokio::test]
+    async fn aborting_handle_tears_down_all_subtasks() {
+        // Nothing listening: eventloop sits in its retry sleep, the
+        // other tasks idle on their channels.
+        let (snap_tx, snap_rx) = broadcast::channel::<SiteSnapshot>(4);
+        let (pub_tx, pub_rx) = mpsc::channel::<MqttPublishCommand>(4);
+        let flag = Arc::new(AtomicBool::new(false));
+        let handle = spawn_mqtt_publisher(
+            test_cfg(1),
+            "site1".into(),
+            "Site".into(),
+            snap_rx,
+            flag,
+            None,
+            Some(pub_rx),
+            writable(0),
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(snap_tx.receiver_count(), 1);
+        assert!(!pub_tx.is_closed());
+        handle.abort();
+        let _ = handle.await;
+        // JoinSet drop aborts sub-tasks; give them a moment to drop
+        // their receivers.
+        for _ in 0..50 {
+            if snap_tx.receiver_count() == 0 && pub_tx.is_closed() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(snap_tx.receiver_count(), 0, "snapshot task leaked");
+        assert!(pub_tx.is_closed(), "outbound task leaked");
     }
 }

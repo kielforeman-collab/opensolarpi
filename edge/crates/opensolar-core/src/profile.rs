@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 /// Declarative YAML device profile — lets community contributors add new
 /// Modbus inverters or BMS models without writing Rust code.
@@ -39,6 +39,11 @@ pub struct DeviceProfile {
     /// from the transport defaults. The daemon ignores this block.
     #[serde(default)]
     pub firmware: Option<FirmwareMeta>,
+    /// Cached `content_hash`, primed at load (registry validation).
+    /// Not serialized, so it never feeds its own hash. Profiles are
+    /// immutable after load; mutating one after priming would stale it.
+    #[serde(skip)]
+    pub cached_content_hash: std::sync::OnceLock<String>,
 }
 
 /// How far a profile's register map has actually been verified, in the
@@ -423,7 +428,7 @@ pub struct MetricBinding {
     pub invert_sign: bool,
     /// Optional enum lookup for status/mode registers.
     #[serde(default)]
-    pub enum_map: HashMap<u16, String>,
+    pub enum_map: BTreeMap<u16, String>,
     /// Display unit for the decoded value ("V", "A", "W", "%", "°C",
     /// "kWh", "" for unitless). The daemon does not need it — it maps
     /// fields to typed metrics — but the firmware's generated register
@@ -472,7 +477,7 @@ pub struct SettingBinding {
     pub min: Option<f64>,
     pub max: Option<f64>,
     #[serde(default)]
-    pub enum_values: HashMap<u16, String>,
+    pub enum_values: BTreeMap<u16, String>,
     #[serde(default = "default_cooldown")]
     pub eeprom_cooldown_s: u64,
     #[serde(default = "default_verify_ms")]
@@ -495,12 +500,92 @@ fn default_daily_write_limit() -> u32 {
 }
 
 impl DeviceProfile {
-    pub fn content_hash(&self) -> String {
-        use sha2::{Digest, Sha256};
-        let raw = serde_json::to_vec(self).unwrap_or_default();
-        Sha256::digest(&raw)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+    /// Stable content hash, computed once and cached (primed at load
+    /// by the profile registry). Enum maps are `BTreeMap`s, so the
+    /// serialized form — and therefore the hash — is identical across
+    /// processes and restarts for the same profile content.
+    ///
+    /// Migration note (Phase 0.2): hashes stored by older builds were
+    /// computed over `HashMap` iteration order and were not stable
+    /// across restarts, so a stored verification hash will mismatch
+    /// once after upgrading. That fails safe (the unverified-map
+    /// write gate stays on) and a fresh live scan re-records it.
+    pub fn content_hash(&self) -> &str {
+        self.cached_content_hash.get_or_init(|| {
+            use sha2::{Digest, Sha256};
+            let raw = serde_json::to_vec(self).unwrap_or_default();
+            Sha256::digest(&raw)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile_yaml(enum_order: &str) -> String {
+        format!(
+            r#"
+id: hash_test
+vendor: V
+model: M
+kind: inverter
+transport_defaults: {{}}
+read_blocks:
+  - name: main
+    space: holding
+    start: 0
+    count: 10
+metrics:
+  - field: mode
+    space: holding
+    address: 0
+    enum_map:
+{enum_order}
+settings:
+  - key: work_mode
+    label: Work Mode
+    address: 1
+    min: 0.0
+    max: 3.0
+    enum_values:
+{enum_order}
+"#
+        )
+    }
+
+    #[test]
+    fn content_hash_stable_across_parses_and_enum_order() {
+        // Two independent parses (as across restarts/processes), with
+        // enum entries written in opposite YAML order, must hash the
+        // same: BTreeMap serialization is order-deterministic where
+        // HashMap iteration was randomized per process.
+        let a: DeviceProfile = serde_yaml::from_str(&profile_yaml(
+            "      0: Off
+      1: On
+      2: Auto
+",
+        ))
+        .unwrap();
+        let b: DeviceProfile = serde_yaml::from_str(&profile_yaml(
+            "      2: Auto
+      0: Off
+      1: On
+",
+        ))
+        .unwrap();
+        assert_eq!(a.content_hash(), b.content_hash());
+        // Cached: repeated calls return the same value.
+        assert_eq!(a.content_hash(), a.content_hash());
+        assert_eq!(a.content_hash().len(), 64);
+        // Golden pin: catches any future serialization change that
+        // would silently invalidate stored verification hashes.
+        assert_eq!(
+            a.content_hash(),
+            "f02e95f1abbd8f7c5622c01d7f2ee8284c2a3b8d15eefcb0a655060b0fb155eb"
+        );
     }
 }

@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 /// Origin of a settings write request (used for per-interface opt-in gating and audit logs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,7 +116,7 @@ pub struct DeviceSettingState {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub scale: f64,
-    pub enum_values: HashMap<u16, String>,
+    pub enum_values: BTreeMap<u16, String>,
     pub eeprom_cooldown_s: u64,
     pub cooldown_remaining_s: u64,
     pub writes_today: u32,

@@ -735,7 +735,7 @@ mod tests {
                 min: Some(0.0),
                 max: Some(3.0),
                 scale: 1.0,
-                enum_values: std::collections::HashMap::new(),
+                enum_values: Default::default(),
                 eeprom_cooldown_s: 60,
                 cooldown_remaining_s: 0,
                 writes_today: 0,
