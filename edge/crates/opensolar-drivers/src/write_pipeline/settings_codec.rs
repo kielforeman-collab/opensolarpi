@@ -90,7 +90,10 @@ pub(super) fn decode_setting_value(setting: &SettingBinding, regs: &[u16]) -> Op
     };
     Some((base * setting.scale * 1000.0).round() / 1000.0)
 }
-pub(super) fn encode_setting_value(setting: &SettingBinding, value: f64) -> Result<Vec<u16>, String> {
+pub(super) fn encode_setting_value(
+    setting: &SettingBinding,
+    value: f64,
+) -> Result<Vec<u16>, String> {
     if setting.scale.abs() < 1e-12 {
         return Err("Invalid setting scale factor 0".into());
     }

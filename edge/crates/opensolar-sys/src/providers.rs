@@ -13,15 +13,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-mod status;
 mod connect;
 mod login;
-#[allow(unused_imports)]
-pub use status::*;
+mod status;
 #[allow(unused_imports)]
 pub use connect::*;
 #[allow(unused_imports)]
 pub use login::*;
+#[allow(unused_imports)]
+pub use status::*;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

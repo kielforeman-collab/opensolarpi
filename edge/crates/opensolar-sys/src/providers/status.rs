@@ -56,8 +56,7 @@ pub fn detect_tailscale_status() -> TailscaleStatus {
         "tailscale",
         &["status", "--json"],
         std::time::Duration::from_secs(5),
-    )
-    else {
+    ) else {
         return TailscaleStatus {
             installed: false,
             running: false,

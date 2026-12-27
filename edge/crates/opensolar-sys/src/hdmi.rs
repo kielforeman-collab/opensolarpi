@@ -58,7 +58,8 @@ pub fn read_hdmi_status(data_dir: &Path, configured_mode: HdmiMode) -> HdmiStatu
         HdmiMode::Disabled => (
             200,
             250,
-            "Headless mode active — HDMI blanked & kiosk stopped to minimize Pi power and RAM.".into(),
+            "Headless mode active — HDMI blanked & kiosk stopped to minimize Pi power and RAM."
+                .into(),
         ),
         HdmiMode::Console => (
             0,
@@ -140,7 +141,10 @@ pub fn apply_hdmi_mode(data_dir: &Path, mode: HdmiMode) -> Result<HdmiSwitchResu
                     .args(["stop", "opensolar-kiosk.service"])
                     .status();
                 attempted.push("vcgencmd display_power 0".into());
-                if let Ok(st) = Command::new("vcgencmd").args(["display_power", "0"]).status() {
+                if let Ok(st) = Command::new("vcgencmd")
+                    .args(["display_power", "0"])
+                    .status()
+                {
                     applied_live = st.success();
                 }
             }
@@ -150,13 +154,18 @@ pub fn apply_hdmi_mode(data_dir: &Path, mode: HdmiMode) -> Result<HdmiSwitchResu
                     .args(["stop", "opensolar-kiosk.service"])
                     .status();
                 attempted.push("vcgencmd display_power 1".into());
-                if let Ok(st) = Command::new("vcgencmd").args(["display_power", "1"]).status() {
+                if let Ok(st) = Command::new("vcgencmd")
+                    .args(["display_power", "1"])
+                    .status()
+                {
                     applied_live = st.success();
                 }
             }
             HdmiMode::Kiosk => {
                 attempted.push("vcgencmd display_power 1".into());
-                let _ = Command::new("vcgencmd").args(["display_power", "1"]).status();
+                let _ = Command::new("vcgencmd")
+                    .args(["display_power", "1"])
+                    .status();
                 attempted.push("systemctl enable --now opensolar-kiosk.service".into());
                 if let Ok(st) = Command::new("systemctl")
                     .args(["enable", "--now", "opensolar-kiosk.service"])

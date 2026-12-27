@@ -3,7 +3,6 @@
 #[allow(unused_imports)]
 use crate::*;
 
-
 /// Seeds 45 days of realistic daily energy totals & 12 hours of 5-minute history
 /// when `--seed-demo-history` is enabled and the DB is brand new.
 pub(crate) fn seed_demo_data_if_empty(storage: &Storage) -> Result<()> {

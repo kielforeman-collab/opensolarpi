@@ -77,6 +77,10 @@ pub(super) fn is_stale_connection_error(err: &anyhow::Error) -> bool {
         }) == Some(true)
     })
 }
-pub(super) fn should_retry_stale(reused: bool, allow_retry_on_error: bool, err: &anyhow::Error) -> bool {
+pub(super) fn should_retry_stale(
+    reused: bool,
+    allow_retry_on_error: bool,
+    err: &anyhow::Error,
+) -> bool {
     reused && allow_retry_on_error && is_stale_connection_error(err)
 }

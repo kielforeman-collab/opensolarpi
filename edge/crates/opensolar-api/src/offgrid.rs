@@ -26,20 +26,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod ags;
-mod supervisor;
-mod status;
-mod commands;
-mod backup;
 mod alerts;
+mod backup;
+mod commands;
+mod status;
+mod supervisor;
 #[allow(unused_imports)]
 pub use ags::*;
 #[allow(unused_imports)]
-pub use supervisor::*;
-#[allow(unused_imports)]
-pub use status::*;
-#[allow(unused_imports)]
-pub use commands::*;
+pub use alerts::*;
 #[allow(unused_imports)]
 pub use backup::*;
 #[allow(unused_imports)]
-pub use alerts::*;
+pub use commands::*;
+#[allow(unused_imports)]
+pub use status::*;
+#[allow(unused_imports)]
+pub use supervisor::*;

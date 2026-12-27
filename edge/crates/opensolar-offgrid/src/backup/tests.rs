@@ -206,9 +206,7 @@ pub(super) fn restores_legacy_v1_backup_and_enforces_0600_temp_cleanup() {
     // 3. Failed backup (e.g., unreadable/missing device.key via directory at keys/device.key) leaves zero temp DBs
     let fail_dir = tmp.join("fail_data");
     std::fs::create_dir_all(fail_dir.join("keys").join("device.key")).unwrap(); // dir instead of file -> read error after VACUUM INTO
-    assert!(
-        create_encrypted_backup(&storage, &fail_dir, &cfg, "valid-passphrase-1234").is_err()
-    );
+    assert!(create_encrypted_backup(&storage, &fail_dir, &cfg, "valid-passphrase-1234").is_err());
     let backup_dir = resolve_backup_dir(&fail_dir, &cfg.offgrid.backup);
     let leftovers: Vec<_> = std::fs::read_dir(&backup_dir)
         .unwrap()

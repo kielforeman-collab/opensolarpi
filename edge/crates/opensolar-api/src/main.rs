@@ -77,13 +77,8 @@ use offgrid::{
     post_offgrid_backup_restore, post_offgrid_backup_run, post_offgrid_backup_verify,
     put_offgrid_config, spawn_offgrid_supervisor,
 };
-use profile_studio::{
-    delete_custom_profile, list_custom_profiles, post_save_custom_profile,
-    post_validate_profile_yaml,
-};
 use opensolar_automation::{default_demo_rules, AutomationEngine};
 use opensolar_core::{generate_claim_code, DeviceIdentity};
-use opensolar_sys::TailscaleLoginManager;
 use opensolar_core::{AppConfig, DailyEnergyTotals, SiteSnapshot};
 use opensolar_drivers::{ProfileRegistry, WritePipeline};
 use opensolar_hal::BusArbitrator;
@@ -92,18 +87,23 @@ use opensolar_offgrid::{
     AgsController, HardwareGuardEngine, LocalAlertManager, OffGridLoadManager, VirtualCanBmsEngine,
 };
 use opensolar_storage::Storage;
+use opensolar_sys::TailscaleLoginManager;
 use poller::{spawn_poller, spawn_settings_cache_refresher, spawn_telemetry_retention_loop};
-use state::SharedState;
-use router::{build_api_router, no_cache_shell, security_headers};
-use seed::seed_demo_data_if_empty;
+use profile_studio::{
+    delete_custom_profile, list_custom_profiles, post_save_custom_profile,
+    post_validate_profile_yaml,
+};
 use remote::{
     get_remote_status, get_tailscale_login_status, post_rotate_claim_code, post_tailscale_connect,
     post_tailscale_login_cancel, post_tailscale_login_start, post_tailscale_logout,
 };
+use router::{build_api_router, no_cache_shell, security_headers};
+use seed::seed_demo_data_if_empty;
 use setup::{
     delete_paired_device, get_onboarding_qr_svg, get_paired_devices, get_setup_state,
     post_setup_claim,
 };
+use state::SharedState;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -524,4 +524,3 @@ async fn shutdown_signal() {
         _ = terminate => {}
     }
 }
-

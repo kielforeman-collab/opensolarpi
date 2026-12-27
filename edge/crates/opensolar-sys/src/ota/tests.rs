@@ -6,8 +6,7 @@ use super::*;
 pub(super) fn craft_raw_tar_gz(entry_name: &str, typeflag: u8, payload: &[u8]) -> Vec<u8> {
     let mut header = [0u8; 512];
     let name_bytes = entry_name.as_bytes();
-    header[..name_bytes.len().min(100)]
-        .copy_from_slice(&name_bytes[..name_bytes.len().min(100)]);
+    header[..name_bytes.len().min(100)].copy_from_slice(&name_bytes[..name_bytes.len().min(100)]);
     header[100..108].copy_from_slice(b"0000755\0");
     header[108..116].copy_from_slice(b"0000000\0");
     header[116..124].copy_from_slice(b"0000000\0");

@@ -1,7 +1,11 @@
 #[allow(unused_imports)]
 use super::*;
 
-pub(super) async fn connect_tcp(addr: &str, label: &str, io_timeout: Duration) -> Result<TcpStream> {
+pub(super) async fn connect_tcp(
+    addr: &str,
+    label: &str,
+    io_timeout: Duration,
+) -> Result<TcpStream> {
     let endpoint = format!("{label} {addr}");
     let stream = match timeout(io_timeout, TcpStream::connect(addr)).await {
         Err(_) => {

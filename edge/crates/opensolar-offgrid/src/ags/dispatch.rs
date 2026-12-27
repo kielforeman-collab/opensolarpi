@@ -26,8 +26,8 @@ pub async fn dispatch_shelly_relay(endpoint: &str, turn_on: bool) -> bool {
 /// holder stays alive driving the commanded level until the next
 /// dispatch for that pin replaces it. Bench-unverified on real Pi
 /// hardware; GPIO writes remain default-off behind config/policy.
-pub(super) fn gpio_holders() -> &'static std::sync::Mutex<std::collections::HashMap<u16, std::process::Child>>
-{
+pub(super) fn gpio_holders(
+) -> &'static std::sync::Mutex<std::collections::HashMap<u16, std::process::Child>> {
     static HOLDERS: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<u16, std::process::Child>>,
     > = std::sync::OnceLock::new();

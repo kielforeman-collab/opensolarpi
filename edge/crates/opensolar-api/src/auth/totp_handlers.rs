@@ -295,7 +295,10 @@ pub(super) fn build_session_response(auth: &EdgeAuthManager) -> Response {
 }
 /// `build_session_response` with extra top-level JSON fields merged in
 /// (e.g. `used_recovery_code` on a recovery-code login).
-pub(super) fn build_session_response_extra(auth: &EdgeAuthManager, extra: serde_json::Value) -> Response {
+pub(super) fn build_session_response_extra(
+    auth: &EdgeAuthManager,
+    extra: serde_json::Value,
+) -> Response {
     match auth.issue_session_token() {
         Ok((token, expires_at)) => {
             let cookie = format!(

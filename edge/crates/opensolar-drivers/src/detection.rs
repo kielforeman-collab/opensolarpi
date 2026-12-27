@@ -34,21 +34,19 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::task::JoinSet;
 
-mod types;
-mod scoring;
 mod probe;
 mod scan;
+mod scoring;
+mod types;
+#[cfg(test)]
 #[allow(unused_imports)]
-pub use types::*;
-#[allow(unused_imports)]
-pub use scoring::*;
+pub(crate) use opensolar_hal::{serve_modbus_tcp, RegisterBank};
 #[allow(unused_imports)]
 pub use probe::*;
 #[allow(unused_imports)]
 pub use scan::*;
-#[cfg(test)]
 #[allow(unused_imports)]
-pub(crate) use opensolar_hal::{serve_modbus_tcp, RegisterBank};
+pub use scoring::*;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use std::time::Duration;
@@ -58,6 +56,8 @@ pub(crate) use tokio::net::TcpListener;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use tokio::sync::RwLock as AsyncRwLock;
+#[allow(unused_imports)]
+pub use types::*;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

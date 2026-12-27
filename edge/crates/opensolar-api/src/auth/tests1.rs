@@ -597,8 +597,7 @@ pub(super) async fn totp_secret_encrypted_at_rest_and_legacy_plaintext_migrates(
     // A restart decrypts the migrated secret and TOTP keeps working.
     let mgr_restarted = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
     assert!(mgr_restarted.totp_enabled().await);
-    let code2 =
-        totp_code_for_step(&secret, (Utc::now().timestamp().max(0) as u64) / 30).unwrap();
+    let code2 = totp_code_for_step(&secret, (Utc::now().timestamp().max(0) as u64) / 30).unwrap();
     assert!(mgr_restarted.verify_totp_code(&code2).await);
     assert_eq!(
         storage

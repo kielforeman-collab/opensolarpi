@@ -192,7 +192,8 @@ pub(super) async fn put_config_validates_devices_clamps_limits_and_forbids_ota_k
     let _ = std::fs::remove_dir_all(&dir);
 }
 #[tokio::test]
-pub(super) async fn no_cache_shell_marks_spa_subroutes_and_sw_uncacheable_but_leaves_hashed_assets() {
+pub(super) async fn no_cache_shell_marks_spa_subroutes_and_sw_uncacheable_but_leaves_hashed_assets()
+{
     let dir = std::env::temp_dir().join(format!("osp_nocache_{}", Uuid::new_v4()));
     std::fs::create_dir_all(dir.join("assets")).unwrap();
     std::fs::write(

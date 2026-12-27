@@ -17,26 +17,26 @@ use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-mod system;
-mod passwords;
-mod ota;
 mod firmware;
-mod plugins;
+mod ota;
 mod ota_key;
+mod passwords;
+mod plugins;
+mod system;
 mod tariffs;
 mod watchdog;
 #[allow(unused_imports)]
-pub use system::*;
-#[allow(unused_imports)]
-pub use passwords::*;
+pub use firmware::*;
 #[allow(unused_imports)]
 pub use ota::*;
 #[allow(unused_imports)]
-pub use firmware::*;
+pub use ota_key::*;
+#[allow(unused_imports)]
+pub use passwords::*;
 #[allow(unused_imports)]
 pub use plugins::*;
 #[allow(unused_imports)]
-pub use ota_key::*;
+pub use system::*;
 #[allow(unused_imports)]
 pub use tariffs::*;
 #[allow(unused_imports)]

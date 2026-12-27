@@ -13,18 +13,16 @@ use tokio_tungstenite::tungstenite::http::{header as ws_header, HeaderValue};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message as ClientWsMsg};
 use uuid::Uuid;
 
-mod helpers;
 mod auth1;
 mod auth2;
 mod auth3;
 mod config;
+mod detection;
+mod helpers;
+mod metrics;
 mod offgrid;
 mod ota;
-mod metrics;
-mod detection;
 mod voice;
-#[allow(unused_imports)]
-pub(crate) use helpers::*;
 #[allow(unused_imports)]
 pub(crate) use auth1::*;
 #[allow(unused_imports)]
@@ -34,12 +32,14 @@ pub(crate) use auth3::*;
 #[allow(unused_imports)]
 pub(crate) use config::*;
 #[allow(unused_imports)]
-pub(crate) use offgrid::*;
+pub(crate) use detection::*;
 #[allow(unused_imports)]
-pub(crate) use ota::*;
+pub(crate) use helpers::*;
 #[allow(unused_imports)]
 pub(crate) use metrics::*;
 #[allow(unused_imports)]
-pub(crate) use detection::*;
+pub(crate) use offgrid::*;
+#[allow(unused_imports)]
+pub(crate) use ota::*;
 #[allow(unused_imports)]
 pub(crate) use voice::*;

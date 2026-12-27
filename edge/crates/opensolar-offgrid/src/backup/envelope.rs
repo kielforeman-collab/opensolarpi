@@ -2,7 +2,10 @@
 use super::*;
 
 #[cfg(test)]
-pub(super) fn encrypt_bundle_v2(bundle: &BackupBundlePlaintext, passphrase: &str) -> Result<Vec<u8>> {
+pub(super) fn encrypt_bundle_v2(
+    bundle: &BackupBundlePlaintext,
+    passphrase: &str,
+) -> Result<Vec<u8>> {
     let plaintext = serde_json::to_vec(bundle)?;
     let mut salt = [0u8; 16];
     let mut nonce = [0u8; 12];
@@ -34,7 +37,10 @@ pub(super) fn encrypt_bundle_v2(bundle: &BackupBundlePlaintext, passphrase: &str
     };
     Ok(serde_json::to_vec_pretty(&envelope)?)
 }
-pub(super) fn decrypt_envelope(raw: &[u8], passphrase: &str) -> Result<(BackupBundlePlaintext, u32)> {
+pub(super) fn decrypt_envelope(
+    raw: &[u8],
+    passphrase: &str,
+) -> Result<(BackupBundlePlaintext, u32)> {
     let env: EncryptedBackupEnvelope =
         serde_json::from_slice(raw).context("Invalid .ospbak envelope JSON")?;
     if env.magic != BACKUP_MAGIC {

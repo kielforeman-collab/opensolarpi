@@ -43,7 +43,11 @@ impl AuthRateLimiter {
     /// full scan per request. Eviction order: expired buckets first,
     /// then oldest unlocked, locked buckets only as a last resort.
     /// Keys in the current call are never evicted.
-    pub(super) fn ensure_capacity(map: &mut HashMap<String, RateBucket>, keys: &[&str], now: Instant) {
+    pub(super) fn ensure_capacity(
+        map: &mut HashMap<String, RateBucket>,
+        keys: &[&str],
+        now: Instant,
+    ) {
         let new_keys = keys.iter().filter(|k| !map.contains_key(**k)).count();
         if map.len() + new_keys <= RATE_LIMIT_MAX_BUCKETS {
             return;

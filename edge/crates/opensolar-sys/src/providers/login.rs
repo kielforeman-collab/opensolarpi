@@ -565,24 +565,24 @@ impl TailscaleLoginManager {
                 command_hint: Some("sudo tailscale logout".into()),
             },
             Ok(result) => match result {
-            Ok(out) if out.status.success() => ProviderActionResult {
-                ok: true,
-                message: "Logged out of Tailscale tailnet.".into(),
-                command_hint: None,
-            },
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                ProviderActionResult {
-                    ok: false,
-                    message: format!("tailscale logout failed: {err}"),
-                    command_hint: Some("sudo tailscale logout".into()),
+                Ok(out) if out.status.success() => ProviderActionResult {
+                    ok: true,
+                    message: "Logged out of Tailscale tailnet.".into(),
+                    command_hint: None,
+                },
+                Ok(out) => {
+                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    ProviderActionResult {
+                        ok: false,
+                        message: format!("tailscale logout failed: {err}"),
+                        command_hint: Some("sudo tailscale logout".into()),
+                    }
                 }
-            }
-            Err(_) => ProviderActionResult {
-                ok: false,
-                message: "tailscale binary not found on this host.".into(),
-                command_hint: None,
-            },
+                Err(_) => ProviderActionResult {
+                    ok: false,
+                    message: "tailscale binary not found on this host.".into(),
+                    command_hint: None,
+                },
             },
         }
     }

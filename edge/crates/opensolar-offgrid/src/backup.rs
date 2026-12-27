@@ -13,28 +13,28 @@ use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-mod types;
-mod inventory;
+mod create;
 mod crypto;
 mod envelope;
-mod v3_write;
+mod inventory;
+mod types;
 mod v3_read;
-mod create;
+mod v3_write;
 mod verify_restore;
 #[allow(unused_imports)]
-pub use types::*;
-#[allow(unused_imports)]
-pub use inventory::*;
+pub use create::*;
 #[allow(unused_imports)]
 pub use crypto::*;
 #[allow(unused_imports)]
 pub use envelope::*;
 #[allow(unused_imports)]
-pub use v3_write::*;
+pub use inventory::*;
+#[allow(unused_imports)]
+pub use types::*;
 #[allow(unused_imports)]
 pub use v3_read::*;
 #[allow(unused_imports)]
-pub use create::*;
+pub use v3_write::*;
 #[allow(unused_imports)]
 pub use verify_restore::*;
 #[cfg(test)]

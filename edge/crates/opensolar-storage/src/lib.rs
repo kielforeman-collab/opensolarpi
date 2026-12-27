@@ -12,42 +12,41 @@ mod actor;
 mod retention;
 use actor::{ReadPool, WriterActor, READ_POOL_SIZE};
 
-mod types;
-mod store;
-mod config_kv;
-mod history;
-mod totals;
-mod verification;
+mod async_api;
 mod audit;
 mod automation_store;
-mod async_api;
+mod config_kv;
+mod history;
 mod parse;
+mod store;
+mod totals;
+mod types;
+mod verification;
 #[allow(unused_imports)]
-pub use types::*;
-#[allow(unused_imports)]
-pub use store::*;
-#[allow(unused_imports)]
-pub use config_kv::*;
-#[allow(unused_imports)]
-pub use history::*;
-#[allow(unused_imports)]
-pub use totals::*;
-#[allow(unused_imports)]
-pub use verification::*;
+pub use async_api::*;
 #[allow(unused_imports)]
 pub use audit::*;
 #[allow(unused_imports)]
 pub use automation_store::*;
 #[allow(unused_imports)]
-pub use async_api::*;
+pub use config_kv::*;
 #[allow(unused_imports)]
-pub use parse::*;
+pub use history::*;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use opensolar_core::{
-    BatteryBankMetrics, CompareOp, LogicOp, RuleAction, RuleCondition, SystemMetrics,
-    TotalsMetrics,
+    BatteryBankMetrics, CompareOp, LogicOp, RuleAction, RuleCondition, SystemMetrics, TotalsMetrics,
 };
+#[allow(unused_imports)]
+pub use parse::*;
+#[allow(unused_imports)]
+pub use store::*;
+#[allow(unused_imports)]
+pub use totals::*;
+#[allow(unused_imports)]
+pub use types::*;
+#[allow(unused_imports)]
+pub use verification::*;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

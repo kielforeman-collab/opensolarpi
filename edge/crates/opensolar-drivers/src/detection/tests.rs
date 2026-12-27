@@ -75,8 +75,7 @@ pub(super) fn all_zero_window_is_degenerate_and_scores_below_threshold() {
 pub(super) fn all_ffff_window_is_degenerate_and_scores_below_threshold() {
     let reg = ProfileRegistry::load(None).unwrap();
     let prof = reg.get("ruixu_rx12k_saj_h2").unwrap();
-    let (conf, _) =
-        score_profile_match(prof, RegisterSpace::Holding, 16384, &[0xFFFFu16; 32], 12);
+    let (conf, _) = score_profile_match(prof, RegisterSpace::Holding, 16384, &[0xFFFFu16; 32], 12);
     assert!(
         conf < MIN_CANDIDATE_CONFIDENCE,
         "all-0xFFFF window must score below the candidate threshold, got {conf:.2}"
@@ -100,8 +99,7 @@ pub(super) fn known_enum_value_scores_higher_than_unknown_enum_value() {
     unknown[4] = 99; // device_mode = 99 (not in enum_map)
     let (conf_known, evidence) =
         score_profile_match(prof, RegisterSpace::Holding, 16384, &known, 50);
-    let (conf_unknown, _) =
-        score_profile_match(prof, RegisterSpace::Holding, 16384, &unknown, 50);
+    let (conf_unknown, _) = score_profile_match(prof, RegisterSpace::Holding, 16384, &unknown, 50);
     assert!(
         conf_known > conf_unknown,
         "known enum value must outscore unknown one: {conf_known:.2} vs {conf_unknown:.2}"

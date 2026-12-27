@@ -206,8 +206,7 @@ pub(super) fn google_claims_validation() {
         "exp": "2000000000", "nonce": "n-1",
         "email": "Owner@Gmail.com", "email_verified": "true", "sub": "sub-9"
     });
-    let (email, sub) =
-        validate_google_claims(&claims, "client-123", "n-1", 1_700_000_000).unwrap();
+    let (email, sub) = validate_google_claims(&claims, "client-123", "n-1", 1_700_000_000).unwrap();
     assert_eq!(email, "owner@gmail.com");
     assert_eq!(sub, "sub-9");
     assert!(validate_google_claims(&claims, "other", "n-1", 1_700_000_000).is_err());

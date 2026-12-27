@@ -99,8 +99,7 @@ pub(super) fn sqlite_wal_flush_and_query_roundtrip() {
 }
 #[test]
 pub(super) fn telemetry_retention_downsamples_old_rows_and_preserves_recent_raw_points() {
-    let tmp =
-        std::env::temp_dir().join(format!("osp_retention_test_{}.db", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("osp_retention_test_{}.db", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let db = Storage::open(&tmp).unwrap();
 

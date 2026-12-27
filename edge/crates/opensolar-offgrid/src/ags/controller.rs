@@ -168,7 +168,12 @@ impl AgsController {
         }
     }
 
-    pub(super) fn transition(&mut self, next: AgsRunState, reason: impl Into<String>, now: DateTime<Utc>) {
+    pub(super) fn transition(
+        &mut self,
+        next: AgsRunState,
+        reason: impl Into<String>,
+        now: DateTime<Utc>,
+    ) {
         if self.state != next {
             self.state = next;
             self.state_entered_at = now;

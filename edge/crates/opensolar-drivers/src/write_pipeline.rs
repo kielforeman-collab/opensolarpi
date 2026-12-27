@@ -9,15 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-mod types;
 mod pipeline;
 mod settings_codec;
-#[allow(unused_imports)]
-pub use types::*;
-#[allow(unused_imports)]
-pub use pipeline::*;
-#[allow(unused_imports)]
-pub use settings_codec::*;
+mod types;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use crate::ProfileRegistry;
@@ -27,12 +21,18 @@ pub(crate) use opensolar_core::TransportConfig;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use opensolar_hal::{serve_modbus_tcp, RegisterBank};
+#[allow(unused_imports)]
+pub use pipeline::*;
+#[allow(unused_imports)]
+pub use settings_codec::*;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use tokio::net::TcpListener;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use tokio::sync::RwLock;
+#[allow(unused_imports)]
+pub use types::*;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

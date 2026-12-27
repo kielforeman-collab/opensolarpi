@@ -10,7 +10,10 @@ impl WritePipeline {
         }
     }
 
-    pub(super) async fn lock_device_writes(&self, device_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(super) async fn lock_device_writes(
+        &self,
+        device_id: &str,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
         let mutex = {
             let mut map = self.device_write_locks.lock().unwrap();
             // Audit 1.9: drop idle locks (only the map holds them)

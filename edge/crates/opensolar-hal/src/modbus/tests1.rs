@@ -383,8 +383,7 @@ pub(super) async fn rtu_over_tcp_wrong_unit_id_is_rejected() {
 #[tokio::test]
 pub(super) async fn rtu_over_tcp_valid_frame_passes_through() {
     let port =
-        spawn_rtu_over_tcp_server(|_req| rtu_frame(1, &[0x03, 0x04, 0x09, 0x65, 0x17, 0x70]))
-            .await;
+        spawn_rtu_over_tcp_server(|_req| rtu_frame(1, &[0x03, 0x04, 0x09, 0x65, 0x17, 0x70])).await;
     let (regs, _) = read_registers(
         &rtu_transport(port),
         RegisterSpace::Holding,

@@ -111,21 +111,21 @@ impl Default for ForecastConfig {
             solcast_resource_id: None,
             refresh_interval_min: 60,
             arrays: vec![
-                    PvArrayConfig {
-                        name: "South Roof MPPT 1-2".into(),
-                        kwp: 6.4,
-                        tilt_deg: 22.0,
-                        azimuth_deg: 180.0,
-                        efficiency: 0.86,
-                    },
-                    PvArrayConfig {
-                        name: "West Roof MPPT 3-4".into(),
-                        kwp: 4.8,
-                        tilt_deg: 22.0,
-                        azimuth_deg: 255.0,
-                        efficiency: 0.84,
-                    },
-                ],
+                PvArrayConfig {
+                    name: "South Roof MPPT 1-2".into(),
+                    kwp: 6.4,
+                    tilt_deg: 22.0,
+                    azimuth_deg: 180.0,
+                    efficiency: 0.86,
+                },
+                PvArrayConfig {
+                    name: "West Roof MPPT 3-4".into(),
+                    kwp: 4.8,
+                    tilt_deg: 22.0,
+                    azimuth_deg: 255.0,
+                    efficiency: 0.84,
+                },
+            ],
         }
     }
 }

@@ -130,8 +130,10 @@ pub(crate) fn argon2_permits_available() -> usize {
 }
 /// KDF concurrency observability (login-burst test + diagnostics):
 /// current and peak concurrent Argon2 operations.
-pub(super) static ARGON2_CURRENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-pub(super) static ARGON2_PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(super) static ARGON2_CURRENT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+pub(super) static ARGON2_PEAK: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 #[cfg(test)]
 pub(crate) fn argon2_peak_concurrency() -> usize {
     ARGON2_PEAK.load(std::sync::atomic::Ordering::SeqCst)

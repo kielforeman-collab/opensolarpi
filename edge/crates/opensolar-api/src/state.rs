@@ -176,7 +176,6 @@ impl SharedState {
     }
 }
 
-
 /// Sub-state extractors (axum `FromRef`): new handlers can take
 /// `State<AuthState>` instead of the whole `Arc<SharedState>`.
 /// Newtypes because the orphan rule forbids `FromRef` for `Arc<T>`

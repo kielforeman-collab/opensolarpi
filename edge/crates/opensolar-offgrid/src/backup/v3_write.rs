@@ -115,10 +115,10 @@ pub(super) fn write_backup_v3(
     let mut hasher = Sha256::new();
     let mut written: u64 = 0;
     let emit = |out: &mut std::fs::File,
-                    mac: &mut HmacSha256,
-                    hasher: &mut Sha256,
-                    written: &mut u64,
-                    bytes: &[u8]|
+                mac: &mut HmacSha256,
+                hasher: &mut Sha256,
+                written: &mut u64,
+                bytes: &[u8]|
      -> Result<()> {
         out.write_all(bytes)?;
         mac.update(bytes);

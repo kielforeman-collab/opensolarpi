@@ -182,7 +182,11 @@ pub(super) fn parse_v3_entries(plain: &mut std::fs::File) -> Result<V3Entries> {
     }
     Ok(entries)
 }
-pub(super) fn copy_entry_to_file(plain: &mut std::fs::File, entry: (u64, u64), dest: &Path) -> Result<()> {
+pub(super) fn copy_entry_to_file(
+    plain: &mut std::fs::File,
+    entry: (u64, u64),
+    dest: &Path,
+) -> Result<()> {
     use std::io::{Read as _, Seek, SeekFrom};
     plain.seek(SeekFrom::Start(entry.0))?;
     let mut out = create_file_0600(dest)?;

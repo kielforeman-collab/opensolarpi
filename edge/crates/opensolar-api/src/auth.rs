@@ -35,41 +35,41 @@ use tokio::sync::RwLock;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use uuid::Uuid;
 
-mod crypto;
-mod network;
-mod rate_limit;
 mod client_ip;
-mod manager;
-mod google_config;
+mod cors;
+mod crypto;
 mod devices;
-mod sessions;
+mod google;
+mod google_config;
+mod handlers;
+mod manager;
 mod manager_impl1;
 mod manager_impl2;
 mod manager_impl3;
-mod passwords;
-mod totp;
-mod tailnet;
 mod middleware;
-mod cors;
-mod handlers;
-mod google;
+mod network;
+mod passwords;
+mod rate_limit;
+mod sessions;
+mod tailnet;
+mod totp;
 mod totp_handlers;
-#[allow(unused_imports)]
-pub use crypto::*;
-#[allow(unused_imports)]
-pub use network::*;
-#[allow(unused_imports)]
-pub use rate_limit::*;
 #[allow(unused_imports)]
 pub use client_ip::*;
 #[allow(unused_imports)]
-pub use manager::*;
+pub use cors::*;
 #[allow(unused_imports)]
-pub use google_config::*;
+pub use crypto::*;
 #[allow(unused_imports)]
 pub use devices::*;
 #[allow(unused_imports)]
-pub use sessions::*;
+pub use google::*;
+#[allow(unused_imports)]
+pub use google_config::*;
+#[allow(unused_imports)]
+pub use handlers::*;
+#[allow(unused_imports)]
+pub use manager::*;
 #[allow(unused_imports)]
 pub use manager_impl1::*;
 #[allow(unused_imports)]
@@ -77,19 +77,19 @@ pub use manager_impl2::*;
 #[allow(unused_imports)]
 pub use manager_impl3::*;
 #[allow(unused_imports)]
+pub use middleware::*;
+#[allow(unused_imports)]
+pub use network::*;
+#[allow(unused_imports)]
 pub use passwords::*;
 #[allow(unused_imports)]
-pub use totp::*;
+pub use rate_limit::*;
+#[allow(unused_imports)]
+pub use sessions::*;
 #[allow(unused_imports)]
 pub use tailnet::*;
 #[allow(unused_imports)]
-pub use middleware::*;
-#[allow(unused_imports)]
-pub use cors::*;
-#[allow(unused_imports)]
-pub use handlers::*;
-#[allow(unused_imports)]
-pub use google::*;
+pub use totp::*;
 #[allow(unused_imports)]
 pub use totp_handlers::*;
 #[cfg(test)]

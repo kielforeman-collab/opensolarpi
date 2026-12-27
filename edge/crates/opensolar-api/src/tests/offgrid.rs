@@ -217,7 +217,8 @@ pub(super) async fn ags_does_not_start_on_stale_snapshot_at_api_level() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 #[tokio::test]
-pub(super) async fn ags_interlocks_ignore_offline_fuel_and_inverter_temp_and_fire_on_manual_command() {
+pub(super) async fn ags_interlocks_ignore_offline_fuel_and_inverter_temp_and_fire_on_manual_command(
+) {
     let dir = std::env::temp_dir().join(format!("osp_ags_interlocks_{}", Uuid::new_v4()));
     let state = make_test_state(&dir);
 
@@ -304,7 +305,8 @@ pub(super) async fn ags_interlocks_ignore_offline_fuel_and_inverter_temp_and_fir
 /// the off-grid status exposes per-sensor sources so the UI can
 /// badge simulated values instead of presenting them as live.
 #[tokio::test]
-pub(super) async fn cabin_beacon_dispatch_reports_honest_gpio_and_homestead_sources_are_simulated() {
+pub(super) async fn cabin_beacon_dispatch_reports_honest_gpio_and_homestead_sources_are_simulated()
+{
     let dir = std::env::temp_dir().join(format!("osp_beacon_api_{}", Uuid::new_v4()));
     let state = make_test_state(&dir);
     let addr = spawn_test_server(Arc::clone(&state)).await;

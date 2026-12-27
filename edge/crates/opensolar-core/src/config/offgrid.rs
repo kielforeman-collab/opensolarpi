@@ -29,7 +29,7 @@ impl Default for OffGridConfig {
             local_alerts: LocalAlertingConfig::default(),
             hardware_guard: HardwareGuardConfig::default(),
             autonomy_reserve_soc_pct: 20.0,
-            battery_bank_capacity_kwh: 51.2 // 10x RUiXU RX-LFP48100 (5.12 kWh each) = 1000 Ah at 51.2 V,
+            battery_bank_capacity_kwh: 51.2, // 10x RUiXU RX-LFP48100 (5.12 kWh each) = 1000 Ah at 51.2 V,
         }
     }
 }

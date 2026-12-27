@@ -79,7 +79,9 @@ impl Storage {
             Ok(())
         })
     }
-    pub(super) fn verification_from_row(r: &rusqlite::Row) -> rusqlite::Result<ProfileVerificationRecord> {
+    pub(super) fn verification_from_row(
+        r: &rusqlite::Row,
+    ) -> rusqlite::Result<ProfileVerificationRecord> {
         let evidence_json: String = r.get(5)?;
         let mut evidence: Vec<String> = serde_json::from_str(&evidence_json).unwrap_or_default();
         let profile_content_hash = evidence

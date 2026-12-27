@@ -88,7 +88,9 @@ pub(crate) enum FlushJob {
 }
 /// Dedicated flusher task: the only place the poller's telemetry
 /// writes are awaited, off the poll tick entirely.
-pub(super) fn spawn_flush_worker<F, Fut>(handler: F) -> (mpsc::Sender<FlushJob>, tokio::task::JoinHandle<()>)
+pub(super) fn spawn_flush_worker<F, Fut>(
+    handler: F,
+) -> (mpsc::Sender<FlushJob>, tokio::task::JoinHandle<()>)
 where
     F: FnMut(FlushJob) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send,
