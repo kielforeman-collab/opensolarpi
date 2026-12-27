@@ -480,7 +480,7 @@ pub async fn post_detection_confirm(
         evidence: candidate.evidence.clone(),
         verified_at: Utc::now().to_rfc3339(),
         method: "live-scan".into(),
-        profile_content_hash: profile.content_hash(),
+        profile_content_hash: profile.content_hash().to_owned(),
     };
     let storage = Arc::clone(&state.storage);
     let verification_to_save = verification.clone();
@@ -560,7 +560,7 @@ pub async fn get_profile_verifications(State(state): State<Arc<SharedState>>) ->
                         && state
                             .profiles
                             .get(&d.profile_id)
-                            .map(|prof| prof.content_hash() == rec.profile_content_hash)
+                            .map(|prof| prof.content_hash() == rec.profile_content_hash.as_str())
                             .unwrap_or(false)
                 })
                 .unwrap_or(false);

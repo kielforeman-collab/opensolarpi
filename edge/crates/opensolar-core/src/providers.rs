@@ -345,10 +345,15 @@ struct LoginSession {
 /// stops it on cancel, on the login-URL timeout, or when it exits itself.
 pub struct TailscaleLoginManager {
     session: Mutex<Option<LoginSession>>,
+    /// The `tailscale up` child, kept here (not moved into the
+    /// watchdog) so `cancel()` can always take and kill it. The
+    /// watchdog only polls `try_wait` under this lock, briefly.
     child: tokio::sync::Mutex<Option<tokio::process::Child>>,
     /// Set by `cancel()` so the background task does not overwrite the
     /// Cancelled phase with a failure derived from the kill.
     cancelled: AtomicBool,
+    /// Binary to run; `tailscale` in production, a mock script in tests.
+    program: String,
 }
 
 impl Default for TailscaleLoginManager {
@@ -357,6 +362,7 @@ impl Default for TailscaleLoginManager {
             session: Mutex::new(None),
             child: tokio::sync::Mutex::new(None),
             cancelled: AtomicBool::new(false),
+            program: "tailscale".into(),
         }
     }
 }
@@ -364,6 +370,14 @@ impl Default for TailscaleLoginManager {
 impl TailscaleLoginManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(test)]
+    fn with_program(program: String) -> Self {
+        Self {
+            program,
+            ..Self::default()
+        }
     }
 
     /// Pollable status: merges the login session (if any) with a live
@@ -441,11 +455,39 @@ impl TailscaleLoginManager {
         login_server: Option<&str>,
         force_reauth: bool,
     ) -> TailscaleLoginStatus {
+        // Claim the session atomically before doing anything slow:
+        // a concurrent/double start sees Starting and returns the
+        // existing session instead of spawning a duplicate `up`.
+        // The guard is dropped before status() — status() locks the
+        // same std Mutex, so calling it under the guard deadlocked.
+        {
+            let mut sess = self.session.lock().unwrap();
+            if let Some(s) = sess.as_ref() {
+                match s.phase {
+                    TailscaleLoginPhase::Starting
+                    | TailscaleLoginPhase::WaitingLogin
+                    | TailscaleLoginPhase::WaitingApproval => {
+                        drop(sess);
+                        return self.status();
+                    }
+                    _ => {}
+                }
+            }
+            *sess = Some(LoginSession {
+                phase: TailscaleLoginPhase::Starting,
+                login_url: None,
+                started_at: Utc::now().timestamp(),
+                detail: "Waiting for the Tailscale login URL…".into(),
+                error_kind: None,
+            });
+            self.cancelled.store(false, Ordering::SeqCst);
+        }
+
         // A usable binary answers either `tailscale version` (the
         // documented subcommand) or `tailscale --version`; accept either
         // so a CLI shape difference never misreports a real install.
         let version_ok = ["version", "--version"].iter().any(|arg| {
-            Command::new("tailscale")
+            Command::new(&self.program)
                 .arg(arg)
                 .output()
                 .map(|o| o.status.success())
@@ -462,22 +504,12 @@ impl TailscaleLoginManager {
             return self.status();
         }
 
-        {
-            let sess = self.session.lock().unwrap();
-            if let Some(s) = sess.as_ref() {
-                match s.phase {
-                    TailscaleLoginPhase::Starting
-                    | TailscaleLoginPhase::WaitingLogin
-                    | TailscaleLoginPhase::WaitingApproval => {
-                        return self.status();
-                    }
-                    _ => {}
-                }
-            }
-        }
-
         // Already on the tailnet: nothing to log in to.
         if detect_tailscale_status().running {
+            self.update_session(|s| {
+                s.phase = TailscaleLoginPhase::Connected;
+                s.detail = "Connected to tailnet.".into();
+            });
             return self.status();
         }
 
@@ -489,7 +521,7 @@ impl TailscaleLoginManager {
             args.push(format!("--login-server={}", srv.trim()));
         }
 
-        let mut cmd = tokio::process::Command::new("tailscale");
+        let mut cmd = tokio::process::Command::new(&self.program);
         cmd.args(&args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -511,14 +543,6 @@ impl TailscaleLoginManager {
         let stdout = child.stdout.take().map(BufReader::new);
         let stderr = child.stderr.take().map(BufReader::new);
         *self.child.lock().await = Some(child);
-        self.cancelled.store(false, Ordering::SeqCst);
-        self.set_session(LoginSession {
-            phase: TailscaleLoginPhase::Starting,
-            login_url: None,
-            started_at: Utc::now().timestamp(),
-            detail: "Waiting for the Tailscale login URL…".into(),
-            error_kind: None,
-        });
 
         let mgr = Arc::clone(self);
         tokio::spawn(async move {
@@ -621,33 +645,61 @@ impl TailscaleLoginManager {
         // Wait for the process to exit — approval finalises it — bounded
         // by the login timeout. On timeout we stop the child and mark
         // Expired (a fresh login regenerates the node key; see the
-        // Expired-phase note).
-        let mut child_guard = self.child.lock().await;
-        let Some(mut child) = child_guard.take() else {
-            return;
+        // Expired-phase note). The child stays in `self.child` the whole
+        // time (polled via try_wait) so cancel() can take and kill it;
+        // moving it into this task made cancel() find an empty slot.
+        enum WaitOutcome {
+            Exited(std::io::Result<std::process::ExitStatus>),
+            TimedOut,
+            /// cancel() took the child (and killed it), or it is gone.
+            Taken,
+        }
+        let deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_secs(TAILSCALE_LOGIN_TIMEOUT_SECS);
+        let outcome = loop {
+            if self.cancelled.load(Ordering::SeqCst) {
+                break WaitOutcome::Taken;
+            }
+            {
+                let mut guard = self.child.lock().await;
+                match guard.as_mut() {
+                    None => break WaitOutcome::Taken,
+                    Some(child) => match child.try_wait() {
+                        Ok(Some(status)) => {
+                            guard.take();
+                            break WaitOutcome::Exited(Ok(status));
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            guard.take();
+                            break WaitOutcome::Exited(Err(e));
+                        }
+                    },
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                if let Some(mut child) = self.child.lock().await.take() {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                }
+                break WaitOutcome::TimedOut;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         };
-        drop(child_guard);
-        let exit = tokio::time::timeout(
-            std::time::Duration::from_secs(TAILSCALE_LOGIN_TIMEOUT_SECS),
-            child.wait(),
-        )
-        .await;
-        match exit {
-            Ok(Ok(status)) => {
+        match outcome {
+            WaitOutcome::Exited(Ok(status)) => {
                 // Let the drain finish (pipes close on exit) before
                 // reading the stderr tail for the failure message.
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(5), drain).await;
                 let tail = stderr_tail.lock().map(|g| g.clone()).unwrap_or_default();
                 self.finish_after_exit(status.success(), &tail);
             }
-            Ok(Err(e)) => {
+            WaitOutcome::Exited(Err(e)) => {
                 drain.abort();
                 self.finish_failed(&format!("waiting on tailscale up failed: {e}"), "other");
             }
-            Err(_) => {
+            WaitOutcome::TimedOut => {
                 drain.abort();
-                let _ = child.kill().await;
-                let _ = child.wait().await;
                 if !self.cancelled.load(Ordering::SeqCst) {
                     self.update_session(|s| {
                         s.phase = TailscaleLoginPhase::Expired;
@@ -657,6 +709,9 @@ impl TailscaleLoginManager {
                         );
                     });
                 }
+            }
+            WaitOutcome::Taken => {
+                drain.abort();
             }
         }
     }
@@ -771,10 +826,7 @@ mod tests {
             extract_login_url("To sign in, visit https://login.tailscale.com/a/abc123XYZ-_"),
             Some("https://login.tailscale.com/a/abc123XYZ-_".into())
         );
-        assert_eq!(
-            extract_login_url("Success."),
-            None
-        );
+        assert_eq!(extract_login_url("Success."), None);
         assert_eq!(
             extract_login_url("visit https://login.tailscale.com/a/abc."),
             Some("https://login.tailscale.com/a/abc".into())
@@ -853,5 +905,113 @@ mod tests {
         let st = parse_tailscale_status_json(&val);
         assert_eq!(st.key_expires_in_days, Some(5));
         assert!(st.key_expiry_warning);
+    }
+
+    /// Mock `tailscale`: `version` succeeds, `up` records its pid and
+    /// sleeps like a login awaiting approval. Returns (manager, pid file).
+    #[cfg(unix)]
+    fn mock_login_manager(tag: &str) -> (Arc<TailscaleLoginManager>, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("osp-ts-mock-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pids = dir.join("pids");
+        let _ = std::fs::remove_file(&pids);
+        let script = dir.join("tailscale");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 if [ \"$1\" = up ]; then\n\
+                   echo $$ >> {pids}\n\
+                   echo 'To sign in, visit https://login.tailscale.com/a/abc123'\n\
+                   exec sleep 60\n\
+                 fi\n\
+                 echo 1.0.0\n",
+                pids = pids.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (
+            Arc::new(TailscaleLoginManager::with_program(
+                script.to_string_lossy().into_owned(),
+            )),
+            pids,
+        )
+    }
+
+    #[cfg(unix)]
+    fn mock_pids(pids: &std::path::Path) -> Vec<i32> {
+        std::fs::read_to_string(pids)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect()
+    }
+
+    /// Regression (1.1): a second start() while a login is in progress
+    /// must return the existing session, not deadlock on the session
+    /// lock (status() under the guard) and not spawn a duplicate `up`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn double_start_returns_existing_session_without_duplicate_child() {
+        let (mgr, pids) = mock_login_manager("double");
+        let first = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            mgr.start("pi", None, false),
+        )
+        .await
+        .expect("first start must not deadlock");
+        assert!(matches!(
+            first.phase,
+            TailscaleLoginPhase::Starting | TailscaleLoginPhase::WaitingLogin
+        ));
+        let second = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            mgr.start("pi", None, false),
+        )
+        .await
+        .expect("double start must not deadlock");
+        assert!(matches!(
+            second.phase,
+            TailscaleLoginPhase::Starting | TailscaleLoginPhase::WaitingLogin
+        ));
+        assert_eq!(mock_pids(&pids).len(), 1, "exactly one `up` child");
+        mgr.cancel().await;
+    }
+
+    /// Regression (1.1): cancel() must actually kill the `up` child.
+    /// The watchdog used to take the child out of the slot, so cancel
+    /// found `None` and the login process ran on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancel_kills_login_child() {
+        let (mgr, pids) = mock_login_manager("cancel");
+        mgr.start("pi", None, false).await;
+        let pid = mock_pids(&pids)[0];
+        // Alive before cancel (signal 0 probe).
+        assert!(Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success());
+        mgr.cancel().await;
+        assert!(mgr.child.lock().await.is_none());
+        assert_eq!(mgr.status().phase, TailscaleLoginPhase::Cancelled);
+        // Dead after cancel: poll briefly for reaping.
+        let mut dead = false;
+        for _ in 0..50 {
+            if !Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .status()
+                .unwrap()
+                .success()
+            {
+                dead = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(dead, "cancel() must kill the login child (pid {pid})");
     }
 }

@@ -61,9 +61,8 @@ impl ProfileRegistry {
     pub fn load(extra_dir: Option<&Path>) -> Result<Self> {
         let mut reg = Self::default();
         for raw in BUILTIN_PROFILES {
-            let prof: DeviceProfile =
-                serde_yaml::from_str(raw).context("Failed parsing built-in YAML profile")?;
-            Self::validate_profile_yaml_ex(raw, false)?;
+            let prof = Self::validate_profile_yaml_ex(raw, false)
+                .context("Failed parsing built-in YAML profile")?;
             reg.profiles.insert(prof.id.clone(), prof);
         }
 
@@ -286,6 +285,9 @@ impl ProfileRegistry {
                 );
             }
         }
+        // Prime the cached content hash at load so later callers
+        // never re-serialize the whole profile to hash it.
+        let _ = prof.content_hash();
         Ok(prof)
     }
 }
