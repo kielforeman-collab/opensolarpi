@@ -1,4 +1,4 @@
-use crate::poller::SharedState;
+use crate::state::SharedState;
 use chrono::Utc;
 use opensolar_alerts::send_alert;
 use opensolar_automation::{fetch_pv_forecast, TriggerEvent};

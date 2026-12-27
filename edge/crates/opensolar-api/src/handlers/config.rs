@@ -1,6 +1,6 @@
 //! Handlers moved verbatim from `main.rs` (config).
 
-use crate::poller::SharedState;
+use crate::state::SharedState;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;

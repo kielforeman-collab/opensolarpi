@@ -1,7 +1,7 @@
 //! Handlers moved verbatim from `main.rs` (ws).
 
 use crate::control::execute_audited_write;
-use crate::poller::SharedState;
+use crate::state::SharedState;
 use axum::extract::ws::Message;
 use axum::extract::ws::WebSocket;
 use axum::extract::ws::WebSocketUpgrade;

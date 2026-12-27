@@ -17,7 +17,7 @@
 //!   authenticated; list and revoke paired phones (Settings).
 
 use crate::auth::{session_cookie_header, SESSION_TTL_SECS};
-use crate::poller::SharedState;
+use crate::state::SharedState;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};

@@ -1,12 +1,13 @@
-use crate::poller::SharedState;
 use crate::setup::{build_onboarding_payload, CLAIM_ROTATION_SECS};
+use crate::state::SharedState;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use opensolar_core::{
-    connect_tailscale_async, detect_tailscale_status_async, generate_claim_code,
-    render_onboarding_qr_svg, render_qr_svg, RemoteMode, TailscaleLoginPhase, TailscaleLoginStatus,
+use opensolar_core::{generate_claim_code, render_onboarding_qr_svg, render_qr_svg, RemoteMode};
+use opensolar_sys::{
+    connect_tailscale_async, detect_tailscale_status_async, TailscaleLoginPhase,
+    TailscaleLoginStatus,
 };
 use serde::Deserialize;
 use std::sync::Arc;
