@@ -197,11 +197,16 @@ pub(super) async fn login_burst_argon2_concurrency_capped_at_two() {
     );
     // Other tests share the process-wide semaphore; permits must
     // return once the whole burst (and any neighbours) finish.
-    for _ in 0..100 {
+    // Neighbouring login tests queue on the same 2 permits, so on a
+    // slow/loaded runner they can hold them well past a few seconds
+    // (Phase 2.1: the old 5s budget flaked twice in the full suite
+    // while passing standalone and on main). A leaked permit never
+    // returns, so a generous deadline still catches the real bug.
+    for _ in 0..600 {
         if argon2_permits_available() == 2 {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert_eq!(argon2_permits_available(), 2, "permits must be returned");
 }
