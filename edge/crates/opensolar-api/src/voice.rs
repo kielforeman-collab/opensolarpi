@@ -114,7 +114,7 @@ async fn run_voice_with_audio(
     with_audio.push(out_wav.to_string_lossy().into_owned());
     match run_voice_once(binary, &with_audio).await {
         Ok((stdout, stderr)) => {
-            let audio = std::fs::read(out_wav).ok().map(|b| B64.encode(b));
+            let audio = tokio::fs::read(out_wav).await.ok().map(|b| B64.encode(b));
             Ok((stdout, stderr, audio))
         }
         Err(e) if e.contains("no Piper voice model") => {
@@ -150,9 +150,22 @@ fn listen_process_running() -> bool {
 /// non-empty line parses as JSON. A missing or unparseable log is
 /// `null`, not an error — a fresh install has no voice history yet.
 fn last_audit_entry() -> serde_json::Value {
-    let Ok(text) = std::fs::read_to_string(audit_log_path()) else {
+    // Phase 1.2: read only the tail — the audit log grows unbounded
+    // and the status endpoint must not load it whole.
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(audit_log_path()) else {
         return serde_json::Value::Null;
     };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = len.saturating_sub(64 * 1024);
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return serde_json::Value::Null;
+    }
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() {
+        return serde_json::Value::Null;
+    }
+    let text = String::from_utf8_lossy(&buf);
     text.lines()
         .rev()
         .find(|l| !l.trim().is_empty())
@@ -192,12 +205,13 @@ pub async fn post_voice_turn(State(state): State<Arc<SharedState>>, body: Bytes)
     let dir = std::env::temp_dir().join(format!("osp_voice_turn_{}", Uuid::new_v4()));
     let in_wav = dir.join("in.wav");
     let out_wav = dir.join("out.wav");
-    if let Err(e) = (|| -> std::io::Result<()> {
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(&in_wav, &body)?;
-        Ok(())
-    })() {
-        let _ = std::fs::remove_dir_all(&dir);
+    let staged = async {
+        tokio::fs::create_dir_all(&dir).await?;
+        tokio::fs::write(&in_wav, &body).await
+    }
+    .await;
+    if let Err(e) = staged {
+        let _ = tokio::fs::remove_dir_all(&dir).await;
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("failed to stage voice turn audio: {e}") })),
@@ -211,7 +225,7 @@ pub async fn post_voice_turn(State(state): State<Arc<SharedState>>, body: Bytes)
         in_wav.to_string_lossy().into_owned(),
     ];
     let result = run_voice_with_audio(&binary, base_args, &out_wav).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = tokio::fs::remove_dir_all(&dir).await;
     match result {
         Ok((stdout, stderr, audio_base64)) => {
             let transcript = stderr
@@ -262,7 +276,7 @@ pub async fn post_voice_text(
     let _guard = state.voice_turn_lock.lock().await;
     let dir = std::env::temp_dir().join(format!("osp_voice_text_{}", Uuid::new_v4()));
     let out_wav = dir.join("out.wav");
-    if let Err(e) = std::fs::create_dir_all(&dir) {
+    if let Err(e) = tokio::fs::create_dir_all(&dir).await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("failed to stage voice text turn: {e}") })),
@@ -272,7 +286,7 @@ pub async fn post_voice_text(
     let binary = voice_binary();
     let base_args = vec!["--no-tts".to_string(), "--text".to_string(), text.clone()];
     let result = run_voice_with_audio(&binary, base_args, &out_wav).await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = tokio::fs::remove_dir_all(&dir).await;
     match result {
         Ok((stdout, _stderr, audio_base64)) => {
             let reply = stdout.trim().to_string();
@@ -291,11 +305,16 @@ pub async fn post_voice_text(
 }
 
 pub async fn get_voice_status() -> Response {
+    // Phase 1.2: /proc scan + audit tail off the async worker.
+    let (listening, last) =
+        tokio::task::spawn_blocking(|| (listen_process_running(), last_audit_entry()))
+            .await
+            .unwrap_or((false, serde_json::Value::Null));
     Json(json!({
-        "listening": listen_process_running(),
+        "listening": listening,
         "wake_word": "hey jarvis",
         "offline_only": true,
-        "last": last_audit_entry(),
+        "last": last,
     }))
     .into_response()
 }

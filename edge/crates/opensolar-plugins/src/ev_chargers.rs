@@ -108,7 +108,13 @@ pub async fn poll_ev_charger(
 ) -> EvChargerStatus {
     let now = Utc::now();
     let (pv_w, load_w, soc) = latest_site
-        .map(|s| (s.totals.pv_power_w, s.totals.load_power_w, s.totals.battery_soc_pct))
+        .map(|s| {
+            (
+                s.totals.pv_power_w,
+                s.totals.load_power_w,
+                s.totals.battery_soc_pct,
+            )
+        })
         .unwrap_or((0.0, 0.0, 0.0));
 
     let mut online = false;
@@ -123,14 +129,17 @@ pub async fn poll_ev_charger(
     };
 
     if cfg.enabled {
-        if let Ok(client) = reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()
         {
+            let client = opensolar_core::shared_http_client();
             let base = cfg.endpoint.trim_end_matches('/');
             match cfg.kind {
                 EvChargerKind::OpenEvse => {
-                    if let Ok(resp) = client.get(format!("{base}/status")).send().await {
+                    if let Ok(resp) = client
+                        .get(format!("{base}/status"))
+                        .timeout(Duration::from_secs(2))
+                        .send()
+                        .await
+                    {
                         if resp.status().is_success() {
                             if let Ok(v) = resp.json::<serde_json::Value>().await {
                                 online = true;
@@ -153,7 +162,12 @@ pub async fn poll_ev_charger(
                     }
                 }
                 EvChargerKind::V2cTrydan => {
-                    if let Ok(resp) = client.get(format!("{base}/RealTimeData")).send().await {
+                    if let Ok(resp) = client
+                        .get(format!("{base}/RealTimeData"))
+                        .timeout(Duration::from_secs(2))
+                        .send()
+                        .await
+                    {
                         if resp.status().is_success() {
                             if let Ok(v) = resp.json::<serde_json::Value>().await {
                                 online = true;
@@ -162,8 +176,10 @@ pub async fn poll_ev_charger(
                                 charging = power_w > 100.0;
                                 current_amps =
                                     v.get("Intensity").and_then(|x| x.as_u64()).unwrap_or(0) as u16;
-                                session_kwh =
-                                    v.get("ChargeEnergy").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                                session_kwh = v
+                                    .get("ChargeEnergy")
+                                    .and_then(|x| x.as_f64())
+                                    .unwrap_or(0.0);
                                 note = "Live V2C Trydan local API telemetry.".into();
                             }
                         }
@@ -220,9 +236,7 @@ pub async fn dispatch_ev_control(
 
     let mut dispatched_live = false;
     if cfg.enabled {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()?;
+        let client = opensolar_core::shared_http_client();
         let base = cfg.endpoint.trim_end_matches('/');
         match cfg.kind {
             EvChargerKind::OpenEvse => {
@@ -233,6 +247,7 @@ pub async fn dispatch_ev_control(
                 };
                 if let Ok(r) = client
                     .post(format!("{base}/override"))
+                    .timeout(Duration::from_secs(2))
                     .json(&payload)
                     .send()
                     .await
@@ -246,7 +261,12 @@ pub async fn dispatch_ev_control(
                 } else {
                     format!("{base}/write/Intensity={target_amps}")
                 };
-                if let Ok(r) = client.get(&url).send().await {
+                if let Ok(r) = client
+                    .get(&url)
+                    .timeout(Duration::from_secs(2))
+                    .send()
+                    .await
+                {
                     dispatched_live = r.status().is_success();
                 }
             }

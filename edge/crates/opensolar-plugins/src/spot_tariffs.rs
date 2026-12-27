@@ -41,12 +41,8 @@ pub struct SpotTariffSchedule {
 /// Automatically falls back to a realistic regional diurnal curve when offline or unauthenticated
 /// so local automations and UI dashboards continue working without cloud dependencies.
 pub async fn fetch_spot_tariff_schedule(cfg: &SpotTariffPluginConfig) -> SpotTariffSchedule {
-    let client = reqwest::Client::builder()
-        .timeout(StdDuration::from_secs(4))
-        .build()
-        .ok();
-
-    if let Some(http) = client {
+    {
+        let http = opensolar_core::shared_http_client();
         match cfg.provider {
             SpotTariffProvider::OctopusAgile => {
                 if let Some(sched) = try_fetch_octopus_agile(&http, cfg).await {
@@ -87,7 +83,12 @@ async fn try_fetch_octopus_agile(
     let url = format!(
         "https://api.octopus.energy/v1/products/AGILE-24-10-01/electricity-tariffs/E-1R-AGILE-24-10-01-{region}/standard-unit-rates/?page_size=48"
     );
-    let resp = http.get(&url).send().await.ok()?;
+    let resp = http
+        .get(&url)
+        .timeout(StdDuration::from_secs(4))
+        .send()
+        .await
+        .ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -136,6 +137,7 @@ async fn try_fetch_amber_electric(
     }
     let sites_resp = http
         .get("https://api.amber.com.au/v1/sites")
+        .timeout(StdDuration::from_secs(4))
         .bearer_auth(token)
         .send()
         .await
@@ -146,7 +148,13 @@ async fn try_fetch_amber_electric(
     let sites: serde_json::Value = sites_resp.json().await.ok()?;
     let site_id = sites.as_array()?.first()?.get("id")?.as_str()?;
     let url = format!("https://api.amber.com.au/v1/sites/{site_id}/prices/current?next=24");
-    let resp = http.get(&url).bearer_auth(token).send().await.ok()?;
+    let resp = http
+        .get(&url)
+        .timeout(StdDuration::from_secs(4))
+        .bearer_auth(token)
+        .send()
+        .await
+        .ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -193,7 +201,12 @@ async fn try_fetch_epex_awattar(
     } else {
         "https://api.awattar.de/v1/marketdata"
     };
-    let resp = http.get(url).send().await.ok()?;
+    let resp = http
+        .get(url)
+        .timeout(StdDuration::from_secs(4))
+        .send()
+        .await
+        .ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -236,7 +249,12 @@ async fn try_fetch_energy_charts(
         cfg.zone.trim()
     };
     let url = format!("https://api.energy-charts.info/price?bzn={bzn}");
-    let resp = http.get(&url).send().await.ok()?;
+    let resp = http
+        .get(&url)
+        .timeout(StdDuration::from_secs(4))
+        .send()
+        .await
+        .ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -353,11 +371,7 @@ fn summarize_schedule(
 
     let mut ranked = slots.clone();
     ranked.sort_by(|a, b| a.all_in_per_kwh.total_cmp(&b.all_in_per_kwh));
-    let cheapest_hours = ranked
-        .into_iter()
-        .take(4)
-        .map(|s| s.hour_label)
-        .collect();
+    let cheapest_hours = ranked.into_iter().take(4).map(|s| s.hour_label).collect();
 
     SpotTariffSchedule {
         provider: cfg.provider,
@@ -397,7 +411,10 @@ mod tests {
         assert!(sched.min_price_per_kwh < sched.max_price_per_kwh);
         assert_eq!(sched.cheapest_hours.len(), 4);
         // Midday solar dip should be among cheapest hours
-        assert!(sched.cheapest_hours.iter().any(|h| h == "12:00" || h == "13:00"));
+        assert!(sched
+            .cheapest_hours
+            .iter()
+            .any(|h| h == "12:00" || h == "13:00"));
         // The synthetic schedule IS the offline fallback — it must say so.
         assert_eq!(sched.source, "offline-model");
         assert!(sched.fallback_active);

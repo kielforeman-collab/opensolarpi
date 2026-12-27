@@ -489,6 +489,7 @@ pub async fn actuate_circuit_relay(relay_kind: &str, endpoint: &str, energized: 
             let turn = if energized { "on" } else { "off" };
             client
                 .get(format!("{ep}/relay/0?turn={turn}"))
+                .timeout(crate::LAN_TIMEOUT)
                 .send()
                 .await
                 .map(|r| r.status().is_success())
@@ -502,12 +503,13 @@ pub async fn actuate_circuit_relay(relay_kind: &str, endpoint: &str, energized: 
             let cmd = if energized { "On" } else { "Off" };
             client
                 .get(format!("{ep}/cm?cmnd=Power%20{cmd}"))
+                .timeout(crate::LAN_TIMEOUT)
                 .send()
                 .await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false)
         }
-        "gpio_pin" => crate::ags::dispatch_gpio_pin(ep, energized),
+        "gpio_pin" => crate::ags::dispatch_gpio_pin_async(ep.to_string(), energized).await,
         _ => false,
     }
 }

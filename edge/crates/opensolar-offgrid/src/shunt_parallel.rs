@@ -150,6 +150,30 @@ pub async fn read_live_shunt(port: &str, timeout: Duration) -> Result<VeDirectSh
     Ok(decode_vedirect_shunt(port, &fields))
 }
 
+/// Phase 1.2 (audit 2.1): process-wide persistent VE.Direct reader,
+/// keyed by port. Status polls read the latest complete block
+/// (≤5 s old, waiting ≤3 s on cold start) instead of reopening the
+/// serial port per request. A port change replaces the reader
+/// (dropping it aborts its task). Returns `None` when no fresh
+/// block is available — callers keep the fused-telemetry fallback,
+/// never stale shunt data.
+pub async fn read_live_shunt_cached(port: &str) -> Option<VeDirectShuntReading> {
+    static READER: std::sync::Mutex<Option<opensolar_hal::VeDirectReader>> =
+        std::sync::Mutex::new(None);
+    let handle = {
+        let mut guard = READER.lock().unwrap();
+        if guard.as_ref().is_none_or(|r| r.port() != port) {
+            *guard = Some(opensolar_hal::VeDirectReader::spawn(port));
+        }
+        guard.as_ref().unwrap().handle()
+    };
+    let raw = handle
+        .wait_block(Duration::from_secs(5), Duration::from_secs(3))
+        .await?;
+    let fields = parse_vedirect_block(&raw).ok()?;
+    Some(decode_vedirect_shunt(port, &fields))
+}
+
 /// Evaluates parallel inverter load-sharing balance (2+ units) and checks DC SmartShunt fusion status.
 ///
 /// `live_shunt` is a reading captured from the VE.Direct serial port by

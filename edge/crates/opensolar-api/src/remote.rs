@@ -5,8 +5,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use opensolar_core::{
-    connect_tailscale, detect_tailscale_status, generate_claim_code, render_onboarding_qr_svg,
-    render_qr_svg, RemoteMode, TailscaleLoginStatus,
+    connect_tailscale_async, detect_tailscale_status_async, generate_claim_code,
+    render_onboarding_qr_svg, render_qr_svg, RemoteMode, TailscaleLoginPhase, TailscaleLoginStatus,
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -22,9 +22,9 @@ fn pairing_qr_svg(cfg: &opensolar_core::AppConfig, serving_port: u16) -> String 
 }
 
 pub async fn get_remote_status(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.load();
     let pairing_qr_svg = pairing_qr_svg(&cfg, state.serving_port());
-    let tailscale = detect_tailscale_status();
+    let tailscale = detect_tailscale_status_async().await;
 
     Json(serde_json::json!({
         "mode": cfg.remote.mode,
@@ -38,14 +38,16 @@ pub async fn get_remote_status(State(state): State<Arc<SharedState>>) -> impl In
 
 pub async fn post_rotate_claim_code(State(state): State<Arc<SharedState>>) -> Response {
     let new_code = generate_claim_code();
-    let mut cfg = state.config.write().await;
-    cfg.remote.claim_code = new_code.clone();
-    cfg.remote.claim_expires_at_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-        + CLAIM_ROTATION_SECS;
-    if let Err(e) = state.storage.save_config(&cfg) {
+    let _w = state.config.lock_writes().await;
+    let (_, cfg) = state.config.update(|c| {
+        c.remote.claim_code = new_code.clone();
+        c.remote.claim_expires_at_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+            + CLAIM_ROTATION_SECS;
+    });
+    if let Err(e) = state.storage.save_config_arc_async(Arc::clone(&cfg)).await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),
@@ -71,16 +73,19 @@ pub async fn post_tailscale_connect(
     State(state): State<Arc<SharedState>>,
     Json(req): Json<TailscaleConnectReq>,
 ) -> impl IntoResponse {
-    let site_id = state.config.read().await.site_id.clone();
-    let res = connect_tailscale(&req.auth_key, req.login_server.as_deref(), &site_id);
+    let site_id = state.config.load().site_id.clone();
+    let res =
+        connect_tailscale_async(req.auth_key.clone(), req.login_server.clone(), site_id).await;
     {
-        let mut cfg = state.config.write().await;
-        cfg.remote.tailscale_login_server = req.login_server.filter(|s| !s.trim().is_empty());
-        if res.ok {
-            cfg.remote.tailscale_enabled = true;
-            cfg.remote.mode = RemoteMode::Tailscale;
-        }
-        let _ = state.storage.save_config(&cfg);
+        let _w = state.config.lock_writes().await;
+        let (_, cfg) = state.config.update(|c| {
+            c.remote.tailscale_login_server = req.login_server.filter(|s| !s.trim().is_empty());
+            if res.ok {
+                c.remote.tailscale_enabled = true;
+                c.remote.mode = RemoteMode::Tailscale;
+            }
+        });
+        let _ = state.storage.save_config_arc_async(cfg).await;
     }
     Json(res)
 }
@@ -113,15 +118,20 @@ fn login_status_json(status: &TailscaleLoginStatus) -> serde_json::Value {
 /// When the node is live on the tailnet, make the persisted config agree
 /// (so Remote settings show "Remote: on (Tailscale)" without the user
 /// having to touch anything). Idempotent.
-async fn sync_tailscale_config_if_connected(state: &Arc<SharedState>) {
-    if !detect_tailscale_status().running {
+async fn sync_tailscale_config_if_connected(state: &Arc<SharedState>, connected: bool) {
+    // Phase 1.2: caller already probed live status once; don't fork
+    // a second `tailscale status` per poll.
+    if !connected {
         return;
     }
-    let mut cfg = state.config.write().await;
-    if !cfg.remote.tailscale_enabled || cfg.remote.mode != RemoteMode::Tailscale {
-        cfg.remote.tailscale_enabled = true;
-        cfg.remote.mode = RemoteMode::Tailscale;
-        let _ = state.storage.save_config(&cfg);
+    let _w = state.config.lock_writes().await;
+    let cur = state.config.load();
+    if !cur.remote.tailscale_enabled || cur.remote.mode != RemoteMode::Tailscale {
+        let (_, cfg) = state.config.update(|c| {
+            c.remote.tailscale_enabled = true;
+            c.remote.mode = RemoteMode::Tailscale;
+        });
+        let _ = state.storage.save_config_arc_async(cfg).await;
     }
 }
 
@@ -129,20 +139,22 @@ pub async fn post_tailscale_login_start(
     State(state): State<Arc<SharedState>>,
     Json(req): Json<TailscaleLoginStartReq>,
 ) -> impl IntoResponse {
-    let site_id = state.config.read().await.site_id.clone();
+    let site_id = state.config.load().site_id.clone();
     let status = state
         .tailscale_login
         .start(&site_id, req.login_server.as_deref(), req.force_reauth)
         .await;
-    sync_tailscale_config_if_connected(&state).await;
+    sync_tailscale_config_if_connected(&state, status.phase == TailscaleLoginPhase::Connected)
+        .await;
     Json(login_status_json(&status))
 }
 
 pub async fn get_tailscale_login_status(
     State(state): State<Arc<SharedState>>,
 ) -> impl IntoResponse {
-    let status = state.tailscale_login.status();
-    sync_tailscale_config_if_connected(&state).await;
+    let status = state.tailscale_login.status_async().await;
+    sync_tailscale_config_if_connected(&state, status.phase == TailscaleLoginPhase::Connected)
+        .await;
     Json(login_status_json(&status))
 }
 
@@ -150,7 +162,9 @@ pub async fn post_tailscale_login_cancel(
     State(state): State<Arc<SharedState>>,
 ) -> impl IntoResponse {
     state.tailscale_login.cancel().await;
-    Json(login_status_json(&state.tailscale_login.status()))
+    Json(login_status_json(
+        &state.tailscale_login.status_async().await,
+    ))
 }
 
 /// Wrong-account unjoin / resale-reset path (Phase 1b #6, #8): `tailscale
@@ -160,12 +174,14 @@ pub async fn post_tailscale_login_cancel(
 pub async fn post_tailscale_logout(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
     let res = state.tailscale_login.logout().await;
     if res.ok {
-        let mut cfg = state.config.write().await;
-        cfg.remote.tailscale_enabled = false;
-        if cfg.remote.mode == RemoteMode::Tailscale {
-            cfg.remote.mode = RemoteMode::LocalOnly;
-        }
-        let _ = state.storage.save_config(&cfg);
+        let _w = state.config.lock_writes().await;
+        let (_, cfg) = state.config.update(|c| {
+            c.remote.tailscale_enabled = false;
+            if c.remote.mode == RemoteMode::Tailscale {
+                c.remote.mode = RemoteMode::LocalOnly;
+            }
+        });
+        let _ = state.storage.save_config_arc_async(cfg).await;
     }
     Json(res)
 }

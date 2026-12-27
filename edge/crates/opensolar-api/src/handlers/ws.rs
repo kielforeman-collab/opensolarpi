@@ -109,9 +109,33 @@ pub(crate) fn format_ws_snapshot(snap: &SiteSnapshot, filter: &str) -> Option<St
 
 pub(crate) async fn handle_ws(socket: WebSocket, state: Arc<SharedState>, filter: String) {
     let (mut sender, mut receiver) = socket.split();
+    let unfiltered = filter == "*";
 
-    // Send immediate latest snapshot on connect
-    if let Some(latest) = state.latest.read().await.clone() {
+    // Send immediate latest snapshot on connect. Unfiltered clients
+    // get the poller's pre-serialized shared frame (audit 2.3:
+    // serialize once per tick, Arc<str> to every subscriber) unless
+    // it is stale, in which case the stale-marked serve_view is
+    // formatted fresh so a dead poller never looks live.
+    if unfiltered {
+        let cached = state.latest_ws.read().await.clone();
+        let fresh = cached.filter(|(ts, _)| Utc::now().timestamp() - ts <= 5);
+        match fresh {
+            Some((_, frame)) => {
+                if sender.send(Message::Text(frame.to_string())).await.is_err() {
+                    return;
+                }
+            }
+            None => {
+                if let Some(latest) = state.latest.read().await.clone() {
+                    if let Some(text) = format_ws_snapshot(&latest, &filter) {
+                        if sender.send(Message::Text(text)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    } else if let Some(latest) = state.latest.read().await.clone() {
         if let Some(text) = format_ws_snapshot(&latest, &filter) {
             if sender.send(Message::Text(text)).await.is_err() {
                 return;
@@ -119,10 +143,25 @@ pub(crate) async fn handle_ws(socket: WebSocket, state: Arc<SharedState>, filter
         }
     }
 
-    let mut rx = state.tx.subscribe();
+    // Unfiltered: shared pre-serialized frames. Filtered: per-client
+    // topic projection from the shared Arc snapshot (only filtered
+    // subscribers pay serialization, and only for their topics).
+    let mut frame_rx = state.ws_tx.subscribe();
+    let mut snap_rx = state.tx.subscribe();
     loop {
         tokio::select! {
-            snap_res = rx.recv() => {
+            frame_res = frame_rx.recv(), if unfiltered => {
+                match frame_res {
+                    Ok(frame) => {
+                        if sender.send(Message::Text(frame.to_string())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            snap_res = snap_rx.recv(), if !unfiltered => {
                 match snap_res {
                     Ok(snap) => {
                         if let Some(text) = format_ws_snapshot(&snap, &filter) {

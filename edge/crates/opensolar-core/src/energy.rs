@@ -73,6 +73,18 @@ impl EnergyIntegrator {
         }
     }
 
+    /// Phase 1.2 (audit 2.3): follow config timezone changes without
+    /// a daemon restart. The next `update` re-derives the local date
+    /// with the new offset (rolling the day over if the shift crosses
+    /// local midnight, exactly like a natural rollover).
+    pub fn set_tz_offset_hours(&mut self, tz_offset_hours: i32) {
+        self.tz_offset_hours = tz_offset_hours;
+    }
+
+    pub fn tz_offset_hours(&self) -> i32 {
+        self.tz_offset_hours
+    }
+
     pub fn totals(&self) -> &DailyEnergyTotals {
         &self.totals
     }
@@ -532,7 +544,7 @@ mod tests {
     fn seasonal_tou_and_nem_modes_apply_correctly() {
         let mut presets = us_tariff_presets();
         let pge = &presets[0]; // PG&E Summer vs Winter peak
-        // June 15 17:00 local (UTC-7 => 2026-06-16 00:00Z)
+                               // June 15 17:00 local (UTC-7 => 2026-06-16 00:00Z)
         let summer_peak = Utc.with_ymd_and_hms(2026, 6, 16, 0, 0, 0).unwrap();
         let (tier, imp, exp) = active_tou_rate(summer_peak, -7, pge);
         assert_eq!(tier, "Summer Peak");
@@ -559,7 +571,10 @@ mod tests {
     #[test]
     fn resample_reconstructs_daily_totals() {
         let tariff = TariffConfig::default();
-        let t0 = Utc.with_ymd_and_hms(2026, 6, 15, 19, 0, 0).unwrap().timestamp();
+        let t0 = Utc
+            .with_ymd_and_hms(2026, 6, 15, 19, 0, 0)
+            .unwrap()
+            .timestamp();
         let mut samples = Vec::new();
         // 1 hour at 4000W PV, 1000W load, -3000W grid export (12 ticks x 300s)
         for i in 0..=12 {

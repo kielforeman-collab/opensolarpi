@@ -148,14 +148,21 @@ pub fn trusted_fuel_reading(
 }
 
 async fn poll_esphome_value(client: &reqwest::Client, url: &str) -> Option<f64> {
-    let resp = client.get(url).send().await.ok()?;
+    let resp = client
+        .get(url)
+        .timeout(crate::LAN_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
     if !resp.status().is_success() {
         return None;
     }
     let v: serde_json::Value = resp.json().await.ok()?;
-    v.get("value")
-        .and_then(|x| x.as_f64())
-        .or_else(|| v.get("state").and_then(|x| x.as_str()).and_then(|s| s.parse().ok()))
+    v.get("value").and_then(|x| x.as_f64()).or_else(|| {
+        v.get("state")
+            .and_then(|x| x.as_str())
+            .and_then(|s| s.parse().ok())
+    })
 }
 
 pub async fn poll_homestead_sensors(
@@ -196,7 +203,11 @@ pub async fn poll_homestead_sensors(
     // 3. Battery Room Temperature (1-Wire DS18B20)
     let (room_temp_c, room_src) = if let Some(w1_path) = cfg.battery_room_w1_path.as_deref() {
         if Path::new(w1_path).exists() {
-            match std::fs::read_to_string(w1_path)
+            // Phase 1.2 (audit 2.1): a DS18B20 sysfs read blocks for
+            // the ~750 ms conversion — tokio::fs runs it on the
+            // blocking pool, never on an async worker.
+            match tokio::fs::read_to_string(w1_path)
+                .await
                 .ok()
                 .and_then(|raw| parse_ds18b20_w1_slave(&raw).ok())
             {
@@ -240,7 +251,10 @@ pub async fn poll_homestead_sensors(
         cistern_capacity_gallons: cfg.cistern_capacity_gallons,
         cistern_source: cistern_src,
         cistern_low_alert: cistern_pct <= cfg.cistern_low_alert_pct,
-        well_pump_allowed_by_cistern: cistern_allows_well_pump(cistern_pct, cfg.cistern_stop_pump_pct),
+        well_pump_allowed_by_cistern: cistern_allows_well_pump(
+            cistern_pct,
+            cfg.cistern_stop_pump_pct,
+        ),
         fuel_tank_type: cfg.fuel_tank_type.clone(),
         fuel_tank_pct: (fuel_pct * 10.0).round() / 10.0,
         fuel_tank_remaining_units: fuel_rem,
@@ -264,11 +278,13 @@ mod tests {
 
     #[test]
     fn parses_ds18b20_w1_slave_and_computes_tank_runtime_and_cistern_gate() {
-        let sample = "3e 01 4b 46 7f ff 02 10 e3 : crc=e3 YES\n3e 01 4b 46 7f ff 02 10 e3 t=19875\n";
+        let sample =
+            "3e 01 4b 46 7f ff 02 10 e3 : crc=e3 YES\n3e 01 4b 46 7f ff 02 10 e3 t=19875\n";
         let temp = parse_ds18b20_w1_slave(sample).unwrap();
         assert_eq!(temp, 19.9);
 
-        let bad_crc = "3e 01 4b 46 7f ff 02 10 e3 : crc=e3 NO\n3e 01 4b 46 7f ff 02 10 e3 t=19875\n";
+        let bad_crc =
+            "3e 01 4b 46 7f ff 02 10 e3 : crc=e3 NO\n3e 01 4b 46 7f ff 02 10 e3 t=19875\n";
         assert!(parse_ds18b20_w1_slave(bad_crc).is_err());
 
         // 50% of 250 gal = 125 gal; at 0.85 * 0.77 = 0.6545 gal/hr -> ~191.0 hrs

@@ -1,6 +1,8 @@
 use anyhow::{bail, Result};
 use chrono::{DateTime, Datelike, NaiveDateTime, Timelike, Utc};
-use opensolar_core::{ForecastConfig, ForecastHour, ForecastProvider, ForecastReport, PvArrayConfig};
+use opensolar_core::{
+    ForecastConfig, ForecastHour, ForecastProvider, ForecastReport, PvArrayConfig,
+};
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -28,7 +30,9 @@ pub async fn fetch_pv_forecast(cfg: &ForecastConfig, tz_offset_hours: i32) -> Fo
                     cfg,
                     tz_offset_hours,
                     "clear_sky_fallback",
-                    Some(format!("Offline clear-sky fallback (Open-Meteo unavailable: {e})")),
+                    Some(format!(
+                        "Offline clear-sky fallback (Open-Meteo unavailable: {e})"
+                    )),
                 )
             }
         },
@@ -41,7 +45,9 @@ pub async fn fetch_pv_forecast(cfg: &ForecastConfig, tz_offset_hours: i32) -> Fo
                     cfg,
                     tz_offset_hours,
                     "clear_sky_fallback",
-                    Some(format!("Offline clear-sky fallback (Solcast unavailable: {e})")),
+                    Some(format!(
+                        "Offline clear-sky fallback (Solcast unavailable: {e})"
+                    )),
                 )
             }
         },
@@ -76,9 +82,8 @@ async fn fetch_open_meteo(
     cfg: &ForecastConfig,
     tz_offset_hours: i32,
 ) -> Result<ForecastReport> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .build()?;
+    // Phase 1.2: shared client; 8 s applied per request.
+    let client = opensolar_core::shared_http_client();
 
     let mut per_hour_kw: Vec<f64> = Vec::new();
     let mut per_hour_irr: Vec<f64> = Vec::new();
@@ -92,7 +97,14 @@ async fn fetch_open_meteo(
             "https://api.open-meteo.com/v1/forecast?latitude={:.4}&longitude={:.4}&hourly=global_tilted_irradiance,shortwave_radiation,cloud_cover&tilt={:.1}&azimuth={:.1}&forecast_days=2&timezone=GMT",
             cfg.latitude, cfg.longitude, array.tilt_deg, om_azimuth
         );
-        let resp: OpenMeteoResponse = client.get(&url).send().await?.error_for_status()?.json().await?;
+        let resp: OpenMeteoResponse = client
+            .get(&url)
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
         if resp.hourly.time.is_empty() {
             bail!("Empty Open-Meteo hourly series");
         }
@@ -184,14 +196,14 @@ async fn fetch_solcast(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow::anyhow!("Solcast resource_id not configured"))?;
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .build()?;
+    // Phase 1.2: shared client; 8 s applied per request.
+    let client = opensolar_core::shared_http_client();
     let url = format!(
         "https://api.solcast.com.au/rooftop_sites/{resource_id}/forecasts?format=json&hours=48"
     );
     let resp: SolcastResponse = client
         .get(&url)
+        .timeout(Duration::from_secs(8))
         .bearer_auth(api_key)
         .send()
         .await?
@@ -293,7 +305,8 @@ fn clear_sky_poa_irradiance(
 ) -> f64 {
     let lat = lat_deg.to_radians();
     // Solar declination angle (Cooper's equation)
-    let decl = (23.45f64 * ((360.0 / 365.0) * (284.0 + day_of_year)).to_radians().sin()).to_radians();
+    let decl =
+        (23.45f64 * ((360.0 / 365.0) * (284.0 + day_of_year)).to_radians().sin()).to_radians();
     // Hour angle (15 deg per hour from solar noon)
     let ha = ((solar_hour - 12.0) * 15.0).to_radians();
 

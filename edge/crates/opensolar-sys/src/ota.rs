@@ -10,7 +10,7 @@ use ml_dsa::{
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 use tar::{Archive, EntryType};
@@ -248,21 +248,51 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn resolve_ota_root(data_dir: &Path) -> PathBuf {
+    // Phase 1.2: probe prod-root writability once per process —
+    // get_ota_state is polled and must not create/delete a file
+    // on every read.
+    static PROD_WRITABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let prod = Path::new("/opt/opensolar/versions");
-    if prod.exists()
-        && std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(prod.join(".writable_check"))
-            .map(|_| {
-                let _ = std::fs::remove_file(prod.join(".writable_check"));
-                true
-            })
-            .unwrap_or(false)
-    {
+    let writable = *PROD_WRITABLE.get_or_init(|| {
+        prod.exists()
+            && std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(prod.join(".writable_check"))
+                .map(|_| {
+                    let _ = std::fs::remove_file(prod.join(".writable_check"));
+                    true
+                })
+                .unwrap_or(false)
+    });
+    if writable {
         return prod.to_path_buf();
     }
     data_dir.join("ota").join("versions")
+}
+
+/// Phase 1.2: atomic ota-state.json write (temp + fsync + rename +
+/// dir fsync) — a power cut never leaves a torn state file.
+fn save_meta(root: &Path, meta: &PersistedOtaMeta) -> Result<()> {
+    opensolar_core::atomic_write_file(
+        &root.join("ota-state.json"),
+        serde_json::to_string_pretty(meta)?.as_bytes(),
+        false,
+    )
+}
+
+fn sha256_file_hex(path: &Path) -> Result<String> {
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex_encode(&h.finalize()))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -297,7 +327,7 @@ fn load_or_init_meta(root: &Path) -> Result<PersistedOtaMeta> {
         last_updated_at: Some(Utc::now().to_rfc3339()),
         last_event: "Initialized baseline version slot".into(),
     };
-    std::fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
+    save_meta(root, &meta)?;
     Ok(meta)
 }
 
@@ -329,75 +359,103 @@ pub fn get_ota_state(data_dir: &Path, watchdog_seconds: u64) -> Result<OtaState>
     })
 }
 
-/// Fetches the OTA artifact strictly enforcing `https://` (or `file://` ONLY when
-/// `opts.allow_offline_file` is explicitly enabled) and capping total bytes read.
-async fn fetch_artifact_bytes(url: &str, opts: &OtaApplyOptions) -> Result<Vec<u8>> {
-    if let Some(local_path) = url.strip_prefix("file://") {
-        if !opts.allow_offline_file {
-            anyhow::bail!(
-                "Offline file:// OTA artifacts are disabled by default; enable explicit offline mode to allow them"
-            );
-        }
-        let meta = std::fs::metadata(local_path)
-            .with_context(|| format!("Failed inspecting local OTA artifact `{local_path}`"))?;
-        if meta.len() as usize > opts.max_download_bytes {
-            anyhow::bail!(
-                "OTA artifact exceeds maximum size limit ({} > {} bytes)",
-                meta.len(),
-                opts.max_download_bytes
-            );
-        }
-        let mut f = std::fs::File::open(local_path)
-            .with_context(|| format!("Failed opening local OTA artifact `{local_path}`"))?;
-        let mut buf = Vec::with_capacity(meta.len() as usize);
-        let mut limited = f.by_ref().take((opts.max_download_bytes + 1) as u64);
-        limited.read_to_end(&mut buf)?;
-        if buf.len() > opts.max_download_bytes {
-            anyhow::bail!(
-                "OTA artifact exceeded maximum download cap of {} bytes",
-                opts.max_download_bytes
-            );
-        }
-        return Ok(buf);
-    }
+/// Fetches the OTA artifact strictly enforcing `https://` (or
+/// `file://` ONLY when `opts.allow_offline_file` is explicitly
+/// enabled), streaming it to `dest` while hashing — Phase 1.2
+/// (audit 2.3): a 256 MiB artifact is never buffered in RAM.
+/// Returns (bytes_written, sha256_hex). On any error the partial
+/// file is removed.
+async fn fetch_artifact_to_file(
+    url: &str,
+    opts: &OtaApplyOptions,
+    dest: &Path,
+) -> Result<(u64, String)> {
+    use tokio::io::AsyncWriteExt as _;
+    let result = async {
+        let mut out = tokio::fs::File::create(dest).await?;
+        let mut hasher = Sha256::new();
+        let mut written: u64 = 0;
+        let emit = |hasher: &mut Sha256, written: &mut u64, chunk: &[u8]| -> Result<()> {
+            if *written + chunk.len() as u64 > opts.max_download_bytes as u64 {
+                anyhow::bail!(
+                    "OTA download exceeded maximum size limit of {} bytes",
+                    opts.max_download_bytes
+                );
+            }
+            hasher.update(chunk);
+            *written += chunk.len() as u64;
+            Ok(())
+        };
 
-    if !url.starts_with("https://") {
-        anyhow::bail!("OTA artifact_url must use https:// (plaintext http:// is rejected)");
-    }
-
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()?;
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .with_context(|| format!("Failed downloading OTA artifact from {url}"))?;
-    if !resp.status().is_success() {
-        anyhow::bail!("OTA download failed with HTTP {}", resp.status());
-    }
-    if let Some(cl) = resp.content_length() {
-        if cl as usize > opts.max_download_bytes {
-            anyhow::bail!(
-                "OTA download Content-Length ({cl} bytes) exceeds maximum limit ({} bytes)",
-                opts.max_download_bytes
-            );
+        if let Some(local_path) = url.strip_prefix("file://") {
+            if !opts.allow_offline_file {
+                anyhow::bail!(
+                    "Offline file:// OTA artifacts are disabled by default; enable explicit offline mode to allow them"
+                );
+            }
+            let meta = tokio::fs::metadata(local_path).await.with_context(|| {
+                format!("Failed inspecting local OTA artifact `{local_path}`")
+            })?;
+            if meta.len() as usize > opts.max_download_bytes {
+                anyhow::bail!(
+                    "OTA artifact exceeds maximum size limit ({} > {} bytes)",
+                    meta.len(),
+                    opts.max_download_bytes
+                );
+            }
+            let mut f = tokio::fs::File::open(local_path).await.with_context(|| {
+                format!("Failed opening local OTA artifact `{local_path}`")
+            })?;
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = tokio::io::AsyncReadExt::read(&mut f, &mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                emit(&mut hasher, &mut written, &buf[..n])?;
+                out.write_all(&buf[..n]).await?;
+            }
+        } else {
+            if !url.starts_with("https://") {
+                anyhow::bail!(
+                    "OTA artifact_url must use https:// (plaintext http:// is rejected)"
+                );
+            }
+            // Phase 1.2: shared client; 120 s applied per request.
+            let client = opensolar_core::shared_http_client();
+            let resp = client
+                .get(url)
+                .timeout(Duration::from_secs(120))
+                .send()
+                .await
+                .with_context(|| format!("Failed downloading OTA artifact from {url}"))?;
+            if !resp.status().is_success() {
+                anyhow::bail!("OTA download failed with HTTP {}", resp.status());
+            }
+            if let Some(cl) = resp.content_length() {
+                if cl as usize > opts.max_download_bytes {
+                    anyhow::bail!(
+                        "OTA download Content-Length ({cl} bytes) exceeds maximum limit ({} bytes)",
+                        opts.max_download_bytes
+                    );
+                }
+            }
+            let mut stream = resp.bytes_stream();
+            while let Some(chunk_res) = stream.next().await {
+                let chunk = chunk_res.context("OTA download stream error")?;
+                emit(&mut hasher, &mut written, &chunk)?;
+                out.write_all(&chunk).await?;
+            }
         }
+        out.flush().await?;
+        out.sync_all().await?;
+        Ok::<(u64, String), anyhow::Error>((written, hex_encode(&hasher.finalize())))
     }
-
-    let mut out = Vec::new();
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.context("OTA download stream error")?;
-        if out.len().saturating_add(chunk.len()) > opts.max_download_bytes {
-            anyhow::bail!(
-                "OTA download exceeded maximum size limit of {} bytes",
-                opts.max_download_bytes
-            );
-        }
-        out.extend_from_slice(&chunk);
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(dest).await;
     }
-    Ok(out)
+    result
 }
 
 /// Safely extracts a `.tar.gz` OTA bundle in pure Rust, defending against tar-slip,
@@ -408,8 +466,25 @@ pub fn extract_tar_gz_safely(
     max_extract_bytes: usize,
     max_entries: usize,
 ) -> Result<usize> {
+    extract_tar_gz_safely_reader(
+        Cursor::new(archive_bytes),
+        dest_dir,
+        max_extract_bytes,
+        max_entries,
+    )
+}
+
+/// Phase 1.2 (audit 2.3): streaming extraction from any reader
+/// (the staged artifact file) — entries are copied to disk in
+/// chunks, never buffered whole. Same tar-slip/symlink/bomb guards.
+pub fn extract_tar_gz_safely_reader<R: Read>(
+    reader: R,
+    dest_dir: &Path,
+    max_extract_bytes: usize,
+    max_entries: usize,
+) -> Result<usize> {
     std::fs::create_dir_all(dest_dir)?;
-    let gz = GzDecoder::new(Cursor::new(archive_bytes));
+    let gz = GzDecoder::new(reader);
     let mut archive = Archive::new(gz);
 
     let mut entry_count: usize = 0;
@@ -484,18 +559,18 @@ pub fn extract_tar_gz_safely(
         }
 
         let remaining = max_extract_bytes.saturating_sub(total_bytes);
-        let mut file_bytes = Vec::new();
-        entry
-            .by_ref()
-            .take((remaining + 1) as u64)
-            .read_to_end(&mut file_bytes)?;
-        if file_bytes.len() > remaining {
+        let mut out = std::fs::File::create(&target_path)?;
+        let copied =
+            std::io::copy(&mut entry.by_ref().take((remaining + 1) as u64), &mut out)? as usize;
+        if copied > remaining {
+            drop(out);
+            let _ = std::fs::remove_file(&target_path);
             anyhow::bail!(
                 "OTA archive extracted size exceeded maximum limit ({max_extract_bytes} bytes)"
             );
         }
-        total_bytes += file_bytes.len();
-        std::fs::write(&target_path, &file_bytes)?;
+        out.flush()?;
+        total_bytes += copied;
 
         #[cfg(unix)]
         if let Ok(mode) = entry.header().mode() {
@@ -582,16 +657,6 @@ pub async fn apply_signed_ota_update_with_options(
         }
     }
 
-    // Download & strictly verify SHA-256 before touching disk slots
-    let artifact_bytes = fetch_artifact_bytes(&manifest.artifact_url, opts).await?;
-    let actual_sha = sha256_hex(&artifact_bytes);
-    let expected_sha = manifest.sha256_hex.trim().to_lowercase();
-    if actual_sha != expected_sha {
-        anyhow::bail!(
-            "OTA artifact SHA-256 mismatch (expected {expected_sha}, got {actual_sha}) — refusing install"
-        );
-    }
-
     let root = resolve_ota_root(data_dir);
     let mut meta = load_or_init_meta(&root)?;
 
@@ -602,32 +667,65 @@ pub async fn apply_signed_ota_update_with_options(
     let _ = std::fs::remove_dir_all(&staging_dir);
     std::fs::create_dir_all(&staging_dir)?;
 
-    let install_res: Result<()> = (|| {
-        if manifest.artifact_url.ends_with(".tar.gz") || manifest.artifact_url.ends_with(".tgz") {
-            extract_tar_gz_safely(
-                &artifact_bytes,
-                &staging_dir,
-                opts.max_extract_bytes,
-                opts.max_entries,
-            )?;
-            // Persist the verified archive alongside extracted files so rollback can verify
-            // both the signed SHA-256 digest and every extracted file on disk before activating.
-            std::fs::write(staging_dir.join("artifact.tar.gz"), &artifact_bytes)?;
-        } else {
-            let bin_path = staging_dir.join("opensolarpi");
-            std::fs::write(&bin_path, &artifact_bytes)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755));
+    // Phase 1.2 (audit 2.3): stream the artifact to a staging file
+    // while hashing; strictly verify SHA-256 before installing.
+    // Extraction runs on the blocking pool (tar/gzip + fsyncs).
+    let artifact_part = staging_dir.join(".artifact.part");
+    let (artifact_len, actual_sha) =
+        match fetch_artifact_to_file(&manifest.artifact_url, opts, &artifact_part).await {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                return Err(e);
             }
-        }
-        std::fs::write(
-            staging_dir.join("manifest.json"),
-            serde_json::to_string_pretty(manifest)?,
-        )?;
-        Ok(())
-    })();
+        };
+    let expected_sha = manifest.sha256_hex.trim().to_lowercase();
+    if actual_sha != expected_sha {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        anyhow::bail!(
+            "OTA artifact SHA-256 mismatch (expected {expected_sha}, got {actual_sha}) — refusing install"
+        );
+    }
+
+    let install_res: Result<()> = {
+        let staging_dir = staging_dir.clone();
+        let artifact_part = artifact_part.clone();
+        let manifest = manifest.clone();
+        let opts = opts.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            if manifest.artifact_url.ends_with(".tar.gz") || manifest.artifact_url.ends_with(".tgz")
+            {
+                let f = std::fs::File::open(&artifact_part)?;
+                extract_tar_gz_safely_reader(
+                    f,
+                    &staging_dir,
+                    opts.max_extract_bytes,
+                    opts.max_entries,
+                )?;
+                // Persist the verified archive alongside extracted
+                // files so rollback can verify both the signed
+                // SHA-256 digest and every extracted file on disk.
+                std::fs::rename(&artifact_part, staging_dir.join("artifact.tar.gz"))?;
+            } else {
+                let bin_path = staging_dir.join("opensolarpi");
+                std::fs::rename(&artifact_part, &bin_path)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ =
+                        std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755));
+                }
+            }
+            opensolar_core::atomic_write_file(
+                &staging_dir.join("manifest.json"),
+                serde_json::to_string_pretty(&manifest)?.as_bytes(),
+                false,
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap_or_else(|e| Err(anyhow!("OTA install task failed: {e}")))
+    };
 
     if let Err(e) = install_res {
         let _ = std::fs::remove_dir_all(&staging_dir);
@@ -671,13 +769,9 @@ pub async fn apply_signed_ota_update_with_options(
     meta.last_updated_at = Some(Utc::now().to_rfc3339());
     meta.last_event = format!(
         "Verified ML-DSA-87 + SHA-256 ({} bytes) and installed {} (pending boot health confirm)",
-        artifact_bytes.len(),
-        ver_str
+        artifact_len, ver_str
     );
-    std::fs::write(
-        root.join("ota-state.json"),
-        serde_json::to_string_pretty(&meta)?,
-    )?;
+    save_meta(&root, &meta)?;
 
     Ok(OtaActionResult {
         ok: true,
@@ -685,10 +779,10 @@ pub async fn apply_signed_ota_update_with_options(
         previous_version: meta.previous_version,
         verified_signature: true,
         verified_sha256: true,
-        installed_bytes: artifact_bytes.len(),
+        installed_bytes: artifact_len as usize,
         message: format!(
             "Downloaded, verified ML-DSA-87 + SHA-256 ({} bytes), and installed release {} into {}. Restart service to boot new version.",
-            artifact_bytes.len(),
+            artifact_len,
             ver_str,
             target_dir.display()
         ),
@@ -700,20 +794,20 @@ fn verify_slot_artifacts(slot_dir: &Path, manifest: &OtaReleaseManifest) -> Resu
     let expected_sha = manifest.sha256_hex.trim().to_lowercase();
     if manifest.artifact_url.ends_with(".tar.gz") || manifest.artifact_url.ends_with(".tgz") {
         let archive_path = slot_dir.join("artifact.tar.gz");
-        let archive_bytes = std::fs::read(&archive_path).with_context(|| {
+        // Phase 1.2: stream-hash the archive; never read it whole.
+        let actual_sha = sha256_file_hex(&archive_path).with_context(|| {
             format!(
                 "Rollback slot {} is missing verified artifact.tar.gz — refusing rollback",
                 slot_dir.display()
             )
         })?;
-        let actual_sha = sha256_hex(&archive_bytes);
         if actual_sha != expected_sha {
             anyhow::bail!(
                 "Rollback slot artifact.tar.gz SHA-256 mismatch (expected {expected_sha}, got {actual_sha})"
             );
         }
         // Re-verify every extracted regular file on disk against the signed archive contents.
-        let gz = GzDecoder::new(Cursor::new(&archive_bytes));
+        let gz = GzDecoder::new(std::fs::File::open(&archive_path)?);
         let mut archive = Archive::new(gz);
         for entry_res in archive
             .entries()
@@ -740,16 +834,24 @@ fn verify_slot_artifacts(slot_dir: &Path, manifest: &OtaReleaseManifest) -> Resu
                     }
                 }
             }
-            let mut expected_bytes = Vec::new();
-            entry.read_to_end(&mut expected_bytes)?;
+            // Stream-hash both sides (Phase 1.2).
+            let mut entry_hasher = Sha256::new();
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = entry.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                entry_hasher.update(&buf[..n]);
+            }
             let disk_path = slot_dir.join(&clean_rel);
-            let disk_bytes = std::fs::read(&disk_path).with_context(|| {
+            let disk_sha = sha256_file_hex(&disk_path).with_context(|| {
                 format!(
                     "Rollback slot missing extracted file '{}'",
                     disk_path.display()
                 )
             })?;
-            if sha256_hex(&disk_bytes) != sha256_hex(&expected_bytes) {
+            if disk_sha != hex_encode(&entry_hasher.finalize()) {
                 anyhow::bail!(
                     "Rollback slot file '{}' failed integrity check against signed archive",
                     clean_rel.display()
@@ -759,13 +861,12 @@ fn verify_slot_artifacts(slot_dir: &Path, manifest: &OtaReleaseManifest) -> Resu
         Ok(())
     } else {
         let bin_path = slot_dir.join("opensolarpi");
-        let bin_bytes = std::fs::read(&bin_path).with_context(|| {
+        let actual_sha = sha256_file_hex(&bin_path).with_context(|| {
             format!(
                 "Rollback slot {} is missing opensolarpi binary — refusing rollback",
                 slot_dir.display()
             )
         })?;
-        let actual_sha = sha256_hex(&bin_bytes);
         if actual_sha != expected_sha {
             anyhow::bail!(
                 "Rollback slot binary SHA-256 mismatch (expected {expected_sha}, got {actual_sha})"
@@ -788,7 +889,7 @@ pub fn confirm_ota_boot_health(data_dir: &Path) -> Result<()> {
         meta.pending_health_confirm = false;
         meta.last_updated_at = Some(Utc::now().to_rfc3339());
         meta.last_event = format!("Health watchdog confirmed boot of {}", meta.active_version);
-        std::fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
+        save_meta(&root, &meta)?;
     }
     Ok(())
 }
@@ -903,10 +1004,7 @@ pub fn rollback_ota_version(
     meta.pending_health_confirm = false;
     meta.last_updated_at = Some(Utc::now().to_rfc3339());
     meta.last_event = format!("Verified & rolled back from {rolled_back_from} to {prev_clean}");
-    std::fs::write(
-        root.join("ota-state.json"),
-        serde_json::to_string_pretty(&meta)?,
-    )?;
+    save_meta(&root, &meta)?;
 
     Ok(OtaActionResult {
         ok: true,
@@ -954,11 +1052,10 @@ pub async fn fetch_ota_manifest(url: &str) -> Result<OtaReleaseManifest> {
     if !url.starts_with("https://") {
         anyhow::bail!("OTA manifest URL must use https:// (plaintext http:// is rejected)");
     }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()?;
+    let client = opensolar_core::shared_http_client();
     let resp = client
         .get(url)
+        .timeout(Duration::from_secs(30))
         .send()
         .await
         .with_context(|| format!("Failed fetching OTA manifest from {url}"))?;
@@ -973,12 +1070,19 @@ pub async fn fetch_ota_manifest(url: &str) -> Result<OtaReleaseManifest> {
             );
         }
     }
-    let bytes = resp.bytes().await?;
-    if bytes.len() > MAX_OTA_MANIFEST_BYTES {
-        anyhow::bail!(
-            "OTA manifest exceeded maximum size limit of {} bytes",
-            MAX_OTA_MANIFEST_BYTES
-        );
+    // Phase 1.2: stream with the cap enforced per chunk — never
+    // buffer an unbounded body before checking its size.
+    let mut bytes = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.context("OTA manifest stream error")?;
+        if bytes.len() + chunk.len() > MAX_OTA_MANIFEST_BYTES {
+            anyhow::bail!(
+                "OTA manifest exceeded maximum size limit of {} bytes",
+                MAX_OTA_MANIFEST_BYTES
+            );
+        }
+        bytes.extend_from_slice(&chunk);
     }
     let manifest: OtaReleaseManifest =
         serde_json::from_slice(&bytes).context("OTA manifest is not valid JSON")?;
@@ -1523,6 +1627,83 @@ mod tests {
             .await
             .expect_err("apply with an empty key must fail closed");
         assert!(err.to_string().contains("not configured"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ota_state_corrupt_or_truncated_refuses_and_atomic_save_leaves_no_temp() {
+        // Phase 1.2: power-cut/torn ota-state.json must fail closed
+        // (never silently reset), and atomic saves leave no temp.
+        let tmp = std::env::temp_dir().join(format!(
+            "opensolar_ota_state_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let root = resolve_ota_root(&tmp);
+        let meta = load_or_init_meta(&root).unwrap();
+        save_meta(&root, &meta).unwrap();
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "atomic save left temp files: {leftovers:?}"
+        );
+
+        // Truncated (torn write) state -> refuse.
+        let state_path = root.join("ota-state.json");
+        let raw = std::fs::read(&state_path).unwrap();
+        std::fs::write(&state_path, &raw[..raw.len() / 2]).unwrap();
+        let err = load_or_init_meta(&root).expect_err("truncated state must refuse");
+        assert!(err.to_string().contains("Corrupt OTA state"), "{err}");
+
+        // Garbage state -> refuse.
+        std::fs::write(&state_path, b"not json at all").unwrap();
+        assert!(load_or_init_meta(&root).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn ota_fetch_to_file_streams_hashes_and_caps() {
+        // Phase 1.2: artifact fetch streams to disk with hash + cap;
+        // oversized/truncated sources fail and remove the partial.
+        let tmp = std::env::temp_dir().join(format!(
+            "opensolar_ota_fetch_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let payload = vec![0xABu8; 2 * 1024 * 1024];
+        let src = tmp.join("artifact.bin");
+        std::fs::write(&src, &payload).unwrap();
+        let url = format!("file://{}", src.display());
+        let dest = tmp.join("staged.part");
+        let opts = OtaApplyOptions {
+            allow_offline_file: true,
+            ..Default::default()
+        };
+        let (len, sha) = fetch_artifact_to_file(&url, &opts, &dest).await.unwrap();
+        assert_eq!(len, payload.len() as u64);
+        assert_eq!(sha, sha256_hex(&payload));
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
+
+        // Cap below payload size -> error, partial removed.
+        let capped = OtaApplyOptions {
+            allow_offline_file: true,
+            max_download_bytes: 1024,
+            ..Default::default()
+        };
+        let dest2 = tmp.join("staged2.part");
+        assert!(fetch_artifact_to_file(&url, &capped, &dest2).await.is_err());
+        assert!(!dest2.exists(), "partial artifact must be removed");
+
+        // Missing source (truncated/absent download) -> error.
+        let missing = format!("file://{}", tmp.join("nope.bin").display());
+        assert!(fetch_artifact_to_file(&missing, &opts, &dest2)
+            .await
+            .is_err());
+        assert!(!dest2.exists());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

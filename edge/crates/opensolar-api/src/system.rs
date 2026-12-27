@@ -114,31 +114,55 @@ pub fn read_system_metrics(
     }
 }
 
+/// Phase 1.2 (audit 2.3): disk usage via `statvfs(2)` directly —
+/// the old code fork+exec'd `stat` every 2 s poll tick (43,200
+/// execs/day). Cached 20 s: disk-full percentage does not move at
+/// poll cadence, and even the syscall + path walk stays off the
+/// hot path.
+static DISK_PCT_CACHE: Mutex<Option<(Instant, std::path::PathBuf, f64)>> = Mutex::new(None);
+const DISK_PCT_TTL: std::time::Duration = std::time::Duration::from_secs(20);
+
 fn read_disk_used_pct(path: &std::path::Path) -> f64 {
     let target = if path.exists() {
-        path
+        path.to_path_buf()
     } else {
-        std::path::Path::new("/")
+        std::path::PathBuf::from("/")
     };
-    let out = std::process::Command::new("stat")
-        .args(["-f", "-c", "%a %b"])
-        .arg(target)
-        .output();
-    if let Ok(o) = out {
-        if o.status.success() {
-            let txt = String::from_utf8_lossy(&o.stdout);
-            let mut parts = txt.split_whitespace();
-            if let (Some(avail_s), Some(total_s)) = (parts.next(), parts.next()) {
-                if let (Ok(avail), Ok(total)) = (avail_s.parse::<f64>(), total_s.parse::<f64>()) {
-                    if total > 0.0 {
-                        let used_pct = ((total - avail) / total) * 100.0;
-                        return (used_pct.clamp(0.0, 100.0) * 10.0).round() / 10.0;
-                    }
-                }
+    {
+        let cache = DISK_PCT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, cached_path, pct)) = cache.as_ref() {
+            if *cached_path == target && at.elapsed() < DISK_PCT_TTL {
+                return *pct;
             }
         }
     }
-    0.0
+    let pct = statvfs_used_pct(&target).unwrap_or(0.0);
+    let mut cache = DISK_PCT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    *cache = Some((Instant::now(), target, pct));
+    pct
+}
+
+#[cfg(unix)]
+fn statvfs_used_pct(path: &std::path::Path) -> Option<f64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: statvfs writes into the zeroed struct; c_path is a
+    // valid NUL-terminated string for the duration of the call.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut st) };
+    if rc != 0 || st.f_blocks == 0 {
+        return None;
+    }
+    // f_bavail = blocks available to unprivileged users (matches the
+    // old `stat -f -c %a`); f_blocks = total (`%b`).
+    let avail = st.f_bavail as f64;
+    let total = st.f_blocks as f64;
+    Some((((total - avail) / total) * 100.0).clamp(0.0, 100.0) * 10.0).map(|v| v.round() / 10.0)
+}
+
+#[cfg(not(unix))]
+fn statvfs_used_pct(_path: &std::path::Path) -> Option<f64> {
+    None
 }
 
 fn read_meminfo() -> (f64, f64) {
@@ -209,6 +233,15 @@ mod tests {
         assert_eq!(cpu_usage_between((100, 1000), (100, 1100)), Some(100.0));
         // No elapsed ticks -> no measurement, not a fake 0%.
         assert_eq!(cpu_usage_between((100, 1000), (100, 1000)), None);
+    }
+
+    #[test]
+    fn statvfs_disk_pct_is_in_range_and_cached() {
+        // Phase 1.2: no `stat` fork+exec per poll tick.
+        let pct = read_disk_used_pct(std::path::Path::new("/"));
+        assert!((0.0..=100.0).contains(&pct), "disk pct {pct} out of range");
+        // Second call inside the TTL serves the identical cached value.
+        assert_eq!(read_disk_used_pct(std::path::Path::new("/")), pct);
     }
 
     #[test]

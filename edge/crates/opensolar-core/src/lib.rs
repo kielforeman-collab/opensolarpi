@@ -6,6 +6,7 @@ pub mod identity;
 pub mod onboarding;
 pub mod profile;
 pub mod providers;
+pub mod runtime;
 pub mod telemetry;
 
 pub use automation::*;
@@ -16,4 +17,5 @@ pub use identity::*;
 pub use onboarding::*;
 pub use profile::*;
 pub use providers::*;
+pub use runtime::*;
 pub use telemetry::*;

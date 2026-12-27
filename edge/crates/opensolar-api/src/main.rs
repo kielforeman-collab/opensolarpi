@@ -271,7 +271,8 @@ async fn main() -> Result<()> {
         write_pipeline.seed_daily_write_counts(counts);
     }
 
-    let (tx, _) = broadcast::channel::<SiteSnapshot>(64);
+    let (tx, _) = broadcast::channel::<Arc<SiteSnapshot>>(64);
+    let (ws_tx, _) = broadcast::channel::<Arc<str>>(64);
     let mqtt_connected = Arc::new(AtomicBool::new(false));
     let (mqtt_set_tx, mqtt_set_rx) = mpsc::channel::<MqttSetCommand>(64);
     let (mqtt_pub_tx, mqtt_pub_rx) = mpsc::channel::<MqttPublishCommand>(128);
@@ -310,18 +311,16 @@ async fn main() -> Result<()> {
         }
     }
 
-    let http_client = Arc::new(
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .pool_idle_timeout(std::time::Duration::from_secs(60))
-            .build()?,
-    );
+    // Phase 1.2 (audit 2.3): one shared client for the whole daemon.
+    let http_client = opensolar_core::shared_http_client();
 
     let state = Arc::new(SharedState {
-        config: RwLock::new(config.clone()),
+        config: poller::ConfigCell::new(config.clone()),
         profiles,
         storage,
         latest: RwLock::new(None),
+        latest_ws: RwLock::new(None),
+        ws_tx,
         live_ring: RwLock::new(VecDeque::with_capacity(1800)),
         settings_cache: RwLock::new(None),
         tx: tx.clone(),
@@ -351,24 +350,33 @@ async fn main() -> Result<()> {
     // showing the first-run QR; a claimed Pi uses the user's HDMI
     // preference. No-op on non-Pi hosts.
     {
-        let cfg = state.config.read().await;
+        let cfg = state.config.load();
         let unclaimed = !cfg.remote.claimed && state.auth.setup_required().await;
-        match opensolar_sys::reconcile_first_boot_hdmi(
-            &state.data_dir,
-            cfg.appliance.hdmi_mode,
-            cfg.appliance.kiosk_on_first_boot,
-            unclaimed,
-        ) {
-            Ok(Some(res)) => tracing::info!("First-boot HDMI: {}", res.message),
-            Ok(None) => {}
-            Err(e) => tracing::warn!("First-boot HDMI reconciliation failed: {e}"),
+        let data_dir = state.data_dir.clone();
+        let (hdmi_mode, kiosk) = (cfg.appliance.hdmi_mode, cfg.appliance.kiosk_on_first_boot);
+        let res = tokio::task::spawn_blocking(move || {
+            opensolar_sys::reconcile_first_boot_hdmi(&data_dir, hdmi_mode, kiosk, unclaimed)
+        })
+        .await;
+        match res {
+            Ok(Ok(Some(res))) => tracing::info!("First-boot HDMI: {}", res.message),
+            Ok(Ok(None)) => {}
+            Ok(Err(e)) => tracing::warn!("First-boot HDMI reconciliation failed: {e}"),
+            Err(e) => tracing::warn!("First-boot HDMI task failed: {e}"),
         }
     }
 
     // Derive local loopback URL for reverse-tunnel HTTP/WS forwarding
     // Clean up any leftover plaintext backup temp files from a prior crash
-    let cleaned_temps =
-        opensolar_offgrid::cleanup_stale_backup_temps(&state.data_dir, &config.offgrid.backup);
+    let cleaned_temps = {
+        let data_dir = state.data_dir.clone();
+        let backup_cfg = config.offgrid.backup.clone();
+        tokio::task::spawn_blocking(move || {
+            opensolar_offgrid::cleanup_stale_backup_temps(&data_dir, &backup_cfg)
+        })
+        .await
+        .unwrap_or(0)
+    };
     if cleaned_temps > 0 {
         tracing::warn!(
             "Cleaned up {cleaned_temps} stale temporary backup staging file(s) on startup"
@@ -379,7 +387,16 @@ async fn main() -> Result<()> {
     // before `ota_watchdog_seconds` (e.g., crash-looping before bind), roll back `versions/current`
     // to the verified previous slot before confirming anything.
     let mut rolled_back_on_boot = false;
-    match run_ota_boot_watchdog_check(&state.data_dir, &config.appliance, Utc::now()) {
+    let watchdog_check = {
+        let data_dir = state.data_dir.clone();
+        let appliance = config.appliance.clone();
+        tokio::task::spawn_blocking(move || {
+            run_ota_boot_watchdog_check(&data_dir, &appliance, Utc::now())
+        })
+        .await
+        .unwrap_or_else(|e| Err(anyhow::anyhow!("OTA watchdog task failed: {e}")))
+    };
+    match watchdog_check {
         Ok(Some(res)) => {
             rolled_back_on_boot = true;
             tracing::error!(
@@ -387,10 +404,10 @@ async fn main() -> Result<()> {
                 res.active_version,
                 res.message
             );
-            let _ =
-                state
-                    .storage
-                    .record_alert("critical", "OTA Boot Watchdog Rollback", &res.message);
+            let _ = state
+                .storage
+                .record_alert_async("critical", "OTA Boot Watchdog Rollback", &res.message)
+                .await;
         }
         Ok(None) => {}
         Err(e) => {
@@ -398,24 +415,31 @@ async fn main() -> Result<()> {
         }
     }
 
-    spawn_poller(Arc::clone(&state));
-    spawn_settings_cache_refresher(Arc::clone(&state));
-    spawn_telemetry_retention_loop(Arc::clone(&state));
-    spawn_ota_boot_watchdog(Arc::clone(&state));
-    spawn_mqtt_publisher(
-        config.mqtt.clone(),
-        config.site_id.clone(),
-        config.site_name.clone(),
-        tx.subscribe(),
-        mqtt_connected,
-        Some(mqtt_set_tx),
-        Some(mqtt_pub_rx),
-        writable_settings,
-    );
-    spawn_mqtt_set_handler(Arc::clone(&state), mqtt_set_rx);
-    spawn_automation_loop(Arc::clone(&state));
-    spawn_forecast_loop(Arc::clone(&state));
-    spawn_offgrid_supervisor(Arc::clone(&state));
+    // Phase 1.2 graceful shutdown (audit 2.1): SIGTERM/SIGINT stops
+    // accepting, signals the poller to flush telemetry, joins/aborts
+    // background tasks, checkpoints the WAL and magic-closes the
+    // hardware watchdog — instead of dying mid-flush.
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let poller_handle = spawn_poller(Arc::clone(&state), shutdown_rx);
+    let mut task_handles = vec![
+        spawn_settings_cache_refresher(Arc::clone(&state)),
+        spawn_telemetry_retention_loop(Arc::clone(&state)),
+        spawn_ota_boot_watchdog(Arc::clone(&state)),
+        spawn_mqtt_publisher(
+            config.mqtt.clone(),
+            config.site_id.clone(),
+            config.site_name.clone(),
+            tx.subscribe(),
+            mqtt_connected,
+            Some(mqtt_set_tx),
+            Some(mqtt_pub_rx),
+            writable_settings,
+        ),
+        spawn_mqtt_set_handler(Arc::clone(&state), mqtt_set_rx),
+        spawn_automation_loop(Arc::clone(&state)),
+        spawn_forecast_loop(Arc::clone(&state)),
+        spawn_offgrid_supervisor(Arc::clone(&state)),
+    ];
 
     let api_router = build_api_router(Arc::clone(&state));
 
@@ -455,8 +479,16 @@ async fn main() -> Result<()> {
             .store(addr.port(), std::sync::atomic::Ordering::Relaxed);
     }
     if !rolled_back_on_boot {
-        if let Err(e) = opensolar_sys::confirm_ota_boot_health(&state.data_dir) {
-            tracing::warn!("OTA boot health confirmation check warning: {e}");
+        let data_dir = state.data_dir.clone();
+        let res =
+            tokio::task::spawn_blocking(move || opensolar_sys::confirm_ota_boot_health(&data_dir))
+                .await;
+        match res {
+            Ok(Err(e)) => {
+                tracing::warn!("OTA boot health confirmation check warning: {e}")
+            }
+            Err(e) => tracing::warn!("OTA boot health task failed: {e}"),
+            Ok(Ok(())) => {}
         }
     }
     tracing::info!("OpenSolarPi listening on http://{}", args.bind);
@@ -464,8 +496,63 @@ async fn main() -> Result<()> {
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        tracing::info!("Shutdown signal received; draining");
+        let _ = shutdown_tx.send(true);
+    })
     .await?;
+
+    // Poller flushes telemetry on shutdown; give it a bounded join.
+    match tokio::time::timeout(std::time::Duration::from_secs(15), poller_handle).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("Poller task failed during shutdown: {e}"),
+        Err(_) => tracing::warn!("Poller did not finish shutdown flush within 15s"),
+    }
+    for handle in task_handles.drain(..) {
+        handle.abort();
+    }
+    if let Err(e) = state.storage.checkpoint_wal_async().await {
+        tracing::warn!("WAL checkpoint on shutdown failed: {e}");
+    }
+    // Hardware watchdog magic-close ('V') so a clean systemd stop
+    // does not trigger a watchdog reboot.
+    {
+        let hw = Arc::clone(&state.offgrid_hw_guard);
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(mut guard) = hw.lock() {
+                guard.close_watchdog();
+            }
+        })
+        .await;
+    }
+    tracing::info!("OpenSolarPi shutdown complete");
     Ok(())
+}
+
+/// SIGTERM (systemd) or SIGINT (Ctrl-C) — whichever arrives first.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(e) => {
+                tracing::warn!("Cannot install SIGTERM handler: {e}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
 }
 
 pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {

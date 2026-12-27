@@ -73,33 +73,37 @@ pub fn claim_needs_rotation(
 /// stops working at most 10 minutes after it leaves the screen.
 pub async fn ensure_fresh_claim(state: &Arc<SharedState>) -> opensolar_core::AppConfig {
     {
-        let cfg = state.config.read().await;
+        let cfg = state.config.load();
         if !claim_needs_rotation(
             cfg.remote.claimed,
             &cfg.remote.claim_code,
             cfg.remote.claim_expires_at_unix,
             now_unix(),
         ) {
-            return cfg.clone();
+            return (*cfg).clone();
         }
     }
-    let mut cfg = state.config.write().await;
-    // Re-check under the write lock: a concurrent read may have
+    let _w = state.config.lock_writes().await;
+    // Re-check under the writer lock: a concurrent read may have
     // rotated already, and rotating twice would invalidate the QR
     // that read just handed out.
+    let cfg = state.config.load();
     if claim_needs_rotation(
         cfg.remote.claimed,
         &cfg.remote.claim_code,
         cfg.remote.claim_expires_at_unix,
         now_unix(),
     ) {
-        cfg.remote.claim_code = generate_claim_code();
-        cfg.remote.claim_expires_at_unix = now_unix() + CLAIM_ROTATION_SECS;
-        if let Err(e) = state.storage.save_config(&cfg) {
+        let (_, cfg) = state.config.update(|c| {
+            c.remote.claim_code = generate_claim_code();
+            c.remote.claim_expires_at_unix = now_unix() + CLAIM_ROTATION_SECS;
+        });
+        if let Err(e) = state.storage.save_config_arc_async(Arc::clone(&cfg)).await {
             tracing::error!("Failed persisting rotated claim code: {e}");
         }
+        return (*cfg).clone();
     }
-    cfg.clone()
+    (*cfg).clone()
 }
 
 /// Builds the current onboarding payload. Its `exp` is the claim
@@ -166,7 +170,11 @@ pub async fn get_setup_state(
     // appears only then (Dec 11 2026 decision).
     if !claimed && loopback {
         let payload = build_onboarding_payload(&cfg, state.serving_port());
-        let wifi = opensolar_sys::detect_wifi_status(&cfg.appliance.softap_ssid_prefix, false);
+        let prefix = cfg.appliance.softap_ssid_prefix.clone();
+        let wifi =
+            tokio::task::spawn_blocking(move || opensolar_sys::detect_wifi_status(&prefix, false))
+                .await
+                .unwrap_or_else(|_| opensolar_sys::detect_wifi_status("", false));
         body["claim_code"] = serde_json::json!(cfg.remote.claim_code);
         body["claim_expires_at_unix"] = serde_json::json!(cfg.remote.claim_expires_at_unix);
         body["onboarding_uri"] = serde_json::json!(payload.to_uri());
@@ -268,7 +276,7 @@ pub async fn post_setup_claim(
     // `EdgeAuthManager::claim_source_allowed`.
     let local = state.auth.is_local_request(peer, &headers);
     if !local {
-        let claimed = state.config.read().await.remote.claimed;
+        let claimed = state.config.load().remote.claimed;
         let tailnet = state
             .auth
             .claim_peer_ip(peer, &headers)
@@ -318,17 +326,17 @@ pub async fn post_setup_claim(
 
     // Single-use claim, made atomic (F2 race fix): the compare, the
     // device mint, and the code rotation all happen under one config
-    // write lock. Previously the check ran under a read lock and the
-    // rotate under a separate write lock, so two concurrent requests
-    // presenting the same valid code both passed the check before
-    // either rotated it, and both minted a paired device. Holding the
-    // guard across the mint also preserves the old failure behaviour:
-    // if minting fails, the code is NOT rotated and stays valid for a
-    // retry. The guard is held across one short storage await only;
-    // the mint touches `state.storage`, never the config lock.
-    let mut cfg = state.config.write().await;
+    // writer lock (Phase 1.2 `lock_writes`; readers stay lock-free).
+    // Previously the check ran under a read lock and the rotate under
+    // a separate write lock, so two concurrent requests presenting
+    // the same valid code both passed the check before either rotated
+    // it, and both minted a paired device. Holding the guard across
+    // the mint also preserves the old failure behaviour: if minting
+    // fails, the code is NOT rotated and stays valid for a retry.
+    let cfg_guard = state.config.lock_writes().await;
+    let cfg = state.config.load();
     if presented.is_empty() || !ct_eq(&presented, &cfg.remote.claim_code) {
-        drop(cfg);
+        drop(cfg_guard);
         state.auth.rate_limiter.record_failure(&keys);
         // Generic error: do not reveal whether the code or the site state
         // was wrong.
@@ -356,7 +364,7 @@ pub async fn post_setup_claim(
     {
         Ok(pair) => pair,
         Err(e) => {
-            drop(cfg);
+            drop(cfg_guard);
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({"error": e.to_string()})),
@@ -366,15 +374,17 @@ pub async fn post_setup_claim(
     };
     let new_code = generate_claim_code();
     let was_claimed = cfg.remote.claimed;
-    cfg.remote.claim_code = new_code;
-    cfg.remote.claim_expires_at_unix = now_unix() + CLAIM_ROTATION_SECS;
-    cfg.remote.claimed = true;
     let hdmi_mode = cfg.appliance.hdmi_mode;
     let kiosk_on_first_boot = cfg.appliance.kiosk_on_first_boot;
-    if let Err(e) = state.storage.save_config(&cfg) {
+    let (_, cfg) = state.config.update(|c| {
+        c.remote.claim_code = new_code;
+        c.remote.claim_expires_at_unix = now_unix() + CLAIM_ROTATION_SECS;
+        c.remote.claimed = true;
+    });
+    if let Err(e) = state.storage.save_config_arc_async(cfg).await {
         tracing::error!("Failed persisting config after claim: {e}");
     }
-    drop(cfg);
+    drop(cfg_guard);
     state.auth.rate_limiter.record_success(&keys);
     tracing::info!(
         "Site claimed by paired device {} ({}){}",
@@ -385,13 +395,23 @@ pub async fn post_setup_claim(
 
     // First boot is over: fall back to the user's HDMI preference (the
     // kiosk that showed the QR stops unless the user chose kiosk).
-    if let Err(e) = opensolar_sys::reconcile_first_boot_hdmi(
-        &state.data_dir,
-        hdmi_mode,
-        kiosk_on_first_boot,
-        false,
-    ) {
-        tracing::warn!("HDMI fallback after claim failed: {e}");
+    {
+        // Phase 1.2: systemctl/vcgencmd off the async worker.
+        let data_dir = state.data_dir.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            opensolar_sys::reconcile_first_boot_hdmi(
+                &data_dir,
+                hdmi_mode,
+                kiosk_on_first_boot,
+                false,
+            )
+        })
+        .await;
+        match res {
+            Ok(Err(e)) => tracing::warn!("HDMI fallback after claim failed: {e}"),
+            Err(e) => tracing::warn!("HDMI fallback task failed: {e}"),
+            Ok(Ok(_)) => {}
+        }
     }
 
     // Issue a normal 1h session as well, so the phone can use the web UI

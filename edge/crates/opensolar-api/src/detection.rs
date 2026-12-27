@@ -327,7 +327,7 @@ pub async fn post_detection_scan(
     let tcp_hosts: Vec<(String, u16)> = match req.tcp_hosts {
         Some(hosts) => hosts.into_iter().map(|h| (h.host, h.port)).collect(),
         None => {
-            let cfg = state.config.read().await;
+            let cfg = state.config.load();
             configured_tcp_hosts(&cfg)
         }
     };
@@ -459,7 +459,7 @@ pub async fn post_detection_confirm(
     // Refuse a second device for the exact same profile on the exact same
     // transport+unit (double-confirm / double-click guard).
     {
-        let cfg = state.config.read().await;
+        let cfg = state.config.load();
         if cfg.devices.iter().any(|d| {
             d.profile_id == candidate.profile_id && same_transport(&d.transport, transport)
         }) {
@@ -478,7 +478,7 @@ pub async fn post_detection_confirm(
     // only lifts the *register-map* gate (Phase 3 #19): the map is
     // verified for this device because the scan just matched it, but
     // nothing becomes writable until the operator opts in deliberately.
-    let mut new_cfg = state.config.read().await.clone();
+    let mut new_cfg = (*state.config.load()).clone();
     let base_id = format!("detected-{}", candidate.profile_id);
     let mut device_id = base_id.clone();
     let mut suffix = 2;
@@ -499,7 +499,7 @@ pub async fn post_detection_confirm(
     // Reuse the existing config validation (profile must exist, transport
     // fields sane, caps clamped) before persisting.
     {
-        let existing = state.config.read().await;
+        let existing = state.config.load();
         if let Err(msg) = crate::validate_and_clamp_config(&mut new_cfg, &existing, &state.profiles)
         {
             return err(StatusCode::BAD_REQUEST, msg);
@@ -525,46 +525,24 @@ pub async fn post_detection_confirm(
         method: "live-scan".into(),
         profile_content_hash: profile.content_hash().to_owned(),
     };
-    let storage = Arc::clone(&state.storage);
-    let verification_to_save = verification.clone();
-    match tokio::task::spawn_blocking(move || {
-        storage.record_profile_verification(&verification_to_save)
-    })
-    .await
+    let _w = state.config.lock_writes().await;
+    if let Err(e) = state
+        .storage
+        .record_profile_verification_async(verification.clone())
+        .await
     {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            return err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("failed recording live-scan verification: {e}"),
-            );
-        }
-        Err(e) => {
-            return err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("failed recording live-scan verification: {e}"),
-            );
-        }
+        return err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed recording live-scan verification: {e}"),
+        );
     }
-
-    let storage = Arc::clone(&state.storage);
-    let cfg_to_save = new_cfg.clone();
-    match tokio::task::spawn_blocking(move || storage.save_config(&cfg_to_save)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            return err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("failed saving config: {e}"),
-            );
-        }
-        Err(e) => {
-            return err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("failed saving config: {e}"),
-            );
-        }
+    if let Err(e) = state.storage.save_config_async(new_cfg.clone()).await {
+        return err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed saving config: {e}"),
+        );
     }
-    *state.config.write().await = new_cfg;
+    state.config.store(new_cfg);
     *state.settings_cache.write().await = None;
     let ags_prefill = ags_dry_contact_prefill(&profile, &device.id);
     (
@@ -586,10 +564,11 @@ pub async fn post_detection_confirm(
 /// the row — the device must be re-scanned). The shipped profile YAML
 /// is never touched; these rows are the per-device verification state.
 pub async fn get_profile_verifications(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await;
+    let cfg = state.config.load();
     let rows = state
         .storage
-        .list_profile_verifications()
+        .list_profile_verifications_async()
+        .await
         .unwrap_or_default();
     let verifications: Vec<serde_json::Value> = rows
         .into_iter()

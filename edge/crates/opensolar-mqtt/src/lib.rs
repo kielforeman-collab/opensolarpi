@@ -63,7 +63,7 @@ pub fn spawn_mqtt_publisher(
     cfg: MqttConfig,
     site_id: String,
     site_name: String,
-    mut rx: broadcast::Receiver<SiteSnapshot>,
+    mut rx: broadcast::Receiver<std::sync::Arc<SiteSnapshot>>,
     connected_flag: Arc<AtomicBool>,
     set_tx: Option<mpsc::Sender<MqttSetCommand>>,
     mut pub_rx: Option<mpsc::Receiver<MqttPublishCommand>>,
@@ -593,7 +593,7 @@ mod tests {
         use tokio::io::AsyncWriteExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let (snap_tx, snap_rx) = broadcast::channel::<SiteSnapshot>(4);
+        let (snap_tx, snap_rx) = broadcast::channel::<std::sync::Arc<SiteSnapshot>>(4);
         let (pub_tx, pub_rx) = mpsc::channel::<MqttPublishCommand>(4);
         let flag = Arc::new(AtomicBool::new(false));
         let handle = spawn_mqtt_publisher(
@@ -658,7 +658,7 @@ mod tests {
     async fn aborting_handle_tears_down_all_subtasks() {
         // Nothing listening: eventloop sits in its retry sleep, the
         // other tasks idle on their channels.
-        let (snap_tx, snap_rx) = broadcast::channel::<SiteSnapshot>(4);
+        let (snap_tx, snap_rx) = broadcast::channel::<std::sync::Arc<SiteSnapshot>>(4);
         let (pub_tx, pub_rx) = mpsc::channel::<MqttPublishCommand>(4);
         let flag = Arc::new(AtomicBool::new(false));
         let handle = spawn_mqtt_publisher(

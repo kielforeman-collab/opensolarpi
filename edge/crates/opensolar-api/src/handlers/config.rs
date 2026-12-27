@@ -23,7 +23,7 @@ pub(crate) async fn list_profiles(State(state): State<Arc<SharedState>>) -> impl
 }
 
 pub(crate) async fn get_config(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.load();
     Json(cfg.to_redacted_json())
 }
 
@@ -112,50 +112,41 @@ pub(crate) async fn put_config(
     State(state): State<Arc<SharedState>>,
     Json(mut new_cfg): Json<AppConfig>,
 ) -> Response {
-    // F4 race fix: validate, save, and publish under ONE config write
-    // lock. Previously validation ran under a read lock, the save went
-    // to SQLite, and the publish took a separate write lock — two
-    // concurrent PUTs could interleave as A-save, B-save, B-publish,
-    // A-publish, leaving the DB holding B while memory held A. The
-    // guard is held across the `spawn_blocking` save await; that is
-    // one short SQLite upsert, and no other lock is taken while it is
-    // held. The settings cache is cleared after the guard drops (it
-    // was never nested under the config lock anywhere).
-    let mut cfg_guard = state.config.write().await;
-    if let Err(msg) = validate_and_clamp_config(&mut new_cfg, &cfg_guard, &state.profiles) {
+    // F4 race fix: validate, save, and publish under ONE config
+    // writer lock (Phase 1.2: `lock_writes` serializes writers while
+    // readers stay on the lock-free Arc snapshot). Previously
+    // validation ran under a read lock, the save went to SQLite, and
+    // the publish took a separate write lock — two concurrent PUTs
+    // could interleave as A-save, B-save, B-publish, A-publish,
+    // leaving the DB holding B while memory held A.
+    let cfg_guard = state.config.lock_writes().await;
+    if let Err(msg) = validate_and_clamp_config(&mut new_cfg, &state.config.load(), &state.profiles)
+    {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": msg})),
         )
             .into_response();
     }
-    let storage = Arc::clone(&state.storage);
-    let cfg_to_save = new_cfg.clone();
-    match tokio::task::spawn_blocking(move || storage.save_config(&cfg_to_save)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": e.to_string()})),
-            )
-                .into_response();
-        }
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": e.to_string()})),
-            )
-                .into_response();
-        }
+    if let Err(e) = state.storage.save_config_async(new_cfg.clone()).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response();
     }
-    *cfg_guard = new_cfg.clone();
+    state.config.store(new_cfg.clone());
     drop(cfg_guard);
     *state.settings_cache.write().await = None;
     Json(new_cfg.to_redacted_json()).into_response()
 }
 
 pub(crate) async fn get_serial_ports() -> impl IntoResponse {
-    Json(discover_serial_ports())
+    // Phase 1.2: /dev scan off the async worker.
+    let ports = tokio::task::spawn_blocking(discover_serial_ports)
+        .await
+        .unwrap_or_default();
+    Json(ports)
 }
 
 #[derive(Deserialize)]
@@ -194,7 +185,7 @@ pub(crate) async fn post_modbus_scan(Json(req): Json<ModbusScanRequest>) -> Resp
 }
 
 pub(crate) async fn get_mqtt_bridge(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await;
+    let cfg = state.config.load();
     let bridge = generate_mosquitto_bridge_config("<RASPBERRY_PI_LAN_IP>", &cfg.mqtt);
     Json(serde_json::json!({ "mosquitto_bridge_conf": bridge }))
 }

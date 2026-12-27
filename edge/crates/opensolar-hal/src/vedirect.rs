@@ -9,7 +9,8 @@
 //! re-invented here.
 
 use anyhow::{bail, Context, Result};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
 use tokio_serial::SerialPortBuilderExt;
@@ -119,6 +120,139 @@ where
     })?
 }
 
+/// Persistent VE.Direct reader (Phase 1.2, audit 2.1): one task
+/// owns the serial port and publishes each complete block; status
+/// requests read the latest block instead of reopening the port
+/// (and re-syncing past an in-flight block) on every poll.
+/// Reconnects with backoff on EOF/error. Hardware-unverified.
+pub struct VeDirectReader {
+    port: String,
+    latest: tokio::sync::watch::Receiver<Option<(Instant, Arc<Vec<u8>>)>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl VeDirectReader {
+    pub fn spawn(port: &str) -> Self {
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        let port_owned = port.to_string();
+        let task = tokio::spawn(async move {
+            loop {
+                match tokio_serial::new(&port_owned, VEDIRECT_BAUD_RATE)
+                    .timeout(Duration::from_secs(5))
+                    .open_native_async()
+                {
+                    Ok(stream) => {
+                        if let Err(e) = pump_vedirect_blocks(stream, &tx).await {
+                            tracing::warn!(
+                                "VE.Direct reader on {port_owned} stopped: {e:#}; reconnecting"
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("VE.Direct reader cannot open {port_owned}: {e}; retrying");
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        });
+        Self {
+            port: port.to_string(),
+            latest: rx,
+            task,
+        }
+    }
+
+    pub fn port(&self) -> &str {
+        &self.port
+    }
+
+    /// Cloneable read handle (does not own the reader task).
+    pub fn handle(&self) -> VeDirectHandle {
+        VeDirectHandle {
+            latest: self.latest.clone(),
+        }
+    }
+
+    /// Latest complete block if no older than `max_age`.
+    pub fn latest_block(&self, max_age: Duration) -> Option<Arc<Vec<u8>>> {
+        self.handle().latest_block(max_age)
+    }
+}
+
+/// Read side of [`VeDirectReader`]; cheap to clone, holds no task.
+#[derive(Clone)]
+pub struct VeDirectHandle {
+    latest: tokio::sync::watch::Receiver<Option<(Instant, Arc<Vec<u8>>)>>,
+}
+
+impl VeDirectHandle {
+    pub fn latest_block(&self, max_age: Duration) -> Option<Arc<Vec<u8>>> {
+        let cur = self.latest.borrow();
+        cur.as_ref()
+            .filter(|(at, _)| at.elapsed() <= max_age)
+            .map(|(_, block)| Arc::clone(block))
+    }
+
+    /// Latest fresh block, waiting up to `wait` for the first/next
+    /// one (cold start: the reader may still be syncing).
+    pub async fn wait_block(&self, max_age: Duration, wait: Duration) -> Option<Arc<Vec<u8>>> {
+        if let Some(block) = self.latest_block(max_age) {
+            return Some(block);
+        }
+        let mut rx = self.latest.clone();
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            match tokio::time::timeout_at(deadline, rx.changed()).await {
+                Ok(Ok(())) => {
+                    if let Some(block) = self.latest_block(max_age) {
+                        return Some(block);
+                    }
+                }
+                _ => return self.latest_block(max_age),
+            }
+        }
+    }
+}
+
+impl Drop for VeDirectReader {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Read `stream` forever, publishing every complete block. Generic
+/// over the byte source so tests drive it with an in-memory duplex.
+pub async fn pump_vedirect_blocks<R>(
+    mut stream: R,
+    tx: &tokio::sync::watch::Sender<Option<(Instant, Arc<Vec<u8>>)>>,
+) -> Result<()>
+where
+    R: AsyncReadExt + Unpin,
+{
+    let mut buf: Vec<u8> = Vec::with_capacity(512);
+    let mut chunk = [0u8; 256];
+    loop {
+        if let Some(len) = extract_complete_vedirect_block(&buf) {
+            let start = find_subslice(&buf, b"\r\n").unwrap_or(0);
+            let block: Vec<u8> = buf[start..len].to_vec();
+            buf.drain(..len);
+            let _ = tx.send(Some((Instant::now(), Arc::new(block))));
+            continue;
+        }
+        if buf.len() > MAX_BUFFER_BYTES {
+            // Garbled/non-VE.Direct stream: drop all but a tail that
+            // could still contain a block boundary.
+            let keep = buf.len().min(64);
+            buf.drain(..buf.len() - keep);
+        }
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            bail!("VE.Direct stream closed (EOF)");
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+}
+
 /// End offset (exclusive) of the first `Checksum\t<byte>` sequence in `buf`.
 fn find_checksum_end(buf: &[u8]) -> Option<usize> {
     let at = find_subslice(buf, b"Checksum\t")?;
@@ -212,6 +346,39 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("EOF"), "{}", err);
+    }
+
+    #[tokio::test]
+    async fn pump_publishes_each_complete_block_and_skips_garbage() {
+        let block = golden_block();
+        let (reader, mut writer) = duplex(4096);
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        let pump = tokio::spawn(async move { pump_vedirect_blocks(reader, &tx).await });
+
+        // Garbage prefix + two whole blocks back to back.
+        let mut feed = b"garbage-not-a-block".to_vec();
+        feed.extend_from_slice(&block);
+        feed.extend_from_slice(&block);
+        writer.write_all(&feed).await.unwrap();
+
+        // Latest published block is the golden block, garbage-free.
+        let mut rx2 = rx.clone();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if rx2.borrow().is_some() {
+                    break;
+                }
+                rx2.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let (_, got) = rx.borrow().clone().unwrap();
+        assert_eq!(&*got, &block);
+
+        drop(writer);
+        let res = pump.await.unwrap();
+        assert!(res.is_err(), "EOF must end the pump for reconnect");
     }
 
     #[tokio::test]

@@ -26,16 +26,36 @@ pub struct ApplianceSystemStatus {
 }
 
 pub async fn get_sys_status(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await.clone();
-    let hdmi = read_hdmi_status(&state.data_dir, cfg.appliance.hdmi_mode);
-    let mut wifi = detect_wifi_status(
-        &cfg.appliance.softap_ssid_prefix,
-        cfg.appliance.ble_onboarding_enabled,
-    );
-    // Whether the setup hotspot still uses the well-known default PSK
-    // (`opensolarpi`) — the SoftAP status probe cannot see the data dir.
-    wifi.hotspot_password_is_default = hotspot_password_is_default(&state.data_dir);
-    let ota = match get_ota_state(&state.data_dir, cfg.appliance.ota_watchdog_seconds) {
+    let cfg = state.config.load();
+    // Phase 1.2 (audit 2.1): hdmi/wifi/ota probes fork subprocesses
+    // (vcgencmd/nmcli/iwgetid) and touch the filesystem — one
+    // blocking-pool trip for the whole status read.
+    let data_dir = state.data_dir.clone();
+    let appliance = cfg.appliance.clone();
+    let probed = tokio::task::spawn_blocking(move || {
+        let hdmi = read_hdmi_status(&data_dir, appliance.hdmi_mode);
+        let mut wifi = detect_wifi_status(
+            &appliance.softap_ssid_prefix,
+            appliance.ble_onboarding_enabled,
+        );
+        // Whether the setup hotspot still uses the well-known default
+        // PSK (`opensolarpi`) — the SoftAP probe cannot see data dir.
+        wifi.hotspot_password_is_default = hotspot_password_is_default(&data_dir);
+        let ota = get_ota_state(&data_dir, appliance.ota_watchdog_seconds);
+        (hdmi, wifi, ota)
+    })
+    .await;
+    let (hdmi, wifi, ota) = match probed {
+        Ok(t) => t,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": format!("system status task failed: {e}") })),
+            )
+                .into_response()
+        }
+    };
+    let ota = match ota {
         Ok(o) => o,
         Err(e) => {
             return (
@@ -50,7 +70,7 @@ pub async fn get_sys_status(State(state): State<Arc<SharedState>>) -> impl IntoR
         hdmi,
         wifi,
         ota,
-        appliance: cfg.appliance,
+        appliance: cfg.appliance.clone(),
     })
     .into_response()
 }
@@ -64,11 +84,14 @@ pub async fn post_sys_hdmi(
     State(state): State<Arc<SharedState>>,
     Json(body): Json<SwitchHdmiBody>,
 ) -> impl IntoResponse {
-    match apply_hdmi_mode(&state.data_dir, body.mode) {
+    let data_dir = state.data_dir.clone();
+    let mode = body.mode;
+    let applied = tokio::task::spawn_blocking(move || apply_hdmi_mode(&data_dir, mode)).await;
+    match applied.unwrap_or_else(|e| Err(anyhow::anyhow!("HDMI task failed: {e}"))) {
         Ok(res) => {
-            let mut cfg = state.config.write().await;
-            cfg.appliance.hdmi_mode = body.mode;
-            let _ = state.storage.save_config(&cfg);
+            let _w = state.config.lock_writes().await;
+            let (_, cfg) = state.config.update(|c| c.appliance.hdmi_mode = body.mode);
+            let _ = state.storage.save_config_arc_async(cfg).await;
             Json(res).into_response()
         }
         Err(e) => (
@@ -83,7 +106,9 @@ pub async fn post_sys_wifi_provision(
     State(state): State<Arc<SharedState>>,
     Json(body): Json<WifiProvisionRequest>,
 ) -> impl IntoResponse {
-    match provision_wifi(&state.data_dir, &body) {
+    let data_dir = state.data_dir.clone();
+    let provisioned = tokio::task::spawn_blocking(move || provision_wifi(&data_dir, &body)).await;
+    match provisioned.unwrap_or_else(|e| Err(anyhow::anyhow!("Wi-Fi provision task failed: {e}"))) {
         Ok(res) => Json(res).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
@@ -329,8 +354,10 @@ pub async fn post_sys_hotspot_password(
 }
 
 pub async fn get_sys_ota(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let wd = state.config.read().await.appliance.ota_watchdog_seconds;
-    match get_ota_state(&state.data_dir, wd) {
+    let wd = state.config.load().appliance.ota_watchdog_seconds;
+    let data_dir = state.data_dir.clone();
+    let ota = tokio::task::spawn_blocking(move || get_ota_state(&data_dir, wd)).await;
+    match ota.unwrap_or_else(|e| Err(anyhow::anyhow!("OTA state task failed: {e}"))) {
         Ok(o) => Json(o).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -348,7 +375,7 @@ pub async fn get_sys_ota(State(state): State<Arc<SharedState>>) -> impl IntoResp
 /// stays a separate, explicit POST to `/api/v1/sys/ota/apply` with
 /// the returned manifest.
 pub async fn get_sys_ota_check(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.load();
     let wd = cfg.appliance.ota_watchdog_seconds;
     let manifest_url = cfg.appliance.ota_manifest_url.clone();
     let key = cfg.appliance.ota_mldsa87_public_key_hex.clone();
@@ -382,8 +409,7 @@ pub async fn post_sys_ota_apply(
     // Strictly verify ONLY against the configured appliance OTA key; fail closed if unset.
     let cfg_key = state
         .config
-        .read()
-        .await
+        .load()
         .appliance
         .ota_mldsa87_public_key_hex
         .clone();
@@ -476,15 +502,17 @@ async fn serve_firmware_file(
         )
             .into_response();
     }
-    match tokio::fs::read(&path).await {
-        Ok(bytes) => (
+    // Phase 1.2 (audit 2.3): stream the image (ReaderStream) —
+    // never buffer a multi-MiB firmware file in RAM per panel poll.
+    match tokio::fs::File::open(&path).await {
+        Ok(file) => (
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, content_type.to_string()),
-                (header::CONTENT_LENGTH, bytes.len().to_string()),
+                (header::CONTENT_LENGTH, meta.len().to_string()),
                 (header::CACHE_CONTROL, "no-store".to_string()),
             ],
-            bytes,
+            axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file)),
         )
             .into_response(),
         Err(_) => (
@@ -517,12 +545,15 @@ pub async fn post_sys_ota_rollback(State(state): State<Arc<SharedState>>) -> imp
     let _ota_guard = state.ota_lock.lock().await;
     let cfg_key = state
         .config
-        .read()
-        .await
+        .load()
         .appliance
         .ota_mldsa87_public_key_hex
         .clone();
-    match rollback_ota_version(&state.data_dir, cfg_key.as_deref()) {
+    let data_dir = state.data_dir.clone();
+    let rolled =
+        tokio::task::spawn_blocking(move || rollback_ota_version(&data_dir, cfg_key.as_deref()))
+            .await;
+    match rolled.unwrap_or_else(|e| Err(anyhow::anyhow!("OTA rollback task failed: {e}"))) {
         Ok(res) => Json(res).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
@@ -576,13 +607,13 @@ pub async fn put_plugins_config(
     Json(mut plugins): Json<PluginsConfig>,
 ) -> impl IntoResponse {
     {
-        let mut cfg = state.config.write().await;
+        let _w = state.config.lock_writes().await;
         // Never let a redacted sentinel or a draft `null` overwrite a stored
         // token: "***" means "unchanged", and the web UI only ever sends
         // `null` when the user explicitly clicks "Clear token".
-        preserve_redacted_plugin_tokens(&mut plugins, &cfg.plugins);
-        cfg.plugins = plugins.clone();
-        if let Err(e) = state.storage.save_config(&cfg) {
+        preserve_redacted_plugin_tokens(&mut plugins, &state.config.load().plugins);
+        let (_, cfg) = state.config.update(|c| c.plugins = plugins.clone());
+        if let Err(e) = state.storage.save_config_arc_async(cfg).await {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": e.to_string() })),
@@ -696,9 +727,11 @@ pub async fn post_sys_ota_rotate_key(
     let key = body.public_key_hex.trim().to_lowercase();
     let fingerprint = key.chars().take(8).collect::<String>();
     {
-        let mut cfg = state.config.write().await;
-        cfg.appliance.ota_mldsa87_public_key_hex = Some(key);
-        if let Err(e) = state.storage.save_config(&cfg) {
+        let _w = state.config.lock_writes().await;
+        let (_, cfg) = state
+            .config
+            .update(|c| c.appliance.ota_mldsa87_public_key_hex = Some(key));
+        if let Err(e) = state.storage.save_config_arc_async(cfg).await {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": e.to_string() })),
@@ -720,29 +753,29 @@ pub async fn get_spot_tariffs(State(state): State<Arc<SharedState>>) -> impl Int
     if let Some(cached) = state.spot_schedule.read().await.clone() {
         return Json(cached).into_response();
     }
-    let cfg = state.config.read().await.plugins.spot_tariff.clone();
+    let cfg = state.config.load().plugins.spot_tariff.clone();
     let sched = fetch_spot_tariff_schedule(&cfg).await;
     *state.spot_schedule.write().await = Some(sched.clone());
     Json(sched).into_response()
 }
 
 pub async fn post_refresh_spot_tariffs(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await.plugins.spot_tariff.clone();
+    let cfg = state.config.load().plugins.spot_tariff.clone();
     let sched = fetch_spot_tariff_schedule(&cfg).await;
     *state.spot_schedule.write().await = Some(sched.clone());
     Json(sched).into_response()
 }
 
 pub async fn get_smart_meter_status(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await.plugins.smart_meter.clone();
+    let cfg = state.config.load().plugins.smart_meter.clone();
     let reading = poll_smart_meter(&cfg).await;
     Json(reading).into_response()
 }
 
 pub async fn get_ev_charger_status(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await.plugins.ev_charger.clone();
+    let cfg = state.config.load().plugins.ev_charger.clone();
     let latest = state.latest.read().await.clone();
-    let status = poll_ev_charger(&cfg, latest.as_ref()).await;
+    let status = poll_ev_charger(&cfg, latest.as_deref()).await;
     Json(status).into_response()
 }
 
@@ -750,9 +783,9 @@ pub async fn post_ev_charger_control(
     State(state): State<Arc<SharedState>>,
     Json(cmd): Json<EvControlCommand>,
 ) -> impl IntoResponse {
-    let cfg = state.config.read().await.plugins.ev_charger.clone();
+    let cfg = state.config.load().plugins.ev_charger.clone();
     let latest = state.latest.read().await.clone();
-    let status = poll_ev_charger(&cfg, latest.as_ref()).await;
+    let status = poll_ev_charger(&cfg, latest.as_deref()).await;
     match dispatch_ev_control(&cfg, &cmd, &status.recommendation).await {
         Ok(res) => Json(res).into_response(),
         Err(e) => (
@@ -785,7 +818,7 @@ pub fn spawn_ota_boot_watchdog(state: Arc<SharedState>) -> tokio::task::JoinHand
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
         loop {
             interval.tick().await;
-            let appliance = state.config.read().await.appliance.clone();
+            let appliance = state.config.load().appliance.clone();
             let data_dir = state.data_dir.clone();
             let now = chrono::Utc::now();
             match tokio::task::spawn_blocking(move || {
@@ -799,12 +832,10 @@ pub fn spawn_ota_boot_watchdog(state: Arc<SharedState>) -> tokio::task::JoinHand
                         res.active_version,
                         res.message
                     );
-                    let storage = Arc::clone(&state.storage);
-                    let msg = res.message.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        storage.record_alert("critical", "OTA Boot Watchdog Rollback", &msg)
-                    })
-                    .await;
+                    let _ = state
+                        .storage
+                        .record_alert_async("critical", "OTA Boot Watchdog Rollback", &res.message)
+                        .await;
                 }
                 Ok(Err(e)) => {
                     tracing::warn!("OTA boot watchdog check error: {e}");

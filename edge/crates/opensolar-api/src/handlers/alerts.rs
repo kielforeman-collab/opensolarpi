@@ -13,7 +13,11 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 pub(crate) async fn get_alert_events(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let events = state.storage.recent_alerts(50).unwrap_or_default();
+    let events = state
+        .storage
+        .recent_alerts_async(50)
+        .await
+        .unwrap_or_default();
     Json(events)
 }
 
@@ -25,7 +29,7 @@ pub(crate) async fn post_resolve_alert_event(
     State(state): State<Arc<SharedState>>,
     Path(id): Path<i64>,
 ) -> Response {
-    match state.storage.resolve_alert(id) {
+    match state.storage.resolve_alert_async(id).await {
         Ok(newly_resolved) => Json(serde_json::json!({
             "ok": true,
             "id": id,
@@ -59,11 +63,14 @@ pub(crate) async fn post_test_alert(
     .await
     {
         Ok(_) => {
-            let _ = state.storage.record_alert(
-                "info",
-                "Test Alert Sent",
-                &format!("Verified channel {}", req.channel.name),
-            );
+            let _ = state
+                .storage
+                .record_alert_async(
+                    "info",
+                    "Test Alert Sent",
+                    &format!("Verified channel {}", req.channel.name),
+                )
+                .await;
             Json(serde_json::json!({"ok": true})).into_response()
         }
         Err(e) => (

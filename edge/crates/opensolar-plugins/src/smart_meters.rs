@@ -39,20 +39,17 @@ pub async fn poll_smart_meter(cfg: &SmartMeterPluginConfig) -> SmartMeterReading
     }
 
     let base = cfg.endpoint.trim_end_matches('/');
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return offline_reading(cfg, now, format!("HTTP client error: {e}"));
-        }
-    };
+    let client = opensolar_core::shared_http_client();
 
     match cfg.kind {
         SmartMeterKind::ShellyPro3Em => {
             let url = format!("{base}/rpc/EM.GetStatus?id=0");
-            match client.get(&url).send().await {
+            match client
+                .get(&url)
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await
+            {
                 Ok(resp) if resp.status().is_success() => {
                     if let Ok(v) = resp.json::<serde_json::Value>().await {
                         let a = v.get("a_act_power").and_then(|x| x.as_f64()).unwrap_or(0.0);
@@ -86,7 +83,12 @@ pub async fn poll_smart_meter(cfg: &SmartMeterPluginConfig) -> SmartMeterReading
         }
         SmartMeterKind::ShellyEm => {
             let url = format!("{base}/status");
-            match client.get(&url).send().await {
+            match client
+                .get(&url)
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await
+            {
                 Ok(resp) if resp.status().is_success() => {
                     if let Ok(v) = resp.json::<serde_json::Value>().await {
                         let emeters = v.get("emeters").and_then(|x| x.as_array());
@@ -128,7 +130,12 @@ pub async fn poll_smart_meter(cfg: &SmartMeterPluginConfig) -> SmartMeterReading
         SmartMeterKind::EmporiaVue => {
             // Supports local ESPHome flashed Emporia Vue 2/3 REST API (`/sensor/total_power`)
             let url = format!("{base}/sensor/total_power");
-            match client.get(&url).send().await {
+            match client
+                .get(&url)
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await
+            {
                 Ok(resp) if resp.status().is_success() => {
                     if let Ok(v) = resp.json::<serde_json::Value>().await {
                         let total = v.get("value").and_then(|x| x.as_f64()).unwrap_or(0.0);

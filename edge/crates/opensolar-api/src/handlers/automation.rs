@@ -28,14 +28,18 @@ pub(crate) async fn post_automation(
     if rule.id.trim().is_empty() {
         rule.id = format!("rule-{}", &Uuid::new_v4().to_string()[..8]);
     }
-    if let Err(e) = state.storage.upsert_automation_rule(&rule) {
+    if let Err(e) = state
+        .storage
+        .upsert_automation_rule_async(rule.clone())
+        .await
+    {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),
         )
             .into_response();
     }
-    if let Ok(reloaded) = state.storage.load_automation_rules() {
+    if let Ok(reloaded) = state.storage.load_automation_rules_async().await {
         *state.automation_rules.write().await = reloaded;
     }
     Json(rule).into_response()
@@ -54,9 +58,9 @@ pub(crate) async fn delete_automation(
     State(state): State<Arc<SharedState>>,
     Path(id): Path<String>,
 ) -> Response {
-    match state.storage.delete_automation_rule(&id) {
+    match state.storage.delete_automation_rule_async(&id).await {
         Ok(deleted) => {
-            if let Ok(reloaded) = state.storage.load_automation_rules() {
+            if let Ok(reloaded) = state.storage.load_automation_rules_async().await {
                 *state.automation_rules.write().await = reloaded;
             }
             Json(serde_json::json!({ "deleted": deleted, "id": id })).into_response()
@@ -77,7 +81,7 @@ pub(crate) async fn post_evaluate_automations(State(state): State<Arc<SharedStat
         )
             .into_response();
     };
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.load();
     let rules = state.automation_rules.read().await.clone();
     let forecast = state.forecast.read().await.clone();
     let previews = state.automation_engine.read().await.preview(
@@ -100,7 +104,8 @@ pub(crate) async fn get_automations_audit(
 ) -> impl IntoResponse {
     let audits = state
         .storage
-        .recent_automation_audits(100)
+        .recent_automation_audits_async(100)
+        .await
         .unwrap_or_default();
     Json(audits)
 }
