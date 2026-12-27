@@ -170,7 +170,9 @@ pub(super) async fn double_start_returns_existing_session_without_duplicate_chil
         1,
         "exactly one `up` child"
     );
-    mgr.cancel().await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), mgr.cancel())
+        .await
+        .expect("cancel must not deadlock");
 }
 /// Regression (1.1): cancel() must actually kill the `up` child.
 /// The watchdog used to take the child out of the slot, so cancel

@@ -133,7 +133,7 @@ jobs:
   rust-test:
     name: cargo test (${{ matrix.crate }})
     runs-on: groundbox-4vcpu
-    timeout-minutes: 45
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -189,7 +189,7 @@ jobs:
   egui:
     name: pi-native-egui tests
     runs-on: groundbox-4vcpu
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -213,7 +213,7 @@ jobs:
   firmware-host:
     name: ESP32 firmware host tests (all variants)
     runs-on: groundbox-4vcpu
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -270,7 +270,7 @@ jobs:
   build-binaries:
     name: Build Binaries (amd64, incl. voice + mcp-server)
     runs-on: groundbox-4vcpu
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
