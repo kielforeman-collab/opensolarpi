@@ -3,7 +3,7 @@ use crate::system::read_system_metrics;
 use chrono::Utc;
 use futures_util::future::join_all;
 use opensolar_automation::AutomationEngine;
-use opensolar_core::TailscaleLoginManager;
+use opensolar_sys::TailscaleLoginManager;
 use opensolar_core::{
     active_tou_rate, AppConfig, AutomationRule, BatteryBankMetrics, BatteryPackMetrics,
     DailyEnergyTotals, DeviceConfig, DeviceKind, DeviceSettingState, EnergyIntegrator,

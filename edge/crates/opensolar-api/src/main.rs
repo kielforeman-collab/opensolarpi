@@ -69,7 +69,8 @@ use offgrid::{
     put_offgrid_config, spawn_offgrid_supervisor,
 };
 use opensolar_automation::{default_demo_rules, AutomationEngine};
-use opensolar_core::{generate_claim_code, DeviceIdentity, TailscaleLoginManager};
+use opensolar_core::{generate_claim_code, DeviceIdentity};
+use opensolar_sys::TailscaleLoginManager;
 use opensolar_core::{AppConfig, DailyEnergyTotals, SiteSnapshot};
 use opensolar_drivers::{ProfileRegistry, WritePipeline};
 use opensolar_hal::BusArbitrator;

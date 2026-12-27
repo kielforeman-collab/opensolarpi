@@ -1,302 +1,5 @@
-//! Tailscale / Headscale mesh-VPN provider helpers (moved from the deleted
-//! `opensolar-tunnel` crate, Phase 1c). Tailscale is the primary remote
-//! method; the Cloudflare half of the old `providers.rs` was deleted with
-//! the relay.
-
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
-use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, BufReader};
-
-/// Admin Console deep link shown on the "you're connected" screen so the
-/// owner can disable the 180-day node-key expiry for this Pi
-/// (Admin Console → Machines → Pi → Disable key expiry).
-pub const TAILSCALE_DISABLE_KEY_EXPIRY_URL: &str = "https://login.tailscale.com/admin/machines";
-
-/// How long an interactive `tailscale up` login session is given before the
-/// login URL is treated as expired and the process is stopped (the exact
-/// login-URL lifetime is unverified against a real account — the UI offers
-/// a regenerate button and this timeout is the backstop, not a measurement).
-pub const TAILSCALE_LOGIN_TIMEOUT_SECS: u64 = 900;
-
-/// Least-privilege fix for the daemon running as user `opensolar` while
-/// `tailscale` needs root: `tailscale set --operator=opensolar` (run once
-/// as root — the Pi image does it at first boot via
-/// `opensolar-tailscale-operator.service`, `install-pi.sh` does it after
-/// installing) grants that user the right to run `tailscale up/down/...`
-/// with no sudo and no broad sudoers rule. This hint is surfaced whenever
-/// a `tailscale` invocation fails on permissions.
-pub const TAILSCALE_OPERATOR_HINT: &str = "tailscale refused the operation (permission denied). The daemon runs as user `opensolar`; grant it operator rights once as root with `sudo tailscale set --operator=opensolar`, then retry — no sudoers rule is needed.";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TailscaleStatus {
-    pub installed: bool,
-    pub running: bool,
-    pub ip_addresses: Vec<String>,
-    pub dns_name: Option<String>,
-    pub detail: String,
-    /// Tailnet name (e.g. `user@gmail.com`) this Pi joined, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tailnet: Option<String>,
-    /// Node-key expiry timestamp from `tailscale status --json`
-    /// (`Self.KeyExpiry`, RFC 3339), if the node has one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key_expiry: Option<String>,
-    /// Whole days until the node key expires, when known. Negative when
-    /// already expired.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key_expires_in_days: Option<i64>,
-    /// True when the node key expires within 14 days (or has expired).
-    #[serde(default)]
-    pub key_expiry_warning: bool,
-    /// Deep link to disable key expiry (Admin Console → Machines → Pi);
-    /// present only while connected.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disable_key_expiry_url: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProviderActionResult {
-    pub ok: bool,
-    pub message: String,
-    pub command_hint: Option<String>,
-}
-
-/// Inspect Tailscale / Headscale mesh VPN state on the Raspberry Pi.
-pub fn detect_tailscale_status() -> TailscaleStatus {
-    let Ok(output) = crate::runtime::run_command_timeout(
-        "tailscale",
-        &["status", "--json"],
-        std::time::Duration::from_secs(5),
-    )
-    else {
-        return TailscaleStatus {
-            installed: false,
-            running: false,
-            ip_addresses: Vec::new(),
-            dns_name: None,
-            detail: "tailscale CLI not installed (install via curl -fsSL https://tailscale.com/install.sh | sh)".into(),
-            tailnet: None,
-            key_expiry: None,
-            key_expires_in_days: None,
-            key_expiry_warning: false,
-            disable_key_expiry_url: None,
-        };
-    };
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return TailscaleStatus {
-            installed: true,
-            running: false,
-            ip_addresses: Vec::new(),
-            dns_name: None,
-            detail: if stderr.is_empty() {
-                "Tailscale installed but not logged in".into()
-            } else {
-                stderr
-            },
-            tailnet: None,
-            key_expiry: None,
-            key_expires_in_days: None,
-            key_expiry_warning: false,
-            disable_key_expiry_url: None,
-        };
-    }
-
-    let val: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
-    parse_tailscale_status_json(&val)
-}
-
-/// Phase 1.2 (audit 2.1): async twin — the `tailscale` subprocess
-/// runs on the blocking pool, never on an async worker.
-pub async fn detect_tailscale_status_async() -> TailscaleStatus {
-    tokio::task::spawn_blocking(detect_tailscale_status)
-        .await
-        .unwrap_or_else(|_| TailscaleStatus {
-            installed: false,
-            running: false,
-            ip_addresses: Vec::new(),
-            dns_name: None,
-            detail: "tailscale status check failed".into(),
-            tailnet: None,
-            key_expiry: None,
-            key_expires_in_days: None,
-            key_expiry_warning: false,
-            disable_key_expiry_url: None,
-        })
-}
-
-/// Pure parse of `tailscale status --json` output (kept separate from the
-/// process spawn so it is unit-testable against captured fixtures).
-pub fn parse_tailscale_status_json(val: &serde_json::Value) -> TailscaleStatus {
-    let backend_state = val
-        .get("BackendState")
-        .and_then(|v| v.as_str())
-        .unwrap_or("Unknown");
-    let ips: Vec<String> = val
-        .get("TailscaleIPs")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    let dns_name = val
-        .get("Self")
-        .and_then(|s| s.get("DNSName"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim_end_matches('.').to_string());
-    let tailnet = val
-        .get("CurrentTailnet")
-        .and_then(|t| t.get("Name"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let key_expiry = val
-        .get("Self")
-        .and_then(|s| s.get("KeyExpiry"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let key_expires_in_days = key_expiry.as_deref().and_then(|s| {
-        DateTime::parse_from_rfc3339(s)
-            .ok()
-            .map(|exp| (exp.with_timezone(&Utc).timestamp() - Utc::now().timestamp()) / 86_400)
-    });
-    let key_expiry_warning = key_expires_in_days.map(|d| d <= 14).unwrap_or(false);
-    let running = backend_state == "Running";
-
-    TailscaleStatus {
-        installed: true,
-        running,
-        ip_addresses: ips,
-        dns_name,
-        detail: format!("BackendState: {backend_state}"),
-        tailnet,
-        key_expiry,
-        key_expires_in_days,
-        key_expiry_warning,
-        disable_key_expiry_url: if running {
-            Some(TAILSCALE_DISABLE_KEY_EXPIRY_URL.into())
-        } else {
-            None
-        },
-    }
-}
-
-/// Extract the single-use interactive login URL (`https://login.tailscale.com/a/<code>`)
-/// from a line of `tailscale up` output. Returns `None` when absent.
-pub fn extract_login_url(line: &str) -> Option<String> {
-    const PREFIX: &str = "https://login.tailscale.com/a/";
-    let idx = line.find(PREFIX)?;
-    let rest = &line[idx + PREFIX.len()..];
-    let code: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    if code.is_empty() {
-        return None;
-    }
-    Some(format!("{PREFIX}{code}"))
-}
-
-/// Classify a `tailscale up` failure so the UI can tell the states apart
-/// instead of showing one generic error:
-/// - `tailnet_lock`: the tailnet has Tailnet Lock on — the node needs
-///   signing from a trusted signing node, it will never complete alone.
-/// - `needs_approval`: the tailnet requires manual device approval.
-/// - `permission`: the daemon user lacks rights (see [`TAILSCALE_OPERATOR_HINT`]).
-/// - `network`: no route / no internet.
-/// - `other`: anything else.
-pub fn classify_tailscale_error(stderr: &str) -> &'static str {
-    let lower = stderr.to_lowercase();
-    if lower.contains("tailnet lock") {
-        "tailnet_lock"
-    } else if lower.contains("approval")
-        || lower.contains("not authorized")
-        || lower.contains("awaiting authorization")
-    {
-        "needs_approval"
-    } else if lower.contains("permission denied")
-        || lower.contains("must be root")
-        || lower.contains("access denied")
-        || lower.contains("operation not permitted")
-        || lower.contains("only root can")
-    {
-        "permission"
-    } else if lower.contains("network is unreachable")
-        || lower.contains("connection refused")
-        || lower.contains("no such host")
-        || lower.contains("temporary failure in name resolution")
-    {
-        "network"
-    } else {
-        "other"
-    }
-}
-
-/// 1-click Tailscale / Headscale join helper using an ephemeral or reusable auth key.
-pub fn connect_tailscale(
-    auth_key: &str,
-    login_server: Option<&str>,
-    hostname: &str,
-) -> ProviderActionResult {
-    let mut args = vec![
-        "up".to_string(),
-        format!("--authkey={}", auth_key.trim()),
-        format!("--hostname={hostname}"),
-    ];
-    if let Some(srv) = login_server.filter(|s| !s.trim().is_empty()) {
-        args.push(format!("--login-server={}", srv.trim()));
-    }
-    let hint = format!(
-        "sudo tailscale up --authkey=<YOUR_AUTH_KEY> --hostname={hostname}{}",
-        login_server
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| format!(" --login-server={s}"))
-            .unwrap_or_default()
-    );
-
-    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    match crate::runtime::run_command_timeout(
-        "tailscale",
-        &arg_refs,
-        std::time::Duration::from_secs(120),
-    ) {
-        Ok(out) if out.status.success() => ProviderActionResult {
-            ok: true,
-            message: "Joined Tailscale / Headscale Tailnet successfully.".into(),
-            command_hint: Some(hint),
-        },
-        Ok(out) => {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let kind = classify_tailscale_error(&err);
-            let message = if kind == "permission" {
-                format!("tailscale up returned non-zero status: {err}. {TAILSCALE_OPERATOR_HINT}")
-            } else if kind == "tailnet_lock" {
-                format!("tailscale up returned non-zero status: {err}. This tailnet has Tailnet Lock enabled — the node must be signed from a trusted signing node in the Admin Console; it cannot self-approve.")
-            } else {
-                format!("tailscale up returned non-zero status: {err}")
-            };
-            ProviderActionResult {
-                ok: false,
-                message,
-                command_hint: Some(hint),
-            }
-        }
-        Err(_) => ProviderActionResult {
-            ok: false,
-            message: "tailscale binary not found on this host. Install Tailscale on the Pi and run the command hint below.".into(),
-            command_hint: Some(format!(
-                "curl -fsSL https://tailscale.com/install.sh | sh && {hint}"
-            )),
-        },
-    }
-}
+#[allow(unused_imports)]
+use super::*;
 
 /// Phase of an interactive (`tailscale up`, no auth key) login session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -322,7 +25,6 @@ pub enum TailscaleLoginPhase {
     /// Cancelled by the user; the `tailscale up` process was stopped.
     Cancelled,
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TailscaleLoginStatus {
     pub phase: TailscaleLoginPhase,
@@ -353,16 +55,14 @@ pub struct TailscaleLoginStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub age_seconds: Option<i64>,
 }
-
 #[derive(Debug, Clone)]
-struct LoginSession {
-    phase: TailscaleLoginPhase,
-    login_url: Option<String>,
-    started_at: i64,
-    detail: String,
-    error_kind: Option<String>,
+pub(super) struct LoginSession {
+    pub(super) phase: TailscaleLoginPhase,
+    pub(super) login_url: Option<String>,
+    pub(super) started_at: i64,
+    pub(super) detail: String,
+    pub(super) error_kind: Option<String>,
 }
-
 /// Owns one interactive `tailscale up` login at a time.
 ///
 /// The `tailscale up` process **must stay alive** until the user approves
@@ -372,18 +72,17 @@ struct LoginSession {
 /// process open, streams its stdout/stderr for the login URL, and only
 /// stops it on cancel, on the login-URL timeout, or when it exits itself.
 pub struct TailscaleLoginManager {
-    session: Mutex<Option<LoginSession>>,
+    pub(super) session: Mutex<Option<LoginSession>>,
     /// The `tailscale up` child, kept here (not moved into the
     /// watchdog) so `cancel()` can always take and kill it. The
     /// watchdog only polls `try_wait` under this lock, briefly.
-    child: tokio::sync::Mutex<Option<tokio::process::Child>>,
+    pub(super) child: tokio::sync::Mutex<Option<tokio::process::Child>>,
     /// Set by `cancel()` so the background task does not overwrite the
     /// Cancelled phase with a failure derived from the kill.
-    cancelled: AtomicBool,
+    pub(super) cancelled: AtomicBool,
     /// Binary to run; `tailscale` in production, a mock script in tests.
-    program: String,
+    pub(super) program: String,
 }
-
 impl Default for TailscaleLoginManager {
     fn default() -> Self {
         Self {
@@ -394,7 +93,6 @@ impl Default for TailscaleLoginManager {
         }
     }
 }
-
 /// Phase 1.2: async twin of [`connect_tailscale`] (subprocess off workers).
 pub async fn connect_tailscale_async(
     auth_key: String,
@@ -411,14 +109,13 @@ pub async fn connect_tailscale_async(
         command_hint: None,
     })
 }
-
 impl TailscaleLoginManager {
     pub fn new() -> Self {
         Self::default()
     }
 
     #[cfg(test)]
-    fn with_program(program: String) -> Self {
+    pub(super) fn with_program(program: String) -> Self {
         Self {
             program,
             ..Self::default()
@@ -439,7 +136,7 @@ impl TailscaleLoginManager {
         self.status_with_live(detect_tailscale_status_async().await)
     }
 
-    fn status_with_live(&self, live: TailscaleStatus) -> TailscaleLoginStatus {
+    pub(super) fn status_with_live(&self, live: TailscaleStatus) -> TailscaleLoginStatus {
         let sess = self.session.lock().ok().and_then(|g| g.clone());
         let now = Utc::now().timestamp();
 
@@ -546,7 +243,7 @@ impl TailscaleLoginManager {
         let program = self.program.clone();
         let version_ok = tokio::task::spawn_blocking(move || {
             ["version", "--version"].iter().any(|arg| {
-                crate::runtime::run_command_timeout(
+                opensolar_core::runtime::run_command_timeout(
                     &program,
                     &[arg],
                     std::time::Duration::from_secs(5),
@@ -615,13 +312,13 @@ impl TailscaleLoginManager {
         self.status_async().await
     }
 
-    fn set_session(&self, session: LoginSession) {
+    pub(super) fn set_session(&self, session: LoginSession) {
         if let Ok(mut g) = self.session.lock() {
             *g = Some(session);
         }
     }
 
-    fn update_session(&self, f: impl FnOnce(&mut LoginSession)) {
+    pub(super) fn update_session(&self, f: impl FnOnce(&mut LoginSession)) {
         if let Ok(mut g) = self.session.lock() {
             if let Some(s) = g.as_mut() {
                 f(s);
@@ -636,7 +333,7 @@ impl TailscaleLoginManager {
     /// how long we wait for the login to complete. A separate drain task
     /// keeps reading both pipes for the child's whole life so it can never
     /// block on a full pipe buffer.
-    async fn run_login_watchdog(
+    pub(super) async fn run_login_watchdog(
         self: &Arc<Self>,
         stdout: Option<BufReader<tokio::process::ChildStdout>>,
         stderr: Option<BufReader<tokio::process::ChildStderr>>,
@@ -783,7 +480,7 @@ impl TailscaleLoginManager {
     /// Decides the terminal phase after `tailscale up` exits, consulting
     /// live status so an approved-while-we-weren't-looking node still
     /// lands on Connected.
-    async fn finish_after_exit(&self, exit_ok: bool, stderr_tail: &str) {
+    pub(super) async fn finish_after_exit(&self, exit_ok: bool, stderr_tail: &str) {
         if self.cancelled.load(Ordering::SeqCst) {
             return;
         }
@@ -824,7 +521,7 @@ impl TailscaleLoginManager {
         self.finish_failed(&detail, kind);
     }
 
-    fn finish_failed(&self, detail: &str, kind: &str) {
+    pub(super) fn finish_failed(&self, detail: &str, kind: &str) {
         if self.cancelled.load(Ordering::SeqCst) {
             return;
         }
@@ -888,225 +585,5 @@ impl TailscaleLoginManager {
             },
             },
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn login_url_extraction() {
-        assert_eq!(
-            extract_login_url("To sign in, visit https://login.tailscale.com/a/abc123XYZ-_"),
-            Some("https://login.tailscale.com/a/abc123XYZ-_".into())
-        );
-        assert_eq!(extract_login_url("Success."), None);
-        assert_eq!(
-            extract_login_url("visit https://login.tailscale.com/a/abc."),
-            Some("https://login.tailscale.com/a/abc".into())
-        );
-        assert_eq!(extract_login_url("https://login.tailscale.com/a/"), None);
-    }
-
-    #[test]
-    fn tailscale_error_classification() {
-        assert_eq!(
-            classify_tailscale_error("tailnet lock is enabled for this tailnet"),
-            "tailnet_lock"
-        );
-        assert_eq!(
-            classify_tailscale_error("device is awaiting approval by a tailnet admin"),
-            "needs_approval"
-        );
-        assert_eq!(
-            classify_tailscale_error("failed to connect to local tailscaled: permission denied"),
-            "permission"
-        );
-        assert_eq!(
-            classify_tailscale_error("network is unreachable"),
-            "network"
-        );
-        assert_eq!(classify_tailscale_error("some other failure"), "other");
-    }
-
-    #[test]
-    fn status_json_parses_key_expiry_and_tailnet() {
-        let val = serde_json::json!({
-            "BackendState": "Running",
-            "TailscaleIPs": ["100.64.0.7"],
-            "Self": {
-                "DNSName": "opensolarpi.tail123.ts.net.",
-                "KeyExpiry": "2027-06-04T12:00:00Z"
-            },
-            "CurrentTailnet": { "Name": "user@gmail.com", "MagicDNSSuffix": "tail123.ts.net" }
-        });
-        let st = parse_tailscale_status_json(&val);
-        assert!(st.running);
-        assert_eq!(st.dns_name.as_deref(), Some("opensolarpi.tail123.ts.net"));
-        assert_eq!(st.tailnet.as_deref(), Some("user@gmail.com"));
-        assert_eq!(st.key_expiry.as_deref(), Some("2027-06-04T12:00:00Z"));
-        assert!(st.key_expires_in_days.unwrap() > 100);
-        assert!(!st.key_expiry_warning);
-        assert_eq!(
-            st.disable_key_expiry_url.as_deref(),
-            Some(TAILSCALE_DISABLE_KEY_EXPIRY_URL)
-        );
-    }
-
-    #[test]
-    fn status_json_no_expiry_means_no_warning() {
-        let val = serde_json::json!({
-            "BackendState": "Running",
-            "TailscaleIPs": ["100.64.0.7"],
-            "Self": { "DNSName": "pi.ts.net.", "KeyExpiry": null },
-            "CurrentTailnet": { "Name": "user@gmail.com" }
-        });
-        let st = parse_tailscale_status_json(&val);
-        assert!(st.key_expiry.is_none());
-        assert!(st.key_expires_in_days.is_none());
-        assert!(!st.key_expiry_warning);
-    }
-
-    #[test]
-    fn status_json_expiring_soon_warns() {
-        let soon = (Utc::now() + chrono::Duration::days(5)).to_rfc3339();
-        let val = serde_json::json!({
-            "BackendState": "Running",
-            "TailscaleIPs": ["100.64.0.7"],
-            "Self": { "DNSName": "pi.ts.net.", "KeyExpiry": soon },
-            "CurrentTailnet": { "Name": "user@gmail.com" }
-        });
-        let st = parse_tailscale_status_json(&val);
-        assert_eq!(st.key_expires_in_days, Some(5));
-        assert!(st.key_expiry_warning);
-    }
-
-    /// Mock `tailscale`: `version` succeeds, `up` records its pid and
-    /// sleeps like a login awaiting approval. Returns (manager, pid file).
-    #[cfg(unix)]
-    fn mock_login_manager(tag: &str) -> (Arc<TailscaleLoginManager>, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("osp-ts-mock-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let pids = dir.join("pids");
-        let _ = std::fs::remove_file(&pids);
-        let script = dir.join("tailscale");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\n\
-                 if [ \"$1\" = up ]; then\n\
-                   echo $$ >> {pids}\n\
-                   echo 'To sign in, visit https://login.tailscale.com/a/abc123'\n\
-                   exec sleep 60\n\
-                 fi\n\
-                 echo 1.0.0\n",
-                pids = pids.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (
-            Arc::new(TailscaleLoginManager::with_program(
-                script.to_string_lossy().into_owned(),
-            )),
-            pids,
-        )
-    }
-
-    #[cfg(unix)]
-    fn mock_pids(pids: &std::path::Path) -> Vec<i32> {
-        std::fs::read_to_string(pids)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| l.trim().parse().ok())
-            .collect()
-    }
-
-    /// Poll until the mock `up` child has recorded its pid. start()
-    /// returns as soon as the child is spawned; the script writes
-    /// the pid file asynchronously, so counting immediately races
-    /// (deterministic failure on loaded CI runners).
-    #[cfg(unix)]
-    async fn wait_mock_pids(pids: &std::path::Path, want: usize) -> Vec<i32> {
-        for _ in 0..100 {
-            let got = mock_pids(pids);
-            if got.len() >= want {
-                return got;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        mock_pids(pids)
-    }
-
-    /// Regression (1.1): a second start() while a login is in progress
-    /// must return the existing session, not deadlock on the session
-    /// lock (status() under the guard) and not spawn a duplicate `up`.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn double_start_returns_existing_session_without_duplicate_child() {
-        let (mgr, pids) = mock_login_manager("double");
-        let first = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            mgr.start("pi", None, false),
-        )
-        .await
-        .expect("first start must not deadlock");
-        assert!(matches!(
-            first.phase,
-            TailscaleLoginPhase::Starting | TailscaleLoginPhase::WaitingLogin
-        ));
-        let second = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            mgr.start("pi", None, false),
-        )
-        .await
-        .expect("double start must not deadlock");
-        assert!(matches!(
-            second.phase,
-            TailscaleLoginPhase::Starting | TailscaleLoginPhase::WaitingLogin
-        ));
-        assert_eq!(
-            wait_mock_pids(&pids, 1).await.len(),
-            1,
-            "exactly one `up` child"
-        );
-        mgr.cancel().await;
-    }
-
-    /// Regression (1.1): cancel() must actually kill the `up` child.
-    /// The watchdog used to take the child out of the slot, so cancel
-    /// found `None` and the login process ran on.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn cancel_kills_login_child() {
-        let (mgr, pids) = mock_login_manager("cancel");
-        mgr.start("pi", None, false).await;
-        let pid = wait_mock_pids(&pids, 1).await[0];
-        // Alive before cancel (signal 0 probe).
-        assert!(Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .status()
-            .unwrap()
-            .success());
-        mgr.cancel().await;
-        assert!(mgr.child.lock().await.is_none());
-        assert_eq!(mgr.status().phase, TailscaleLoginPhase::Cancelled);
-        // Dead after cancel: poll briefly for reaping.
-        let mut dead = false;
-        for _ in 0..50 {
-            if !Command::new("kill")
-                .args(["-0", &pid.to_string()])
-                .status()
-                .unwrap()
-                .success()
-            {
-                dead = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        assert!(dead, "cancel() must kill the login child (pid {pid})");
     }
 }
