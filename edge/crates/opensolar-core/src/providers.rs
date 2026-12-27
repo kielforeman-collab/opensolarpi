@@ -949,6 +949,22 @@ mod tests {
             .collect()
     }
 
+    /// Poll until the mock `up` child has recorded its pid. start()
+    /// returns as soon as the child is spawned; the script writes
+    /// the pid file asynchronously, so counting immediately races
+    /// (deterministic failure on loaded CI runners).
+    #[cfg(unix)]
+    async fn wait_mock_pids(pids: &std::path::Path, want: usize) -> Vec<i32> {
+        for _ in 0..100 {
+            let got = mock_pids(pids);
+            if got.len() >= want {
+                return got;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        mock_pids(pids)
+    }
+
     /// Regression (1.1): a second start() while a login is in progress
     /// must return the existing session, not deadlock on the session
     /// lock (status() under the guard) and not spawn a duplicate `up`.
@@ -976,7 +992,7 @@ mod tests {
             second.phase,
             TailscaleLoginPhase::Starting | TailscaleLoginPhase::WaitingLogin
         ));
-        assert_eq!(mock_pids(&pids).len(), 1, "exactly one `up` child");
+        assert_eq!(wait_mock_pids(&pids, 1).await.len(), 1, "exactly one `up` child");
         mgr.cancel().await;
     }
 
@@ -988,7 +1004,7 @@ mod tests {
     async fn cancel_kills_login_child() {
         let (mgr, pids) = mock_login_manager("cancel");
         mgr.start("pi", None, false).await;
-        let pid = mock_pids(&pids)[0];
+        let pid = wait_mock_pids(&pids, 1).await[0];
         // Alive before cancel (signal 0 probe).
         assert!(Command::new("kill")
             .args(["-0", &pid.to_string()])
