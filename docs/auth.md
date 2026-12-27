@@ -111,7 +111,10 @@ fallback when the Pi has no internet.
   `OPENSOLAR_GOOGLE_REDIRECT_URIS` (comma/semicolon/newline separated);
   the original single `OPENSOLAR_GOOGLE_REDIRECT_URI` still works and
   is merged in when both are set.
-- `OPENSOLAR_DISABLE_AUTH=1` still disables all gating (demo mode).
+- `OPENSOLAR_DISABLE_AUTH=1` (also `true`/`yes`/`on`) disables all gating
+  (demo mode) — **loopback binds only**: with any truthy spelling the
+  daemon refuses to start on a non-loopback bind (e.g. `0.0.0.0:8080`),
+  so demo mode can never expose the API unauthenticated on the LAN.
 
 ### One-time Google Cloud Console setup (owner does this)
 

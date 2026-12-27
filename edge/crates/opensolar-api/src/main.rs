@@ -33,6 +33,7 @@ pub(crate) use handlers::settings::{
 pub(crate) use handlers::ws::ws_stream;
 
 use anyhow::Result;
+use auth::{auth_disabled_bind_refused, auth_disabled_from_env};
 use auth::{
     build_cors_layer, delete_google_config, get_auth_status, get_google_callback,
     get_google_config, get_google_start, get_totp_recovery_codes, post_auth_login,
@@ -186,6 +187,17 @@ async fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
+
+    // Phase 0.1 (audit 1.4): auth-disabled mode is loopback-only, for
+    // every truthy spelling of OPENSOLAR_DISABLE_AUTH — the shared
+    // check in auth.rs is the single source of truth, and refusal
+    // happens before any storage/poller/automation startup.
+    if auth_disabled_bind_refused(&args.bind, auth_disabled_from_env()) {
+        anyhow::bail!(
+            "OPENSOLAR_DISABLE_AUTH is set but bind {} is not loopback — refusing to serve unauthenticated on a reachable interface (bind 127.0.0.1 or unset OPENSOLAR_DISABLE_AUTH)",
+            args.bind
+        );
+    }
 
     let data_dir = args
         .db_path
@@ -433,18 +445,6 @@ async fn main() -> Result<()> {
     // LAN-only first-boot setup / claim gates see the real client IP through the proxy.
     // Over plain HTTP LANs, the PWA uses the Bearer token
     // returned in the login/refresh JSON body (`Authorization: Bearer` + `Sec-WebSocket-Protocol`).
-    if std::env::var("OPENSOLAR_DISABLE_AUTH")
-        .map(|v| v == "1")
-        .unwrap_or(false)
-    {
-        let ip = args.bind.rsplit(':').nth(1).unwrap_or("");
-        if !matches!(ip, "127.0.0.1" | "::1" | "[::1]" | "localhost") {
-            anyhow::bail!(
-                "OPENSOLAR_DISABLE_AUTH=1 refused on non-loopback bind {}",
-                args.bind
-            );
-        }
-    }
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;
     // Record the *actual* bound port (handles `--bind …:0` too) so
     // the onboarding QR / setup link points at the serving port,
