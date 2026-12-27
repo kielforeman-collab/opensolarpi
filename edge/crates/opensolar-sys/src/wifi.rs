@@ -1,5 +1,6 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
@@ -111,12 +112,24 @@ pub fn provision_wifi(data_dir: &Path, req: &WifiProvisionRequest) -> Result<Wif
         "configured_at": chrono::Utc::now().to_rfc3339(),
     });
     let prov_path = sys_dir.join("wifi-provisioning.json");
-    std::fs::write(&prov_path, serde_json::to_string_pretty(&record)?)?;
+    // Mode 0600 from creation (audit 1.10), tightened on the open
+    // handle before the PSK bytes land — no 0644 window.
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(&prov_path)
+        .with_context(|| format!("Failed writing {}", prov_path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&prov_path, std::fs::Permissions::from_mode(0o600));
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
+    file.write_all(serde_json::to_string_pretty(&record)?.as_bytes())?;
 
     Ok(WifiProvisionResult {
         applied_live: false,

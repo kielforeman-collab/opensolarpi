@@ -54,12 +54,11 @@ pub fn is_stale(metrics_text: &str) -> bool {
 
 /// Age of the snapshot in seconds, when the payload carries it.
 pub fn age_seconds(metrics_text: &str) -> Option<u64> {
+    // age_seconds is f64 on the wire (audit 1.10).
     json_of(metrics_text).and_then(|v| {
-        v.get("age_seconds").and_then(Value::as_u64).or_else(|| {
-            v.get("age_seconds")
-                .and_then(Value::as_f64)
-                .map(|f| f as u64)
-        })
+        v.get("age_seconds")
+            .and_then(Value::as_f64)
+            .map(|f| f.max(0.0) as u64)
     })
 }
 

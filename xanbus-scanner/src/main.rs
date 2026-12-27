@@ -1,7 +1,7 @@
 //! CLI: capture / decode / catalogue. Listen-only always; no transmit.
 
 use std::fs::File;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, BufWriter, Write};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -130,7 +130,9 @@ fn cmd_capture(args: &[String]) -> io::Result<()> {
     let slcan_ack = args.iter().any(|a| a == "--slcan-open-ack");
 
     let mut source = open_source(&spec, slcan_ack)?;
-    let mut out = File::create(&out_path)?;
+    // BufWriter (audit 2.8 early): per-frame unbuffered File writes
+    // syscall-thrash at CAN rates; flush on events / every 100 frames.
+    let mut out = BufWriter::new(File::create(&out_path)?);
     writeln!(out, "# xanbus-scanner capture from {}", source.describe())?;
     writeln!(out, "# listen-only; 250 kbit/s; 29-bit extended IDs")?;
     eprintln!(

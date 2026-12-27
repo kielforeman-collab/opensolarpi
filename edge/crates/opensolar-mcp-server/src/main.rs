@@ -5,10 +5,12 @@
 //! `GET /api/v1/*` routes as eight read-only tools (see `tools.rs`).
 //!
 //! Usage:
-//!   opensolarpi-mcp-server [--daemon-url http://127.0.0.1:18081] [--daemon-token <token>]
+//!   OPENSOLAR_DAEMON_TOKEN=<token> opensolarpi-mcp-server [--daemon-url http://127.0.0.1:18081]
 //!
-//! The daemon URL can also come from `OPENSOLAR_DAEMON_URL`, the token
-//! from `OPENSOLAR_DAEMON_TOKEN` (the Edge admin Bearer token — same one
+//! The daemon URL can also come from `OPENSOLAR_DAEMON_URL`. The token
+//! comes ONLY from `OPENSOLAR_DAEMON_TOKEN` env (audit 1.10: argv is
+//! world-readable via `ps` / `/proc/<pid>/cmdline`; stdin is the
+//! JSON-RPC channel, so env is the secret channel) (the Edge admin Bearer token — same one
 //! the egui app and web UI use). Five tools work without a token; the
 //! settings/alerts/sys-status tools need it. Nothing in this binary can
 //! write to the daemon: the only HTTP verb used is GET, and `switch_view`
@@ -36,12 +38,13 @@ struct Args {
         default_value = "http://127.0.0.1:18081"
     )]
     daemon_url: String,
+}
 
-    /// Edge admin Bearer token (also OPENSOLAR_DAEMON_TOKEN). Needed for
-    /// the settings, alerts and sys-status tools; the other five tools
-    /// work without it.
-    #[arg(long, env = "OPENSOLAR_DAEMON_TOKEN")]
-    daemon_token: Option<String>,
+fn daemon_token_from_env() -> Option<String> {
+    std::env::var("OPENSOLAR_DAEMON_TOKEN")
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
 }
 
 fn rpc_result(id: &Value, result: Value) -> Value {
@@ -128,7 +131,7 @@ async fn handle(daemon: &Daemon, req: &Value) -> Option<Value> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    let daemon = Daemon::new(&args.daemon_url, args.daemon_token);
+    let daemon = Daemon::new(&args.daemon_url, daemon_token_from_env());
 
     let stdin = tokio::io::stdin();
     let mut lines = BufReader::new(stdin).lines();

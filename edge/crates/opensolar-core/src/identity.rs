@@ -43,13 +43,28 @@ impl DeviceIdentity {
         }
         let signing_key = SigningKey::generate(&mut OsRng);
         let encoded = B64.encode(signing_key.to_bytes());
-        std::fs::write(key_path, encoded)
-            .with_context(|| format!("Failed writing device key {}", key_path.display()))?;
-
-        #[cfg(unix)]
+        // Mode 0600 from creation (audit 1.10), tightened on the open
+        // handle before key bytes land — no 0644 window.
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(key_path, std::fs::Permissions::from_mode(0o600));
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts
+                .open(key_path)
+                .with_context(|| format!("Failed writing device key {}", key_path.display()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                    .with_context(|| format!("Failed chmod 0600 {}", key_path.display()))?;
+            }
+            file.write_all(encoded.as_bytes())
+                .with_context(|| format!("Failed writing device key {}", key_path.display()))?;
         }
 
         let public_key_str = format_public_key(&signing_key.verifying_key());

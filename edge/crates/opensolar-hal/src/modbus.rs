@@ -28,20 +28,38 @@ fn next_tx_id() -> u16 {
     }
 }
 
-fn tcp_pool_slot(key: &str) -> Arc<AsyncMutex<Option<TcpStream>>> {
-    let map_lock = TCP_POOL.get_or_init(|| StdMutex::new(HashMap::new()));
+/// Audit 1.9: connection pools and bus locks are capped. Idle
+/// entries (disconnected slot / unlocked bus, held only by the map)
+/// are evicted first; a pool at cap with every slot busy hands out
+/// an unpooled slot instead of growing — the connection still works,
+/// it just is not cached.
+pub const MAX_MODBUS_POOL_ENTRIES: usize = 64;
+
+fn pool_slot<T>(pool: &'static ConnPool<T>, key: &str) -> ConnSlot<T> {
+    let map_lock = pool.get_or_init(|| StdMutex::new(HashMap::new()));
     let mut map = map_lock.lock().unwrap();
-    map.entry(key.to_string())
-        .or_insert_with(|| Arc::new(AsyncMutex::new(None)))
-        .clone()
+    if let Some(slot) = map.get(key) {
+        return slot.clone();
+    }
+    if map.len() >= MAX_MODBUS_POOL_ENTRIES {
+        map.retain(|_, slot| {
+            Arc::strong_count(slot) > 1 || slot.try_lock().map(|g| g.is_some()).unwrap_or(true)
+        });
+    }
+    if map.len() >= MAX_MODBUS_POOL_ENTRIES {
+        return Arc::new(AsyncMutex::new(None)); // unpooled, bounded
+    }
+    let slot = Arc::new(AsyncMutex::new(None));
+    map.insert(key.to_string(), slot.clone());
+    slot
+}
+
+fn tcp_pool_slot(key: &str) -> Arc<AsyncMutex<Option<TcpStream>>> {
+    pool_slot(&TCP_POOL, key)
 }
 
 fn serial_pool_slot(key: &str) -> Arc<AsyncMutex<Option<SerialStream>>> {
-    let map_lock = SERIAL_POOL.get_or_init(|| StdMutex::new(HashMap::new()));
-    let mut map = map_lock.lock().unwrap();
-    map.entry(key.to_string())
-        .or_insert_with(|| Arc::new(AsyncMutex::new(None)))
-        .clone()
+    pool_slot(&SERIAL_POOL, key)
 }
 
 /// Quiet-line bus arbitrator that serializes Modbus reads and verified writes per physical bus
@@ -70,6 +88,13 @@ impl BusArbitrator {
         let key = Self::bus_key(transport);
         let mutex = {
             let mut map = self.locks.lock().unwrap();
+            if !map.contains_key(&key) && map.len() >= MAX_MODBUS_POOL_ENTRIES {
+                // Evict idle bus locks (audit 1.9). A lock in use is
+                // never evicted: splitting one bus across two mutexes
+                // would break serialization. If every lock is busy
+                // the map grows by the concurrent-bus count only.
+                map.retain(|_, m| Arc::strong_count(m) > 1 || m.try_lock().is_err());
+            }
             map.entry(key)
                 .or_insert_with(|| Arc::new(AsyncMutex::new(())))
                 .clone()
@@ -855,7 +880,11 @@ async fn handle_server_pdu(pdu: &[u8], bank: &Arc<RwLock<RegisterBank>>) -> Vec<
             let start = u16::from_be_bytes([pdu[1], pdu[2]]);
             let count = u16::from_be_bytes([pdu[3], pdu[4]]);
             let byte_count = pdu[5] as usize;
-            if count == 0 || count > 123 || byte_count != (count as usize * 2) || pdu.len() < 6 + byte_count {
+            if count == 0
+                || count > 123
+                || byte_count != (count as usize * 2)
+                || pdu.len() < 6 + byte_count
+            {
                 return vec![fc | 0x80, 0x03];
             }
             let mut guard = bank.write().await;
@@ -901,36 +930,32 @@ mod tests {
             port,
             unit_id: 1,
         };
-        let (in_regs, _) =
-            read_registers(&transport, RegisterSpace::Input, 100, 2, 1000, 0)
-                .await
-                .unwrap();
+        let (in_regs, _) = read_registers(&transport, RegisterSpace::Input, 100, 2, 1000, 0)
+            .await
+            .unwrap();
         assert_eq!(in_regs, vec![2405, 6000]);
 
-        let (hold_regs, _) =
-            read_registers(&transport, RegisterSpace::Holding, 200, 1, 1000, 0)
-                .await
-                .unwrap();
+        let (hold_regs, _) = read_registers(&transport, RegisterSpace::Holding, 200, 1, 1000, 0)
+            .await
+            .unwrap();
         assert_eq!(hold_regs, vec![82]);
 
         // FC 0x06 single write + readback
         write_holding_register(&transport, 200, 95, 1000, 0)
             .await
             .unwrap();
-        let (verify1, _) =
-            read_registers(&transport, RegisterSpace::Holding, 200, 1, 1000, 0)
-                .await
-                .unwrap();
+        let (verify1, _) = read_registers(&transport, RegisterSpace::Holding, 200, 1, 1000, 0)
+            .await
+            .unwrap();
         assert_eq!(verify1, vec![95]);
 
         // FC 0x10 multi-register write + readback
         write_holding_registers(&transport, 300, &[0x0001, 0x2345], 1000, 0)
             .await
             .unwrap();
-        let (verify2, _) =
-            read_registers(&transport, RegisterSpace::Holding, 300, 2, 1000, 0)
-                .await
-                .unwrap();
+        let (verify2, _) = read_registers(&transport, RegisterSpace::Holding, 300, 2, 1000, 0)
+            .await
+            .unwrap();
         assert_eq!(verify2, vec![0x0001, 0x2345]);
     }
 
@@ -1353,5 +1378,18 @@ mod tests {
             msg.contains("expected unit 1"),
             "names the expectation: {msg}"
         );
+    }
+    #[test]
+    fn modbus_pool_is_capped_and_evicts_idle() {
+        static TEST_POOL: ConnPool<u8> = OnceLock::new();
+        for i in 0..(MAX_MODBUS_POOL_ENTRIES + 20) {
+            let _ = pool_slot(&TEST_POOL, &format!("tcp:10.0.0.{i}:502"));
+        }
+        let len = TEST_POOL.get().unwrap().lock().unwrap().len();
+        assert!(len <= MAX_MODBUS_POOL_ENTRIES, "pool len {len}");
+        // Same key returns the same slot.
+        let a = pool_slot(&TEST_POOL, "tcp:10.0.0.1:502");
+        let b = pool_slot(&TEST_POOL, "tcp:10.0.0.1:502");
+        assert!(Arc::ptr_eq(&a, &b));
     }
 }

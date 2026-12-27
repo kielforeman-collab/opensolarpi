@@ -304,7 +304,9 @@ impl VoiceConfig {
                 self.daemon_url = v;
             }
         }
-        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_DAEMON_TOKEN") {
+        if let Ok(v) = std::env::var("OPENSOLAR_VOICE_DAEMON_TOKEN")
+            .or_else(|_| std::env::var("OPENSOLAR_DAEMON_TOKEN"))
+        {
             if !v.is_empty() {
                 self.daemon_token = Some(v);
             }

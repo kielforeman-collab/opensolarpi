@@ -54,10 +54,9 @@ struct Args {
     #[arg(long)]
     daemon_url: Option<String>,
 
-    /// Edge admin token passed to the MCP server (also OPENSOLAR_DAEMON_TOKEN).
-    #[arg(long)]
-    daemon_token: Option<String>,
-
+    // No --daemon-token flag: argv leaks via ps (audit 1.10). The
+    // token comes from OPENSOLAR_DAEMON_TOKEN /
+    // OPENSOLAR_VOICE_DAEMON_TOKEN env or the config file.
     /// MCP server binary (default: opensolarpi-mcp-server on PATH).
     #[arg(long)]
     mcp_server: Option<String>,
@@ -122,9 +121,6 @@ async fn main() -> Result<()> {
     }
     if let Some(u) = &args.daemon_url {
         config.daemon_url = u.clone();
-    }
-    if let Some(t) = &args.daemon_token {
-        config.daemon_token = Some(t.clone());
     }
     if let Some(m) = &args.mcp_server {
         config.mcp_server_binary = m.clone();

@@ -77,7 +77,8 @@ impl McpClient {
         let mut cmd = Command::new(server_binary);
         cmd.arg("--daemon-url").arg(daemon_url);
         if let Some(t) = daemon_token {
-            cmd.arg("--daemon-token").arg(t);
+            // Env, never argv (audit 1.10: ps / /proc cmdline leak).
+            cmd.env("OPENSOLAR_DAEMON_TOKEN", t);
         }
         let mut child = cmd
             .stdin(Stdio::piped())

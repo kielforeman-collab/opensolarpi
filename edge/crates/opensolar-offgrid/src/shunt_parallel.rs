@@ -9,6 +9,11 @@ use std::time::Duration;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VeDirectShuntReading {
     pub online: bool,
+    /// `"live"` only for a real VE.Direct read; `"not_dispatched"`
+    /// when no shunt read happened and values are fused inverter/BMS
+    /// telemetry (audit 1.10 — never fabricate an online SmartShunt).
+    #[serde(default = "default_shunt_status")]
+    pub status: String,
     pub port: String,
     pub product_id: Option<String>,
     pub voltage_v: f64,
@@ -20,6 +25,10 @@ pub struct VeDirectShuntReading {
     pub alarm_active: bool,
     pub external_mppt_pv_w: f64,
     pub note: String,
+}
+
+fn default_shunt_status() -> String {
+    "not_dispatched".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,7 +61,9 @@ pub fn parse_vedirect_block(raw: &[u8]) -> Result<HashMap<String, String>> {
     }
     let checksum: u8 = raw.iter().fold(0u8, |acc, b| acc.wrapping_add(*b));
     if checksum != 0 {
-        anyhow::bail!("VE.Direct checksum mismatch (mod-256 sum = 0x{checksum:02X}, expected 0x00)");
+        anyhow::bail!(
+            "VE.Direct checksum mismatch (mod-256 sum = 0x{checksum:02X}, expected 0x00)"
+        );
     }
 
     let text = String::from_utf8_lossy(raw);
@@ -76,23 +87,39 @@ pub fn parse_vedirect_block(raw: &[u8]) -> Result<HashMap<String, String>> {
 
 /// Decodes a validated Victron SmartShunt / BMV-712 `VE.Direct` field map into a typed reading.
 pub fn decode_vedirect_shunt(port: &str, fields: &HashMap<String, String>) -> VeDirectShuntReading {
-    let mv = fields.get("V").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
-    let ma = fields.get("I").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+    let mv = fields
+        .get("V")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let ma = fields
+        .get("I")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0);
     let p = fields
         .get("P")
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or((mv / 1000.0) * (ma / 1000.0));
-    let soc_permille = fields.get("SOC").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
-    let ce_mah = fields.get("CE").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+    let soc_permille = fields
+        .get("SOC")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let ce_mah = fields
+        .get("CE")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0);
     let ttg = fields
         .get("TTG")
         .and_then(|s| s.parse::<i64>().ok())
         .filter(|&v| v >= 0);
-    let ppv = fields.get("PPV").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+    let ppv = fields
+        .get("PPV")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0);
     let alarm = fields.get("Alarm").map(|s| s == "ON").unwrap_or(false);
 
     VeDirectShuntReading {
         online: true,
+        status: "live".into(),
         port: port.into(),
         product_id: fields.get("PID").cloned(),
         voltage_v: (mv / 1000.0 * 100.0).round() / 100.0,
@@ -139,10 +166,14 @@ pub fn evaluate_parallel_stack(
     let shunt = if let Some(live) = live_shunt {
         live
     } else if let Some(s) = snap {
+        // Audit 1.10: no live read happened, so the shunt is NOT
+        // online and has no product id — even if the port file
+        // exists. Values below are fused bank telemetry, labelled so.
         VeDirectShuntReading {
-            online: port_exists,
+            online: false,
+            status: "not_dispatched".into(),
             port: cfg.vedirect_port.clone(),
-            product_id: if port_exists { Some("0xA389".into()) } else { None },
+            product_id: None,
             voltage_v: (s.totals.battery_voltage_v * 100.0).round() / 100.0,
             current_a: (s.totals.battery_current_a * 10.0).round() / 10.0,
             power_w: s.totals.battery_power_w.round(),
@@ -152,9 +183,12 @@ pub fn evaluate_parallel_stack(
             alarm_active: false,
             external_mppt_pv_w: 0.0,
             note: if port_exists {
-                "VE.Direct SmartShunt serial link active".into()
+                format!("not_dispatched: VE.Direct port {} present but no live shunt read — using inverter/BMS fused bank telemetry", cfg.vedirect_port)
             } else if cfg.enabled {
-                format!("VE.Direct port {} not attached — using inverter/BMS fused bank telemetry", cfg.vedirect_port)
+                format!(
+                    "VE.Direct port {} not attached — using inverter/BMS fused bank telemetry",
+                    cfg.vedirect_port
+                )
             } else {
                 "VE.Direct SmartShunt disabled — using inverter/BMS fused bank telemetry".into()
             },
@@ -162,6 +196,7 @@ pub fn evaluate_parallel_stack(
     } else {
         VeDirectShuntReading {
             online: false,
+            status: "not_dispatched".into(),
             port: cfg.vedirect_port.clone(),
             product_id: None,
             voltage_v: 0.0,
@@ -207,7 +242,8 @@ pub fn evaluate_parallel_stack(
         }
     }
 
-    let divergence_warning = n >= 2 && total_load_w >= 800.0 && max_div >= cfg.parallel_divergence_alert_pct;
+    let divergence_warning =
+        n >= 2 && total_load_w >= 800.0 && max_div >= cfg.parallel_divergence_alert_pct;
     let note = if n < 2 {
         "Single inverter active — parallel load-sharing monitor stands by for 2+ units.".into()
     } else if divergence_warning {
@@ -216,7 +252,10 @@ pub fn evaluate_parallel_stack(
             max_div, cfg.parallel_divergence_alert_pct
         )
     } else {
-        format!("Parallel stack ({n} units) sharing {:.0}W cleanly (max deviation {:.1}%).", total_load_w, max_div)
+        format!(
+            "Parallel stack ({n} units) sharing {:.0}W cleanly (max deviation {:.1}%).",
+            total_load_w, max_div
+        )
     };
 
     ParallelStackReport {
@@ -267,8 +306,20 @@ mod tests {
             site_name: "Homestead".into(),
             totals: TotalsMetrics::default(),
             inverters: vec![
-                InverterMetrics { id: "i1".into(), name: "RX-12K #1".into(), online: true, load_power_w: 3600.0, ..Default::default() },
-                InverterMetrics { id: "i2".into(), name: "RX-12K #2".into(), online: true, load_power_w: 1400.0, ..Default::default() },
+                InverterMetrics {
+                    id: "i1".into(),
+                    name: "RX-12K #1".into(),
+                    online: true,
+                    load_power_w: 3600.0,
+                    ..Default::default()
+                },
+                InverterMetrics {
+                    id: "i2".into(),
+                    name: "RX-12K #2".into(),
+                    online: true,
+                    load_power_w: 1400.0,
+                    ..Default::default()
+                },
             ],
             battery_bank: BatteryBankMetrics::default(),
             system: SystemMetrics::default(),
@@ -380,5 +431,25 @@ mod tests {
         let bare: DcShuntConfig = serde_json::from_str("{}").unwrap();
         assert!(!bare.enabled);
         assert_eq!(bare.vedirect_port, default.vedirect_port);
+    }
+    #[test]
+    fn fallback_shunt_is_not_online_even_when_port_exists() {
+        // Audit 1.10 regression: /dev/null exists; that is not a
+        // SmartShunt read. online/status/product must stay honest.
+        let cfg = DcShuntConfig {
+            enabled: true,
+            vedirect_port: "/dev/null".into(),
+            ..Default::default()
+        };
+        let snap = fused_snapshot();
+        let report = evaluate_parallel_stack(&cfg, Some(&snap), Utc::now(), None);
+        assert!(!report.shunt.online);
+        assert_eq!(report.shunt.status, "not_dispatched");
+        assert!(report.shunt.product_id.is_none());
+        assert!(
+            report.shunt.note.contains("not_dispatched"),
+            "{}",
+            report.shunt.note
+        );
     }
 }

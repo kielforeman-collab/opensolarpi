@@ -9,6 +9,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+/// Audit 1.9 caps for EEPROM-guard maps: daily counters keep only
+/// today; last-write keeps 30 days and at most this many entries.
+pub const MAX_EEPROM_GUARD_ENTRIES: usize = 4096;
+pub const MAX_DEVICE_WRITE_LOCKS: usize = 256;
+
 #[derive(Default)]
 struct EepromGuardState {
     /// (device_id, setting_key) -> last actual hardware write Instant
@@ -37,6 +42,44 @@ pub struct WritePipeline {
     device_write_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
+impl EepromGuardState {
+    /// Prune stale entries (audit 1.9): daily maps keep only
+    /// `today`; last_write drops entries older than 30 days and
+    /// evicts oldest beyond the cap. Cooldowns are far shorter than
+    /// 30 days, so pruning never lifts an active cooldown.
+    fn prune(&mut self, today: &str) {
+        self.daily_setting_writes.retain(|(d, _, _), _| d == today);
+        self.daily_device_writes.retain(|(d, _), _| d == today);
+        let cutoff = Duration::from_secs(30 * 24 * 3600);
+        self.last_write.retain(|_, t| t.elapsed() < cutoff);
+        while self.last_write.len() > MAX_EEPROM_GUARD_ENTRIES {
+            let Some(oldest) = self
+                .last_write
+                .iter()
+                .min_by_key(|(_, t)| **t)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.last_write.remove(&oldest);
+        }
+        // Daily maps are bounded by devices x settings for one day;
+        // still hard-cap against seeded garbage.
+        while self.daily_setting_writes.len() > MAX_EEPROM_GUARD_ENTRIES {
+            let Some(k) = self.daily_setting_writes.keys().next().cloned() else {
+                break;
+            };
+            self.daily_setting_writes.remove(&k);
+        }
+        while self.daily_device_writes.len() > MAX_EEPROM_GUARD_ENTRIES {
+            let Some(k) = self.daily_device_writes.keys().next().cloned() else {
+                break;
+            };
+            self.daily_device_writes.remove(&k);
+        }
+    }
+}
+
 impl WritePipeline {
     pub fn new(arbitrator: BusArbitrator) -> Self {
         Self {
@@ -49,6 +92,11 @@ impl WritePipeline {
     async fn lock_device_writes(&self, device_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let mutex = {
             let mut map = self.device_write_locks.lock().unwrap();
+            // Audit 1.9: drop idle locks (only the map holds them)
+            // once the map grows past the cap.
+            if map.len() > MAX_DEVICE_WRITE_LOCKS {
+                map.retain(|id, m| id == device_id || Arc::strong_count(m) > 1);
+            }
             map.entry(device_id.to_string())
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
                 .clone()
@@ -64,6 +112,7 @@ impl WritePipeline {
     pub fn seed_daily_write_counts(&self, counts: Vec<(String, String, u32)>) {
         let today = Utc::now().format("%Y-%m-%d").to_string();
         let mut g = self.guard.lock().unwrap();
+        g.prune(&today);
         for (dev_id, key, cnt) in counts {
             *g.daily_setting_writes
                 .entry((today.clone(), dev_id.clone(), key))
@@ -468,6 +517,7 @@ impl WritePipeline {
         // Record EEPROM write immediately after transmission
         {
             let mut g = self.guard.lock().unwrap();
+            g.prune(&today);
             g.last_write
                 .insert((dev.id.clone(), setting.key.clone()), Instant::now());
             *g.daily_setting_writes
@@ -940,5 +990,23 @@ mod tests {
         assert_eq!(r2.previous_value, Some(1.0));
         assert_eq!(r2.verified_value, Some(2.0));
         assert_eq!(bank.read().await.holding.get(&13895), Some(&2));
+    }
+    #[test]
+    fn eeprom_guard_prunes_stale_days_and_caps_entries() {
+        let mut g = EepromGuardState::default();
+        g.daily_setting_writes
+            .insert(("2020-01-01".into(), "dev".into(), "k".into()), 5);
+        g.daily_device_writes
+            .insert(("2020-01-01".into(), "dev".into()), 5);
+        g.daily_setting_writes
+            .insert(("2026-12-27".into(), "dev".into(), "k".into()), 2);
+        for i in 0..(MAX_EEPROM_GUARD_ENTRIES + 5) {
+            g.last_write
+                .insert((format!("dev-{i}"), "k".into()), Instant::now());
+        }
+        g.prune("2026-12-27");
+        assert_eq!(g.daily_setting_writes.len(), 1);
+        assert!(g.daily_device_writes.is_empty());
+        assert!(g.last_write.len() <= MAX_EEPROM_GUARD_ENTRIES);
     }
 }

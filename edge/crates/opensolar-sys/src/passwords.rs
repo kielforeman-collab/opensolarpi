@@ -146,18 +146,33 @@ pub fn hotspot_password_is_default(data_dir: &Path) -> bool {
     !hotspot_password_path(data_dir).exists()
 }
 
+/// Write a secret file with mode 0600 FROM CREATION (audit 1.10):
+/// `OpenOptionsExt::mode(0o600)` on create, and for a pre-existing
+/// looser file, tighten via the open handle BEFORE any secret bytes
+/// are written — no 0644 window, no TOCTOU chmod-after-write race.
 fn write_secret_file_0600(path: &Path, content: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("Failed creating {}", parent.display()))?;
     }
-    std::fs::write(path, format!("{content}\n"))
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(path)
         .with_context(|| format!("Failed writing {}", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("Failed chmod 0600 {}", path.display()))?;
     }
+    file.write_all(format!("{content}\n").as_bytes())
+        .with_context(|| format!("Failed writing {}", path.display()))?;
     Ok(())
 }
 
@@ -332,6 +347,28 @@ mod tests {
             "expected Unavailable, got {err}"
         );
         assert!(err.to_string().contains("not available on this install"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secret_file_created_0600_and_loose_existing_tightened() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "osp_secret_{}_{}",
+            std::process::id(),
+            uuid_simple()
+        ));
+        let path = dir.join("sys/hotspot-password");
+        write_secret_file_0600(&path, "s3cret-psk").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "created mode {mode:o}");
+        // Pre-existing loose file must be tightened before new secret.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_secret_file_0600(&path, "new-psk").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "tightened mode {mode:o}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "new-psk");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn uuid_simple() -> String {
