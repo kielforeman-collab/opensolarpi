@@ -176,6 +176,9 @@ fn write_secret_file_0600(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
+// Kept for the hotspot provisioning flow (Phase 3.1: no deletions
+// to satisfy a lint); currently uncalled.
+#[allow(dead_code)]
 fn nmcli_connection_exists(name: &str) -> bool {
     Command::new("nmcli")
         .args(["-t", "-f", "NAME", "connection", "show"])
@@ -189,6 +192,9 @@ fn nmcli_connection_exists(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+// Kept for the hotspot provisioning flow (Phase 3.1: no deletions
+// to satisfy a lint); currently uncalled.
+#[allow(dead_code)]
 fn nmcli_connection_active(name: &str) -> bool {
     Command::new("nmcli")
         .args(["-t", "-f", "NAME", "connection", "show", "--active"])

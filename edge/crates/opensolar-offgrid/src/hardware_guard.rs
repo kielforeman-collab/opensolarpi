@@ -159,7 +159,8 @@ impl SocketCanHandle {
             return Err(std::io::Error::last_os_error());
         }
 
-        let fd = unsafe { libc::socket(libc::AF_CAN, libc::SOCK_RAW | libc::SOCK_CLOEXEC, CAN_RAW) };
+        let fd =
+            unsafe { libc::socket(libc::AF_CAN, libc::SOCK_RAW | libc::SOCK_CLOEXEC, CAN_RAW) };
         if fd < 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -573,10 +574,8 @@ mod tests {
 
     #[test]
     fn watchdog_opens_once_writes_keepalive_bytes_and_magic_closes_on_shutdown() {
-        let tmp_wd = std::env::temp_dir().join(format!(
-            "osp_watchdog_test_{}.dev",
-            std::process::id()
-        ));
+        let tmp_wd =
+            std::env::temp_dir().join(format!("osp_watchdog_test_{}.dev", std::process::id()));
         // Create writable file simulating /dev/watchdog
         std::fs::write(&tmp_wd, b"").unwrap();
 

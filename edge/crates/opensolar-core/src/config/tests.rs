@@ -86,6 +86,7 @@ pub(super) fn ota_mldsa87_default_key_tracks_build_env() {
     }
 }
 #[test]
+#[allow(clippy::field_reassign_with_default)] // mutate one bound at a time
 pub(super) fn settings_bounds_accept_defaults_and_boundaries() {
     // Factory defaults must always be inside the enforced bounds,
     // or a fresh install could not save its own Settings.
@@ -104,7 +105,8 @@ pub(super) fn settings_bounds_accept_defaults_and_boundaries() {
 pub(super) fn settings_bounds_reject_out_of_range_values() {
     // One representative rejection per bound family, each naming
     // the offending field so the UI/API error is actionable.
-    let cases: Vec<(&str, Box<dyn Fn(&mut AppConfig)>)> = vec![
+    type Mutator = Box<dyn Fn(&mut AppConfig)>;
+    let cases: Vec<(&str, Mutator)> = vec![
         ("tz_offset_hours", Box::new(|c| c.tz_offset_hours = 15)),
         ("tz_offset_hours", Box::new(|c| c.tz_offset_hours = -13)),
         ("mqtt.port", Box::new(|c| c.mqtt.port = 0)),

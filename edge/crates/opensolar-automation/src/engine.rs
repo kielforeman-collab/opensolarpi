@@ -649,7 +649,7 @@ mod tests {
         // t=0: SOC=18% starts dwell timer (not triggered yet)
         let ev0 = engine.evaluate_tick(
             t0,
-            &[rule.clone()],
+            std::slice::from_ref(&rule),
             &make_snap(t0, 18.0, true),
             None,
             &tariff,
@@ -662,7 +662,7 @@ mod tests {
         let t5 = t0 + chrono::Duration::seconds(5);
         let ev5 = engine.evaluate_tick(
             t5,
-            &[rule.clone()],
+            std::slice::from_ref(&rule),
             &make_snap(t5, 18.0, true),
             None,
             &tariff,
@@ -675,7 +675,7 @@ mod tests {
         let t11 = t0 + chrono::Duration::seconds(11);
         let ev11 = engine.evaluate_tick(
             t11,
-            &[rule.clone()],
+            std::slice::from_ref(&rule),
             &make_snap(t11, 18.0, true),
             None,
             &tariff,
@@ -689,7 +689,7 @@ mod tests {
         let t20 = t0 + chrono::Duration::seconds(20);
         let ev20 = engine.evaluate_tick(
             t20,
-            &[rule.clone()],
+            std::slice::from_ref(&rule),
             &make_snap(t20, 23.0, true),
             None,
             &tariff,

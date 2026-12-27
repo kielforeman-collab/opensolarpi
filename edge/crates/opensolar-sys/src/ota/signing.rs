@@ -116,7 +116,7 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 /// Decode a hex string into bytes (odd length or non-hex input errors).
 pub fn hex_decode(hex: &str) -> Result<Vec<u8>> {
     let hex = hex.trim();
-    if hex.len() % 2 != 0 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+    if !hex.len().is_multiple_of(2) || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         anyhow::bail!("Invalid hex string (must be even-length hex)");
     }
     let mut out = Vec::with_capacity(hex.len() / 2);

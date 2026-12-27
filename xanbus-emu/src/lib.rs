@@ -194,8 +194,9 @@ fn put_str(dst: &mut [u8], s: &str) {
     dst[..n].copy_from_slice(&bytes[..n]);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OpState {
+    #[default]
     Operating,
     Standby,
 }
@@ -212,12 +213,6 @@ pub struct Emulator {
     pub seq: u8,
     /// Send ISO ACK for config writes. Framing UNVERIFIED; off default.
     pub ack_writes: bool,
-}
-
-impl Default for OpState {
-    fn default() -> Self {
-        OpState::Operating
-    }
 }
 
 impl Emulator {
@@ -293,7 +288,7 @@ impl Emulator {
             }
             let requested = u32::from_le_bytes([frame.data[0], frame.data[1], frame.data[2], 0]);
             self.requested_pgns.push(requested);
-            let addressed = h.destination_address.map_or(true, |d| d == sa || d == 0xFF);
+            let addressed = h.destination_address.is_none_or(|d| d == sa || d == 0xFF);
             if !addressed {
                 return Vec::new();
             }
@@ -336,6 +331,7 @@ impl Emulator {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)] // test setup mutates Default values
 mod tests {
     use super::*;
     use xanbus_scanner::decode::parse_address_claim;

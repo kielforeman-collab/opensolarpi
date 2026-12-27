@@ -544,7 +544,7 @@ pub async fn post_detection_confirm(
     }
     state.config.store(new_cfg);
     *state.settings_cache.write().await = None;
-    let ags_prefill = ags_dry_contact_prefill(&profile, &device.id);
+    let ags_prefill = ags_dry_contact_prefill(profile, &device.id);
     (
         StatusCode::CREATED,
         Json(DetectionConfirmResponse {
@@ -560,7 +560,7 @@ pub async fn post_detection_confirm(
 /// rows (Phase 3 #19): one per device whose map a scan matched, with
 /// the evidence the scan produced. Each row carries `current`: true
 /// only while the device still exists in config with the same profile
-/// + transport the scan saw (a profile swap or transport edit voids
+/// and transport the scan saw (a profile swap or transport edit voids
 /// the row — the device must be re-scanned). The shipped profile YAML
 /// is never touched; these rows are the per-device verification state.
 pub async fn get_profile_verifications(State(state): State<Arc<SharedState>>) -> impl IntoResponse {

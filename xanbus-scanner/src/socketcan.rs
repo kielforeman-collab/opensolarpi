@@ -119,41 +119,39 @@ impl CaptureSource for SocketCanSource {
             }
             return Err(e);
         }
-        loop {
-            let mut raw = CanFrame::default();
-            // SAFETY: raw is a valid can_frame-sized buffer.
-            let n = unsafe {
-                libc::read(
-                    self.fd,
-                    &mut raw as *mut CanFrame as *mut libc::c_void,
-                    std::mem::size_of::<CanFrame>(),
-                )
-            };
-            if n < 0 {
-                let e = io::Error::last_os_error();
-                if e.kind() == io::ErrorKind::Interrupted {
-                    return Ok(Poll::Timeout);
-                }
-                return Err(e);
+        let mut raw = CanFrame::default();
+        // SAFETY: raw is a valid can_frame-sized buffer.
+        let n = unsafe {
+            libc::read(
+                self.fd,
+                &mut raw as *mut CanFrame as *mut libc::c_void,
+                std::mem::size_of::<CanFrame>(),
+            )
+        };
+        if n < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                return Ok(Poll::Timeout);
             }
-            if (n as usize) < std::mem::size_of::<CanFrame>() {
-                return Ok(Poll::Timeout); // short read
-            }
-            if raw.can_id & CAN_ERR_FLAG != 0 {
-                return Ok(Poll::Timeout); // error frame, not bus traffic
-            }
-            if raw.can_id & CAN_RTR_FLAG != 0 {
-                return Ok(Poll::Timeout); // remote-request frame
-            }
-            if raw.can_id & CAN_EFF_FLAG == 0 {
-                return Ok(Poll::Timeout); // 11-bit frame: not Xanbus
-            }
-            let id = raw.can_id & 0x1FFF_FFFF;
-            let len = (raw.len as usize).min(8);
-            let frame = Frame::now(id, raw.data[..len].to_vec())
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-            return Ok(Poll::Frame(frame));
+            return Err(e);
         }
+        if (n as usize) < std::mem::size_of::<CanFrame>() {
+            return Ok(Poll::Timeout); // short read
+        }
+        if raw.can_id & CAN_ERR_FLAG != 0 {
+            return Ok(Poll::Timeout); // error frame, not bus traffic
+        }
+        if raw.can_id & CAN_RTR_FLAG != 0 {
+            return Ok(Poll::Timeout); // remote-request frame
+        }
+        if raw.can_id & CAN_EFF_FLAG == 0 {
+            return Ok(Poll::Timeout); // 11-bit frame: not Xanbus
+        }
+        let id = raw.can_id & 0x1FFF_FFFF;
+        let len = (raw.len as usize).min(8);
+        let frame = Frame::now(id, raw.data[..len].to_vec())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        Ok(Poll::Frame(frame))
     }
 
     fn describe(&self) -> String {

@@ -408,7 +408,7 @@ pub fn decode_base64(s: &str) -> Option<Vec<u8>> {
             acc <<= 6;
             if b == b'=' {
                 // Padding only in the final chunk's last two slots.
-                if chunk.as_ptr() as usize != bytes[bytes.len() - 4..].as_ptr() as usize || i < 2 {
+                if !std::ptr::eq(chunk.as_ptr(), bytes[bytes.len() - 4..].as_ptr()) || i < 2 {
                     return None;
                 }
             } else {

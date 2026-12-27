@@ -59,7 +59,6 @@ pub struct ApplianceConfig {
 /// `deploy/ota-mldsa87-public-key.hex`) when building the Pi image / RPM /
 /// Windows binaries, so shipped daemons trust official releases out of the
 /// box. Unset in dev/test builds -> None -> OTA apply fails closed.
-
 impl Default for ApplianceConfig {
     fn default() -> Self {
         Self {

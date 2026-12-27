@@ -82,7 +82,7 @@ pub(super) fn decrypt_backup_v3(
             .context("Truncated v3 backup frame")?;
         mac.update(&len_buf);
         let ct_len = u32::from_le_bytes(len_buf) as usize;
-        if ct_len < 16 || ct_len > V3_CHUNK_PLAINTEXT + 16 {
+        if !(16..=V3_CHUNK_PLAINTEXT + 16).contains(&ct_len) {
             anyhow::bail!("Invalid v3 backup chunk length {ct_len} — corrupted file");
         }
         if offset + 4 + ct_len as u64 > frames_end {

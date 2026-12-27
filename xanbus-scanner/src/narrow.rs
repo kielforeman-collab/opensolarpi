@@ -798,6 +798,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::identity_op)] // explicit 0x00 source-address field
     fn single_frame_pgn_passes_through_and_short_payloads_reject() {
         let id = (6 << 26) | (0x1F809 << 8) | 0x00;
         let mut r = Reassembler::new();

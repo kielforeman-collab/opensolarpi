@@ -446,6 +446,7 @@ pub async fn dispatch_meshtastic(
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)] // test setup mutates Default configs
 mod tests {
     use super::*;
 

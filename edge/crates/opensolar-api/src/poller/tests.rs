@@ -1,5 +1,16 @@
 #[allow(unused_imports)]
 use super::*;
+use crate::state::ConfigCell;
+use opensolar_automation::AutomationEngine;
+use opensolar_core::AppConfig;
+use opensolar_drivers::WritePipeline;
+use opensolar_offgrid::{
+    AgsController, HardwareGuardEngine, LocalAlertManager, OffGridLoadManager, VirtualCanBmsEngine,
+};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU16};
+use std::sync::Mutex as StdMutex;
+use tokio::sync::{broadcast, RwLock};
 
 pub(super) async fn spawn_delayed_modbus_tcp(first_req_delay: Duration) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -110,19 +121,21 @@ pub(super) async fn refresh_settings_cache_preserves_last_good_values_on_modbus_
     let dead_port = closed_listener.local_addr().unwrap().port();
     drop(closed_listener);
 
-    let mut cfg = AppConfig::default();
-    cfg.devices = vec![DeviceConfig {
-        id: "inv_1".into(),
-        name: "RUiXU RX-12K".into(),
-        profile_id: "ruixu_rx12k_saj_h2".into(),
-        enabled: true,
-        allow_writes: false,
-        transport: TransportConfig::ModbusTcp {
-            host: "127.0.0.1".into(),
-            port: dead_port,
-            unit_id: 1,
-        },
-    }];
+    let cfg = AppConfig {
+        devices: vec![DeviceConfig {
+            id: "inv_1".into(),
+            name: "RUiXU RX-12K".into(),
+            profile_id: "ruixu_rx12k_saj_h2".into(),
+            enabled: true,
+            allow_writes: false,
+            transport: TransportConfig::ModbusTcp {
+                host: "127.0.0.1".into(),
+                port: dead_port,
+                unit_id: 1,
+            },
+        }],
+        ..AppConfig::default()
+    };
 
     let (tx, _) = broadcast::channel(8);
     let (mqtt_pub_tx, _rx) = mpsc::channel(8);

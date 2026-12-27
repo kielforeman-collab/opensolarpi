@@ -74,46 +74,47 @@ impl AppConfig {
     /// The battery pack uses the dedicated `ruixu_rxlfp48100` profile;
     /// its register map is still unverified for this pack (Phase 3 #19).
     pub fn sim_rig() -> Self {
-        let mut cfg = Self::default();
-        cfg.devices = vec![
-            DeviceConfig {
-                id: "inverter_1".into(),
-                name: "RUiXU RX-12K".into(),
-                profile_id: "ruixu_rx12k_saj_h2".into(),
-                enabled: true,
-                allow_writes: true,
-                transport: TransportConfig::ModbusTcp {
-                    host: "127.0.0.1".into(),
-                    port: 15020,
-                    unit_id: 1,
+        Self {
+            devices: vec![
+                DeviceConfig {
+                    id: "inverter_1".into(),
+                    name: "RUiXU RX-12K".into(),
+                    profile_id: "ruixu_rx12k_saj_h2".into(),
+                    enabled: true,
+                    allow_writes: true,
+                    transport: TransportConfig::ModbusTcp {
+                        host: "127.0.0.1".into(),
+                        port: 15020,
+                        unit_id: 1,
+                    },
                 },
-            },
-            DeviceConfig {
-                id: "inverter_2".into(),
-                name: "EG4 12000XP".into(),
-                profile_id: "eg4_12000xp_luxpower".into(),
-                enabled: true,
-                allow_writes: true,
-                transport: TransportConfig::ModbusTcp {
-                    host: "127.0.0.1".into(),
-                    port: 15021,
-                    unit_id: 1,
+                DeviceConfig {
+                    id: "inverter_2".into(),
+                    name: "EG4 12000XP".into(),
+                    profile_id: "eg4_12000xp_luxpower".into(),
+                    enabled: true,
+                    allow_writes: true,
+                    transport: TransportConfig::ModbusTcp {
+                        host: "127.0.0.1".into(),
+                        port: 15021,
+                        unit_id: 1,
+                    },
                 },
-            },
-            DeviceConfig {
-                id: "battery_1".into(),
-                name: "RUiXU RX-LFP48100 Pack 1".into(),
-                profile_id: "ruixu_rxlfp48100".into(),
-                enabled: true,
-                allow_writes: false,
-                transport: TransportConfig::ModbusTcp {
-                    host: "127.0.0.1".into(),
-                    port: 15022,
-                    unit_id: 1,
+                DeviceConfig {
+                    id: "battery_1".into(),
+                    name: "RUiXU RX-LFP48100 Pack 1".into(),
+                    profile_id: "ruixu_rxlfp48100".into(),
+                    enabled: true,
+                    allow_writes: false,
+                    transport: TransportConfig::ModbusTcp {
+                        host: "127.0.0.1".into(),
+                        port: 15022,
+                        unit_id: 1,
+                    },
                 },
-            },
-        ];
-        cfg
+            ],
+            ..Self::default()
+        }
     }
     /// Demo inverter selection for the sim rig (Kiel, Dec 13 2026):
     /// the primary simulated inverter follows the pick, so the
