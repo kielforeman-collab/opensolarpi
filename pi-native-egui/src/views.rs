@@ -8,6 +8,7 @@ use super::lcars_widgets::lcars_text_edit;
 use super::lcars_widgets::readings_row;
 use super::sample::fmt_w;
 use super::App;
+use super::FetchKind;
 use super::Msg;
 use super::View;
 use egui::Color32;
@@ -15,6 +16,8 @@ use egui::FontFamily;
 use egui::FontId;
 use egui::RichText;
 use serde_json::Value;
+use std::time::Duration;
+use std::time::Instant;
 
 impl App {
     /// The layout document for the current view, if it loaded: the
@@ -126,7 +129,11 @@ impl App {
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if lcars_button(ui, "Quit", crate::lcars::orange_red(), 64.0 * s, 20.0 * s) {
-                    std::process::exit(0);
+                    // Clean quit (Phase 1.4): kill children we started
+                    // and close through eframe so on_exit/Drop run —
+                    // process::exit orphaned the daemon/simulator.
+                    self.daemon.kill();
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 if self.authed {
                     if lcars_button(
@@ -204,23 +211,11 @@ impl App {
     }
 
     pub(crate) fn load_alerts(&mut self) {
-        match self.api.alert_events() {
-            Ok(v) => {
-                self.alerts = Some(v);
-                self.alerts_msg.clear();
-            }
-            Err(e) => self.alerts_msg = format!("Could not load alerts: {e}"),
-        }
+        self.spawn_fetch(FetchKind::Alerts);
     }
 
     pub(crate) fn load_control_state(&mut self) {
-        if let Ok(cfg) = self.api.config() {
-            self.read_only = cfg
-                .get("control")
-                .and_then(|c| c.get("read_only_mode"))
-                .and_then(|v| v.as_bool());
-        }
-        self.offgrid_status = self.api.offgrid_status().ok();
+        self.spawn_fetch(FetchKind::ControlState);
     }
 
     pub(crate) fn need_auth_note(&self, ui: &mut egui::Ui) -> bool {
@@ -241,7 +236,7 @@ impl App {
         // No duplicate of the shell's top four pills (PV / load / battery /
         // generator) here — the top line is the single source. This view
         // shows only its own content: SOC, strings, history, forecast.
-        let s = self.sample.clone();
+        let s = &self.sample;
         // SOC bar.
         bar_label(
             ui,
@@ -319,18 +314,21 @@ impl App {
                 20.0 * self.scale,
             ) {
                 self.history = None;
+                self.history_at = None;
             }
             bar_label(ui, "LAST 24 H", crate::lcars::bright_blue(), self.scale);
         });
-        if self.history.is_none() {
-            if let Ok(h) = self.api.history(24, 300) {
-                self.history = Some(h);
-            }
-            self.totals = self.api.totals().ok();
-            self.forecast = self.api.forecast().ok();
+        if self.history.is_none()
+            && self
+                .history_at
+                .map(|t| t.elapsed() > Duration::from_secs(10))
+                .unwrap_or(true)
+        {
+            self.history_at = Some(Instant::now());
+            self.spawn_fetch(FetchKind::HistoryBundle);
         }
-        if let Some(h) = self.history.clone() {
-            self.history_chart(ui, &h);
+        if let Some(h) = &self.history {
+            Self::history_chart(ui, h, self.scale);
         } else {
             ui.label("History unavailable.");
         }
@@ -372,7 +370,7 @@ impl App {
         }
     }
 
-    pub(crate) fn history_chart(&self, ui: &mut egui::Ui, h: &Value) {
+    pub(crate) fn history_chart(ui: &mut egui::Ui, h: &Value, scale: f32) {
         let pts: Vec<(f64, f64, f64, f64)> = h
             .get("points")
             .and_then(|p| p.as_array())
@@ -394,7 +392,7 @@ impl App {
             return;
         }
         let (resp, painter) = ui.allocate_painter(
-            egui::Vec2::new(ui.available_width(), 140.0 * self.scale),
+            egui::Vec2::new(ui.available_width(), 140.0 * scale),
             egui::Sense::hover(),
         );
         let rect = resp.rect;
@@ -428,7 +426,7 @@ impl App {
                 .collect();
             painter.add(egui::Shape::line(
                 line,
-                egui::Stroke::new(1.5 * self.scale, color),
+                egui::Stroke::new(1.5 * scale, color),
             ));
         }
         ui.label(
@@ -440,7 +438,8 @@ impl App {
 
     pub(crate) fn devices_view(&mut self, ui: &mut egui::Ui) {
         bar_label(ui, "DEVICES", crate::lcars::bright_blue(), self.scale);
-        let Some(snap) = self.snapshot.clone() else {
+        // Borrow, don't deep-clone the whole snapshot Value per frame.
+        let Some(snap) = self.snapshot.as_ref() else {
             ui.label("Waiting for telemetry…");
             return;
         };
@@ -499,7 +498,7 @@ impl App {
         ui.add_space(4.0 * self.scale);
         // Extra detail, collapsed by default so the device list gets the
         // full vertical space. Functionality is unchanged.
-        let s = self.sample.clone();
+        let s = &self.sample;
         egui::CollapsingHeader::new("INVERTER DETAIL")
             .default_open(false)
             .show(ui, |ui| {
@@ -648,7 +647,17 @@ impl App {
                 }
             });
         ui.add_space(4.0 * self.scale);
-        if let Ok(sys) = self.api.sys_status() {
+        // Was two blocking HTTP calls PER FRAME; now a background
+        // fetch at most every 30 s, rendered from cache.
+        if self
+            .devices_fetch_at
+            .map(|t| t.elapsed() > Duration::from_secs(30))
+            .unwrap_or(true)
+        {
+            self.devices_fetch_at = Some(Instant::now());
+            self.spawn_fetch(FetchKind::SysProfiles);
+        }
+        if let Some(sys) = &self.sys_status {
             readings_row(
                 ui,
                 "SYSTEM",
@@ -656,7 +665,7 @@ impl App {
                 self.scale,
             );
         }
-        if let Ok(profiles) = self.api.profiles() {
+        if let Some(profiles) = &self.profiles {
             if let Some(arr) = profiles.as_array() {
                 readings_row(
                     ui,
@@ -742,14 +751,46 @@ impl App {
         });
         ui.add_space(8.0 * self.scale);
         bar_label(ui, "LOAD SHEDDING", crate::lcars::bright_blue(), self.scale);
-        if let Some(st) = self.offgrid_status.clone() {
-            let loads = st.get("loads").cloned().unwrap_or(Value::Null);
-            for kind in ["shed", "dump"] {
-                if let Some(arr) = loads.get(kind).and_then(|v| v.as_array()) {
-                    for l in arr {
-                        let id = l.get("id").and_then(|v| v.as_str()).unwrap_or("?");
-                        let name = l.get("name").and_then(|v| v.as_str()).unwrap_or(id);
-                        let state = l.get("state").and_then(|v| v.as_str()).unwrap_or("?");
+        // Collect the few display strings instead of deep-cloning
+        // the whole offgrid-status Value tree every frame.
+        let load_rows: Vec<(&'static str, String, String, String)> = self
+            .offgrid_status
+            .as_ref()
+            .map(|st| {
+                let mut rows = Vec::new();
+                for kind in ["shed", "dump"] {
+                    if let Some(arr) = st
+                        .get("loads")
+                        .and_then(|l| l.get(kind))
+                        .and_then(|v| v.as_array())
+                    {
+                        for l in arr {
+                            let id = l.get("id").and_then(|v| v.as_str()).unwrap_or("?");
+                            rows.push((
+                                kind,
+                                id.to_string(),
+                                l.get("name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(id)
+                                    .to_string(),
+                                l.get("state")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("?")
+                                    .to_string(),
+                            ));
+                        }
+                    }
+                }
+                rows
+            })
+            .unwrap_or_default();
+        {
+            for (kind, id, name, state) in &load_rows {
+                {
+                    {
+                        let id = id.as_str();
+                        let name = name.as_str();
+                        let state = state.as_str();
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(format!("{name} ({kind}): {state}"))
@@ -768,7 +809,7 @@ impl App {
                                     26.0 * self.scale,
                                     enabled,
                                 ) {
-                                    match self.api.load_override(kind, id, mode) {
+                                    match self.api.load_override(*kind, id, mode) {
                                         Ok(v) => {
                                             self.ctl_msg = v
                                                 .get("message")
@@ -790,7 +831,15 @@ impl App {
         }
         ui.add_space(8.0 * self.scale);
         bar_label(ui, "EV CHARGER", crate::lcars::bright_blue(), self.scale);
-        if let Ok(ev) = self.api.ev_status() {
+        if self
+            .ev_fetch_at
+            .map(|t| t.elapsed() > Duration::from_secs(15))
+            .unwrap_or(true)
+        {
+            self.ev_fetch_at = Some(Instant::now());
+            self.spawn_fetch(FetchKind::EvStatus);
+        }
+        if let Some(ev) = &self.ev_status {
             readings_row(
                 ui,
                 "MODE",
@@ -937,9 +986,10 @@ impl App {
             ui.add(egui::Label::new(RichText::new(last).color(crate::lcars::text())).truncate());
             if self.voice.busy {
                 ui.label("Thinking…");
-                // Keep repainting while the worker thread runs so the
-                // answer appears the moment it lands.
-                ui.ctx().request_repaint();
+                // 10 Hz while the worker runs (was an unconditional
+                // request_repaint pinning a core at 60+ fps through
+                // arecord + Whisper, exactly when CPU is scarcest).
+                ui.ctx().request_repaint_after(Duration::from_millis(100));
             }
         });
         if (send || enter) && !self.voice.busy && !self.voice.recording {
@@ -1007,14 +1057,17 @@ impl App {
             })();
             match run {
                 Ok((transcript, reply, audio)) => {
-                    if audio {
-                        crate::chat::play_wav_file(&out_wav);
-                    }
                     let _ = tx.send(Msg::Voice {
                         transcript,
                         reply,
                         error: None,
                     });
+                    if audio {
+                        // Reaps aplay and removes the temp dir only
+                        // after playback finishes reading the WAV.
+                        crate::chat::play_wav_file_and_cleanup(&out_wav, &dir);
+                        return;
+                    }
                 }
                 Err(e) => {
                     let _ = tx.send(Msg::Voice {
@@ -1045,8 +1098,8 @@ impl App {
             }
         });
         ui.label("Acknowledge is local-only here — the server never marks alerts resolved (no ack endpoint).");
-        if let Some(a) = self.alerts.clone() {
-            let events = a.as_array().cloned().unwrap_or_default();
+        if let Some(a) = &self.alerts {
+            let events: &[Value] = a.as_array().map(|v| v.as_slice()).unwrap_or(&[]);
             if events.is_empty() {
                 ui.label("No alert events.");
             }

@@ -306,6 +306,12 @@ pub(crate) fn draw_cap(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
 /// bottom-left, label bottom-right (Studio `button`). Paint only —
 /// interaction lives in `draw_wired_button` (Phase 4 #25).
 pub(crate) fn draw_button(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
+    draw_button_label(p, ctx, w, rect, &w.label)
+}
+
+/// `draw_button` with a label override — callers used to deep-clone
+/// the whole 90-field Widget just to change its label (Phase 1.4).
+pub(crate) fn draw_button_label(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect, label: &str) {
     let s = ctx.s;
     let t = typo(w);
     let style = w.cap_style.unwrap_or(layout::CapStyle::Pill);
@@ -330,7 +336,7 @@ pub(crate) fn draw_button(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         p,
         Pos2::new(rect.max.x - 14.0 * s, rect.max.y - 8.0 * s),
         Align2::RIGHT_BOTTOM,
-        &truncate(&w.label, rect.width() - 24.0 * s, t.label * s),
+        &truncate(label, rect.width() - 24.0 * s, t.label * s),
         t.label * s,
         ctx.pal.text_on_block,
     );
@@ -339,6 +345,16 @@ pub(crate) fn draw_button(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
 /// Flatside button: secondary strip + black slit at the left, rounded
 /// right end (Studio `flatside-button`).
 pub(crate) fn draw_flatside_button(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
+    draw_flatside_button_label(p, ctx, w, rect, &w.label)
+}
+
+pub(crate) fn draw_flatside_button_label(
+    p: &Painter,
+    ctx: &Ctx,
+    w: &Widget,
+    rect: Rect,
+    label: &str,
+) {
     let s = ctx.s;
     let t = typo(w);
     let active = if w.active.unwrap_or(false) {
@@ -380,7 +396,7 @@ pub(crate) fn draw_flatside_button(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rec
         p,
         Pos2::new(rect.max.x - 14.0 * s, rect.max.y - 8.0 * s),
         Align2::RIGHT_BOTTOM,
-        &truncate(&w.label, rect.width() - 24.0 * s, t.label * s),
+        &truncate(label, rect.width() - 24.0 * s, t.label * s),
         t.label * s,
         ctx.pal.text_on_block,
     );
@@ -477,6 +493,17 @@ pub(crate) fn draw_button_group(
 /// binding shows the bound value; a wired slider shows the staged /
 /// config value via `w.value` (see `draw_wired_slider`).
 pub(crate) fn draw_slider(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
+    draw_slider_value(p, ctx, w, rect, None)
+}
+
+/// `draw_slider` with a staged-value override (no Widget clone).
+pub(crate) fn draw_slider_value(
+    p: &Painter,
+    ctx: &Ctx,
+    w: &Widget,
+    rect: Rect,
+    value_override: Option<f64>,
+) {
     let s = ctx.s;
     let t = typo(w);
     let primary = ctx.token(w.color);
@@ -501,10 +528,11 @@ pub(crate) fn draw_slider(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     let live = ctx.live(w.binding.as_ref());
     let min = w.min.unwrap_or(0.0);
     let max = w.max.unwrap_or(100.0);
+    let authored = value_override.or(w.value).unwrap_or(50.0);
     let value = if live.unavailable {
         min
     } else {
-        live.numeric.unwrap_or(w.value.unwrap_or(50.0))
+        live.numeric.unwrap_or(authored)
     };
     let (value_text, unit) = if live.unavailable {
         ("—".to_string(), String::new())
@@ -512,7 +540,7 @@ pub(crate) fn draw_slider(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
         (t.clone(), String::new())
     } else {
         (
-            static_number(w.value.unwrap_or(50.0), w.binding.as_ref()),
+            static_number(authored, w.binding.as_ref()),
             w.binding
                 .as_ref()
                 .and_then(|b| b.unit.clone())
@@ -570,9 +598,13 @@ pub(crate) fn draw_slider(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
 /// `toggle`). Paint only — interaction lives in `draw_wired_toggle`
 /// (Phase 4 #25).
 pub(crate) fn draw_toggle(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
+    draw_toggle_active(p, ctx, w, rect, w.active.unwrap_or(false))
+}
+
+/// `draw_toggle` with a staged-state override (no Widget clone).
+pub(crate) fn draw_toggle_active(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect, active: bool) {
     let s = ctx.s;
     let t = typo(w);
-    let active = w.active.unwrap_or(false);
     let active_color = if active {
         ctx.token(w.secondary_color.unwrap_or(ColorToken::Accent))
     } else {
@@ -689,16 +721,18 @@ pub(crate) fn draw_wired_button(
             _ => {}
         }
     }
-    let mut painted = w.clone();
-    if let Some(armed) = ctx.data.armed_ags {
-        if action.strip_prefix("ags:") == Some(armed) {
-            painted.label = format!("CONFIRM {}?", w.label);
+    let confirm;
+    let label: &str = match ctx.data.armed_ags {
+        Some(armed) if action.strip_prefix("ags:") == Some(armed) => {
+            confirm = format!("CONFIRM {}?", w.label);
+            &confirm
         }
-    }
+        _ => &w.label,
+    };
     if flatside {
-        draw_flatside_button(p, ctx, &painted, rect);
+        draw_flatside_button_label(p, ctx, w, rect, label);
     } else {
-        draw_button(p, ctx, &painted, rect);
+        draw_button_label(p, ctx, w, rect, label);
     }
 }
 
@@ -731,9 +765,7 @@ pub(crate) fn draw_wired_toggle(
             value: Value::Bool(!current),
         });
     }
-    let mut painted = w.clone();
-    painted.active = Some(current);
-    draw_toggle(p, ctx, &painted, rect);
+    draw_toggle_active(p, ctx, w, rect, current);
 }
 
 /// A slider with a `configPath`: drag stages a number (the page
@@ -763,19 +795,17 @@ pub(crate) fn draw_wired_slider(
         .control_num(w)
         .unwrap_or(w.value.unwrap_or(50.0))
         .clamp(min, max);
-    // Paint with the resolved value (draw_slider falls back to
-    // w.value when the widget has no live binding).
-    let mut painted = w.clone();
-    painted.value = Some(current);
-    draw_slider(p, ctx, &painted, rect);
-    let value_size = typo(&painted).value * ctx.s;
-    let unit = painted
+    // Paint with the resolved value (draw_slider_value falls back
+    // to w.value when the widget has no live binding).
+    draw_slider_value(p, ctx, w, rect, Some(current));
+    let value_size = typo(w).value * ctx.s;
+    let unit = w
         .binding
         .as_ref()
         .and_then(|b| b.unit.clone())
-        .or_else(|| painted.unit.clone())
+        .or_else(|| w.unit.clone())
         .unwrap_or_default();
-    let value_text = static_number(current, painted.binding.as_ref());
+    let value_text = static_number(current, w.binding.as_ref());
     let track = slider_track(rect, &value_text, &unit, value_size, ctx.s);
     let resp = ui.interact(rect, ui.id().with(w.id.as_str()), egui::Sense::drag());
     if resp.dragged() {

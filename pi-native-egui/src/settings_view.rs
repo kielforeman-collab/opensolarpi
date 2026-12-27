@@ -4,10 +4,13 @@ use super::lcars_widgets::bar_label;
 use super::lcars_widgets::lcars_button;
 use super::lcars_widgets::lcars_text_edit;
 use super::App;
+use super::FetchKind;
 use crate::api::GuiMode;
 use egui::FontFamily;
 use egui::FontId;
 use egui::RichText;
+use std::time::Duration;
+use std::time::Instant;
 
 impl App {
     pub(crate) fn settings_view(&mut self, ui: &mut egui::Ui) {
@@ -148,7 +151,7 @@ impl App {
 
     pub(crate) fn settings_devices(&mut self, ui: &mut egui::Ui) {
         ui.label("Devices from the daemon config. Add or edit a device, then press Save Devices.");
-        if let Some(cfg) = self.config.clone() {
+        if let Some(cfg) = &self.config {
             if let Some(devs) = cfg.get("devices").and_then(|d| d.as_array()) {
                 for d in devs {
                     ui.label(format!(
@@ -231,9 +234,14 @@ impl App {
 
     pub(crate) fn settings_profiles(&mut self, ui: &mut egui::Ui) {
         ui.label("Shipped hardware profiles are read-only. Custom profiles can be added (YAML) or deleted.");
-        if self.profiles.is_none() {
-            self.profiles = self.api.profiles().ok();
-            self.custom_profiles = self.api.custom_profiles().ok();
+        if self.profiles.is_none()
+            && self
+                .profiles_fetch_at
+                .map(|t| t.elapsed() > Duration::from_secs(10))
+                .unwrap_or(true)
+        {
+            self.profiles_fetch_at = Some(Instant::now());
+            self.spawn_fetch(FetchKind::ProfilesBundle);
         }
         if let Some(p) = &self.profiles {
             if let Some(arr) = p.as_array() {
@@ -243,10 +251,27 @@ impl App {
                 ));
             }
         }
-        if let Some(cp) = self.custom_profiles.clone() {
-            if let Some(arr) = cp.get("profiles").and_then(|v| v.as_array()) {
-                for pr in arr {
-                    let id = pr.get("id").and_then(|v| v.as_str()).unwrap_or("?");
+        // Collect ids instead of deep-cloning the Value per frame.
+        let custom_ids: Vec<String> = self
+            .custom_profiles
+            .as_ref()
+            .and_then(|cp| cp.get("profiles"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .map(|pr| {
+                        pr.get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("?")
+                            .to_string()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        {
+            for id in &custom_ids {
+                let id = id.as_str();
+                {
                     ui.horizontal(|ui| {
                         ui.label(format!("Custom: {id}"));
                         if lcars_button(
@@ -259,7 +284,7 @@ impl App {
                             match self.api.delete_custom_profile(id) {
                                 Ok(_) => {
                                     self.profile_msg = format!("Deleted {id}.");
-                                    self.custom_profiles = self.api.custom_profiles().ok();
+                                    self.spawn_fetch(FetchKind::ProfilesBundle);
                                 }
                                 Err(e) => self.profile_msg = format!("Delete failed: {e}"),
                             }
@@ -314,7 +339,7 @@ impl App {
                             "Saved: {}",
                             v.get("message").and_then(|m| m.as_str()).unwrap_or("ok")
                         );
-                        self.custom_profiles = self.api.custom_profiles().ok();
+                        self.spawn_fetch(FetchKind::ProfilesBundle);
                     }
                     Err(e) => self.profile_msg = format!("Save failed: {e}"),
                 }

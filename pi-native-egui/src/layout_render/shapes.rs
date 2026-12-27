@@ -22,7 +22,19 @@ use egui::Vec2;
 /// (nw/ne/se/sw, live px). Same sampling approach as warp.rs.
 pub(crate) fn rr_path(rect: Rect, nw: f32, ne: f32, se: f32, sw: f32) -> Vec<Pos2> {
     use std::f32::consts::PI;
-    let mut pts = Vec::new();
+    // One allocation sized to the arcs (was a growing Vec + fresh
+    // trig per frame for every rounded rect on screen).
+    let cap: usize = [nw, ne, se, sw]
+        .iter()
+        .map(|r| {
+            if *r <= 0.0 {
+                1
+            } else {
+                ((r * (PI / 2.0) / 3.0).ceil() as usize).clamp(4, 64) + 1
+            }
+        })
+        .sum();
+    let mut pts = Vec::with_capacity(cap);
     let arc = |pts: &mut Vec<Pos2>, cx: f32, cy: f32, r: f32, a0: f32, a1: f32| {
         if r <= 0.0 {
             // Square corner: emit the corner point itself. Without

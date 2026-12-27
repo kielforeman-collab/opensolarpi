@@ -1,13 +1,8 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, type Component } from 'svelte';
   import PowerFlow from './lib/components/PowerFlow.svelte';
-  import MockupFlow from './lib/components/MockupFlow.svelte';
-  import KioskFlow from './lib/components/KioskFlow.svelte';
-  import UplotChart from './lib/components/UplotChart.svelte';
-  import EnergyView from './lib/components/EnergyView.svelte';
-  import DevicesView from './lib/components/DevicesView.svelte';
-  import ControlsView from './lib/components/ControlsView.svelte';
   import SoundToggle from './lib/components/SoundToggle.svelte';
+  import { createRequestGate } from './lib/requestGate';
   import { playUiSound, playAlertSound, setLcarsActive } from './lib/sounds';
   import {
     MENU_GROUPS,
@@ -22,14 +17,7 @@
     type View
   } from './lib/mobileNav';
   import { applyTheme, getTheme, resolveInitialTheme } from './lib/themes';
-  import RemotePortal from './lib/components/RemotePortal.svelte';
-  import SetupScreen from './lib/components/SetupScreen.svelte';
-  import SetupWizard from './lib/components/SetupWizard.svelte';
-  import TailnetScreen from './lib/components/TailnetScreen.svelte';
-  import EcosystemAndSystem from './lib/components/EcosystemAndSystem.svelte';
-  import Settings from './lib/components/Settings.svelte';
   import TitleBarVoice from './lib/components/TitleBarVoice.svelte';
-  import TotpSetup from './lib/components/TotpSetup.svelte';
   import {
     getActiveConnection,
     loadEdgeToken,
@@ -101,9 +89,55 @@
     return isView(v) ? v : 'overview';
   })();
 
+  // Phase 1.4: every view except the Overview home screen is a lazy
+  // chunk, loaded on first navigation (or at boot for a deep-linked
+  // view / first-boot route / kiosk). The Pi kiosk's first paint no
+  // longer parses Settings, the setup wizard, uPlot, etc.
+  type LazyComp = Component<any>;
+  let EnergyView = $state.raw<LazyComp | null>(null);
+  let DevicesView = $state.raw<LazyComp | null>(null);
+  let ControlsView = $state.raw<LazyComp | null>(null);
+  let Settings = $state.raw<LazyComp | null>(null);
+  let RemotePortal = $state.raw<LazyComp | null>(null);
+  let EcosystemAndSystem = $state.raw<LazyComp | null>(null);
+  let SetupScreen = $state.raw<LazyComp | null>(null);
+  let SetupWizard = $state.raw<LazyComp | null>(null);
+  let TailnetScreen = $state.raw<LazyComp | null>(null);
+  let KioskFlow = $state.raw<LazyComp | null>(null);
+  let UplotChart = $state.raw<LazyComp | null>(null);
+  let MockupFlow = $state.raw<LazyComp | null>(null);
+  let TotpSetup = $state.raw<LazyComp | null>(null);
+  const lazyStarted = new Set<string>();
+  function loadLazy(key: string, loader: () => Promise<{ default: LazyComp }>, assign: (c: LazyComp) => void) {
+    if (lazyStarted.has(key)) return;
+    lazyStarted.add(key);
+    loader()
+      .then((m) => assign(m.default))
+      .catch(() => lazyStarted.delete(key));
+  }
+  function ensureViewLoaded(view: View, section?: SettingsSection) {
+    if (view === 'energy')
+      loadLazy('energy', () => import('./lib/components/EnergyView.svelte'), (c) => (EnergyView = c));
+    if (view === 'devices')
+      loadLazy('devices', () => import('./lib/components/DevicesView.svelte'), (c) => (DevicesView = c));
+    if (view === 'controls')
+      loadLazy('controls', () => import('./lib/components/ControlsView.svelte'), (c) => (ControlsView = c));
+    if (view === 'overview')
+      loadLazy('uplot', () => import('./lib/components/UplotChart.svelte'), (c) => (UplotChart = c));
+    if (view === 'settings') {
+      const sec = section ?? settingsSection;
+      if (sec === 'remote')
+        loadLazy('remote', () => import('./lib/components/RemotePortal.svelte'), (c) => (RemotePortal = c));
+      else if (sec === 'ecosystem')
+        loadLazy('ecosystem', () => import('./lib/components/EcosystemAndSystem.svelte'), (c) => (EcosystemAndSystem = c));
+      else if (sec === 'settings')
+        loadLazy('settings', () => import('./lib/components/Settings.svelte'), (c) => (Settings = c));
+    }
+  }
+
   let activeView = $state<View>(initialView);
   let settingsSection = $state<SettingsSection>('settings');
-  let activeConn = $state<ActiveConnectionInfo>(getActiveConnection());
+  let activeConn = $state.raw<ActiveConnectionInfo>(getActiveConnection());
   // Active display theme (a theme plugin from web/src/lib/themes).
   // Applied to <html> + persisted in localStorage by applyTheme().
   let theme = $state(resolveInitialTheme());
@@ -114,15 +148,15 @@
   // theme plugin either way — this only switches layout.
   const isMockupLayout = $derived(theme.id === 'mockup' || theme.id === 'mockup-dark');
   let wsConnected = $state(false);
-  let snap = $state<SiteSnapshot | null>(null);
-  let historyPoints = $state<HistoryPoint[]>([]);
+  let snap = $state.raw<SiteSnapshot | null>(null);
+  let historyPoints = $state.raw<HistoryPoint[]>([]);
   let historyHours = $state(6);
-  let totals = $state<TotalsResponse | null>(null);
-  let config = $state<AppConfig | null>(null);
-  let profiles = $state<DeviceProfileSummary[]>([]);
-  let offgrid = $state<OffGridDashboardResponse | null>(null);
-  let sysStatus = $state<ApplianceSystemStatus | null>(null);
-  let alertEvents = $state<AlertEventRecord[] | null>(null);
+  let totals = $state.raw<TotalsResponse | null>(null);
+  let config = $state.raw<AppConfig | null>(null);
+  let profiles = $state.raw<DeviceProfileSummary[]>([]);
+  let offgrid = $state.raw<OffGridDashboardResponse | null>(null);
+  let sysStatus = $state.raw<ApplianceSystemStatus | null>(null);
+  let alertEvents = $state.raw<AlertEventRecord[] | null>(null);
   // Overview chart range under the Mockup layout: the mockup's 24 h / 7 d
   // segmented control. Other themes keep the 1/6/12/24 H buttons.
   let overviewRange = $state<'24h' | '7d'>('24h');
@@ -187,7 +221,7 @@
   }
 
   // Local Edge API auth state
-  let edgeAuth = $state<EdgeAuthStatus | null>(null);
+  let edgeAuth = $state.raw<EdgeAuthStatus | null>(null);
   let showAuthPanel = $state(false);
   let authEmail = $state('');
   let authPassword = $state('');
@@ -237,7 +271,7 @@
         // Session expired or revoked; prompt re-auth on next status refresh
         saveEdgeToken(null);
         stopEdgeTokenRefresh();
-        await refreshAuxData();
+        await refreshAuxData('all', true);
       }
     }, 45 * 60 * 1000);
   }
@@ -248,6 +282,8 @@
     setLcarsActive(theme.id === 'lcars');
     playUiSound('blip');
     // Entering the Mockup layout wants the mockup's 24 h Overview chart.
+    if (id === 'mockup' || id === 'mockup-dark')
+      loadLazy('mockup', () => import('./lib/components/MockupFlow.svelte'), (c) => (MockupFlow = c));
     if ((id === 'mockup' || id === 'mockup-dark') && historyHours !== 24 && historyHours !== 168) {
       overviewRange = '24h';
       loadHistory(24);
@@ -290,9 +326,14 @@
     if (view === 'settings' && section) settingsSection = section;
     menuOpen = false;
     playUiSound('view');
+    ensureViewLoaded(view, section);
     if (view === 'energy') loadHistory(historyHours);
     if (view === 'overview' && isMockupLayout) loadHistory(overviewRange === '7d' ? 168 : 24);
-    refreshAuxData();
+    refreshAuxData(view);
+  }
+  function selectSettingsSection(section: SettingsSection) {
+    settingsSection = section;
+    ensureViewLoaded('settings', section);
   }
 
   /** Child views navigate through this one callback (Devices/Controls). */
@@ -304,13 +345,22 @@
     }
   }
 
+  let historyInFlight: { hours: number; promise: Promise<void> } | null = null;
   async function loadHistory(hours: number) {
     historyHours = hours;
-    try {
-      historyPoints = await fetchHistory(hours);
-    } catch {
-      // keep existing
-    }
+    if (historyInFlight?.hours === hours) return historyInFlight.promise;
+    const promise = fetchHistory(hours)
+      .then((pts) => {
+        historyPoints = pts;
+      })
+      .catch(() => {
+        // keep existing
+      })
+      .finally(() => {
+        if (historyInFlight?.promise === promise) historyInFlight = null;
+      });
+    historyInFlight = { hours, promise };
+    return promise;
   }
 
   async function loadOverviewRange(range: '24h' | '7d') {
@@ -318,42 +368,61 @@
     await loadHistory(range === '7d' ? 168 : 24);
   }
 
-  async function refreshAuxData() {
-    try {
-      const [authRes, tRes, pRes] = await Promise.allSettled([
-        fetchEdgeAuthStatus(),
-        fetchTotals(),
-        fetchProfiles()
-      ]);
-      if (authRes.status === 'fulfilled') {
-        edgeAuth = authRes.value;
-        // Passwordless first boot: the QR claim screen is the setup path,
-        // so the password panel never auto-opens. It stays available from
-        // the lock chip as the optional password fallback.
-      }
-      if (tRes.status === 'fulfilled') totals = tRes.value;
-      if (pRes.status === 'fulfilled') profiles = pRes.value;
+  // Auxiliary REST data, scoped to what the destination view reads
+  // and gated (coalesced + 10 s TTL) so opening Settings no longer
+  // fires 13 requests: App fetches auth/config/profiles/sys (4) and
+  // Settings itself fetches nothing for its default System group —
+  // the rest load lazily per group. Forced runs (auth change, save,
+  // connection switch) bypass the TTL.
+  const auxGate = createRequestGate(10_000);
+  type AuxScope = View | 'all';
+  async function refreshAuxData(scope: AuxScope = 'all', force = false) {
+    if (setupRoute || wizardRoute || tailnetRoute) return;
+    await auxGate.run(
+      async () => {
+        const want = {
+          totals: scope === 'all' || scope === 'overview' || scope === 'energy',
+          profiles: scope === 'all' || scope === 'devices' || scope === 'settings',
+          config:
+            scope === 'all' || scope !== 'alerts',
+          offgrid: scope === 'all' || scope === 'overview' || scope === 'devices' || scope === 'controls',
+          sys: scope === 'all' || scope === 'devices' || scope === 'settings',
+          alerts: scope === 'all' || scope === 'overview' || scope === 'alerts'
+        };
+        try {
+          const [authRes, tRes, pRes] = await Promise.allSettled([
+            fetchEdgeAuthStatus(),
+            want.totals ? fetchTotals() : Promise.reject(new Error('skip')),
+            want.profiles ? fetchProfiles() : Promise.reject(new Error('skip'))
+          ]);
+          if (authRes.status === 'fulfilled') edgeAuth = authRes.value;
+          if (tRes.status === 'fulfilled') totals = tRes.value;
+          if (pRes.status === 'fulfilled') profiles = pRes.value;
 
-      if (edgeAuth?.authenticated) {
-        const [cRes, ogRes, sysRes, evRes] = await Promise.allSettled([
-          fetchConfig(),
-          fetchOffGridStatus(),
-          fetchSysStatus(),
-          fetchAlertEvents()
-        ]);
-        if (cRes.status === 'fulfilled') config = cRes.value;
-        if (ogRes.status === 'fulfilled') offgrid = ogRes.value;
-        if (sysRes.status === 'fulfilled') sysStatus = sysRes.value;
-        if (evRes.status === 'fulfilled') alertEvents = evRes.value;
-      } else {
-        config = null;
-        offgrid = null;
-        sysStatus = null;
-        alertEvents = null;
-      }
-    } catch {
-      // handled gracefully
-    }
+          if (edgeAuth?.authenticated) {
+            const skip = () => Promise.reject(new Error('skip'));
+            const [cRes, ogRes, sysRes, evRes] = await Promise.allSettled([
+              want.config ? fetchConfig() : skip(),
+              want.offgrid ? fetchOffGridStatus() : skip(),
+              want.sys ? fetchSysStatus() : skip(),
+              want.alerts ? fetchAlertEvents() : skip()
+            ]);
+            if (cRes.status === 'fulfilled') config = cRes.value;
+            if (ogRes.status === 'fulfilled') offgrid = ogRes.value;
+            if (sysRes.status === 'fulfilled') sysStatus = sysRes.value;
+            if (evRes.status === 'fulfilled') alertEvents = evRes.value;
+          } else if (authRes.status === 'fulfilled') {
+            config = null;
+            offgrid = null;
+            sysStatus = null;
+            alertEvents = null;
+          }
+        } catch {
+          // handled gracefully
+        }
+      },
+      { force }
+    );
   }
 
   async function handleEdgeAuthSubmit() {
@@ -401,10 +470,11 @@
         // First boot done — offer the optional authenticator step in the
         // same panel instead of closing it; Skip finishes setup.
         showFirstBootTotp = true;
+        loadLazy('totp', () => import('./lib/components/TotpSetup.svelte'), (c) => (TotpSetup = c));
       } else {
         showAuthPanel = false;
       }
-      await refreshAuxData();
+      await refreshAuxData('all', true);
     } catch (e: any) {
       if (e?.totpRequired) {
         authTotpRequired = true;
@@ -421,7 +491,7 @@
     if (freshToken) saveEdgeToken(freshToken);
     showFirstBootTotp = false;
     showAuthPanel = false;
-    refreshAuxData();
+    refreshAuxData('all', true);
   }
 
   async function handleEdgeLogout() {
@@ -438,7 +508,7 @@
       authTotpCode = '';
       authTotpRequired = false;
       restartLiveStream();
-      await refreshAuxData();
+      await refreshAuxData('all', true);
     }
   }
 
@@ -459,8 +529,13 @@
   }
   let loadOverrideError = $state<string | null>(null);
 
+  let streamWanted = false;
   function restartLiveStream() {
+    streamWanted = true;
     stopStream?.();
+    stopStream = null;
+    // Hidden tab / screen-off kiosk: no snapshot churn until visible.
+    if (typeof document !== 'undefined' && document.hidden) return;
     stopStream = connectLiveStream(
       (s) => {
         snap = s;
@@ -474,9 +549,10 @@
   function handleConnectionSwitched(info: ActiveConnectionInfo) {
     activeConn = info;
     snap = null;
+    auxGate.invalidate();
     restartLiveStream();
     loadHistory(historyHours);
-    refreshAuxData();
+    refreshAuxData('all', true);
   }
 
   onMount(() => {
@@ -495,11 +571,35 @@
       history.replaceState(null, '', location.pathname);
     }
     applyTheme(theme);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    if (setupRoute || wizardRoute || tailnetRoute) {
+      // First-boot screens poll their own endpoints; the dashboard
+      // stream/history/aux/clock would be pure waste behind them.
+      if (setupRoute)
+        loadLazy('setup', () => import('./lib/components/SetupScreen.svelte'), (c) => (SetupScreen = c));
+      if (wizardRoute)
+        loadLazy('wizard', () => import('./lib/components/SetupWizard.svelte'), (c) => (SetupWizard = c));
+      if (tailnetRoute)
+        loadLazy('tailnet', () => import('./lib/components/TailnetScreen.svelte'), (c) => (TailnetScreen = c));
+      return;
+    }
     scheduleEdgeTokenRefresh();
     restartLiveStream();
-    loadHistory(isMockupLayout ? 24 : 6);
-    refreshAuxData();
-    clockTimer = setInterval(() => (now = Date.now()), 1000);
+    if (kioskMode) {
+      // Kiosk reads the live stream (KioskFlow history fallback when
+      // logged out) — no aux batch, no 6 h history, no 1 Hz clock.
+      loadLazy('kiosk', () => import('./lib/components/KioskFlow.svelte'), (c) => (KioskFlow = c));
+      return;
+    }
+    ensureViewLoaded(initialView);
+    if (isMockupLayout)
+      loadLazy('mockup', () => import('./lib/components/MockupFlow.svelte'), (c) => (MockupFlow = c));
+    if (initialView === 'overview' || initialView === 'energy')
+      loadHistory(isMockupLayout ? 24 : 6);
+    refreshAuxData(initialView);
+    clockTimer = setInterval(() => {
+      if (!document.hidden) now = Date.now();
+    }, 1000);
     document.addEventListener('touchstart', onTouchStart, { passive: true });
     document.addEventListener('touchend', onTouchEnd, { passive: true });
     document.addEventListener('keydown', onKeydown);
@@ -509,10 +609,24 @@
     if (e.key === 'Escape') menuOpen = false;
   }
 
+  function onVisibilityChange() {
+    document.documentElement.classList.toggle('osp-hidden', document.hidden);
+    if (document.hidden) {
+      stopStream?.();
+      stopStream = null;
+    } else {
+      now = Date.now();
+      if (streamWanted && !stopStream) restartLiveStream();
+      if (!kioskMode && !setupRoute && !wizardRoute && !tailnetRoute)
+        refreshAuxData(activeView);
+    }
+  }
+
   onDestroy(() => {
     stopEdgeTokenRefresh();
     stopStream?.();
     if (clockTimer) clearInterval(clockTimer);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
     document.removeEventListener('touchstart', onTouchStart);
     document.removeEventListener('touchend', onTouchEnd);
     document.removeEventListener('keydown', onKeydown);
@@ -727,13 +841,13 @@
 
 <div class="shell" class:mockup-layout={isMockupLayout}>
   {#if setupRoute}
-    <SetupScreen />
+    {#if SetupScreen}<SetupScreen />{:else}<p class="panel-sub" style="padding:24px;">Loading setup…</p>{/if}
   {:else if wizardRoute}
-    <SetupWizard />
+    {#if SetupWizard}<SetupWizard />{:else}<p class="panel-sub" style="padding:24px;">Loading setup…</p>{/if}
   {:else if tailnetRoute}
-    <TailnetScreen />
+    {#if TailnetScreen}<TailnetScreen />{:else}<p class="panel-sub" style="padding:24px;">Loading…</p>{/if}
   {:else if kioskMode}
-    <KioskFlow
+    {#if KioskFlow}<KioskFlow
       snap={snap}
       themeId={theme.id}
       onSelectTheme={selectTheme}
@@ -742,7 +856,7 @@
         url.searchParams.delete('kiosk');
         window.location.href = url.toString();
       }}
-    />
+    />{:else}<p class="panel-sub" style="padding:24px;">Loading kiosk…</p>{/if}
   {:else}
   <!-- ============ SIDEBAR (232px, mockup shell) ============ -->
   <aside class="sidebar" aria-label="Primary">
@@ -986,11 +1100,11 @@
                   This is optional — you can skip it and turn it on later in
                   Settings → Security.
                 </p>
-                <TotpSetup
+                {#if TotpSetup}<TotpSetup
                   setup={setupEdgeTotp}
                   enable={enableEdgeTotp}
                   onEnabled={handleFirstBootTotpDone}
-                />
+                />{/if}
                 <button class="btn" onclick={() => handleFirstBootTotpDone()}>
                   Skip — I'll Set This Up Later
                 </button>
@@ -1104,7 +1218,7 @@
       {/if}
 
       {#if activeView === 'energy'}
-        <EnergyView
+        {#if EnergyView}<EnergyView
           {snap}
           {totals}
           {config}
@@ -1112,9 +1226,9 @@
           {historyHours}
           {theme}
           onLoadHistory={loadHistory}
-          onTotalsRefresh={refreshAuxData}
-          onConfigUpdated={(c) => (config = c)}
-        />
+          onTotalsRefresh={() => refreshAuxData('energy', true)}
+          onConfigUpdated={(c: AppConfig) => (config = c)}
+        />{:else}<section class="panel"><p class="panel-sub">Loading Energy…</p></section>{/if}
       {:else if !snap}
         <!-- No live snapshot yet. Energy above renders from public
              REST data (history/totals) even while logged out; every other
@@ -1199,7 +1313,7 @@
             {/if}
           </div>
           {#if isMockupLayout}
-            <MockupFlow
+            {#if MockupFlow}<MockupFlow
               {snap}
               {genState}
               {fuelPct}
@@ -1210,7 +1324,7 @@
               onGenToggle={handleFlowGenToggle}
               onHistory={() => goView('energy')}
               onBatteryDetail={() => setPhonePage('battery')}
-            />
+            />{/if}
             {#if flowGenMsg}<p class="panel-sub" style="padding:0 14px 10px; margin:0;">{flowGenMsg}</p>{/if}
           {:else}
             <PowerFlow {snap} themeId={theme.id} {genState} {fuelPct} />
@@ -1305,7 +1419,7 @@
                 {/if}
               </div>
             </div>
-            <UplotChart points={historyPoints} mode="power" {theme} />
+            {#if UplotChart}<UplotChart points={historyPoints} mode="power" {theme} />{/if}
             <div class="chart-legend">
               <span><span class="lg" style="background:var(--solar);"></span>Solar (kW)</span>
               <span><span class="lg" style="background:var(--text-faint);"></span>Load (kW)</span>
@@ -1554,7 +1668,7 @@
           </button>
         </div>
       {:else if activeView === 'devices'}
-        <DevicesView
+        {#if DevicesView}<DevicesView
           {snap}
           {config}
           {profiles}
@@ -1562,15 +1676,15 @@
           {sysStatus}
           {activeConn}
           onNavigate={navigate}
-        />
+        />{:else}<section class="panel"><p class="panel-sub">Loading Devices…</p></section>{/if}
       {:else if activeView === 'controls'}
-        <ControlsView
+        {#if ControlsView}<ControlsView
           {config}
           {offgrid}
           {snap}
-          onConfigUpdated={(c) => (config = c)}
+          onConfigUpdated={(c: AppConfig) => (config = c)}
           onNavigate={navigate}
-        />
+        />{:else}<section class="panel"><p class="panel-sub">Loading Controls…</p></section>{/if}
       {:else if activeView === 'alerts'}
         <div class="pagehead">
           <div>
@@ -1622,19 +1736,19 @@
           </div>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;" role="tablist" aria-label="Settings sections">
-          <button class="btn sm" class:primary={settingsSection === 'settings'} onclick={() => (settingsSection = 'settings')}>Settings</button>
-          <button class="btn sm" class:primary={settingsSection === 'remote'} onclick={() => (settingsSection = 'remote')}>Remote &amp; Sites</button>
-          <button class="btn sm" class:primary={settingsSection === 'ecosystem'} onclick={() => (settingsSection = 'ecosystem')}>Ecosystem &amp; Pi</button>
-          <button class="btn sm" class:primary={settingsSection === 'kiosk'} onclick={() => (settingsSection = 'kiosk')}>Kiosk</button>
+          <button class="btn sm" class:primary={settingsSection === 'settings'} onclick={() => selectSettingsSection('settings')}>Settings</button>
+          <button class="btn sm" class:primary={settingsSection === 'remote'} onclick={() => selectSettingsSection('remote')}>Remote &amp; Sites</button>
+          <button class="btn sm" class:primary={settingsSection === 'ecosystem'} onclick={() => selectSettingsSection('ecosystem')}>Ecosystem &amp; Pi</button>
+          <button class="btn sm" class:primary={settingsSection === 'kiosk'} onclick={() => selectSettingsSection('kiosk')}>Kiosk</button>
         </div>
         {#if settingsSection === 'remote'}
-          <RemotePortal
+          {#if RemotePortal}<RemotePortal
             {config}
-            onConfigUpdated={(c) => (config = c)}
+            onConfigUpdated={(c: AppConfig) => (config = c)}
             onConnectionSwitched={handleConnectionSwitched}
-          />
+          />{:else}<section class="panel"><p class="panel-sub">Loading Remote &amp; Sites…</p></section>{/if}
         {:else if settingsSection === 'ecosystem'}
-          <EcosystemAndSystem {config} onConfigUpdated={refreshAuxData} />
+          {#if EcosystemAndSystem}<EcosystemAndSystem {config} onConfigUpdated={() => refreshAuxData('settings', true)} />{:else}<section class="panel"><p class="panel-sub">Loading Ecosystem &amp; Pi…</p></section>{/if}
         {:else if settingsSection === 'kiosk'}
           <section class="panel">
             <div class="panel-header">
@@ -1659,19 +1773,23 @@
               >
                 Open kiosk view
               </button>
-              <button class="btn" onclick={() => (settingsSection = 'ecosystem')}>HDMI mode in Ecosystem &amp; Pi</button>
+              <button class="btn" onclick={() => selectSettingsSection('ecosystem')}>HDMI mode in Ecosystem &amp; Pi</button>
             </div>
           </section>
-        {:else if config}
+        {:else if config && Settings}
           <Settings
             {config}
             {profiles}
             {snap}
             {theme}
+            {edgeAuth}
+            initialSysStatus={sysStatus}
             onThemeSelect={selectTheme}
-            onConfigUpdated={refreshAuxData}
-            onShowView={(view, section) => navigate(view as 'energy' | 'devices' | 'controls' | 'alerts' | 'settings', section)}
+            onConfigUpdated={() => refreshAuxData('settings', true)}
+            onShowView={(view: string, section?: string) => navigate(view as 'energy' | 'devices' | 'controls' | 'alerts' | 'settings', section)}
           />
+        {:else if config}
+          <section class="panel"><p class="panel-sub">Loading Settings…</p></section>
         {:else}
           <section class="panel">
             <h2 class="panel-title">This Section Isn't Available Right Now</h2>

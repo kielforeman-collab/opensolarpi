@@ -87,6 +87,35 @@ enum Msg {
     /// "hey Jarvis", `Some(false)` = listener off, `None` =
     /// unreachable / not signed in.
     VoiceStatus(Option<bool>),
+    /// Background fetch result (Phase 1.4): every render-frame HTTP
+    /// call moved to a worker thread; the frame only spawns + reads.
+    Fetched(FetchKind, FetchResult),
+}
+
+/// Which background fetch a `Msg::Fetched` answers. Also the
+/// in-flight dedup key: a kind already pending is never respawned.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum FetchKind {
+    SettingsReload,
+    SettingsQuiet,
+    Alerts,
+    ControlState,
+    HistoryBundle,
+    SysProfiles,
+    EvStatus,
+    OffgridStatus,
+    ProfilesBundle,
+}
+
+pub(crate) enum FetchResult {
+    Settings(Option<Value>, Option<Value>, Option<Value>),
+    Alerts(Result<Value, String>),
+    Control(Option<Value>, Option<Value>),
+    History(Option<Value>, Option<Value>, Option<Value>),
+    SysProfiles(Option<Value>, Option<Value>),
+    Ev(Option<Value>),
+    Offgrid(Option<Value>),
+    Profiles(Option<Value>, Option<Value>),
 }
 
 struct App {
@@ -225,6 +254,15 @@ struct App {
     /// first boot while the site is unclaimed, never again once
     /// claimed. The boot screen when active.
     first_run: first_run::FirstRun,
+    /// Background fetches in flight (dedup + repaint-while-waiting).
+    fetch_pending: std::collections::HashSet<FetchKind>,
+    /// Devices view sys-status / profile count, fetched in background.
+    sys_status: Option<Value>,
+    devices_fetch_at: Option<Instant>,
+    /// Controls view EV charger status, fetched in background.
+    ev_status: Option<Value>,
+    ev_fetch_at: Option<Instant>,
+    profiles_fetch_at: Option<Instant>,
 }
 
 /// Embed Antonio (OFL, assets/fonts/) as the proportional face. Without
@@ -324,6 +362,7 @@ impl eframe::App for App {
                         None => chat::ListenerState::Unavailable,
                     };
                 }
+                Msg::Fetched(kind, result) => self.apply_fetch(kind, result),
             }
         }
         // Scale factor, shared with the power-flow view's drawing:
@@ -383,13 +422,39 @@ impl eframe::App for App {
             self.prev_view = self.view;
             sound::play(lcars::SoundEvent::ViewSwitch);
         }
-        // Layout screens animate (flow dashes, alert band), so they
-        // repaint at ~10 Hz like the warp view; hand-coded sub-views
-        // only need the 1 Hz style path below.
+        // Repaint policy (Phase 1.4): 10 Hz only when something on
+        // screen actually animates — the warp/mockup flow, a layout
+        // doc with power-flow/flow-line/alert widgets, an active
+        // alert band — or while a background fetch / voice turn is
+        // in flight. Static layout screens (Settings, Devices…)
+        // repaint at 1 Hz for the clock + 3 s telemetry instead of
+        // pinning the Pi display loop at 10 Hz forever. Input events
+        // wake egui immediately either way.
         let layout_active = self.layout_doc_for_view().is_some();
-        if self.view == View::WarpCore || layout_active {
-            ui.ctx().request_repaint_after(Duration::from_millis(100));
-        } else {
+        let layout_animated = self.layout_doc_for_view().is_some_and(|doc| {
+            doc.visible_widgets().any(|w| {
+                matches!(
+                    w.widget_type,
+                    crate::layout::WidgetType::PowerFlow
+                        | crate::layout::WidgetType::FlowLine
+                        | crate::layout::WidgetType::AlertSymbol
+                )
+            })
+        });
+        // A non-green alert mode alone does not animate a layout
+        // screen (palette shift is static; an AlertSymbol widget
+        // opts in via layout_animated above) — and grid-down is the
+        // normal state off-grid, so keying 10 Hz off it would pin
+        // the loop forever. Only the hand-coded shell's pulsing
+        // alert pill needs it.
+        let animated = self.view == View::WarpCore
+            || layout_animated
+            || (!layout_active && self.alert_mode != AlertMode::Green)
+            || !self.fetch_pending.is_empty()
+            || self.voice.busy;
+        ui.ctx()
+            .request_repaint_after(Duration::from_millis(if animated { 100 } else { 1000 }));
+        if !(self.view == View::WarpCore || layout_active) {
             // Capture the unscaled base styles on the first frame, then
             // re-derive the scaled style from them each frame.
             if self.base_text.is_empty() {
@@ -420,17 +485,15 @@ impl eframe::App for App {
         // POWER FLOW button returns here while the mode is Mockup.
         if self.gui_mode == GuiMode::Mockup && self.view == View::WarpCore {
             // Keep offgrid status fresh enough for the generator card:
-            // fetch on first entry and at most every 30 s (blocking,
-            // like the energy view's lazy totals fetch).
+            // background fetch on first entry and at most every 30 s.
             let due = self
                 .mockup_fetch_at
                 .map(|t| t.elapsed() > Duration::from_secs(30))
                 .unwrap_or(true);
             if due {
-                self.offgrid_status = self.api.offgrid_status().ok();
                 self.mockup_fetch_at = Some(Instant::now());
+                self.spawn_fetch(FetchKind::OffgridStatus);
             }
-            ui.ctx().request_repaint_after(Duration::from_millis(100));
             let clock_str = clock();
             let data = mockup::MockupData {
                 sample: &self.sample,
@@ -487,8 +550,8 @@ impl eframe::App for App {
                 .map(|t| t.elapsed() > Duration::from_secs(60))
                 .unwrap_or(true);
             if stale && self.drafts.is_empty() {
-                self.refresh_settings();
                 self.layout_cfg_loaded_at = Some(Instant::now());
+                self.spawn_fetch(FetchKind::SettingsQuiet);
             }
             if let Some(t) = self.layout_notice_at {
                 if t.elapsed() > Duration::from_secs(5) {

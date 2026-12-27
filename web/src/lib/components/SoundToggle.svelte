@@ -9,7 +9,9 @@
    * and a confirmation chirp plays immediately.
    */
   let on = $state(false);
-  soundEnabled.subscribe((v) => (on = v));
+  // Return the unsubscribe as the effect cleanup — the old bare
+  // subscribe leaked one subscription per mount (theme switches).
+  $effect(() => soundEnabled.subscribe((v) => (on = v)));
 </script>
 
 <button

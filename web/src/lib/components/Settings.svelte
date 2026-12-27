@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import ThemePicker from './ThemePicker.svelte';
   import TariffEditor from './TariffEditor.svelte';
   import {
@@ -23,7 +22,6 @@
     enableEdgeTotp,
     fetchConfigDefaults,
     fetchCustomProfiles,
-    fetchEdgeAuthStatus,
     fetchGoogleConfig,
     fetchMqttBridge,
     fetchPairedDevices,
@@ -49,6 +47,7 @@
     CustomProfileEntry,
     DeviceConfig,
     DeviceProfileSummary,
+    EdgeAuthStatus,
     GoogleConfigInfo,
     PairedDeviceInfo,
     SiteSnapshot,
@@ -60,6 +59,8 @@
     profiles,
     snap,
     theme,
+    edgeAuth = null,
+    initialSysStatus = null,
     onThemeSelect,
     onConfigUpdated,
     onShowView
@@ -68,6 +69,9 @@
     profiles: DeviceProfileSummary[];
     snap: SiteSnapshot | null;
     theme: ThemePlugin;
+    /** Already fetched by App — Settings must not re-request it. */
+    edgeAuth?: EdgeAuthStatus | null;
+    initialSysStatus?: ApplianceSystemStatus | null;
     onThemeSelect: (id: string) => void;
     onConfigUpdated: () => void;
     /** Navigate to another app view/section (config-leak link rows). */
@@ -163,13 +167,15 @@
 
   // Paired devices (passwordless owner credentials) + optional password.
   let pairedDevices = $state<PairedDeviceInfo[] | null>(null);
-  let passwordConfigured = $state<boolean | null>(null);
+  // svelte-ignore state_referenced_locally
+  let passwordConfigured = $state<boolean | null>(edgeAuth?.password_configured ?? null);
   let fallbackPassword = $state('');
   let fallbackPasswordConfirm = $state('');
   let securityMsg = $state<string | null>(null);
 
   // Security & 2FA (Edge admin): loaded from the auth status endpoint.
-  let totpEnabled = $state<boolean | null>(null);
+  // svelte-ignore state_referenced_locally
+  let totpEnabled = $state<boolean | null>(edgeAuth ? (edgeAuth.totp_enabled ?? false) : null);
   let totpDisablePassword = $state('');
   let totpKey = $state(0); // bump to restart enrolment after a cancel
 
@@ -339,20 +345,13 @@
     }
   }
 
-  async function refreshTotpStatus() {
-    try {
-      const st = await fetchEdgeAuthStatus();
-      totpEnabled = st.totp_enabled ?? false;
-      passwordConfigured = st.password_configured ?? null;
-      if (totpEnabled) await refreshRecoveryCodes();
-    } catch {
-      totpEnabled = null;
-    }
+  async function refreshPairedDevices() {
     try {
       pairedDevices = await fetchPairedDevices();
     } catch {
       pairedDevices = null;
     }
+    if (totpEnabled) await refreshRecoveryCodes();
   }
 
   async function handleRevokePairedDevice(id: string, name: string) {
@@ -471,11 +470,6 @@
       recoveryMsg = 'Copy failed — write the codes down by hand.';
     }
   }
-
-  onMount(() => {
-    refreshTotpStatus();
-    refreshGoogleConfig();
-  });
 
   function handleTotpEnabled(freshToken?: string) {
     if (freshToken) saveEdgeToken(freshToken);
@@ -794,7 +788,8 @@
   }
 
   // --- OTA key rotation (two-step + password/2FA re-auth) -----------------
-  let sysStatus = $state<ApplianceSystemStatus | null>(null);
+  // svelte-ignore state_referenced_locally
+  let sysStatus = $state.raw<ApplianceSystemStatus | null>(initialSysStatus);
   let otaKeyInput = $state('');
   let otaKeyPassword = $state('');
   let otaKeyTotp = $state('');
@@ -932,12 +927,27 @@
     }
   }
 
-  onMount(() => {
-    refreshSysStatus();
-    refreshCustomProfiles();
-    fetchMqttBridge()
-      .then((t) => (mqttBridgeConf = t))
-      .catch(() => (mqttBridgeConf = ''));
+  // Phase 1.4: per-group lazy fetches. Opening Settings (System
+  // group) fires no Settings-owned request at all — sys status and
+  // auth status arrive as props from App. Security/devices/
+  // connections data loads on first entry to that group only.
+  const groupLoaded = new Set<string>();
+  $effect(() => {
+    const g = group;
+    if (groupLoaded.has(g)) return;
+    groupLoaded.add(g);
+    if (g === 'security') {
+      refreshPairedDevices();
+      refreshGoogleConfig();
+    } else if (g === 'devices') {
+      refreshCustomProfiles();
+    } else if (g === 'connections') {
+      fetchMqttBridge()
+        .then((t) => (mqttBridgeConf = t))
+        .catch(() => (mqttBridgeConf = ''));
+    } else if (g === 'system' && !sysStatus) {
+      refreshSysStatus();
+    }
   });
 </script>
 
@@ -2019,6 +2029,7 @@
                 class="input mono"
                 placeholder="Leave blank to keep the stored token"
                 bind:value={channelTokenInput}
+                oninput={markDirty}
                 disabled={channelTokenCleared}
               />
             </div>
@@ -2032,6 +2043,7 @@
                 class="btn sm"
                 style="color:var(--danger);"
                 onclick={() => {
+                  markDirty();
                   channelTokenCleared = true;
                   channelTokenInput = '';
                 }}
@@ -2142,6 +2154,7 @@
             class="input mono"
             placeholder="Leave blank to keep the stored password"
             bind:value={mqttPasswordInput}
+            oninput={markDirty}
             disabled={mqttPasswordCleared}
           />
         </div>
@@ -2153,6 +2166,7 @@
               class="btn sm"
               style="color:var(--danger);"
               onclick={() => {
+                markDirty();
                 mqttPasswordCleared = true;
                 mqttPasswordInput = '';
               }}

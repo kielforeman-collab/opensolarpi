@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import {
     fetchEvCharger,
     fetchSmartMeter,
@@ -91,16 +91,37 @@
     }
   });
 
+  // Draft-clobber guard (Phase 1.4): a background config refresh
+  // must never overwrite unsaved plugin edits or typed tokens.
+  // Dirtiness is detected by comparing the draft to the last synced
+  // server copy, so every input is covered without per-field flags.
+  let syncedPluginsJson: string | null = null;
+  function pluginsDirty(): boolean {
+    if (syncedPluginsJson === null) return false;
+    return (
+      JSON.stringify(pluginsDraft) !== syncedPluginsJson ||
+      spotTokenInput !== '' ||
+      meterTokenInput !== '' ||
+      spotTokenCleared ||
+      meterTokenCleared
+    );
+  }
   $effect(() => {
-    if (config?.plugins) {
-      pluginsDraft = JSON.parse(JSON.stringify(config.plugins));
+    const plugins = config?.plugins;
+    if (!plugins) return;
+    // Untracked: reading/writing the draft here must not make this
+    // effect re-run on its own sync (or on every keystroke).
+    untrack(() => {
+      if (pluginsDirty()) return;
+      pluginsDraft = JSON.parse(JSON.stringify(plugins));
+      syncedPluginsJson = JSON.stringify(plugins);
       // A fresh sync means "keep whatever is stored" until the user types.
       spotTokenInput = '';
       meterTokenInput = '';
       spotTokenCleared = false;
       meterTokenCleared = false;
       pluginsLoaded = true;
-    }
+    });
   });
 
   function showBanner(msg: string) {
@@ -198,6 +219,7 @@
           ? meterTokenInput.trim()
           : '***';
       await savePluginsConfig(payload);
+      syncedPluginsJson = JSON.stringify(pluginsDraft);
       spotTokenInput = '';
       meterTokenInput = '';
       spotTokenCleared = false;

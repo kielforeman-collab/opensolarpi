@@ -20,6 +20,7 @@ execFileSync(
     'src/lib/settingsGroups.ts',
     'src/lib/mobileNav.ts',
     'src/lib/firstBoot.ts',
+    'src/lib/requestGate.ts',
     'src/lib/themes/index.ts',
     '--outDir',
     'tests/.compiled',
@@ -56,7 +57,7 @@ function fixExtensionlessImports(dir) {
 }
 fixExtensionlessImports(path.join(testsDir, '.compiled'));
 
-const res = spawnSync('node', ['--test', 'tests/onboarding.test.mjs', 'tests/detection.test.mjs', 'tests/homestead.test.mjs', 'tests/voice.test.mjs', 'tests/connection.test.mjs', 'tests/settings-groups.test.mjs', 'tests/mobile-nav.test.mjs', 'tests/first-boot.test.mjs', 'tests/layout-chrome.test.mjs'], {
+const res = spawnSync('node', ['--test', 'tests/onboarding.test.mjs', 'tests/detection.test.mjs', 'tests/homestead.test.mjs', 'tests/voice.test.mjs', 'tests/connection.test.mjs', 'tests/settings-groups.test.mjs', 'tests/mobile-nav.test.mjs', 'tests/first-boot.test.mjs', 'tests/layout-chrome.test.mjs', 'tests/perf.test.mjs'], {
   cwd: webDir,
   stdio: 'inherit'
 });

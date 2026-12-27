@@ -4,6 +4,8 @@ use super::sample::fetch_sample;
 use super::sample::Sample;
 use super::setup_fonts;
 use super::App;
+use super::FetchKind;
+use super::FetchResult;
 use super::Msg;
 use super::View;
 use crate::api::Api;
@@ -176,6 +178,12 @@ impl App {
             layout_notice_at: None,
             layout_armed: None,
             first_run,
+            fetch_pending: Default::default(),
+            sys_status: None,
+            devices_fetch_at: None,
+            ev_status: None,
+            ev_fetch_at: None,
+            profiles_fetch_at: None,
         };
         setup_fonts(&cc.egui_ctx);
         app.apply_theme(&cc.egui_ctx);
@@ -199,17 +207,121 @@ impl App {
         ctx.set_visuals(visuals);
     }
 
+    /// Reload settings docs in the background (Phase 1.4). The
+    /// render thread never blocks on HTTP for a load again; results
+    /// land via `Msg::Fetched` → `apply_fetch`.
     pub(crate) fn refresh_settings(&mut self) {
-        self.config = self.api.config().ok();
-        self.offgrid_cfg = self.api.offgrid_config().ok();
-        self.plugins_cfg = self.api.get("/api/v1/plugins/config").ok();
-        self.settings_loaded = true;
-        self.drafts.clear();
-        if self.config.is_none() {
-            self.settings_msg =
-                "Could not load settings — sign in as Edge Admin first.".to_string();
-        } else {
-            self.settings_msg = String::new();
+        self.spawn_fetch(FetchKind::SettingsReload);
+    }
+
+    pub(crate) fn spawn_fetch(&mut self, kind: FetchKind) {
+        if !self.fetch_pending.insert(kind) {
+            return; // already in flight — never respawn per frame
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = match kind {
+                FetchKind::SettingsReload | FetchKind::SettingsQuiet => FetchResult::Settings(
+                    api.config().ok(),
+                    api.offgrid_config().ok(),
+                    api.get("/api/v1/plugins/config").ok(),
+                ),
+                FetchKind::Alerts => FetchResult::Alerts(api.alert_events()),
+                FetchKind::ControlState => {
+                    FetchResult::Control(api.config().ok(), api.offgrid_status().ok())
+                }
+                FetchKind::HistoryBundle => FetchResult::History(
+                    api.history(24, 300).ok(),
+                    api.totals().ok(),
+                    api.forecast().ok(),
+                ),
+                FetchKind::SysProfiles => {
+                    FetchResult::SysProfiles(api.sys_status().ok(), api.profiles().ok())
+                }
+                FetchKind::EvStatus => FetchResult::Ev(api.ev_status().ok()),
+                FetchKind::OffgridStatus => FetchResult::Offgrid(api.offgrid_status().ok()),
+                FetchKind::ProfilesBundle => {
+                    FetchResult::Profiles(api.profiles().ok(), api.custom_profiles().ok())
+                }
+            };
+            let _ = tx.send(Msg::Fetched(kind, result));
+        });
+    }
+
+    pub(crate) fn apply_fetch(&mut self, kind: FetchKind, result: FetchResult) {
+        self.fetch_pending.remove(&kind);
+        match (kind, result) {
+            (FetchKind::SettingsReload, FetchResult::Settings(cfg, og, plugins)) => {
+                self.config = cfg;
+                self.offgrid_cfg = og;
+                self.plugins_cfg = plugins;
+                self.settings_loaded = true;
+                self.drafts.clear();
+                self.settings_msg = if self.config.is_none() {
+                    "Could not load settings — sign in as Edge Admin first.".to_string()
+                } else {
+                    String::new()
+                };
+            }
+            (FetchKind::SettingsQuiet, FetchResult::Settings(cfg, og, plugins)) => {
+                // Background layout-config refresh: never wipe drafts
+                // typed while the fetch was in flight.
+                if self.drafts.is_empty() {
+                    self.config = cfg;
+                    self.offgrid_cfg = og;
+                    self.plugins_cfg = plugins;
+                    self.settings_loaded = true;
+                }
+            }
+            (FetchKind::Alerts, FetchResult::Alerts(Ok(v))) => {
+                self.alerts = Some(v);
+                self.alerts_msg.clear();
+            }
+            (FetchKind::Alerts, FetchResult::Alerts(Err(e))) => {
+                self.alerts_msg = format!("Could not load alerts: {e}");
+            }
+            (FetchKind::ControlState, FetchResult::Control(cfg, og)) => {
+                if let Some(cfg) = cfg {
+                    self.read_only = cfg
+                        .get("control")
+                        .and_then(|c| c.get("read_only_mode"))
+                        .and_then(|v| v.as_bool());
+                }
+                self.offgrid_status = og;
+            }
+            (FetchKind::HistoryBundle, FetchResult::History(h, totals, forecast)) => {
+                if h.is_some() {
+                    self.history = h;
+                }
+                self.totals = totals;
+                self.forecast = forecast;
+            }
+            (FetchKind::SysProfiles, FetchResult::SysProfiles(sys, profiles)) => {
+                if sys.is_some() {
+                    self.sys_status = sys;
+                }
+                if profiles.is_some() {
+                    self.profiles = profiles;
+                }
+            }
+            (FetchKind::EvStatus, FetchResult::Ev(ev)) => {
+                if ev.is_some() {
+                    self.ev_status = ev;
+                }
+            }
+            (FetchKind::OffgridStatus, FetchResult::Offgrid(og)) => {
+                if og.is_some() {
+                    self.offgrid_status = og;
+                }
+            }
+            (FetchKind::ProfilesBundle, FetchResult::Profiles(profiles, custom)) => {
+                if profiles.is_some() {
+                    self.profiles = profiles;
+                }
+                self.custom_profiles = custom;
+            }
+            _ => {}
         }
     }
 

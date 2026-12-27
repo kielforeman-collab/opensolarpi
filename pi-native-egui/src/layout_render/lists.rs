@@ -427,6 +427,18 @@ pub(crate) fn draw_status_strip(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) 
 /// series plots the app's rolling live history (seeded from its demo
 /// values); a stale snapshot dims the series and shows `—` in the
 /// legend, never a frozen number.
+/// Area-fill geometry for a line chart: one vertical trapezoid
+/// strip per segment, from the segment down to `base_y`. Pure so
+/// the non-convex case is unit-testable (Phase 1.4).
+pub(crate) fn trapezoid_strips(pts: &[Pos2], base_y: f32) -> Vec<[Pos2; 4]> {
+    pts.windows(2)
+        .map(|pair| {
+            let (a, b) = (pair[0], pair[1]);
+            [a, b, Pos2::new(b.x, base_y), Pos2::new(a.x, base_y)]
+        })
+        .collect()
+}
+
 pub(crate) fn draw_line_chart(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
     let s = ctx.s;
     let t = typo(w);
@@ -579,10 +591,14 @@ pub(crate) fn draw_line_chart(p: &Painter, ctx: &Ctx, w: &Widget, rect: Rect) {
             .map(|(i, v)| map(i, values.len(), *v))
             .collect();
         if show_area {
-            let mut area = pts.clone();
-            area.push(Pos2::new(plot.max.x, plot.max.y));
-            area.push(Pos2::new(plot.min.x, plot.max.y));
-            path_fill(p, area, alpha(color, if dimmed { 0.05 } else { 0.15 }));
+            // Vertical trapezoid strips (Phase 1.4): one quad per
+            // segment. The old single-polygon fill triangulated as
+            // a convex fan, corrupting non-convex series (a dip
+            // below the fan diagonal filled wrongly).
+            let fill = alpha(color, if dimmed { 0.05 } else { 0.15 });
+            for strip in trapezoid_strips(&pts, plot.max.y) {
+                path_fill(p, strip.to_vec(), fill);
+            }
         }
         let line_color = if dimmed { alpha(color, 0.35) } else { color };
         p.add(egui::Shape::line(
