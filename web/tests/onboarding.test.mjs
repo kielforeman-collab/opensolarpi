@@ -2,8 +2,12 @@
 // claim codes, Phase 1b tailnet URLs / key expiry / failover ordering).
 // Run via `npm test` (tests/run-tests.mjs compiles onboarding.ts first).
 import test from 'node:test';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import {
+  CLAIM_CODE_ALPHABET,
   buildOnboardingPayload,
   isPayloadExpired,
   isValidClaimCode,
@@ -83,15 +87,39 @@ test('normaliseClaimCode: spaces, lowercase, missing dashes', () => {
   assert.equal(normaliseClaimCode('OSP-7K2Q-9X4M'), 'OSP-7K2Q-9X4M');
 });
 
-test('isValidClaimCode: daemon alphabet only (no 0/1/I/O/L)', () => {
+test('isValidClaimCode: daemon alphabet only (no 0/1/I/O; L allowed)', () => {
   assert.equal(isValidClaimCode('OSP-7K2Q-9X4M'), true);
   assert.equal(isValidClaimCode('osp-7k2q-9x4m'), true);
   assert.equal(isValidClaimCode('OSP-7K2Q-9X4I'), false); // I excluded
   assert.equal(isValidClaimCode('OSP-7K2Q-9X4O'), false); // O excluded
-  assert.equal(isValidClaimCode('OSP-7K2Q-9X4L'), false); // L excluded
+  assert.equal(isValidClaimCode('OSP-7K2Q-9X4L'), true); // L allowed (1.6)
   assert.equal(isValidClaimCode('OSP-7K2Q-9X40'), false); // 0 excluded
+  assert.equal(isValidClaimCode('OSP-7K2Q-9X41'), false); // 1 excluded
   assert.equal(isValidClaimCode('OSP-7K2Q'), false);
   assert.equal(isValidClaimCode('OSP-7K2Q-9X4M-EXTRA'), false);
+});
+
+test('claim alphabet matches Rust CLAIM_CODE_ALPHABET, every char valid', () => {
+  const rustPath = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../../edge/crates/opensolar-core/src/onboarding.rs'
+  );
+  const rust = fs.readFileSync(rustPath, 'utf8');
+  const m = rust.match(/CLAIM_CODE_ALPHABET: &\[u8\] = b"([0-9A-Z]+)"/);
+  assert.ok(m, 'Rust CLAIM_CODE_ALPHABET not found');
+  assert.equal(CLAIM_CODE_ALPHABET, m[1]);
+  assert.equal(new Set(CLAIM_CODE_ALPHABET).size, CLAIM_CODE_ALPHABET.length);
+  // Property: each alphabet char is accepted in every code position,
+  // and every other 0-9A-Z char is rejected in every position.
+  for (const ch of '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+    const allowed = CLAIM_CODE_ALPHABET.includes(ch);
+    for (let pos = 0; pos < 8; pos++) {
+      const body = '22222222'.split('');
+      body[pos] = ch;
+      const code = `OSP-${body.slice(0, 4).join('')}-${body.slice(4).join('')}`;
+      assert.equal(isValidClaimCode(code), allowed, `${code} pos ${pos}`);
+    }
+  }
 });
 
 test('tailnetDashboardUrl: MagicDNS preferred, 100.x fallback, else null', () => {

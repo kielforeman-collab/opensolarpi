@@ -52,7 +52,7 @@
 
   type Phase = 'waiting' | 'connected' | 'done';
   let phase = $state<Phase>('waiting');
-  let state = $state<SetupStateResponse | null>(null);
+  let setupState = $state<SetupStateResponse | null>(null);
   let loadError = $state<string | null>(null);
   let daemonUnreachable = $state(false);
   let nowUnix = $state(Math.floor(Date.now() / 1000));
@@ -66,17 +66,17 @@
 
   let pollTimer: ReturnType<typeof setInterval> | null = null;
 
-  const claimCode = $derived(state?.claim_code ?? null);
-  const expiryLabel = $derived(claimExpiryLabel(state?.claim_expires_at_unix, nowUnix));
+  const claimCode = $derived(setupState?.claim_code ?? null);
+  const expiryLabel = $derived(claimExpiryLabel(setupState?.claim_expires_at_unix, nowUnix));
 
   async function refresh() {
     if (demoMode) {
-      state = DEMO_STATE;
+      setupState = DEMO_STATE;
       return;
     }
     try {
       const s = await fetchSetupState();
-      state = s;
+      setupState = s;
       daemonUnreachable = false;
       loadError = null;
       if (s.claimed) phase = 'done';
@@ -105,7 +105,7 @@
       }
       const deviceToken = res.device_token ?? res.owner_token;
       if (deviceToken) saveEdgeToken(deviceToken);
-      claimedSiteName = res.site_name ?? state?.site_name ?? null;
+      claimedSiteName = res.site_name ?? setupState?.site_name ?? null;
       phase = 'connected';
       await refresh();
       phase = 'done';
@@ -148,7 +148,7 @@
       return;
     }
     await refresh();
-    if (state?.claimed) return;
+    if (setupState?.claimed) return;
     typedCode = parsed.claim;
     await doClaim(parsed.claim);
   }
@@ -213,10 +213,10 @@
           {/if}
         </div>
 
-        {#if state?.pairing_qr_svg}
+        {#if setupState?.pairing_qr_svg}
           <div class="qr-box big-qr">
             <img
-              src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(state.pairing_qr_svg)}`}
+              src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(setupState.pairing_qr_svg)}`}
               alt="Onboarding QR code — scan with your phone"
             />
           </div>
