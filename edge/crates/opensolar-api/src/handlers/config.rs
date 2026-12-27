@@ -12,7 +12,7 @@ use opensolar_core::RegisterSpace;
 use opensolar_core::TransportConfig;
 use opensolar_drivers::ProfileRegistry;
 use opensolar_hal::discover_serial_ports;
-use opensolar_hal::scan_registers;
+use opensolar_hal::scan_registers_on_bus;
 use opensolar_mqtt::generate_mosquitto_bridge_config;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -158,7 +158,10 @@ pub(crate) struct ModbusScanRequest {
     timeout_ms: Option<u64>,
 }
 
-pub(crate) async fn post_modbus_scan(Json(req): Json<ModbusScanRequest>) -> Response {
+pub(crate) async fn post_modbus_scan(
+    State(state): State<Arc<SharedState>>,
+    Json(req): Json<ModbusScanRequest>,
+) -> Response {
     if req.count == 0 || req.count > 256 || req.timeout_ms.map(|v| v > 10000).unwrap_or(false) {
         return (
             StatusCode::BAD_REQUEST,
@@ -166,12 +169,16 @@ pub(crate) async fn post_modbus_scan(Json(req): Json<ModbusScanRequest>) -> Resp
         )
             .into_response();
     }
-    match scan_registers(
+    // Audit 2.4: scan through the shared BusArbitrator (same lock
+    // as poller/write pipeline) so a diagnostic scan cannot collide
+    // with live polling on the same physical bus.
+    match scan_registers_on_bus(
         &req.transport,
         req.space,
         req.start,
         req.count,
         req.timeout_ms.unwrap_or(1500),
+        state.write_pipeline.arbitrator(),
     )
     .await
     {

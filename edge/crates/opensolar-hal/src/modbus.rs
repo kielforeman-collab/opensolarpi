@@ -10,7 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, RwLock};
 use tokio::time::timeout;
-use tokio_serial::{SerialPortBuilderExt, SerialStream};
+use tokio_serial::{ClearBuffer, SerialPort, SerialPortBuilderExt, SerialStream};
 
 type ConnSlot<T> = Arc<AsyncMutex<Option<T>>>;
 type ConnPool<T> = OnceLock<StdMutex<HashMap<String, ConnSlot<T>>>>;
@@ -113,11 +113,210 @@ pub struct ModbusScanResult {
     pub raw_hex: String,
 }
 
+/// A valid Modbus exception response (FC|0x80 + exception code).
+/// This is *not* a transport failure: the device answered, so the
+/// socket/port is healthy and must be kept (audit 2.4 — dropping and
+/// replaying the same doomed request was the reconnect storm).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModbusException {
+    pub function: u8,
+    pub code: u8,
+}
+
+impl std::fmt::Display for ModbusException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let hint = match self.code {
+            0x01 => "the device does not support this function code",
+            0x02 => {
+                "the register address is not supported by this device — check the profile/register map"
+            }
+            0x03 => "a value in the request is not allowed for this device",
+            0x04 => "the device failed while performing the request",
+            0x05 | 0x06 => "the device is busy — retry later",
+            0x0A | 0x0B => {
+                "the gateway could not reach the target device — check the unit ID and wiring"
+            }
+            _ => "see the Modbus specification for this exception code",
+        };
+        write!(
+            f,
+            "Modbus device returned exception for function 0x{:02X}: code 0x{:02X} ({}); {hint}",
+            self.function,
+            self.code,
+            modbus_exception_name(self.code)
+        )
+    }
+}
+impl std::error::Error for ModbusException {}
+
+/// True when `err` is a device exception response (link healthy),
+/// as opposed to a transport failure (link suspect).
+pub fn is_modbus_exception(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(|c| c.downcast_ref::<ModbusException>().is_some())
+}
+
+/// Connecting/opening the transport failed (refused, unreachable,
+/// connect timeout, missing serial port). Detection short-circuits a
+/// whole host on this instead of probing every profile (audit 2.4).
+#[derive(Debug, Clone)]
+pub struct ModbusConnectError {
+    pub endpoint: String,
+    pub timed_out: bool,
+    pub kind: Option<std::io::ErrorKind>,
+}
+
+impl std::fmt::Display for ModbusConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.timed_out {
+            write!(f, "Timeout connecting {}", self.endpoint)
+        } else {
+            write!(f, "Failed connecting {} ({:?})", self.endpoint, self.kind)
+        }
+    }
+}
+impl std::error::Error for ModbusConnectError {}
+
+pub fn is_modbus_connect_error(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(|c| c.downcast_ref::<ModbusConnectError>().is_some())
+}
+
+/// The per-endpoint circuit breaker is open: recent transport
+/// failures mean we fail fast instead of reconnecting every poll.
+#[derive(Debug, Clone)]
+pub struct ModbusCircuitOpen {
+    pub endpoint: String,
+    pub retry_after_ms: u64,
+}
+
+impl std::fmt::Display for ModbusCircuitOpen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Modbus circuit open for {} after repeated transport failures; retry in {}ms",
+            self.endpoint, self.retry_after_ms
+        )
+    }
+}
+impl std::error::Error for ModbusCircuitOpen {}
+
+pub fn is_modbus_circuit_open(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(|c| c.downcast_ref::<ModbusCircuitOpen>().is_some())
+}
+
+/// Consecutive transport failures before the circuit opens. Below
+/// the threshold a transient drop still reconnects on the next poll.
+pub const CIRCUIT_FAILURE_THRESHOLD: u32 = 3;
+pub const CIRCUIT_BASE_COOLDOWN: Duration = Duration::from_secs(1);
+pub const CIRCUIT_MAX_COOLDOWN: Duration = Duration::from_secs(30);
+
+fn circuit_cooldown(failures: u32) -> Duration {
+    if failures < CIRCUIT_FAILURE_THRESHOLD {
+        return Duration::ZERO;
+    }
+    let exp = (failures - CIRCUIT_FAILURE_THRESHOLD).min(5);
+    (CIRCUIT_BASE_COOLDOWN * (1u32 << exp)).min(CIRCUIT_MAX_COOLDOWN)
+}
+
+#[derive(Default)]
+struct CircuitState {
+    failures: u32,
+    open_until: Option<Instant>,
+}
+
+static CIRCUITS: OnceLock<StdMutex<HashMap<String, CircuitState>>> = OnceLock::new();
+
+fn circuits() -> &'static StdMutex<HashMap<String, CircuitState>> {
+    CIRCUITS.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+fn circuit_check(key: &str) -> Result<()> {
+    let mut map = circuits().lock().unwrap();
+    if let Some(state) = map.get_mut(key) {
+        if let Some(until) = state.open_until {
+            let now = Instant::now();
+            if until > now {
+                return Err(anyhow::Error::new(ModbusCircuitOpen {
+                    endpoint: key.to_string(),
+                    retry_after_ms: (until - now).as_millis() as u64,
+                }));
+            }
+            // Cooldown elapsed: half-open — one trial goes through.
+            // `failures` is kept, so a failed trial re-opens with a
+            // longer cooldown; success/exception clears it.
+            state.open_until = None;
+        }
+    }
+    Ok(())
+}
+
+fn circuit_record_healthy(key: &str) {
+    circuits().lock().unwrap().remove(key);
+}
+
+fn circuit_record_failure(key: &str) {
+    let mut map = circuits().lock().unwrap();
+    if !map.contains_key(key) && map.len() >= MAX_MODBUS_POOL_ENTRIES {
+        // Bounded (audit 1.9): evict closed circuits first; if every
+        // entry is open, this endpoint simply goes untracked.
+        let now = Instant::now();
+        map.retain(|_, st| st.open_until.map(|u| u > now).unwrap_or(false));
+        if map.len() >= MAX_MODBUS_POOL_ENTRIES {
+            return;
+        }
+    }
+    let state = map.entry(key.to_string()).or_default();
+    state.failures = state.failures.saturating_add(1);
+    let cooldown = circuit_cooldown(state.failures);
+    if !cooldown.is_zero() {
+        state.open_until = Some(Instant::now() + cooldown);
+    }
+}
+
+/// A pooled connection that died quietly between polls (EOF/reset/
+/// broken pipe on first use). Only this class is retried once on a
+/// fresh connection for idempotent reads — timeouts, CRC/unit-ID
+/// desync and exceptions are never replayed (audit 2.4).
+fn is_stale_connection_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|c| {
+        c.downcast_ref::<std::io::Error>().map(|e| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::NotConnected
+            )
+        }) == Some(true)
+    })
+}
+
+fn should_retry_stale(reused: bool, allow_retry_on_error: bool, err: &anyhow::Error) -> bool {
+    reused && allow_retry_on_error && is_stale_connection_error(err)
+}
+
 async fn connect_tcp(addr: &str, label: &str, io_timeout: Duration) -> Result<TcpStream> {
-    let stream = timeout(io_timeout, TcpStream::connect(addr))
-        .await
-        .with_context(|| format!("Timeout connecting {label} {addr}"))?
-        .with_context(|| format!("Failed connecting {label} {addr}"))?;
+    let endpoint = format!("{label} {addr}");
+    let stream = match timeout(io_timeout, TcpStream::connect(addr)).await {
+        Err(_) => {
+            return Err(anyhow::Error::new(ModbusConnectError {
+                endpoint,
+                timed_out: true,
+                kind: None,
+            }))
+        }
+        Ok(Err(e)) => {
+            return Err(anyhow::Error::new(ModbusConnectError {
+                endpoint,
+                timed_out: false,
+                kind: Some(e.kind()),
+            }))
+        }
+        Ok(Ok(stream)) => stream,
+    };
     let _ = stream.set_nodelay(true);
     Ok(stream)
 }
@@ -189,23 +388,10 @@ pub fn modbus_exception_name(code: u8) -> &'static str {
 /// Names the cause so a miswired or wrong-unit-ID device fails with an actionable message
 /// during detection instead of a bare hex code or a read timeout.
 pub fn modbus_exception_error(request_fc: u8, code: u8) -> anyhow::Error {
-    let hint = match code {
-        0x01 => "the device does not support this function code",
-        0x02 => {
-            "the register address is not supported by this device — check the profile/register map"
-        }
-        0x03 => "a value in the request is not allowed for this device",
-        0x04 => "the device failed while performing the request",
-        0x05 | 0x06 => "the device is busy — retry later",
-        0x0A | 0x0B => {
-            "the gateway could not reach the target device — check the unit ID and wiring"
-        }
-        _ => "see the Modbus specification for this exception code",
-    };
-    anyhow!(
-        "Modbus device returned exception for function 0x{request_fc:02X}: code 0x{code:02X} ({}); {hint}",
-        modbus_exception_name(code)
-    )
+    anyhow::Error::new(ModbusException {
+        function: request_fc,
+        code,
+    })
 }
 
 /// Read one complete Modbus RTU frame (unit ID + PDU + CRC) from any async byte stream,
@@ -307,17 +493,33 @@ async fn serial_rtu_exchange(
     req.extend_from_slice(pdu);
     append_crc16(&mut req);
 
+    // tcflush(TCIFLUSH): discard stale/late bytes (e.g. a response
+    // that arrived after the previous read timed out, or the tail of
+    // a wrong-unit frame) so they cannot poison this transaction.
+    // An RTU slave never sends unsolicited frames, so anything
+    // already queued before our request is by definition stale.
+    let _ = serial.clear(ClearBuffer::Input);
     if quiet_delay_ms > 0 {
         tokio::time::sleep(Duration::from_millis(quiet_delay_ms)).await;
     }
     timeout(io_timeout, serial.write_all(&req)).await??;
 
-    read_rtu_frame(serial, unit_id, expected_resp_pdu_len, io_timeout, port).await
+    let result = read_rtu_frame(serial, unit_id, expected_resp_pdu_len, io_timeout, port).await;
+    if result.is_err() {
+        // Wrong-unit/CRC/timeout: flush whatever tail remains.
+        let _ = serial.clear(ClearBuffer::Input);
+    }
+    result
 }
 
 /// Execute a Modbus TCP transaction over a persistent pooled socket.
-/// Only retries on a stale socket when `allow_retry_on_error` is true (idempotent reads);
-/// writes drop the broken socket and surface the error without risking double-execution.
+/// Audit 2.4 error policy, shared by all three transports:
+/// - exception response: device answered, link is healthy — keep
+///   the socket, never replay, clear the circuit breaker;
+/// - stale pooled socket (EOF/reset) on an idempotent read: one
+///   reconnect+retry;
+/// - any other transport failure (timeout, desync, connect error):
+///   drop the socket, no replay, count toward the circuit breaker.
 async fn execute_persistent_modbus_tcp(
     host: &str,
     port: u16,
@@ -328,12 +530,20 @@ async fn execute_persistent_modbus_tcp(
     allow_retry_on_error: bool,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let addr = format!("{host}:{port}");
-    let slot = tcp_pool_slot(&format!("tcp:{addr}"));
+    let key = format!("tcp:{addr}");
+    circuit_check(&key)?;
+    let slot = tcp_pool_slot(&key);
     let mut guard = slot.lock().await;
 
     let reused = guard.is_some();
     if guard.is_none() {
-        *guard = Some(connect_tcp(&addr, "Modbus TCP", io_timeout).await?);
+        match connect_tcp(&addr, "Modbus TCP", io_timeout).await {
+            Ok(stream) => *guard = Some(stream),
+            Err(e) => {
+                circuit_record_failure(&key);
+                return Err(e);
+            }
+        }
     }
 
     match modbus_tcp_exchange(
@@ -345,27 +555,49 @@ async fn execute_persistent_modbus_tcp(
     )
     .await
     {
-        Ok(res) => Ok(res),
+        Ok(res) => {
+            circuit_record_healthy(&key);
+            Ok(res)
+        }
+        Err(e) if is_modbus_exception(&e) => {
+            circuit_record_healthy(&key);
+            Err(e)
+        }
         Err(first_err) => {
             *guard = None;
-            if !reused || !allow_retry_on_error {
+            if !should_retry_stale(reused, allow_retry_on_error, &first_err) {
+                circuit_record_failure(&key);
                 return Err(first_err);
             }
-            // Cached socket went stale on an idempotent read — reconnect once and retry cleanly
-            let mut fresh = connect_tcp(&addr, "Modbus TCP", io_timeout).await?;
+            let mut fresh = match connect_tcp(&addr, "Modbus TCP", io_timeout).await {
+                Ok(stream) => stream,
+                Err(e) => {
+                    circuit_record_failure(&key);
+                    return Err(e);
+                }
+            };
             match modbus_tcp_exchange(&mut fresh, unit_id, pdu, io_timeout, quiet_delay_ms).await {
                 Ok(res) => {
                     *guard = Some(fresh);
+                    circuit_record_healthy(&key);
                     Ok(res)
                 }
-                Err(e) => Err(e),
+                Err(e) if is_modbus_exception(&e) => {
+                    *guard = Some(fresh);
+                    circuit_record_healthy(&key);
+                    Err(e)
+                }
+                Err(e) => {
+                    circuit_record_failure(&key);
+                    Err(e)
+                }
             }
         }
     }
 }
 
 /// Execute an RTU-over-TCP transaction over a persistent pooled socket.
-/// Only retries on error when `allow_retry_on_error` is true (idempotent reads).
+/// Same audit 2.4 error policy as [`execute_persistent_modbus_tcp`].
 #[allow(clippy::too_many_arguments)]
 async fn execute_persistent_rtu_over_tcp(
     host: &str,
@@ -378,12 +610,20 @@ async fn execute_persistent_rtu_over_tcp(
     allow_retry_on_error: bool,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let addr = format!("{host}:{port}");
-    let slot = tcp_pool_slot(&format!("rtu_tcp:{addr}"));
+    let key = format!("rtu_tcp:{addr}");
+    circuit_check(&key)?;
+    let slot = tcp_pool_slot(&key);
     let mut guard = slot.lock().await;
 
     let reused = guard.is_some();
     if guard.is_none() {
-        *guard = Some(connect_tcp(&addr, "RTU-over-TCP", io_timeout).await?);
+        match connect_tcp(&addr, "RTU-over-TCP", io_timeout).await {
+            Ok(stream) => *guard = Some(stream),
+            Err(e) => {
+                circuit_record_failure(&key);
+                return Err(e);
+            }
+        }
     }
 
     match rtu_over_tcp_exchange(
@@ -396,13 +636,27 @@ async fn execute_persistent_rtu_over_tcp(
     )
     .await
     {
-        Ok(res) => Ok(res),
+        Ok(res) => {
+            circuit_record_healthy(&key);
+            Ok(res)
+        }
+        Err(e) if is_modbus_exception(&e) => {
+            circuit_record_healthy(&key);
+            Err(e)
+        }
         Err(first_err) => {
             *guard = None;
-            if !reused || !allow_retry_on_error {
+            if !should_retry_stale(reused, allow_retry_on_error, &first_err) {
+                circuit_record_failure(&key);
                 return Err(first_err);
             }
-            let mut fresh = connect_tcp(&addr, "RTU-over-TCP", io_timeout).await?;
+            let mut fresh = match connect_tcp(&addr, "RTU-over-TCP", io_timeout).await {
+                Ok(stream) => stream,
+                Err(e) => {
+                    circuit_record_failure(&key);
+                    return Err(e);
+                }
+            };
             match rtu_over_tcp_exchange(
                 &mut fresh,
                 unit_id,
@@ -415,16 +669,27 @@ async fn execute_persistent_rtu_over_tcp(
             {
                 Ok(res) => {
                     *guard = Some(fresh);
+                    circuit_record_healthy(&key);
                     Ok(res)
                 }
-                Err(e) => Err(e),
+                Err(e) if is_modbus_exception(&e) => {
+                    *guard = Some(fresh);
+                    circuit_record_healthy(&key);
+                    Err(e)
+                }
+                Err(e) => {
+                    circuit_record_failure(&key);
+                    Err(e)
+                }
             }
         }
     }
 }
 
 /// Execute a Modbus RTU transaction over a persistent pooled serial handle.
-/// Only retries on error when `allow_retry_on_error` is true (idempotent reads).
+/// Same audit 2.4 error policy as [`execute_persistent_modbus_tcp`];
+/// serial input is tcflush'ed around each exchange (see
+/// [`serial_rtu_exchange`]).
 #[allow(clippy::too_many_arguments)]
 async fn execute_persistent_serial_rtu(
     port: &str,
@@ -436,19 +701,37 @@ async fn execute_persistent_serial_rtu(
     quiet_delay_ms: u64,
     allow_retry_on_error: bool,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
-    let slot = serial_pool_slot(&format!("serial:{port}:{baud_rate}"));
+    let key = format!("serial:{port}:{baud_rate}");
+    circuit_check(&key)?;
+    let slot = serial_pool_slot(&key);
     let mut guard = slot.lock().await;
 
     let open_port = || {
         tokio_serial::new(port, baud_rate)
             .timeout(io_timeout)
             .open_native_async()
-            .with_context(|| format!("Failed opening serial port {port} at {baud_rate} baud"))
+            .map_err(|e| {
+                anyhow::Error::new(ModbusConnectError {
+                    endpoint: format!("serial {port} at {baud_rate} baud"),
+                    timed_out: false,
+                    kind: match e.kind() {
+                        tokio_serial::ErrorKind::Io(k) => Some(k),
+                        tokio_serial::ErrorKind::NoDevice => Some(std::io::ErrorKind::NotFound),
+                        _ => None,
+                    },
+                })
+            })
     };
 
     let reused = guard.is_some();
     if guard.is_none() {
-        *guard = Some(open_port()?);
+        match open_port() {
+            Ok(serial) => *guard = Some(serial),
+            Err(e) => {
+                circuit_record_failure(&key);
+                return Err(e);
+            }
+        }
     }
 
     match serial_rtu_exchange(
@@ -462,13 +745,30 @@ async fn execute_persistent_serial_rtu(
     )
     .await
     {
-        Ok(res) => Ok(res),
+        Ok(res) => {
+            circuit_record_healthy(&key);
+            Ok(res)
+        }
+        Err(e) if is_modbus_exception(&e) => {
+            circuit_record_healthy(&key);
+            Err(e)
+        }
         Err(first_err) => {
+            if let Some(serial) = guard.as_ref() {
+                let _ = serial.clear(ClearBuffer::Input);
+            }
             *guard = None;
-            if !reused || !allow_retry_on_error {
+            if !should_retry_stale(reused, allow_retry_on_error, &first_err) {
+                circuit_record_failure(&key);
                 return Err(first_err);
             }
-            let mut fresh = open_port()?;
+            let mut fresh = match open_port() {
+                Ok(serial) => serial,
+                Err(e) => {
+                    circuit_record_failure(&key);
+                    return Err(e);
+                }
+            };
             match serial_rtu_exchange(
                 &mut fresh,
                 port,
@@ -482,9 +782,19 @@ async fn execute_persistent_serial_rtu(
             {
                 Ok(res) => {
                     *guard = Some(fresh);
+                    circuit_record_healthy(&key);
                     Ok(res)
                 }
-                Err(e) => Err(e),
+                Err(e) if is_modbus_exception(&e) => {
+                    *guard = Some(fresh);
+                    circuit_record_healthy(&key);
+                    Err(e)
+                }
+                Err(e) => {
+                    let _ = fresh.clear(ClearBuffer::Input);
+                    circuit_record_failure(&key);
+                    Err(e)
+                }
             }
         }
     }
@@ -726,6 +1036,7 @@ fn validate_write_response(
 }
 
 /// Diagnostic register scanner returning address -> value map + hex dump.
+/// Counts above the 125-register Modbus read limit are chunked.
 pub async fn scan_registers(
     transport: &TransportConfig,
     space: RegisterSpace,
@@ -733,14 +1044,58 @@ pub async fn scan_registers(
     count: u16,
     timeout_ms: u64,
 ) -> Result<ModbusScanResult> {
-    let t0 = Instant::now();
-    let (regs, raw) = read_registers(transport, space, start, count, timeout_ms, 20).await?;
-    let latency_ms = t0.elapsed().as_millis() as u64;
-    let mut map = BTreeMap::new();
-    for (idx, val) in regs.into_iter().enumerate() {
-        map.insert(start.wrapping_add(idx as u16), val);
+    scan_registers_inner(transport, space, start, count, timeout_ms, None).await
+}
+
+/// Like [`scan_registers`], but every chunk transaction runs under
+/// the shared [`BusArbitrator`] so a diagnostic scan can never
+/// collide with the poller/write pipeline on the same physical bus
+/// (audit 2.4 — the scan endpoint used to bypass it entirely).
+/// The lock is per chunk, so polling interleaves between chunks.
+pub async fn scan_registers_on_bus(
+    transport: &TransportConfig,
+    space: RegisterSpace,
+    start: u16,
+    count: u16,
+    timeout_ms: u64,
+    arbitrator: &BusArbitrator,
+) -> Result<ModbusScanResult> {
+    scan_registers_inner(transport, space, start, count, timeout_ms, Some(arbitrator)).await
+}
+
+async fn scan_registers_inner(
+    transport: &TransportConfig,
+    space: RegisterSpace,
+    start: u16,
+    count: u16,
+    timeout_ms: u64,
+    arbitrator: Option<&BusArbitrator>,
+) -> Result<ModbusScanResult> {
+    if count == 0 || count > 256 {
+        bail!("Modbus scan count must be in 1..=256, got {count}");
     }
-    let raw_hex = raw
+    let t0 = Instant::now();
+    let mut map = BTreeMap::new();
+    let mut raw_all: Vec<u8> = Vec::new();
+    let mut done: u16 = 0;
+    while done < count {
+        let chunk = (count - done).min(125);
+        let chunk_start = start.wrapping_add(done);
+        let (regs, raw) = match arbitrator {
+            Some(arb) => {
+                let _guard = arb.lock_bus(transport).await;
+                read_registers(transport, space, chunk_start, chunk, timeout_ms, 20).await?
+            }
+            None => read_registers(transport, space, chunk_start, chunk, timeout_ms, 20).await?,
+        };
+        for (idx, val) in regs.into_iter().enumerate() {
+            map.insert(chunk_start.wrapping_add(idx as u16), val);
+        }
+        raw_all.extend_from_slice(&raw);
+        done += chunk;
+    }
+    let latency_ms = t0.elapsed().as_millis() as u64;
+    let raw_hex = raw_all
         .iter()
         .map(|b| format!("{b:02X}"))
         .collect::<Vec<_>>()
@@ -1391,5 +1746,333 @@ mod tests {
         let a = pool_slot(&TEST_POOL, "tcp:10.0.0.1:502");
         let b = pool_slot(&TEST_POOL, "tcp:10.0.0.1:502");
         assert!(Arc::ptr_eq(&a, &b));
+    }
+    // ---- Phase 1.3 (audit 2.4): exception vs transport, backoff ----
+
+    #[test]
+    fn circuit_cooldown_escalates_and_caps() {
+        assert_eq!(circuit_cooldown(0), Duration::ZERO);
+        assert_eq!(circuit_cooldown(2), Duration::ZERO);
+        assert_eq!(circuit_cooldown(3), Duration::from_secs(1));
+        assert_eq!(circuit_cooldown(4), Duration::from_secs(2));
+        assert_eq!(circuit_cooldown(5), Duration::from_secs(4));
+        assert_eq!(circuit_cooldown(100), CIRCUIT_MAX_COOLDOWN);
+        let exc = modbus_exception_error(0x03, 0x02);
+        assert!(is_modbus_exception(&exc));
+        assert!(!is_modbus_connect_error(&exc));
+        assert!(!should_retry_stale(true, true, &exc));
+    }
+
+    /// Simulator exception must keep the pooled socket: the next read
+    /// succeeds on the *same* connection (accepts stays 1) instead
+    /// of drop+reconnect+replay.
+    #[tokio::test]
+    async fn rtu_exception_keeps_socket_and_next_read_succeeds() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = Arc::clone(&accepts);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                accepts_srv.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut req = [0u8; 8];
+                    while socket.read_exact(&mut req).await.is_ok() {
+                        let start = u16::from_be_bytes([req[2], req[3]]);
+                        let resp = if start == 999 {
+                            rtu_frame(1, &[0x83, 0x02]) // Illegal Data Address
+                        } else {
+                            rtu_frame(1, &[0x03, 0x02, 0x09, 0x65])
+                        };
+                        if socket.write_all(&resp).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let transport = rtu_transport(port);
+        let err = read_registers(&transport, RegisterSpace::Holding, 999, 1, 1000, 0)
+            .await
+            .unwrap_err();
+        assert!(is_modbus_exception(&err), "typed exception: {err}");
+        let (regs, _) = read_registers(&transport, RegisterSpace::Holding, 100, 1, 1000, 0)
+            .await
+            .unwrap();
+        assert_eq!(regs, vec![2405]);
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            1,
+            "exception must not drop the healthy pooled socket"
+        );
+    }
+
+    #[tokio::test]
+    async fn tcp_exception_keeps_socket() {
+        let bank = Arc::new(RwLock::new(RegisterBank::default()));
+        bank.write().await.holding.insert(100, 2405);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = Arc::clone(&accepts);
+        let srv_bank = Arc::clone(&bank);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                accepts_srv.fetch_add(1, Ordering::SeqCst);
+                let bank = Arc::clone(&srv_bank);
+                tokio::spawn(async move {
+                    let mut mbap = [0u8; 7];
+                    while socket.read_exact(&mut mbap).await.is_ok() {
+                        let tx_id = u16::from_be_bytes([mbap[0], mbap[1]]);
+                        let length = u16::from_be_bytes([mbap[4], mbap[5]]) as usize;
+                        let mut pdu = vec![0u8; length - 1];
+                        if socket.read_exact(&mut pdu).await.is_err() {
+                            break;
+                        }
+                        let start = u16::from_be_bytes([pdu[1], pdu[2]]);
+                        let resp_pdu = if start == 999 {
+                            vec![0x83, 0x02]
+                        } else {
+                            handle_server_pdu(&pdu, &bank).await
+                        };
+                        let resp_len = (resp_pdu.len() + 1) as u16;
+                        let mut frame = Vec::with_capacity(7 + resp_pdu.len());
+                        frame.extend_from_slice(&tx_id.to_be_bytes());
+                        frame.extend_from_slice(&0u16.to_be_bytes());
+                        frame.extend_from_slice(&resp_len.to_be_bytes());
+                        frame.push(mbap[6]);
+                        frame.extend_from_slice(&resp_pdu);
+                        if socket.write_all(&frame).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let transport = TransportConfig::ModbusTcp {
+            host: "127.0.0.1".into(),
+            port,
+            unit_id: 1,
+        };
+        let err = read_registers(&transport, RegisterSpace::Holding, 999, 1, 1000, 0)
+            .await
+            .unwrap_err();
+        assert!(is_modbus_exception(&err), "typed exception: {err}");
+        let (regs, _) = read_registers(&transport, RegisterSpace::Holding, 100, 1, 1000, 0)
+            .await
+            .unwrap();
+        assert_eq!(regs, vec![2405]);
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    }
+
+    /// Reconnect storm bound: a device that accepts then drops every
+    /// connection gets at most CIRCUIT_FAILURE_THRESHOLD attempts,
+    /// then reads fail fast as circuit-open without new connects.
+    #[tokio::test]
+    async fn reconnect_storm_is_bounded_by_circuit_breaker() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = Arc::clone(&accepts);
+        tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    break;
+                };
+                accepts_srv.fetch_add(1, Ordering::SeqCst);
+                drop(socket); // accept then immediately drop
+            }
+        });
+        let transport = TransportConfig::ModbusTcp {
+            host: "127.0.0.1".into(),
+            port,
+            unit_id: 1,
+        };
+        let t0 = Instant::now();
+        let mut circuit_open_seen = 0;
+        for _ in 0..10 {
+            let err = read_registers(&transport, RegisterSpace::Holding, 100, 1, 300, 0)
+                .await
+                .unwrap_err();
+            if is_modbus_circuit_open(&err) {
+                circuit_open_seen += 1;
+            }
+        }
+        assert!(
+            accepts.load(Ordering::SeqCst) <= CIRCUIT_FAILURE_THRESHOLD as usize,
+            "10 polls against a dropping device must not mean 10 reconnects, got {}",
+            accepts.load(Ordering::SeqCst)
+        );
+        assert!(
+            circuit_open_seen >= 7,
+            "later polls fail fast: {circuit_open_seen}"
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "fail-fast, took {:?}",
+            t0.elapsed()
+        );
+    }
+
+    /// A read timeout on a reused socket is not replayed: one
+    /// request, ~one timeout, socket dropped for the next poll.
+    #[tokio::test]
+    async fn timeout_on_reused_socket_is_not_replayed() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let requests_srv = Arc::clone(&requests);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let requests = Arc::clone(&requests_srv);
+                tokio::spawn(async move {
+                    let mut mbap = [0u8; 7];
+                    while socket.read_exact(&mut mbap).await.is_ok() {
+                        let tx_id = u16::from_be_bytes([mbap[0], mbap[1]]);
+                        let length = u16::from_be_bytes([mbap[4], mbap[5]]) as usize;
+                        let mut pdu = vec![0u8; length - 1];
+                        if socket.read_exact(&mut pdu).await.is_err() {
+                            break;
+                        }
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        let start = u16::from_be_bytes([pdu[1], pdu[2]]);
+                        if start == 999 {
+                            continue; // never reply: client must time out once
+                        }
+                        let resp_pdu = vec![0x03, 0x02, 0x09, 0x65];
+                        let mut frame = Vec::with_capacity(9);
+                        frame.extend_from_slice(&tx_id.to_be_bytes());
+                        frame.extend_from_slice(&0u16.to_be_bytes());
+                        frame.extend_from_slice(&5u16.to_be_bytes());
+                        frame.push(mbap[6]);
+                        frame.extend_from_slice(&resp_pdu);
+                        if socket.write_all(&frame).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let transport = TransportConfig::ModbusTcp {
+            host: "127.0.0.1".into(),
+            port,
+            unit_id: 1,
+        };
+        // Warm the pooled socket.
+        let (regs, _) = read_registers(&transport, RegisterSpace::Holding, 100, 1, 500, 0)
+            .await
+            .unwrap();
+        assert_eq!(regs, vec![2405]);
+        let before = requests.load(Ordering::SeqCst);
+        let t0 = Instant::now();
+        let err = read_registers(&transport, RegisterSpace::Holding, 999, 1, 300, 0)
+            .await
+            .unwrap_err();
+        assert!(!is_modbus_exception(&err));
+        assert_eq!(
+            requests.load(Ordering::SeqCst) - before,
+            1,
+            "timed-out read must not be replayed on a fresh socket"
+        );
+        assert!(
+            t0.elapsed() < Duration::from_millis(550),
+            "one 300ms timeout, not two: {:?}",
+            t0.elapsed()
+        );
+    }
+
+    /// Scan collision: while another holder owns the bus lock, a
+    /// scan on the same bus sends nothing; after release it runs,
+    /// chunking 200 registers into 125+75.
+    #[tokio::test]
+    async fn scan_waits_for_bus_arbitrator_and_chunks() {
+        let bank = Arc::new(RwLock::new(RegisterBank::default()));
+        {
+            let mut b = bank.write().await;
+            for i in 0..200u16 {
+                b.holding.insert(1000 + i, i);
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let requests_srv = Arc::clone(&requests);
+        let srv_bank = Arc::clone(&bank);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let requests = Arc::clone(&requests_srv);
+                let bank = Arc::clone(&srv_bank);
+                tokio::spawn(async move {
+                    let mut mbap = [0u8; 7];
+                    while socket.read_exact(&mut mbap).await.is_ok() {
+                        let tx_id = u16::from_be_bytes([mbap[0], mbap[1]]);
+                        let length = u16::from_be_bytes([mbap[4], mbap[5]]) as usize;
+                        let mut pdu = vec![0u8; length - 1];
+                        if socket.read_exact(&mut pdu).await.is_err() {
+                            break;
+                        }
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        let resp_pdu = handle_server_pdu(&pdu, &bank).await;
+                        let resp_len = (resp_pdu.len() + 1) as u16;
+                        let mut frame = Vec::with_capacity(7 + resp_pdu.len());
+                        frame.extend_from_slice(&tx_id.to_be_bytes());
+                        frame.extend_from_slice(&0u16.to_be_bytes());
+                        frame.extend_from_slice(&resp_len.to_be_bytes());
+                        frame.push(mbap[6]);
+                        frame.extend_from_slice(&resp_pdu);
+                        if socket.write_all(&frame).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let transport = TransportConfig::ModbusTcp {
+            host: "127.0.0.1".into(),
+            port,
+            unit_id: 1,
+        };
+        let arb = BusArbitrator::new();
+        let held = arb.lock_bus(&transport).await;
+        let scan_arb = arb.clone();
+        let scan_transport = transport.clone();
+        let scan = tokio::spawn(async move {
+            scan_registers_on_bus(
+                &scan_transport,
+                RegisterSpace::Holding,
+                1000,
+                200,
+                1000,
+                &scan_arb,
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            0,
+            "scan must not touch the bus while the arbitrator is held"
+        );
+        drop(held);
+        let res = scan.await.unwrap().unwrap();
+        assert_eq!(res.registers.len(), 200);
+        assert_eq!(res.registers.get(&1199), Some(&199));
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            2,
+            "200 registers chunk into 125+75 transactions"
+        );
     }
 }

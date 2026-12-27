@@ -7,17 +7,16 @@ use opensolar_hal::{read_registers, BusArbitrator};
 use std::collections::HashMap;
 use std::time::Instant;
 
-/// Poll an inverter using its declarative YAML Modbus profile with optional shared BusArbitrator lock.
+/// Poll an inverter using its declarative YAML Modbus profile with
+/// optional shared BusArbitrator lock. Audit 2.4: the bus lock is
+/// held per block transaction only — never across decoding — so a
+/// write or scan on the same bus interleaves between blocks.
 pub async fn poll_inverter_with_bus(
     dev: &DeviceConfig,
     profile: &DeviceProfile,
     arbitrator: Option<&BusArbitrator>,
 ) -> InverterMetrics {
-    let _guard = match arbitrator {
-        Some(arb) => Some(arb.lock_bus(&dev.transport).await),
-        None => None,
-    };
-    poll_inverter(dev, profile).await
+    poll_inverter_inner(dev, profile, arbitrator).await
 }
 
 /// Poll a direct Battery BMS using its declarative YAML Modbus profile with optional shared BusArbitrator lock.
@@ -26,15 +25,19 @@ pub async fn poll_battery_bms_with_bus(
     profile: &DeviceProfile,
     arbitrator: Option<&BusArbitrator>,
 ) -> BatteryPackMetrics {
-    let _guard = match arbitrator {
-        Some(arb) => Some(arb.lock_bus(&dev.transport).await),
-        None => None,
-    };
-    poll_battery_bms(dev, profile).await
+    poll_battery_bms_inner(dev, profile, arbitrator).await
 }
 
 /// Poll an inverter using its declarative YAML Modbus profile.
 pub async fn poll_inverter(dev: &DeviceConfig, profile: &DeviceProfile) -> InverterMetrics {
+    poll_inverter_inner(dev, profile, None).await
+}
+
+async fn poll_inverter_inner(
+    dev: &DeviceConfig,
+    profile: &DeviceProfile,
+    arbitrator: Option<&BusArbitrator>,
+) -> InverterMetrics {
     let t0 = Instant::now();
     let mut metrics = InverterMetrics {
         id: dev.id.clone(),
@@ -45,8 +48,8 @@ pub async fn poll_inverter(dev: &DeviceConfig, profile: &DeviceProfile) -> Inver
         ..Default::default()
     };
 
-    let raw_map = match read_profile_blocks(dev, profile).await {
-        Ok(m) => m,
+    let (raw_map, partial_error) = match read_profile_blocks(dev, profile, arbitrator).await {
+        Ok(pair) => pair,
         Err(e) => {
             metrics.online = false;
             metrics.device_mode = "Offline".into();
@@ -57,6 +60,10 @@ pub async fn poll_inverter(dev: &DeviceConfig, profile: &DeviceProfile) -> Inver
     };
 
     metrics.online = true;
+    // Optional (non-first) block failed: still online on the blocks
+    // that answered, with the failure surfaced — not whole-device
+    // Offline for one optional range (audit 2.4).
+    metrics.last_error = partial_error;
     metrics.poll_latency_ms = t0.elapsed().as_millis() as u64;
 
     let mut mppts: HashMap<u8, MpptReading> = HashMap::new();
@@ -271,6 +278,14 @@ pub async fn poll_inverter(dev: &DeviceConfig, profile: &DeviceProfile) -> Inver
 
 /// Poll a direct RS485/TCP Battery BMS using its declarative YAML profile.
 pub async fn poll_battery_bms(dev: &DeviceConfig, profile: &DeviceProfile) -> BatteryPackMetrics {
+    poll_battery_bms_inner(dev, profile, None).await
+}
+
+async fn poll_battery_bms_inner(
+    dev: &DeviceConfig,
+    profile: &DeviceProfile,
+    arbitrator: Option<&BusArbitrator>,
+) -> BatteryPackMetrics {
     let mut pack = BatteryPackMetrics {
         id: dev.id.clone(),
         name: dev.name.clone(),
@@ -300,7 +315,7 @@ pub async fn poll_battery_bms(dev: &DeviceConfig, profile: &DeviceProfile) -> Ba
         warnings: Vec::new(),
     };
 
-    let Ok(raw_map) = read_profile_blocks(dev, profile).await else {
+    let Ok((raw_map, _partial_error)) = read_profile_blocks(dev, profile, arbitrator).await else {
         return pack;
     };
     pack.online = true;
@@ -380,26 +395,61 @@ pub async fn poll_battery_bms(dev: &DeviceConfig, profile: &DeviceProfile) -> Ba
     pack
 }
 
+/// Read every declared block, locking the bus per transaction.
+/// The first block is the identifying/main block: its failure is
+/// the device being offline. Later blocks are optional — a failure
+/// there (exception on an unsupported range, transient timeout)
+/// returns the registers that did answer plus a partial-error note
+/// instead of discarding the whole poll (audit 2.4).
 async fn read_profile_blocks(
     dev: &DeviceConfig,
     profile: &DeviceProfile,
-) -> Result<HashMap<(RegisterSpace, u16), u16>> {
+    arbitrator: Option<&BusArbitrator>,
+) -> Result<(HashMap<(RegisterSpace, u16), u16>, Option<String>)> {
     let mut map = HashMap::new();
-    for block in &profile.read_blocks {
-        let (regs, _) = read_registers(
-            &dev.transport,
-            block.space,
-            block.start,
-            block.count,
-            profile.transport_defaults.timeout_ms,
-            profile.transport_defaults.inter_frame_delay_ms,
-        )
-        .await?;
-        for (idx, val) in regs.into_iter().enumerate() {
-            map.insert((block.space, block.start.wrapping_add(idx as u16)), val);
+    let mut partial_error: Option<String> = None;
+    for (idx, block) in profile.read_blocks.iter().enumerate() {
+        let read = match arbitrator {
+            Some(arb) => {
+                let _guard = arb.lock_bus(&dev.transport).await;
+                read_registers(
+                    &dev.transport,
+                    block.space,
+                    block.start,
+                    block.count,
+                    profile.transport_defaults.timeout_ms,
+                    profile.transport_defaults.inter_frame_delay_ms,
+                )
+                .await
+            }
+            None => {
+                read_registers(
+                    &dev.transport,
+                    block.space,
+                    block.start,
+                    block.count,
+                    profile.transport_defaults.timeout_ms,
+                    profile.transport_defaults.inter_frame_delay_ms,
+                )
+                .await
+            }
+        };
+        match read {
+            Ok((regs, _)) => {
+                for (i, val) in regs.into_iter().enumerate() {
+                    map.insert((block.space, block.start.wrapping_add(i as u16)), val);
+                }
+            }
+            Err(e) if idx == 0 => return Err(e),
+            Err(e) => {
+                partial_error = Some(format!(
+                    "optional block '{}' (@{} x{}) failed: {e}",
+                    block.name, block.start, block.count
+                ));
+            }
         }
     }
-    Ok(map)
+    Ok((map, partial_error))
 }
 
 /// Decode one metric binding from a raw register map.
@@ -533,5 +583,80 @@ mod tests {
         assert_eq!(m.load_power_l2_w, 1400.0, "EPS L2N leg power");
         assert_eq!(m.dc_bus_voltage_v, 402.5);
         assert_eq!(m.battery_current_a, 19.53);
+    }
+    /// Audit 2.4: an optional (non-first) block returning an
+    /// exception must not mark the whole inverter Offline.
+    #[tokio::test]
+    async fn optional_block_exception_keeps_inverter_online() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let reg = ProfileRegistry::load(None).unwrap();
+        let mut profile = reg.get("ruixu_rx12k_saj_h2").unwrap().clone();
+        // Keep the identifying first block; make the second block a
+        // range the simulator rejects with Illegal Data Address.
+        profile.read_blocks.truncate(2);
+        let first_start = profile.read_blocks[0].start;
+        profile.read_blocks[1].start = 9999;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut mbap = [0u8; 7];
+                    while socket.read_exact(&mut mbap).await.is_ok() {
+                        let length = u16::from_be_bytes([mbap[4], mbap[5]]) as usize;
+                        let mut pdu = vec![0u8; length - 1];
+                        if socket.read_exact(&mut pdu).await.is_err() {
+                            break;
+                        }
+                        let start = u16::from_be_bytes([pdu[1], pdu[2]]);
+                        let count = u16::from_be_bytes([pdu[3], pdu[4]]);
+                        let resp = if start == 9999 {
+                            vec![pdu[0] | 0x80, 0x02]
+                        } else {
+                            let mut r = vec![pdu[0], (count * 2) as u8];
+                            for _ in 0..count {
+                                r.extend_from_slice(&1210u16.to_be_bytes());
+                            }
+                            r
+                        };
+                        let _ = first_start;
+                        let mut frame = Vec::new();
+                        frame.extend_from_slice(&mbap[0..2]);
+                        frame.extend_from_slice(&0u16.to_be_bytes());
+                        frame.extend_from_slice(&((resp.len() + 1) as u16).to_be_bytes());
+                        frame.push(mbap[6]);
+                        frame.extend_from_slice(&resp);
+                        if socket.write_all(&frame).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let dev = DeviceConfig {
+            id: "inverter_1".into(),
+            name: "RUiXU RX-12K".into(),
+            profile_id: profile.id.clone(),
+            enabled: true,
+            allow_writes: false,
+            transport: TransportConfig::ModbusTcp {
+                host: "127.0.0.1".into(),
+                port,
+                unit_id: 1,
+            },
+        };
+        let m = poll_inverter(&dev, &profile).await;
+        assert!(m.online, "optional block failure must stay online: {m:?}");
+        assert!(
+            m.last_error
+                .as_deref()
+                .map(|e| e.contains("optional block"))
+                .unwrap_or(false),
+            "partial error surfaced: {:?}",
+            m.last_error
+        );
     }
 }

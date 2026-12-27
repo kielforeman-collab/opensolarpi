@@ -2,9 +2,10 @@ use anyhow::Result;
 use opensolar_core::{MqttConfig, SettingBinding, SiteSnapshot};
 use rumqttc::{AsyncClient, Event, LastWill, MqttOptions, Packet, QoS};
 use serde_json::json;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc};
 
 /// Incoming opt-in MQTT setting write command from `{prefix}/{device_id}/{setting_key}/set`.
@@ -46,6 +47,49 @@ async fn next_snapshot<T: Clone>(rx: &mut broadcast::Receiver<T>) -> Option<T> {
             }
             Err(broadcast::error::RecvError::Closed) => return None,
         }
+    }
+}
+
+/// How long an unchanged topic may go unpublished before it is
+/// resent anyway (new subscribers / HA restart see fresh state
+/// without waiting for a value change; topics are not retained).
+pub const MQTT_DEDUP_HEARTBEAT: Duration = Duration::from_secs(60);
+
+/// Change-deduplication for snapshot fanout (audit 2.4: 80+
+/// topics republished every 2s unchanged). A topic is published
+/// when its payload changed, when it is new, or when the heartbeat
+/// elapsed; topics absent from the latest snapshot are forgotten
+/// so the map stays bounded by the live topic set.
+#[derive(Default)]
+struct TopicDedup {
+    last: HashMap<String, (String, Instant)>,
+}
+
+impl TopicDedup {
+    /// Filter `topics` (full topic, payload) down to those due for
+    /// publication at `now`, recording them as sent.
+    fn due(&mut self, topics: Vec<(String, String)>, now: Instant) -> Vec<(String, String)> {
+        let mut due = Vec::new();
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for (topic, payload) in &topics {
+            seen.insert(topic.as_str());
+            let changed = match self.last.get(topic) {
+                Some((prev, sent_at)) => {
+                    prev != payload || now.duration_since(*sent_at) >= MQTT_DEDUP_HEARTBEAT
+                }
+                None => true,
+            };
+            if changed {
+                due.push((topic.clone(), payload.clone()));
+                self.last.insert(topic.clone(), (payload.clone(), now));
+            }
+        }
+        self.last.retain(|topic, _| seen.contains(topic.as_str()));
+        due
+    }
+
+    fn reset(&mut self) {
+        self.last.clear();
     }
 }
 
@@ -115,6 +159,9 @@ pub fn spawn_mqtt_publisher(
         // easily >128 messages with writable settings — happens off
         // the eventloop while it keeps draining the request channel.
         let (connack_tx, mut connack_rx) = mpsc::channel::<()>(1);
+        // Bumped on every (re)connect so the snapshot task resets
+        // its dedup map and republishes full state to the broker.
+        let connack_gen = Arc::new(AtomicU64::new(0));
 
         #[derive(PartialEq)]
         enum Task {
@@ -168,8 +215,10 @@ pub fn spawn_mqtt_publisher(
             let sid_ca = site_id.clone();
             let sname_ca = site_name.clone();
             let settings_ca = Arc::clone(&writable_settings);
+            let gen_ca = Arc::clone(&connack_gen);
             tasks.spawn(async move {
                 while connack_rx.recv().await.is_some() {
+                    gen_ca.fetch_add(1, Ordering::Relaxed);
                     let _ = client_ca
                         .publish(
                             format!("{prefix_ca}/status"),
@@ -228,17 +277,31 @@ pub fn spawn_mqtt_publisher(
         {
             let flag_snap = Arc::clone(&connected_flag);
             let prefix_snap = cfg.topic_prefix.clone();
+            let gen_snap = Arc::clone(&connack_gen);
             tasks.spawn(async move {
+                let mut dedup = TopicDedup::default();
+                let mut seen_gen = 0u64;
                 while let Some(snap) = next_snapshot(&mut rx).await {
                     if !flag_snap.load(Ordering::Relaxed) {
                         continue;
                     }
-                    for (topic, val) in snap.to_topic_map() {
-                        let full_topic = format!("{prefix_snap}/{topic}");
-                        let payload = match val {
-                            serde_json::Value::String(s) => s,
-                            other => other.to_string(),
-                        };
+                    let gen = gen_snap.load(Ordering::Relaxed);
+                    if gen != seen_gen {
+                        seen_gen = gen;
+                        dedup.reset();
+                    }
+                    let topics: Vec<(String, String)> = snap
+                        .to_topic_map()
+                        .into_iter()
+                        .map(|(topic, val)| {
+                            let payload = match val {
+                                serde_json::Value::String(s) => s,
+                                other => other.to_string(),
+                            };
+                            (format!("{prefix_snap}/{topic}"), payload)
+                        })
+                        .collect();
+                    for (full_topic, payload) in dedup.due(topics, Instant::now()) {
                         if let Err(e) = client
                             .publish(full_topic, QoS::AtMostOnce, false, payload)
                             .await
@@ -686,5 +749,44 @@ mod tests {
         }
         assert_eq!(snap_tx.receiver_count(), 0, "snapshot task leaked");
         assert!(pub_tx.is_closed(), "outbound task leaked");
+    }
+    #[test]
+    fn topic_dedup_publishes_changes_heartbeat_and_forgets_gone_topics() {
+        let t0 = Instant::now();
+        let mut dedup = TopicDedup::default();
+        let snap = |a: &str, b: &str| {
+            vec![
+                ("opensolar/total/pv_power".to_string(), a.to_string()),
+                ("opensolar/total/load_power".to_string(), b.to_string()),
+            ]
+        };
+        // First snapshot: everything is new.
+        assert_eq!(dedup.due(snap("100", "200"), t0).len(), 2);
+        // Identical snapshot 2s later: nothing republished.
+        assert!(dedup
+            .due(snap("100", "200"), t0 + Duration::from_secs(2))
+            .is_empty());
+        // One change: only that topic.
+        let due = dedup.due(snap("101", "200"), t0 + Duration::from_secs(4));
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].0, "opensolar/total/pv_power");
+        // Heartbeat: unchanged topics resent after 60s.
+        let due = dedup.due(snap("101", "200"), t0 + Duration::from_secs(65));
+        assert_eq!(due.len(), 2, "heartbeat republishes both: {due:?}");
+        // Topic disappears then returns with same payload: forgotten,
+        // so it publishes again immediately.
+        let only_a = vec![("opensolar/total/pv_power".to_string(), "101".to_string())];
+        assert!(dedup.due(only_a, t0 + Duration::from_secs(66)).is_empty());
+        let due = dedup.due(snap("101", "200"), t0 + Duration::from_secs(68));
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].0, "opensolar/total/load_power");
+        // Reconnect reset: full republish.
+        dedup.reset();
+        assert_eq!(
+            dedup
+                .due(snap("101", "200"), t0 + Duration::from_secs(70))
+                .len(),
+            2
+        );
     }
 }

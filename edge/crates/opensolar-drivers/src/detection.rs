@@ -13,17 +13,24 @@
 //!   treated as degenerate (no live device / wrong map), not as a match:
 //!   a virtual Modbus server zero-fills unmapped addresses, and a real
 //!   device never reports 0 V / 0 % SOC across its whole realtime block.
-//! - RTU exception frames are a Phase 4 item and are NOT decoded here;
-//!   an exception response surfaces as a failed read (no candidate).
+//! - An exception response means a live device answered in this
+//!   framing (no candidate for that profile, but the framing is
+//!   identified); a connect failure short-circuits the whole host
+//!   instead of probing every profile against a dead endpoint
+//!   (audit 2.4).
 //! - The engine never touches config. `POST /api/v1/detection/confirm`
 //!   in `opensolar-api` is the only step that writes a device.
 
 use crate::ProfileRegistry;
 use anyhow::Result;
 use opensolar_core::{DeviceKind, DeviceProfile, RegisterSpace, TransportConfig};
-use opensolar_hal::{discover_serial_ports, read_registers, BusArbitrator};
+use opensolar_hal::{
+    discover_serial_ports, is_modbus_circuit_open, is_modbus_connect_error, is_modbus_exception,
+    read_registers, BusArbitrator,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
 use tokio::task::JoinSet;
 
@@ -232,9 +239,7 @@ pub fn score_profile_match(
     )];
 
     // Degenerate window: every register identical-zero or identical-0xFFFF.
-    if !regs.is_empty()
-        && (regs.iter().all(|&v| v == 0) || regs.iter().all(|&v| v == 0xFFFF))
-    {
+    if !regs.is_empty() && (regs.iter().all(|&v| v == 0) || regs.iter().all(|&v| v == 0xFFFF)) {
         let what = if regs[0] == 0 { "0" } else { "0xFFFF" };
         evidence.push(format!(
             "all {} registers read {what} — device may be off or register map mismatch",
@@ -320,17 +325,33 @@ pub fn score_profile_match(
     (confidence, evidence)
 }
 
-/// Probe one profile against one transport: read its first read block
-/// (capped at [`PROBE_REGISTER_COUNT`] registers) and score the response.
-/// Returns `None` when the read fails (timeout / exception / no device).
-/// Read-only — this never writes to the bus.
-pub async fn probe_profile(
+/// Outcome of one profile probe, distinguishing "device answered"
+/// from "endpoint unreachable" so the sweep can short-circuit
+/// (audit 2.4) instead of burning a timeout per profile per host.
+enum ProbeOutcome {
+    /// Read succeeded; scored confidence + evidence.
+    Scored(f64, Vec<String>),
+    /// Device answered with a Modbus exception: framing is right,
+    /// this profile's map is not. Keep probing other profiles, but
+    /// do not try the other TCP framing.
+    Exception,
+    /// No usable answer (timeout, desync, wrong unit). Other
+    /// profiles/unit IDs may still answer.
+    NoResponse,
+    /// Connect/open failed or circuit open: nothing at this
+    /// endpoint will answer any profile. Abort the host/port.
+    Unreachable,
+}
+
+async fn probe_profile_outcome(
     transport: &TransportConfig,
     profile: &DeviceProfile,
     timeout_ms: u64,
     arbitrator: Option<&BusArbitrator>,
-) -> Option<(f64, Vec<String>)> {
-    let block = profile.read_blocks.first()?;
+) -> ProbeOutcome {
+    let Some(block) = profile.read_blocks.first() else {
+        return ProbeOutcome::NoResponse;
+    };
     let count = block.count.min(PROBE_REGISTER_COUNT);
     let quiet_delay_ms = match transport {
         TransportConfig::ModbusRtu { .. } => profile.transport_defaults.inter_frame_delay_ms,
@@ -341,18 +362,56 @@ pub async fn probe_profile(
         if let Some(arb) = arbitrator {
             // Serialize with the live poller / write pipeline on this bus.
             let _guard = arb.lock_bus(transport).await;
-            read_registers(transport, block.space, block.start, count, timeout_ms, quiet_delay_ms)
-                .await
+            read_registers(
+                transport,
+                block.space,
+                block.start,
+                count,
+                timeout_ms,
+                quiet_delay_ms,
+            )
+            .await
         } else {
-            read_registers(transport, block.space, block.start, count, timeout_ms, quiet_delay_ms)
-                .await
+            read_registers(
+                transport,
+                block.space,
+                block.start,
+                count,
+                timeout_ms,
+                quiet_delay_ms,
+            )
+            .await
         }
     };
-    let (regs, _) = read.await.ok()?;
-    let latency_ms = t0.elapsed().as_millis() as u64;
-    let (confidence, evidence) =
-        score_profile_match(profile, block.space, block.start, &regs, latency_ms);
-    Some((confidence, evidence))
+    match read.await {
+        Ok((regs, _)) => {
+            let latency_ms = t0.elapsed().as_millis() as u64;
+            let (confidence, evidence) =
+                score_profile_match(profile, block.space, block.start, &regs, latency_ms);
+            ProbeOutcome::Scored(confidence, evidence)
+        }
+        Err(e) if is_modbus_exception(&e) => ProbeOutcome::Exception,
+        Err(e) if is_modbus_connect_error(&e) || is_modbus_circuit_open(&e) => {
+            ProbeOutcome::Unreachable
+        }
+        Err(_) => ProbeOutcome::NoResponse,
+    }
+}
+
+/// Probe one profile against one transport: read its first read block
+/// (capped at [`PROBE_REGISTER_COUNT`] registers) and score the response.
+/// Returns `None` when the read fails (timeout / exception / no device).
+/// Read-only — this never writes to the bus.
+pub async fn probe_profile(
+    transport: &TransportConfig,
+    profile: &DeviceProfile,
+    timeout_ms: u64,
+    arbitrator: Option<&BusArbitrator>,
+) -> Option<(f64, Vec<String>)> {
+    match probe_profile_outcome(transport, profile, timeout_ms, arbitrator).await {
+        ProbeOutcome::Scored(confidence, evidence) => Some((confidence, evidence)),
+        _ => None,
+    }
 }
 
 fn unit_ids_for(opts: &DetectionScanOptions, profile: &DeviceProfile) -> Vec<u8> {
@@ -373,7 +432,10 @@ pub async fn run_detection_scan(
     opts: &DetectionScanOptions,
     arbitrator: Option<&BusArbitrator>,
 ) -> Vec<DetectionCandidate> {
-    let profiles: Vec<DeviceProfile> = registry.list().into_iter().cloned().collect();
+    // Audit 2.4: share the profile set by Arc across target jobs
+    // instead of cloning all ~39 profiles per host/port.
+    let profiles: Arc<Vec<DeviceProfile>> =
+        Arc::new(registry.list().into_iter().cloned().collect());
     let bauds: Vec<u32> = match &opts.baud_rates {
         Some(b) if !b.is_empty() => b.clone(),
         _ => DEFAULT_BAUD_RATES.to_vec(),
@@ -399,40 +461,41 @@ pub async fn run_detection_scan(
     let mut jobs: JoinSet<Vec<DetectionCandidate>> = JoinSet::new();
 
     for port in serial_ports {
-        let profiles = profiles.clone();
+        let profiles = Arc::clone(&profiles);
         let bauds = bauds.clone();
         let opts = opts.clone();
         let arb = arbitrator.cloned();
         jobs.spawn(async move {
             let mut out = Vec::new();
-            for baud in bauds {
-                for profile in &profiles {
+            'port: for baud in bauds {
+                for profile in profiles.iter() {
                     for unit_id in unit_ids_for(&opts, profile) {
                         let transport = TransportConfig::ModbusRtu {
                             port: port.clone(),
                             baud_rate: baud,
                             unit_id,
                         };
-                        if let Some((confidence, evidence)) = probe_profile(
-                            &transport,
-                            profile,
-                            timeout_ms,
-                            arb.as_ref(),
-                        )
-                        .await
+                        match probe_profile_outcome(&transport, profile, timeout_ms, arb.as_ref())
+                            .await
                         {
-                            if confidence >= MIN_CANDIDATE_CONFIDENCE {
-                                out.push(DetectionCandidate {
-                                    port: port.clone(),
-                                    transport: DetectionTransport::ModbusRtu,
-                                    profile_id: profile.id.clone(),
-                                    kind: profile.kind.into(),
-                                    baud,
-                                    unit_id,
-                                    confidence,
-                                    evidence,
-                                });
+                            ProbeOutcome::Scored(confidence, evidence) => {
+                                if confidence >= MIN_CANDIDATE_CONFIDENCE {
+                                    out.push(DetectionCandidate {
+                                        port: port.clone(),
+                                        transport: DetectionTransport::ModbusRtu,
+                                        profile_id: profile.id.clone(),
+                                        kind: profile.kind.into(),
+                                        baud,
+                                        unit_id,
+                                        confidence,
+                                        evidence,
+                                    });
+                                }
                             }
+                            // Port cannot be opened: no baud/profile
+                            // on it will answer. Abort the port.
+                            ProbeOutcome::Unreachable => break 'port,
+                            ProbeOutcome::Exception | ProbeOutcome::NoResponse => {}
                         }
                     }
                 }
@@ -442,20 +505,25 @@ pub async fn run_detection_scan(
     }
 
     for (host, port) in tcp_hosts {
-        let profiles = profiles.clone();
+        let profiles = Arc::clone(&profiles);
         let tcp_modes = tcp_modes.clone();
         let opts = opts.clone();
         let arb = arbitrator.cloned();
         jobs.spawn(async move {
             let mut out = Vec::new();
             let label = format!("{host}:{port}");
-            // Try framings in order; once one framing yields candidates the
-            // gateway's framing is identified, so skip the other one
-            // (probing RTU frames at a Modbus TCP endpoint just burns a
+            // Try framings in order; once one framing yields a
+            // candidate *or an exception response* the gateway's
+            // framing is identified, so skip the other one (probing
+            // RTU frames at a Modbus TCP endpoint just burns a
             // timeout per profile on the far side's MBAP parser).
-            for mode in tcp_modes {
+            // A connect failure aborts the host entirely: nothing
+            // there will answer any profile in either framing
+            // (audit 2.4 — this was 25-37.5s per unreachable IP).
+            'host: for mode in tcp_modes {
                 let mut mode_out = Vec::new();
-                for profile in &profiles {
+                let mut framing_answered = false;
+                for profile in profiles.iter() {
                     for unit_id in unit_ids_for(&opts, profile) {
                         let transport = match mode {
                             DetectionTransport::ModbusTcp => TransportConfig::ModbusTcp {
@@ -470,34 +538,38 @@ pub async fn run_detection_scan(
                             },
                             DetectionTransport::ModbusRtu => continue,
                         };
-                        if let Some((confidence, evidence)) = probe_profile(
-                            &transport,
-                            profile,
-                            timeout_ms,
-                            arb.as_ref(),
-                        )
-                        .await
+                        match probe_profile_outcome(&transport, profile, timeout_ms, arb.as_ref())
+                            .await
                         {
-                            if confidence >= MIN_CANDIDATE_CONFIDENCE {
-                                mode_out.push(DetectionCandidate {
-                                    port: label.clone(),
-                                    transport: mode,
-                                    profile_id: profile.id.clone(),
-                                    kind: profile.kind.into(),
-                                    // TCP has no baud rate; report the
-                                    // profile default as informational metadata.
-                                    baud: profile.transport_defaults.baud_rate,
-                                    unit_id,
-                                    confidence,
-                                    evidence,
-                                });
+                            ProbeOutcome::Scored(confidence, evidence) => {
+                                framing_answered = true;
+                                if confidence >= MIN_CANDIDATE_CONFIDENCE {
+                                    mode_out.push(DetectionCandidate {
+                                        port: label.clone(),
+                                        transport: mode,
+                                        profile_id: profile.id.clone(),
+                                        kind: profile.kind.into(),
+                                        // TCP has no baud rate; report the
+                                        // profile default as informational metadata.
+                                        baud: profile.transport_defaults.baud_rate,
+                                        unit_id,
+                                        confidence,
+                                        evidence,
+                                    });
+                                }
+                            }
+                            ProbeOutcome::Exception => framing_answered = true,
+                            ProbeOutcome::NoResponse => {}
+                            ProbeOutcome::Unreachable => {
+                                out.append(&mut mode_out);
+                                break 'host;
                             }
                         }
                     }
                 }
                 let found = !mode_out.is_empty();
                 out.append(&mut mode_out);
-                if found {
+                if found || framing_answered {
                     break;
                 }
             }
@@ -593,31 +665,23 @@ mod tests {
     fn all_zero_window_is_degenerate_and_scores_below_threshold() {
         let reg = ProfileRegistry::load(None).unwrap();
         let prof = reg.get("ruixu_rx12k_saj_h2").unwrap();
-        let (conf, evidence) = score_profile_match(
-            prof,
-            RegisterSpace::Holding,
-            16384,
-            &[0u16; 32],
-            12,
-        );
+        let (conf, evidence) =
+            score_profile_match(prof, RegisterSpace::Holding, 16384, &[0u16; 32], 12);
         assert!(
             conf < MIN_CANDIDATE_CONFIDENCE,
             "all-zero window must score below the candidate threshold, got {conf:.2}"
         );
-        assert!(evidence.iter().any(|e| e.contains("all 32 registers read 0")));
+        assert!(evidence
+            .iter()
+            .any(|e| e.contains("all 32 registers read 0")));
     }
 
     #[test]
     fn all_ffff_window_is_degenerate_and_scores_below_threshold() {
         let reg = ProfileRegistry::load(None).unwrap();
         let prof = reg.get("ruixu_rx12k_saj_h2").unwrap();
-        let (conf, _) = score_profile_match(
-            prof,
-            RegisterSpace::Holding,
-            16384,
-            &[0xFFFFu16; 32],
-            12,
-        );
+        let (conf, _) =
+            score_profile_match(prof, RegisterSpace::Holding, 16384, &[0xFFFFu16; 32], 12);
         assert!(
             conf < MIN_CANDIDATE_CONFIDENCE,
             "all-0xFFFF window must score below the candidate threshold, got {conf:.2}"
@@ -694,8 +758,7 @@ mod tests {
         regs[1] = 1500; // grid_power_l1 = 1500 W
         regs[7] = 1210; // grid_voltage_l1 = 121.0 V
         regs[12] = 6000; // grid_frequency = 60.00 Hz
-        let (conf, evidence) =
-            score_profile_match(prof, RegisterSpace::Input, 31013, &regs, 40);
+        let (conf, evidence) = score_profile_match(prof, RegisterSpace::Input, 31013, &regs, 40);
         assert!(
             conf >= 0.50,
             "sane Shelly window must score >= 0.50, got {conf:.2}"
@@ -818,6 +881,94 @@ mod tests {
         assert!(
             dead.is_empty(),
             "dead TCP host must yield zero candidates, got {dead:?}"
+        );
+    }
+    /// Audit 2.4: an unreachable TCP host short-circuits after the
+    /// first connect failure instead of probing every profile in
+    /// both framings (25-37.5s per dead IP before).
+    #[tokio::test]
+    async fn unreachable_host_short_circuits_detection() {
+        let reg = ProfileRegistry::load(None).unwrap();
+        let opts = DetectionScanOptions {
+            serial_ports: Some(vec![]),
+            // Non-routable: connect either times out (300ms probe
+            // timeout) or fails immediately — either way exactly
+            // one attempt must abort the host.
+            tcp_hosts: Some(vec![("10.255.255.1".into(), 502)]),
+            timeout_ms: Some(300),
+            ..Default::default()
+        };
+        let t0 = std::time::Instant::now();
+        let candidates = run_detection_scan(&reg, &opts, None).await;
+        assert!(candidates.is_empty());
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "dead host must short-circuit, took {:?}",
+            t0.elapsed()
+        );
+    }
+
+    /// A device answering every probe with a Modbus exception has
+    /// identified its framing: the other framing is not probed, so
+    /// requests == profiles-with-read-blocks, not double.
+    #[tokio::test]
+    async fn exception_responses_identify_framing_and_skip_other_mode() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let reg = ProfileRegistry::load(None).unwrap();
+        let expected = reg
+            .list()
+            .iter()
+            .filter(|p| !p.read_blocks.is_empty())
+            .count();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let requests_srv = Arc::clone(&requests);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let requests = Arc::clone(&requests_srv);
+                tokio::spawn(async move {
+                    let mut mbap = [0u8; 7];
+                    while socket.read_exact(&mut mbap).await.is_ok() {
+                        let length = u16::from_be_bytes([mbap[4], mbap[5]]) as usize;
+                        if !(2..=260).contains(&length) {
+                            break;
+                        }
+                        let mut pdu = vec![0u8; length - 1];
+                        if socket.read_exact(&mut pdu).await.is_err() {
+                            break;
+                        }
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        let resp = vec![pdu[0] | 0x80, 0x02];
+                        let mut frame = Vec::new();
+                        frame.extend_from_slice(&mbap[0..2]);
+                        frame.extend_from_slice(&0u16.to_be_bytes());
+                        frame.extend_from_slice(&3u16.to_be_bytes());
+                        frame.push(mbap[6]);
+                        frame.extend_from_slice(&resp);
+                        if socket.write_all(&frame).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let opts = DetectionScanOptions {
+            serial_ports: Some(vec![]),
+            tcp_hosts: Some(vec![("127.0.0.1".into(), port)]),
+            timeout_ms: Some(500),
+            ..Default::default()
+        };
+        let candidates = run_detection_scan(&reg, &opts, None).await;
+        assert!(candidates.is_empty(), "exceptions are not candidates");
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            expected,
+            "one framing probed once per profile; other framing skipped"
         );
     }
 }
