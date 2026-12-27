@@ -2,7 +2,7 @@
 
 use crate::control::execute_audited_write;
 use crate::poller::refresh_settings_cache;
-use crate::poller::SharedState;
+use crate::state::SharedState;
 use axum::extract::Path;
 use axum::extract::State;
 use axum::http::StatusCode;

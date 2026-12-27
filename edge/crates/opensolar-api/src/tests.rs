@@ -20,7 +20,7 @@ pub(crate) fn make_test_state(dir: &std::path::Path) -> Arc<SharedState> {
     let (ws_tx, _) = broadcast::channel::<Arc<str>>(16);
     let (mqtt_pub_tx, _mqtt_pub_rx) = mpsc::channel::<MqttPublishCommand>(16);
     Arc::new(SharedState {
-        config: poller::ConfigCell::new(cfg),
+        config: state::ConfigCell::new(cfg),
         profiles,
         storage,
         latest: RwLock::new(Some(Arc::new(SiteSnapshot {

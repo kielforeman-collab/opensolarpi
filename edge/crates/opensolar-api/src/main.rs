@@ -5,8 +5,10 @@ mod ecosystem;
 mod handlers;
 mod offgrid;
 mod poller;
+mod profile_studio;
 mod remote;
 mod setup;
+mod state;
 mod system;
 mod voice;
 
@@ -62,11 +64,14 @@ use ecosystem::{
     put_plugins_config, run_ota_boot_watchdog_check, spawn_ota_boot_watchdog,
 };
 use offgrid::{
-    delete_custom_profile, get_offgrid_backup_download, get_offgrid_status, list_custom_profiles,
-    load_ags_stats, post_ags_command, post_load_override, post_local_alert_dispatch,
-    post_local_alert_silence, post_offgrid_backup_restore, post_offgrid_backup_run,
-    post_offgrid_backup_verify, post_save_custom_profile, post_validate_profile_yaml,
+    get_offgrid_backup_download, get_offgrid_status, load_ags_stats, post_ags_command,
+    post_load_override, post_local_alert_dispatch, post_local_alert_silence,
+    post_offgrid_backup_restore, post_offgrid_backup_run, post_offgrid_backup_verify,
     put_offgrid_config, spawn_offgrid_supervisor,
+};
+use profile_studio::{
+    delete_custom_profile, list_custom_profiles, post_save_custom_profile,
+    post_validate_profile_yaml,
 };
 use opensolar_automation::{default_demo_rules, AutomationEngine};
 use opensolar_core::{generate_claim_code, DeviceIdentity};
@@ -79,9 +84,8 @@ use opensolar_offgrid::{
     AgsController, HardwareGuardEngine, LocalAlertManager, OffGridLoadManager, VirtualCanBmsEngine,
 };
 use opensolar_storage::Storage;
-use poller::{
-    spawn_poller, spawn_settings_cache_refresher, spawn_telemetry_retention_loop, SharedState,
-};
+use poller::{spawn_poller, spawn_settings_cache_refresher, spawn_telemetry_retention_loop};
+use state::SharedState;
 use remote::{
     get_remote_status, get_tailscale_login_status, post_rotate_claim_code, post_tailscale_connect,
     post_tailscale_login_cancel, post_tailscale_login_start, post_tailscale_logout,
@@ -316,7 +320,7 @@ async fn main() -> Result<()> {
     let http_client = opensolar_core::shared_http_client();
 
     let state = Arc::new(SharedState {
-        config: poller::ConfigCell::new(config.clone()),
+        config: state::ConfigCell::new(config.clone()),
         profiles,
         storage,
         latest: RwLock::new(None),

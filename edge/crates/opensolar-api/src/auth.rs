@@ -1,4 +1,4 @@
-use crate::poller::SharedState;
+use crate::state::SharedState;
 use anyhow::{anyhow, Context, Result};
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};

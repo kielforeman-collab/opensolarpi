@@ -1,6 +1,6 @@
 //! Handlers moved verbatim from `main.rs` (metrics).
 
-use crate::poller::SharedState;
+use crate::state::SharedState;
 use axum::extract::Query;
 use axum::extract::State;
 use axum::http::header;

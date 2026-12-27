@@ -171,8 +171,10 @@ pub struct GoogleConfigRequest {
 /// Admin-gated like the TOTP routes: not in the public allowlist, so
 /// `require_edge_auth` demands an owner credential (session, paired
 /// device, or tailnet owner) — the single-admin RBAC used throughout.
-pub async fn get_google_config(State(state): State<Arc<SharedState>>) -> Response {
-    Json(serde_json::json!(state.auth.google_config_info().await)).into_response()
+pub async fn get_google_config(
+    State(auth): State<crate::state::AuthState>,
+) -> Response {
+    Json(serde_json::json!(auth.0.google_config_info().await)).into_response()
 }
 /// Save the Google config from Settings; effective immediately.
 pub async fn put_google_config(

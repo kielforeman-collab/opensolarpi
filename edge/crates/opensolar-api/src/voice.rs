@@ -42,7 +42,7 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::poller::SharedState;
+use crate::state::SharedState;
 
 /// Max voice-turn upload: 30 s of 16 kHz mono 16-bit PCM WAV is
 /// ~960 KiB plus the header; 5 MiB leaves headroom and bounds the

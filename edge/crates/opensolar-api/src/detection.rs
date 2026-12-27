@@ -23,7 +23,7 @@
 //! reads via the detection engine, never writes to hardware or config.
 
 use crate::offgrid::GENERATOR_DRY_CONTACT_SETTING_KEY;
-use crate::poller::SharedState;
+use crate::state::SharedState;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};

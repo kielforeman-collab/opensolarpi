@@ -1,4 +1,4 @@
-use crate::poller::SharedState;
+use crate::state::SharedState;
 use crate::setup::{build_onboarding_payload, CLAIM_ROTATION_SECS};
 use axum::extract::State;
 use axum::http::StatusCode;
