@@ -66,9 +66,11 @@ pub struct ProviderActionResult {
 
 /// Inspect Tailscale / Headscale mesh VPN state on the Raspberry Pi.
 pub fn detect_tailscale_status() -> TailscaleStatus {
-    let Ok(output) = Command::new("tailscale")
-        .args(["status", "--json"])
-        .output()
+    let Ok(output) = crate::runtime::run_command_timeout(
+        "tailscale",
+        &["status", "--json"],
+        std::time::Duration::from_secs(5),
+    )
     else {
         return TailscaleStatus {
             installed: false,
@@ -259,7 +261,12 @@ pub fn connect_tailscale(
             .unwrap_or_default()
     );
 
-    match Command::new("tailscale").args(&args).output() {
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    match crate::runtime::run_command_timeout(
+        "tailscale",
+        &arg_refs,
+        std::time::Duration::from_secs(120),
+    ) {
         Ok(out) if out.status.success() => ProviderActionResult {
             ok: true,
             message: "Joined Tailscale / Headscale Tailnet successfully.".into(),
@@ -539,11 +546,13 @@ impl TailscaleLoginManager {
         let program = self.program.clone();
         let version_ok = tokio::task::spawn_blocking(move || {
             ["version", "--version"].iter().any(|arg| {
-                Command::new(&program)
-                    .arg(arg)
-                    .output()
-                    .map(|o| o.status.success())
-                    .unwrap_or(false)
+                crate::runtime::run_command_timeout(
+                    &program,
+                    &[arg],
+                    std::time::Duration::from_secs(5),
+                )
+                .map(|o| o.status.success())
+                .unwrap_or(false)
             })
         })
         .await
@@ -848,11 +857,17 @@ impl TailscaleLoginManager {
     /// login session. Used for the wrong-account unjoin / resale-reset path.
     pub async fn logout(&self) -> ProviderActionResult {
         self.cancel().await;
-        match tokio::process::Command::new("tailscale")
+        let logout = tokio::process::Command::new("tailscale")
             .args(["logout"])
-            .output()
-            .await
-        {
+            .kill_on_drop(true)
+            .output();
+        match tokio::time::timeout(std::time::Duration::from_secs(15), logout).await {
+            Err(_) => ProviderActionResult {
+                ok: false,
+                message: "tailscale logout timed out.".into(),
+                command_hint: Some("sudo tailscale logout".into()),
+            },
+            Ok(result) => match result {
             Ok(out) if out.status.success() => ProviderActionResult {
                 ok: true,
                 message: "Logged out of Tailscale tailnet.".into(),
@@ -870,6 +885,7 @@ impl TailscaleLoginManager {
                 ok: false,
                 message: "tailscale binary not found on this host.".into(),
                 command_hint: None,
+            },
             },
         }
     }

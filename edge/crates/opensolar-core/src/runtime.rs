@@ -47,6 +47,60 @@ where
         .map_err(|e| anyhow::anyhow!("blocking task failed: {e}"))?
 }
 
+/// Run a subprocess to completion with a hard deadline, collecting
+/// stdout/stderr. A wedged CLI (e.g. `tailscale status` against a
+/// dead tailscaled socket) must never hang a blocking-pool thread —
+/// and through it a request — forever: on timeout the child is
+/// killed and reaped and `ErrorKind::TimedOut` is returned.
+pub fn run_command_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut out_pipe = child.stdout.take().expect("stdout piped");
+    let mut err_pipe = child.stderr.take().expect("stderr piped");
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = out_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = err_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_thread.join();
+                let _ = err_thread.join();
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("{program} timed out after {timeout:?}"),
+                ));
+            }
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: out_thread.join().unwrap_or_default(),
+        stderr: err_thread.join().unwrap_or_default(),
+    })
+}
+
 /// Atomically replace `path` with `bytes`: write to a unique sibling
 /// temp file, fsync it, rename over the target, then fsync the
 /// directory so the rename itself survives a power cut. On Unix the
@@ -107,6 +161,17 @@ pub fn atomic_write_file(path: &Path, bytes: &[u8], private: bool) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_command_timeout_kills_wedged_child() {
+        let started = std::time::Instant::now();
+        let err = run_command_timeout("sleep", &["30"], Duration::from_millis(200))
+            .expect_err("wedged child must time out");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let out = run_command_timeout("true", &[], Duration::from_secs(5)).unwrap();
+        assert!(out.status.success());
+    }
 
     #[test]
     fn atomic_write_replaces_and_leaves_no_temp() {
