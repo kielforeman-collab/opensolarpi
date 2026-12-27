@@ -75,6 +75,10 @@ gate_mobile() {
 gate_test() {
     local c
     for c in "${TEST_CRATES[@]}"; do
+        # Voice load tests spawn the real MCP server binary.
+        if [ "$c" = opensolar-voice ]; then
+            cargo build -p opensolar-mcp-server --locked || return 1
+        fi
         echo "== cargo test -p $c"
         cargo test -p "$c" --locked || return 1
     done

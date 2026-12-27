@@ -159,6 +159,12 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache-shared-key: test-${{ matrix.crate }}
+      # opensolar-voice's load_sustained tests spawn the real
+      # opensolarpi-mcp-server binary; per-crate testing must build
+      # it first (the old workspace-wide run built it implicitly).
+      - name: Build MCP server binary (voice tests spawn it)
+        if: matrix.crate == 'opensolar-voice'
+        run: cargo build -p opensolar-mcp-server --locked
       - name: cargo test -p ${{ matrix.crate }}
         run: cargo test -p ${{ matrix.crate }} --locked
 
@@ -223,6 +229,14 @@ jobs:
             firmware/esp32/esp32-p4/agc
             firmware/esp32/esp32-p4/slint
           cache-shared-key: firmware-host
+      # The slint simulator links fontconfig (yeslogic-fontconfig-sys
+      # build script) and the usual GUI system libs.
+      - name: Install GUI system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libfontconfig1-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libgl1-mesa-dev
       # Host suites for every variant + shared crates (no ESP
       # toolchain): model, common, common-ui, common-net, profiles,
       # crowpanel x2, agc x2, slint lib + simulator.

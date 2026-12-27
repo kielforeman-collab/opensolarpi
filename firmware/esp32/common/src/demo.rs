@@ -157,7 +157,7 @@ fn shape(s: &mut m::SystemState, sel: &BrandSelection, day: &DemoDay) {
     let inv = sel.inverter_profile();
     let batt = sel.battery_profile();
     let addrs = inv.inverter;
-    let has = |f: fn(&crate::batteries::InverterAddrs) -> Option<u16>| addrs.and_then(&f).is_some();
+    let has = |f: fn(&crate::batteries::InverterAddrs) -> Option<u16>| addrs.and_then(f).is_some();
 
     // --- inverter domain headlines ---
     s.solar_kw = has(|a| a.solar_power).then_some(day.solar_kw);
