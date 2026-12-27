@@ -7,7 +7,11 @@ use opensolar_core::{
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::Mutex;
+
+mod actor;
+mod retention;
+
+use actor::{ReadPool, WriterActor, READ_POOL_SIZE};
 
 /// Compact historical point returned to native uPlot charts and CSV export.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,10 +83,34 @@ pub struct RetentionReport {
 /// Ordered raw telemetry tuple `(ts, pv_w, grid_w, load_w, battery_w, gen_w)` for daily resampling.
 pub type ResampleTelemetryRow = (i64, f64, f64, f64, f64, f64);
 
-/// SD-card-friendly SQLite WAL store.
-/// Live 1-2s snapshots buffer in RAM and flush in transactions every 60s.
+/// SD-card-friendly SQLite WAL store (Phase 1.1, audit 2.2).
+/// Live 1-2s snapshots buffer in RAM and flush in transactions on the
+/// configured interval. Writes serialize on a bounded-mpsc writer
+/// actor thread; reads use a small WAL read pool, so history/audit
+/// queries never queue behind a flush and a poisoned lock can never
+/// panic the daemon. The sync API is unchanged for callers; async
+/// offloading of these calls is Phase 1.2.
 pub struct Storage {
-    conn: Mutex<Connection>,
+    writer: WriterActor,
+    readers: ReadPool,
+}
+
+impl Storage {
+    pub(crate) fn write<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    {
+        self.writer.run(f)
+    }
+
+    pub(crate) fn read<T, F>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(&Connection) -> Result<T>,
+    {
+        let conn = self.readers.checkout();
+        f(&conn)
+    }
 }
 
 impl Storage {
@@ -92,13 +120,42 @@ impl Storage {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        let conn = Connection::open(path)
+        // Writer + readers are separate connections, so `:memory:`
+        // needs a uniquely-named shared-cache URI or each connection
+        // would see its own empty database.
+        let memory_uri = (path.as_os_str() == ":memory:").then(|| {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            format!(
+                "file:osp-mem-{}-{}?mode=memory&cache=shared",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            )
+        });
+        let open_conn = {
+            let memory_uri = memory_uri.clone();
+            let path = path.to_path_buf();
+            move || -> Result<Connection> {
+                match &memory_uri {
+                    Some(uri) => Ok(Connection::open_with_flags(
+                        uri,
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                            | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+                            | rusqlite::OpenFlags::SQLITE_OPEN_FULL_MUTEX
+                            | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+                    )?),
+                    None => Ok(Connection::open(&path)?),
+                }
+            }
+        };
+        let conn = open_conn()
             .with_context(|| format!("Failed opening SQLite database at {}", path.display()))?;
+        // Incremental auto-vacuum must be set before tables exist on a
+        // fresh DB; legacy DBs migrate on their next retention vacuum.
+        conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
+        actor::configure(&conn, false)?;
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA temp_store = MEMORY;
-             PRAGMA cache_size = -4000;
+            "
 
              CREATE TABLE IF NOT EXISTS kv_config (
                  key TEXT PRIMARY KEY,
@@ -175,6 +232,9 @@ impl Storage {
              );
 
              CREATE INDEX IF NOT EXISTS idx_write_audit_ts ON write_audit_log(timestamp DESC);
+             -- EEPROM wear-guard recovery counts by (date, status, device, key)
+             CREATE INDEX IF NOT EXISTS idx_write_audit_date_status
+                 ON write_audit_log(date_utc, status, device_id, setting_key);
 
              CREATE TABLE IF NOT EXISTS automation_rules (
                  id TEXT PRIMARY KEY,
@@ -190,55 +250,65 @@ impl Storage {
                  rule_name TEXT NOT NULL,
                  event_kind TEXT NOT NULL,
                  summary TEXT NOT NULL
-             );",
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_automation_audit_ts
+                 ON automation_audit_log(timestamp DESC);",
         )?;
+        // Schema exists before readers open, so query_only readers
+        // never race table creation.
+        let readers = ReadPool::open(open_conn, READ_POOL_SIZE)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            writer: WriterActor::spawn(conn),
+            readers,
         })
     }
 
     pub fn load_config(&self) -> Result<Option<AppConfig>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT value FROM kv_config WHERE key = 'app_config'")?;
-        let mut rows = stmt.query([])?;
-        if let Some(row) = rows.next()? {
-            let json: String = row.get(0)?;
-            let cfg: AppConfig = serde_json::from_str(&json)?;
-            return Ok(Some(cfg));
-        }
-        Ok(None)
+        self.read(|conn| {
+            let mut stmt =
+                conn.prepare_cached("SELECT value FROM kv_config WHERE key = 'app_config'")?;
+            let mut rows = stmt.query([])?;
+            if let Some(row) = rows.next()? {
+                let json: String = row.get(0)?;
+                let cfg: AppConfig = serde_json::from_str(&json)?;
+                return Ok(Some(cfg));
+            }
+            Ok(None)
+        })
     }
 
     pub fn save_config(&self, cfg: &AppConfig) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
         let json = serde_json::to_string(cfg)?;
-        conn.execute(
-            "INSERT INTO kv_config (key, value, updated_at) VALUES ('app_config', ?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-            params![json, Utc::now().to_rfc3339()],
-        )?;
-        Ok(())
+        self.write(move |conn| {
+            conn.prepare_cached(
+                "INSERT INTO kv_config (key, value, updated_at) VALUES ('app_config', ?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")?.execute(                params![json, Utc::now().to_rfc3339()])?;
+            Ok(())
+        })
     }
 
     pub fn load_kv(&self, key: &str) -> Result<Option<String>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT value FROM kv_config WHERE key = ?1")?;
-        let mut rows = stmt.query(params![key])?;
-        if let Some(row) = rows.next()? {
-            let val: String = row.get(0)?;
-            return Ok(Some(val));
-        }
-        Ok(None)
+        let key = key.to_string();
+        self.read(move |conn| {
+            let mut stmt = conn.prepare_cached("SELECT value FROM kv_config WHERE key = ?1")?;
+            let mut rows = stmt.query(params![key])?;
+            if let Some(row) = rows.next()? {
+                let val: String = row.get(0)?;
+                return Ok(Some(val));
+            }
+            Ok(None)
+        })
     }
 
     pub fn save_kv(&self, key: &str, value: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO kv_config (key, value, updated_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-            params![key, value, Utc::now().to_rfc3339()],
-        )?;
-        Ok(())
+        let (key, value) = (key.to_string(), value.to_string());
+        self.write(move |conn| {
+            conn.prepare_cached(
+                "INSERT INTO kv_config (key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")?.execute(                params![key, value, Utc::now().to_rfc3339()])?;
+            Ok(())
+        })
     }
 
     /// Creates a consistent, compacted standalone SQLite snapshot using `VACUUM INTO`
@@ -252,22 +322,25 @@ impl Storage {
         if dest.exists() {
             let _ = std::fs::remove_file(dest);
         }
-        let conn = self.conn.lock().unwrap();
-        let escaped = dest.to_string_lossy().replace('\'', "''");
-        conn.execute(&format!("VACUUM INTO '{escaped}'"), [])?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
+        let dest = dest.to_path_buf();
+        self.write(move |conn| {
+            let escaped = dest.to_string_lossy().replace('\'', "''");
+            conn.execute(&format!("VACUUM INTO '{escaped}'"), [])?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o600));
+            }
+            Ok(())
+        })
     }
 
     /// Flushes and truncates the SQLite WAL journal safely prior to low-voltage poweroff.
     pub fn checkpoint_wal(&self) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-        Ok(())
+        self.write(move |conn| {
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+            Ok(())
+        })
     }
 
     /// Flush a batch of RAM-buffered snapshots in a single SQLite transaction (SD-card safe).
@@ -275,34 +348,36 @@ impl Storage {
         if batch.is_empty() {
             return Ok(0);
         }
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        {
-            let mut stmt = tx.prepare_cached(
-                "INSERT OR REPLACE INTO telemetry_points
-                 (ts, pv_w, grid_w, load_w, battery_w, soc_pct, battery_v, load_l1_w, load_l2_w, cell_delta_mv)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            )?;
-            for snap in batch {
-                let l1: f64 = snap.inverters.iter().map(|i| i.load_power_l1_w).sum();
-                let l2: f64 = snap.inverters.iter().map(|i| i.load_power_l2_w).sum();
-                let delta = snap.battery_bank.cell_delta_mv.unwrap_or(0) as f64;
-                stmt.execute(params![
-                    snap.timestamp.timestamp(),
-                    snap.totals.pv_power_w,
-                    snap.totals.grid_power_w,
-                    snap.totals.load_power_w,
-                    snap.totals.battery_power_w,
-                    snap.totals.battery_soc_pct,
-                    snap.totals.battery_voltage_v,
-                    l1,
-                    l2,
-                    delta,
-                ])?;
+        let batch = batch.to_vec();
+        self.write(move |conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT OR REPLACE INTO telemetry_points
+                     (ts, pv_w, grid_w, load_w, battery_w, soc_pct, battery_v, load_l1_w, load_l2_w, cell_delta_mv)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                )?;
+                for snap in &batch {
+                    let l1: f64 = snap.inverters.iter().map(|i| i.load_power_l1_w).sum();
+                    let l2: f64 = snap.inverters.iter().map(|i| i.load_power_l2_w).sum();
+                    let delta = snap.battery_bank.cell_delta_mv.unwrap_or(0) as f64;
+                    stmt.execute(params![
+                        snap.timestamp.timestamp(),
+                        snap.totals.pv_power_w,
+                        snap.totals.grid_power_w,
+                        snap.totals.load_power_w,
+                        snap.totals.battery_power_w,
+                        snap.totals.battery_soc_pct,
+                        snap.totals.battery_voltage_v,
+                        l1,
+                        l2,
+                        delta,
+                    ])?;
+                }
             }
-        }
-        tx.commit()?;
-        Ok(batch.len())
+            tx.commit()?;
+            Ok(batch.len())
+        })
     }
 
     /// Query time-series history with optional bucket downsampling (`step_s`).
@@ -312,145 +387,45 @@ impl Storage {
         to_ts: i64,
         step_s: i64,
     ) -> Result<Vec<HistoryPoint>> {
-        let conn = self.conn.lock().unwrap();
-        let step = step_s.max(1);
-        let sql = if step <= 2 {
-            "SELECT ts, pv_w, grid_w, load_w, battery_w, soc_pct, battery_v, load_l1_w, load_l2_w, cell_delta_mv
-             FROM telemetry_points
-             WHERE ts >= ?1 AND ts <= ?2
-             ORDER BY ts ASC"
-        } else {
-            "SELECT (ts / ?3) * ?3 AS bucket,
-                    AVG(pv_w), AVG(grid_w), AVG(load_w), AVG(battery_w),
-                    AVG(soc_pct), AVG(battery_v), AVG(load_l1_w), AVG(load_l2_w), MAX(cell_delta_mv)
-             FROM telemetry_points
-             WHERE ts >= ?1 AND ts <= ?2
-             GROUP BY bucket
-             ORDER BY bucket ASC"
-        };
+        self.read(|conn| {
+            let step = step_s.max(1);
+            let sql = if step <= 2 {
+                "SELECT ts, pv_w, grid_w, load_w, battery_w, soc_pct, battery_v, load_l1_w, load_l2_w, cell_delta_mv
+                 FROM telemetry_points
+                 WHERE ts >= ?1 AND ts <= ?2
+                 ORDER BY ts ASC"
+            } else {
+                "SELECT (ts / ?3) * ?3 AS bucket,
+                        AVG(pv_w), AVG(grid_w), AVG(load_w), AVG(battery_w),
+                        AVG(soc_pct), AVG(battery_v), AVG(load_l1_w), AVG(load_l2_w), MAX(cell_delta_mv)
+                 FROM telemetry_points
+                 WHERE ts >= ?1 AND ts <= ?2
+                 GROUP BY bucket
+                 ORDER BY bucket ASC"
+            };
 
-        let mut stmt = conn.prepare(sql)?;
-        let mut out = Vec::new();
-        let mut rows = if step <= 2 {
-            stmt.query(params![from_ts, to_ts])?
-        } else {
-            stmt.query(params![from_ts, to_ts, step])?
-        };
-        while let Some(r) = rows.next()? {
-            out.push(HistoryPoint {
-                ts: r.get(0)?,
-                pv_w: r.get(1)?,
-                grid_w: r.get(2)?,
-                load_w: r.get(3)?,
-                battery_w: r.get(4)?,
-                soc_pct: r.get(5)?,
-                battery_v: r.get(6)?,
-                load_l1_w: r.get(7)?,
-                load_l2_w: r.get(8)?,
-                cell_delta_mv: r.get(9)?,
-            });
-        }
-        Ok(out)
-    }
-
-    /// Downsample raw telemetry points older than `raw_keep_days` into 5-minute (300s) buckets,
-    /// delete the raw high-frequency rows, and optionally checkpoint + `VACUUM` the database.
-    pub fn run_telemetry_retention(
-        &self,
-        now_ts: i64,
-        raw_keep_days: i64,
-        run_vacuum: bool,
-    ) -> Result<RetentionReport> {
-        const BUCKET_S: i64 = 300;
-        let keep_days = raw_keep_days.max(1);
-        let cutoff_ts = now_ts.saturating_sub(keep_days * 86_400);
-
-        let mut conn = self.conn.lock().unwrap();
-        let (raw_count, bucket_count, unaligned_count): (i64, i64, i64) = conn.query_row(
-            "SELECT COUNT(*),
-                    COUNT(DISTINCT (ts / ?2) * ?2),
-                    COALESCE(SUM(CASE WHEN ts % ?2 != 0 THEN 1 ELSE 0 END), 0)
-             FROM telemetry_points
-             WHERE ts < ?1",
-            params![cutoff_ts, BUCKET_S],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
-
-        let mut raw_deleted: usize = 0;
-        let mut downsampled_inserted: usize = 0;
-
-        if raw_count > 0 && (raw_count > bucket_count || unaligned_count > 0) {
-            let tx = conn.transaction()?;
-            let mut buckets = Vec::with_capacity(bucket_count.max(0) as usize);
-            {
-                let mut stmt = tx.prepare(
-                    "SELECT (ts / ?2) * ?2 AS bucket,
-                            AVG(pv_w), AVG(grid_w), AVG(load_w), AVG(battery_w),
-                            AVG(soc_pct), AVG(battery_v), AVG(load_l1_w), AVG(load_l2_w),
-                            MAX(cell_delta_mv)
-                     FROM telemetry_points
-                     WHERE ts < ?1
-                     GROUP BY bucket
-                     ORDER BY bucket ASC",
-                )?;
-                let mut rows = stmt.query(params![cutoff_ts, BUCKET_S])?;
-                while let Some(r) = rows.next()? {
-                    buckets.push(HistoryPoint {
-                        ts: r.get(0)?,
-                        pv_w: r.get(1)?,
-                        grid_w: r.get(2)?,
-                        load_w: r.get(3)?,
-                        battery_w: r.get(4)?,
-                        soc_pct: r.get(5)?,
-                        battery_v: r.get(6)?,
-                        load_l1_w: r.get(7)?,
-                        load_l2_w: r.get(8)?,
-                        cell_delta_mv: r.get(9)?,
-                    });
-                }
+            let mut stmt = conn.prepare_cached(sql)?;
+            let mut out = Vec::new();
+            let mut rows = if step <= 2 {
+                stmt.query(params![from_ts, to_ts])?
+            } else {
+                stmt.query(params![from_ts, to_ts, step])?
+            };
+            while let Some(r) = rows.next()? {
+                out.push(HistoryPoint {
+                    ts: r.get(0)?,
+                    pv_w: r.get(1)?,
+                    grid_w: r.get(2)?,
+                    load_w: r.get(3)?,
+                    battery_w: r.get(4)?,
+                    soc_pct: r.get(5)?,
+                    battery_v: r.get(6)?,
+                    load_l1_w: r.get(7)?,
+                    load_l2_w: r.get(8)?,
+                    cell_delta_mv: r.get(9)?,
+                });
             }
-
-            raw_deleted = tx.execute(
-                "DELETE FROM telemetry_points WHERE ts < ?1",
-                params![cutoff_ts],
-            )?;
-
-            {
-                let mut ins = tx.prepare_cached(
-                    "INSERT OR REPLACE INTO telemetry_points
-                     (ts, pv_w, grid_w, load_w, battery_w, soc_pct, battery_v, load_l1_w, load_l2_w, cell_delta_mv)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                )?;
-                for b in &buckets {
-                    ins.execute(params![
-                        b.ts,
-                        b.pv_w,
-                        b.grid_w,
-                        b.load_w,
-                        b.battery_w,
-                        b.soc_pct,
-                        b.battery_v,
-                        b.load_l1_w,
-                        b.load_l2_w,
-                        b.cell_delta_mv,
-                    ])?;
-                }
-                downsampled_inserted = buckets.len();
-            }
-            tx.commit()?;
-        }
-
-        let mut vacuumed = false;
-        if run_vacuum && raw_deleted > 0 {
-            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
-            vacuumed = true;
-        }
-
-        Ok(RetentionReport {
-            cutoff_ts,
-            raw_deleted,
-            downsampled_inserted,
-            vacuumed,
+            Ok(out)
         })
     }
 
@@ -460,21 +435,22 @@ impl Storage {
         from_ts: Option<i64>,
         to_ts: Option<i64>,
     ) -> Result<Vec<ResampleTelemetryRow>> {
-        let conn = self.conn.lock().unwrap();
-        let lo = from_ts.unwrap_or(0);
-        let hi = to_ts.unwrap_or(i64::MAX);
-        let mut stmt = conn.prepare(
-            "SELECT ts, pv_w, grid_w, load_w, battery_w
-             FROM telemetry_points
-             WHERE ts >= ?1 AND ts <= ?2
-             ORDER BY ts ASC",
-        )?;
-        let mut rows = stmt.query(params![lo, hi])?;
-        let mut out = Vec::new();
-        while let Some(r) = rows.next()? {
-            out.push((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, 0.0));
-        }
-        Ok(out)
+        self.read(|conn| {
+            let lo = from_ts.unwrap_or(0);
+            let hi = to_ts.unwrap_or(i64::MAX);
+            let mut stmt = conn.prepare_cached(
+                "SELECT ts, pv_w, grid_w, load_w, battery_w
+                 FROM telemetry_points
+                 WHERE ts >= ?1 AND ts <= ?2
+                 ORDER BY ts ASC",
+            )?;
+            let mut rows = stmt.query(params![lo, hi])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, 0.0));
+            }
+            Ok(out)
+        })
     }
 
     /// Export history range as RFC 4180 CSV.
@@ -509,7 +485,7 @@ impl Storage {
         let mut csv = String::from(
             "date,pv_kwh,load_kwh,grid_import_kwh,grid_export_kwh,battery_charge_kwh,battery_discharge_kwh,generator_kwh,grid_import_cost_usd,grid_export_credit_usd,estimated_savings_usd\n",
         );
-        for d in days {
+        for d in &days {
             csv.push_str(&format!(
                 "{},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.2},{:.2},{:.2}\n",
                 d.date,
@@ -529,47 +505,9 @@ impl Storage {
     }
 
     pub fn upsert_daily_totals(&self, d: &DailyEnergyTotals) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO energy_daily
-             (date, pv_kwh, grid_import_kwh, grid_export_kwh, load_kwh, battery_charge_kwh,
-              battery_discharge_kwh, generator_kwh, grid_import_cost_usd, grid_export_credit_usd,
-              estimated_savings_usd)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
-             ON CONFLICT(date) DO UPDATE SET
-               pv_kwh=excluded.pv_kwh,
-               grid_import_kwh=excluded.grid_import_kwh,
-               grid_export_kwh=excluded.grid_export_kwh,
-               load_kwh=excluded.load_kwh,
-               battery_charge_kwh=excluded.battery_charge_kwh,
-               battery_discharge_kwh=excluded.battery_discharge_kwh,
-               generator_kwh=excluded.generator_kwh,
-               grid_import_cost_usd=excluded.grid_import_cost_usd,
-               grid_export_credit_usd=excluded.grid_export_credit_usd,
-               estimated_savings_usd=excluded.estimated_savings_usd",
-            params![
-                d.date,
-                d.pv_kwh,
-                d.grid_import_kwh,
-                d.grid_export_kwh,
-                d.load_kwh,
-                d.battery_charge_kwh,
-                d.battery_discharge_kwh,
-                d.generator_kwh,
-                d.grid_import_cost_usd,
-                d.grid_export_credit_usd,
-                d.estimated_savings_usd
-            ],
-        )?;
-        Ok(())
-    }
-
-    /// Upsert a batch of resampled daily totals inside a single transaction.
-    pub fn upsert_daily_totals_batch(&self, days: &[DailyEnergyTotals]) -> Result<usize> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        {
-            let mut stmt = tx.prepare_cached(
+        let d = d.clone();
+        self.write(move |conn| {
+            conn.prepare_cached(
                 "INSERT INTO energy_daily
                  (date, pv_kwh, grid_import_kwh, grid_export_kwh, load_kwh, battery_charge_kwh,
                   battery_discharge_kwh, generator_kwh, grid_import_cost_usd, grid_export_credit_usd,
@@ -585,10 +523,7 @@ impl Storage {
                    generator_kwh=excluded.generator_kwh,
                    grid_import_cost_usd=excluded.grid_import_cost_usd,
                    grid_export_credit_usd=excluded.grid_export_credit_usd,
-                   estimated_savings_usd=excluded.estimated_savings_usd",
-            )?;
-            for d in days {
-                stmt.execute(params![
+                   estimated_savings_usd=excluded.estimated_savings_usd")?.execute(                params![
                     d.date,
                     d.pv_kwh,
                     d.grid_import_kwh,
@@ -601,50 +536,95 @@ impl Storage {
                     d.grid_export_credit_usd,
                     d.estimated_savings_usd
                 ])?;
+            Ok(())
+        })
+    }
+
+    /// Upsert a batch of resampled daily totals inside a single transaction.
+    pub fn upsert_daily_totals_batch(&self, days: &[DailyEnergyTotals]) -> Result<usize> {
+        let days = days.to_vec();
+        self.write(move |conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT INTO energy_daily
+                     (date, pv_kwh, grid_import_kwh, grid_export_kwh, load_kwh, battery_charge_kwh,
+                      battery_discharge_kwh, generator_kwh, grid_import_cost_usd, grid_export_credit_usd,
+                      estimated_savings_usd)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+                     ON CONFLICT(date) DO UPDATE SET
+                       pv_kwh=excluded.pv_kwh,
+                       grid_import_kwh=excluded.grid_import_kwh,
+                       grid_export_kwh=excluded.grid_export_kwh,
+                       load_kwh=excluded.load_kwh,
+                       battery_charge_kwh=excluded.battery_charge_kwh,
+                       battery_discharge_kwh=excluded.battery_discharge_kwh,
+                       generator_kwh=excluded.generator_kwh,
+                       grid_import_cost_usd=excluded.grid_import_cost_usd,
+                       grid_export_credit_usd=excluded.grid_export_credit_usd,
+                       estimated_savings_usd=excluded.estimated_savings_usd",
+                )?;
+                for d in &days {
+                    stmt.execute(params![
+                        d.date,
+                        d.pv_kwh,
+                        d.grid_import_kwh,
+                        d.grid_export_kwh,
+                        d.load_kwh,
+                        d.battery_charge_kwh,
+                        d.battery_discharge_kwh,
+                        d.generator_kwh,
+                        d.grid_import_cost_usd,
+                        d.grid_export_credit_usd,
+                        d.estimated_savings_usd
+                    ])?;
+                }
             }
-        }
-        tx.commit()?;
-        Ok(days.len())
+            tx.commit()?;
+            Ok(days.len())
+        })
     }
 
     pub fn query_daily_totals(&self, limit: usize) -> Result<Vec<DailyEnergyTotals>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT date, pv_kwh, grid_import_kwh, grid_export_kwh, load_kwh,
-                    battery_charge_kwh, battery_discharge_kwh, generator_kwh,
-                    grid_import_cost_usd, grid_export_credit_usd, estimated_savings_usd
-             FROM energy_daily
-             ORDER BY date DESC
-             LIMIT ?1",
-        )?;
-        let mut rows = stmt.query(params![limit as i64])?;
-        let mut out = Vec::new();
-        while let Some(r) = rows.next()? {
-            out.push(DailyEnergyTotals {
-                date: r.get(0)?,
-                pv_kwh: r.get(1)?,
-                grid_import_kwh: r.get(2)?,
-                grid_export_kwh: r.get(3)?,
-                load_kwh: r.get(4)?,
-                battery_charge_kwh: r.get(5)?,
-                battery_discharge_kwh: r.get(6)?,
-                generator_kwh: r.get(7)?,
-                grid_import_cost_usd: r.get(8)?,
-                grid_export_credit_usd: r.get(9)?,
-                estimated_savings_usd: r.get(10)?,
-            });
-        }
-        out.reverse();
-        Ok(out)
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT date, pv_kwh, grid_import_kwh, grid_export_kwh, load_kwh,
+                        battery_charge_kwh, battery_discharge_kwh, generator_kwh,
+                        grid_import_cost_usd, grid_export_credit_usd, estimated_savings_usd
+                 FROM energy_daily
+                 ORDER BY date DESC
+                 LIMIT ?1",
+            )?;
+            let mut rows = stmt.query(params![limit as i64])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push(DailyEnergyTotals {
+                    date: r.get(0)?,
+                    pv_kwh: r.get(1)?,
+                    grid_import_kwh: r.get(2)?,
+                    grid_export_kwh: r.get(3)?,
+                    load_kwh: r.get(4)?,
+                    battery_charge_kwh: r.get(5)?,
+                    battery_discharge_kwh: r.get(6)?,
+                    generator_kwh: r.get(7)?,
+                    grid_import_cost_usd: r.get(8)?,
+                    grid_export_credit_usd: r.get(9)?,
+                    estimated_savings_usd: r.get(10)?,
+                });
+            }
+            out.reverse();
+            Ok(out)
+        })
     }
 
     pub fn record_alert(&self, severity: &str, title: &str, message: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO alert_events (timestamp, severity, title, message, resolved) VALUES (?1,?2,?3,?4,0)",
-            params![Utc::now().to_rfc3339(), severity, title, message],
-        )?;
-        Ok(())
+        let (severity, title, message) =
+            (severity.to_string(), title.to_string(), message.to_string());
+        self.write(move |conn| {
+            conn.prepare_cached(
+                "INSERT INTO alert_events (timestamp, severity, title, message, resolved) VALUES (?1,?2,?3,?4,0)")?.execute(params![Utc::now().to_rfc3339(), severity, title, message])?;
+            Ok(())
+        })
     }
 
     /// Mark one alert event resolved (Phase 3 #21: the alert log was
@@ -654,45 +634,46 @@ impl Storage {
     /// there is no un-resolve; a re-occurring condition records a new
     /// event instead.
     pub fn resolve_alert(&self, id: i64) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
-        let changed = conn.execute(
-            "UPDATE alert_events SET resolved = 1 WHERE id = ?1 AND resolved = 0",
-            params![id],
-        )?;
-        if changed > 0 {
-            return Ok(true);
-        }
-        let exists: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM alert_events WHERE id = ?1",
-            params![id],
-            |r| r.get(0),
-        )?;
-        if exists > 0 {
-            Ok(false)
-        } else {
-            anyhow::bail!("no alert event with id {id}")
-        }
+        self.write(move |conn| {
+            let changed = conn
+                .prepare_cached(
+                    "UPDATE alert_events SET resolved = 1 WHERE id = ?1 AND resolved = 0",
+                )?
+                .execute(params![id])?;
+            if changed > 0 {
+                return Ok(true);
+            }
+            let exists: i64 = conn
+                .prepare_cached("SELECT COUNT(*) FROM alert_events WHERE id = ?1")?
+                .query_row(params![id], |r| r.get(0))?;
+            if exists > 0 {
+                Ok(false)
+            } else {
+                anyhow::bail!("no alert event with id {id}")
+            }
+        })
     }
 
     pub fn recent_alerts(&self, limit: usize) -> Result<Vec<AlertEventRecord>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, timestamp, severity, title, message, resolved
-             FROM alert_events ORDER BY id DESC LIMIT ?1",
-        )?;
-        let mut rows = stmt.query(params![limit as i64])?;
-        let mut out = Vec::new();
-        while let Some(r) = rows.next()? {
-            out.push(AlertEventRecord {
-                id: r.get(0)?,
-                timestamp: r.get(1)?,
-                severity: r.get(2)?,
-                title: r.get(3)?,
-                message: r.get(4)?,
-                resolved: r.get::<_, i64>(5)? != 0,
-            });
-        }
-        Ok(out)
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, timestamp, severity, title, message, resolved
+                 FROM alert_events ORDER BY id DESC LIMIT ?1",
+            )?;
+            let mut rows = stmt.query(params![limit as i64])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push(AlertEventRecord {
+                    id: r.get(0)?,
+                    timestamp: r.get(1)?,
+                    severity: r.get(2)?,
+                    title: r.get(3)?,
+                    message: r.get(4)?,
+                    resolved: r.get::<_, i64>(5)? != 0,
+                });
+            }
+            Ok(out)
+        })
     }
 
     // --- Phase 3 #19: live-scan register-map verifications ---
@@ -701,16 +682,18 @@ impl Storage {
     /// Called only by the detection confirm step, with the scan that
     /// actually matched this device — never by a manual write path.
     pub fn record_profile_verification(&self, rec: &ProfileVerificationRecord) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        let mut ev = rec.evidence.clone();
-        ev.push(format!("profile_content_hash:{}", rec.profile_content_hash));
-        let evidence_json = serde_json::to_string(&ev)?;
-        conn.execute(
-            "INSERT OR REPLACE INTO profile_verifications
-             (device_id, profile_id, transport_fingerprint, scan_id, confidence,
-              evidence_json, verified_at, method)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![
+        let rec = rec.clone();
+        self.write(move |conn| {
+            let mut ev = rec.evidence.clone();
+            ev.push(format!("profile_content_hash:{}", rec.profile_content_hash));
+            let evidence_json = serde_json::to_string(&ev)?;
+            conn.prepare_cached(
+                "INSERT OR REPLACE INTO profile_verifications
+                 (device_id, profile_id, transport_fingerprint, scan_id, confidence,
+                  evidence_json, verified_at, method)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            )?
+            .execute(params![
                 rec.device_id,
                 rec.profile_id,
                 rec.transport_fingerprint,
@@ -719,9 +702,9 @@ impl Storage {
                 evidence_json,
                 rec.verified_at,
                 rec.method,
-            ],
-        )?;
-        Ok(())
+            ])?;
+            Ok(())
+        })
     }
 
     fn verification_from_row(r: &rusqlite::Row) -> rusqlite::Result<ProfileVerificationRecord> {
@@ -752,32 +735,35 @@ impl Storage {
         &self,
         device_id: &str,
     ) -> Result<Option<ProfileVerificationRecord>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT device_id, profile_id, transport_fingerprint, scan_id, confidence,
-                    evidence_json, verified_at, method
-             FROM profile_verifications WHERE device_id = ?1",
-        )?;
-        let mut rows = stmt.query(params![device_id])?;
-        match rows.next()? {
-            Some(r) => Ok(Some(Self::verification_from_row(r)?)),
-            None => Ok(None),
-        }
+        let device_id = device_id.to_string();
+        self.read(move |conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT device_id, profile_id, transport_fingerprint, scan_id, confidence,
+                        evidence_json, verified_at, method
+                 FROM profile_verifications WHERE device_id = ?1",
+            )?;
+            let mut rows = stmt.query(params![device_id])?;
+            match rows.next()? {
+                Some(r) => Ok(Some(Self::verification_from_row(r)?)),
+                None => Ok(None),
+            }
+        })
     }
 
     pub fn list_profile_verifications(&self) -> Result<Vec<ProfileVerificationRecord>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT device_id, profile_id, transport_fingerprint, scan_id, confidence,
-                    evidence_json, verified_at, method
-             FROM profile_verifications ORDER BY device_id",
-        )?;
-        let mut rows = stmt.query([])?;
-        let mut out = Vec::new();
-        while let Some(r) = rows.next()? {
-            out.push(Self::verification_from_row(r)?);
-        }
-        Ok(out)
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT device_id, profile_id, transport_fingerprint, scan_id, confidence,
+                        evidence_json, verified_at, method
+                 FROM profile_verifications ORDER BY device_id",
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push(Self::verification_from_row(r)?);
+            }
+            Ok(out)
+        })
     }
 
     /// Whether this device's register map is verified by a live scan:
@@ -795,14 +781,16 @@ impl Storage {
     // --- Phase 2: Verified Settings Write Audit Log ---
 
     pub fn record_write_audit(&self, res: &WriteResult) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        let date_utc = res.timestamp.format("%Y-%m-%d").to_string();
-        conn.execute(
-            "INSERT OR REPLACE INTO write_audit_log
-             (id, timestamp, date_utc, device_id, setting_key, address, previous_value,
-              requested_value, verified_value, status, message, source, latency_ms)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-            params![
+        let res = res.clone();
+        self.write(move |conn| {
+            let date_utc = res.timestamp.format("%Y-%m-%d").to_string();
+            conn.prepare_cached(
+                "INSERT OR REPLACE INTO write_audit_log
+                 (id, timestamp, date_utc, device_id, setting_key, address, previous_value,
+                  requested_value, verified_value, status, message, source, latency_ms)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+            )?
+            .execute(params![
                 res.id,
                 res.timestamp.to_rfc3339(),
                 date_utc,
@@ -816,101 +804,116 @@ impl Storage {
                 res.message,
                 res.source.as_str(),
                 res.latency_ms as i64,
-            ],
-        )?;
-        Ok(())
+            ])?;
+            Ok(())
+        })
     }
 
     pub fn recent_write_audits(&self, limit: usize) -> Result<Vec<WriteResult>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, timestamp, device_id, setting_key, address, previous_value,
-                    requested_value, verified_value, status, message, source, latency_ms
-             FROM write_audit_log
-             ORDER BY timestamp DESC
-             LIMIT ?1",
-        )?;
-        let mut rows = stmt.query(params![limit as i64])?;
-        let mut out = Vec::new();
-        while let Some(r) = rows.next()? {
-            let ts_str: String = r.get(1)?;
-            let ts = DateTime::parse_from_rfc3339(&ts_str)
-                .map(|d| d.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-            let status_str: String = r.get(8)?;
-            let source_str: String = r.get(10)?;
-            out.push(WriteResult {
-                id: r.get(0)?,
-                timestamp: ts,
-                device_id: r.get(2)?,
-                setting_key: r.get(3)?,
-                address: r.get::<_, i64>(4)? as u16,
-                previous_value: r.get(5)?,
-                requested_value: r.get(6)?,
-                verified_value: r.get(7)?,
-                status: parse_write_status(&status_str),
-                message: r.get(9)?,
-                source: parse_write_source(&source_str),
-                latency_ms: r.get::<_, i64>(11)? as u64,
-            });
-        }
-        Ok(out)
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, timestamp, device_id, setting_key, address, previous_value,
+                        requested_value, verified_value, status, message, source, latency_ms
+                 FROM write_audit_log
+                 ORDER BY timestamp DESC
+                 LIMIT ?1",
+            )?;
+            let mut rows = stmt.query(params![limit as i64])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                let ts_str: String = r.get(1)?;
+                let ts = DateTime::parse_from_rfc3339(&ts_str)
+                    .map(|d| d.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now());
+                let status_str: String = r.get(8)?;
+                let source_str: String = r.get(10)?;
+                out.push(WriteResult {
+                    id: r.get(0)?,
+                    timestamp: ts,
+                    device_id: r.get(2)?,
+                    setting_key: r.get(3)?,
+                    address: r.get::<_, i64>(4)? as u16,
+                    previous_value: r.get(5)?,
+                    requested_value: r.get(6)?,
+                    verified_value: r.get(7)?,
+                    status: parse_write_status(&status_str),
+                    message: r.get(9)?,
+                    source: parse_write_source(&source_str),
+                    latency_ms: r.get::<_, i64>(11)? as u64,
+                });
+            }
+            Ok(out)
+        })
     }
 
     /// Count actual EEPROM writes (`APPLIED` or `MISMATCH`) executed today UTC for EEPROM wear guard recovery.
     pub fn today_eeprom_write_counts(&self) -> Result<Vec<(String, String, u32)>> {
-        let conn = self.conn.lock().unwrap();
-        let today = Utc::now().format("%Y-%m-%d").to_string();
-        let mut stmt = conn.prepare(
-            "SELECT device_id, setting_key, COUNT(*)
-             FROM write_audit_log
-             WHERE date_utc = ?1 AND status IN ('APPLIED', 'MISMATCH')
-             GROUP BY device_id, setting_key",
-        )?;
-        let mut rows = stmt.query(params![today])?;
-        let mut out = Vec::new();
-        while let Some(r) = rows.next()? {
-            out.push((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u32));
-        }
-        Ok(out)
+        self.read(|conn| {
+            let today = Utc::now().format("%Y-%m-%d").to_string();
+            let mut stmt = conn.prepare_cached(
+                "SELECT device_id, setting_key, COUNT(*)
+                 FROM write_audit_log
+                 WHERE date_utc = ?1 AND status IN ('APPLIED', 'MISMATCH')
+                 GROUP BY device_id, setting_key",
+            )?;
+            let mut rows = stmt.query(params![today])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u32));
+            }
+            Ok(out)
+        })
     }
 
     // --- Phase 2: Local Automation Rules & Audit Log ---
 
     pub fn load_automation_rules(&self) -> Result<Vec<AutomationRule>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt =
-            conn.prepare("SELECT rule_json FROM automation_rules ORDER BY priority ASC, id ASC")?;
-        let mut rows = stmt.query([])?;
-        let mut out = Vec::new();
-        while let Some(r) = rows.next()? {
-            let json: String = r.get(0)?;
-            if let Ok(rule) = serde_json::from_str::<AutomationRule>(&json) {
-                out.push(rule);
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT rule_json FROM automation_rules ORDER BY priority ASC, id ASC",
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                let json: String = r.get(0)?;
+                if let Ok(rule) = serde_json::from_str::<AutomationRule>(&json) {
+                    out.push(rule);
+                }
             }
-        }
-        Ok(out)
+            Ok(out)
+        })
     }
 
     pub fn upsert_automation_rule(&self, rule: &AutomationRule) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        let json = serde_json::to_string(rule)?;
-        conn.execute(
-            "INSERT INTO automation_rules (id, priority, rule_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET
-               priority = excluded.priority,
-               rule_json = excluded.rule_json,
-               updated_at = excluded.updated_at",
-            params![rule.id, rule.priority, json, Utc::now().to_rfc3339()],
-        )?;
-        Ok(())
+        let rule = rule.clone();
+        self.write(move |conn| {
+            let json = serde_json::to_string(&rule)?;
+            conn.prepare_cached(
+                "INSERT INTO automation_rules (id, priority, rule_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET
+                   priority = excluded.priority,
+                   rule_json = excluded.rule_json,
+                   updated_at = excluded.updated_at",
+            )?
+            .execute(params![
+                rule.id,
+                rule.priority,
+                json,
+                Utc::now().to_rfc3339()
+            ])?;
+            Ok(())
+        })
     }
 
     pub fn delete_automation_rule(&self, id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
-        let affected = conn.execute("DELETE FROM automation_rules WHERE id = ?1", params![id])?;
-        Ok(affected > 0)
+        let id = id.to_string();
+        self.write(move |conn| {
+            let affected = conn
+                .prepare_cached("DELETE FROM automation_rules WHERE id = ?1")?
+                .execute(params![id])?;
+            Ok(affected > 0)
+        })
     }
 
     pub fn record_automation_audit(
@@ -920,42 +923,48 @@ impl Storage {
         event_kind: &str,
         summary: &str,
     ) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO automation_audit_log (timestamp, rule_id, rule_name, event_kind, summary)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                Utc::now().to_rfc3339(),
-                rule_id,
-                rule_name,
-                event_kind,
-                summary
-            ],
-        )?;
-        Ok(())
+        let (rule_id, rule_name, event_kind, summary) = (
+            rule_id.to_string(),
+            rule_name.to_string(),
+            event_kind.to_string(),
+            summary.to_string(),
+        );
+        self.write(move |conn| {
+            conn.prepare_cached(
+                "INSERT INTO automation_audit_log (timestamp, rule_id, rule_name, event_kind, summary)
+                 VALUES (?1, ?2, ?3, ?4, ?5)")?.execute(                params![
+                    Utc::now().to_rfc3339(),
+                    rule_id,
+                    rule_name,
+                    event_kind,
+                    summary
+                ])?;
+            Ok(())
+        })
     }
 
     pub fn recent_automation_audits(&self, limit: usize) -> Result<Vec<AutomationAuditRecord>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, timestamp, rule_id, rule_name, event_kind, summary
-             FROM automation_audit_log
-             ORDER BY id DESC
-             LIMIT ?1",
-        )?;
-        let mut rows = stmt.query(params![limit as i64])?;
-        let mut out = Vec::new();
-        while let Some(r) = rows.next()? {
-            out.push(AutomationAuditRecord {
-                id: r.get(0)?,
-                timestamp: r.get(1)?,
-                rule_id: r.get(2)?,
-                rule_name: r.get(3)?,
-                event_kind: r.get(4)?,
-                summary: r.get(5)?,
-            });
-        }
-        Ok(out)
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, timestamp, rule_id, rule_name, event_kind, summary
+                 FROM automation_audit_log
+                 ORDER BY id DESC
+                 LIMIT ?1",
+            )?;
+            let mut rows = stmt.query(params![limit as i64])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push(AutomationAuditRecord {
+                    id: r.get(0)?,
+                    timestamp: r.get(1)?,
+                    rule_id: r.get(2)?,
+                    rule_name: r.get(3)?,
+                    event_kind: r.get(4)?,
+                    summary: r.get(5)?,
+                });
+            }
+            Ok(out)
+        })
     }
 }
 
@@ -1291,6 +1300,246 @@ mod tests {
         );
         assert!(db.profile_verification("no-such-device").unwrap().is_none());
 
+        let _ = std::fs::remove_file(&tmp);
+    }
+    fn temp_db(tag: &str) -> std::path::PathBuf {
+        let tmp = std::env::temp_dir().join(format!(
+            "osp_{tag}_{}_{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        tmp
+    }
+
+    #[test]
+    fn phase11_pragmas_indexes_and_writer_survives_panic() {
+        let tmp = temp_db("pragmas");
+        let db = Storage::open(&tmp).unwrap();
+        let (busy, journal_limit, auto_vacuum, audit_idx, auto_idx) = db
+            .read(|conn| {
+                let pragma = |name: &str| -> Result<i64> {
+                    Ok(conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))?)
+                };
+                let idx = |name: &str| -> Result<i64> {
+                    Ok(conn.query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?1",
+                        params![name],
+                        |r| r.get(0),
+                    )?)
+                };
+                Ok((
+                    pragma("busy_timeout")?,
+                    pragma("journal_size_limit")?,
+                    pragma("auto_vacuum")?,
+                    idx("idx_write_audit_date_status")?,
+                    idx("idx_automation_audit_ts")?,
+                ))
+            })
+            .unwrap();
+        assert_eq!(busy, 5000);
+        assert_eq!(journal_limit, 8 * 1024 * 1024);
+        assert_eq!(auto_vacuum, 2, "INCREMENTAL auto-vacuum");
+        assert_eq!(audit_idx, 1);
+        assert_eq!(auto_idx, 1);
+
+        // A panicking write job is an error for its caller, not a dead
+        // writer / poisoned lock for everyone after it.
+        let panicked: Result<()> = db.write(|_| panic!("simulated write panic"));
+        assert!(panicked.is_err());
+        db.save_kv("after_panic", "ok").unwrap();
+        let mem = Storage::open(Path::new(":memory:")).unwrap();
+        mem.save_kv("k", "v").unwrap();
+        assert_eq!(mem.load_kv("k").unwrap().as_deref(), Some("v"));
+        assert_eq!(db.load_kv("after_panic").unwrap().as_deref(), Some("ok"));
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn retention_two_year_history_rewrites_only_the_new_day() {
+        let tmp = temp_db("retention2y");
+        let db = Storage::open(&tmp).unwrap();
+        // Day-aligned timeline: cutoff at `cutoff`, one newly-expired
+        // raw day just below it, two years of 5-min buckets below that.
+        let cutoff: i64 = 1_749_945_600; // divisible by 86400 and 300
+        assert_eq!(cutoff % 86_400, 0);
+        let new_day_start = cutoff - 86_400;
+        let history_start = new_day_start - 730 * 86_400;
+        let now_ts = cutoff + 30 * 86_400;
+        db.write(move |conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut ins = tx.prepare_cached(
+                    "INSERT INTO telemetry_points VALUES (?1,?2,0,1000,0,75,52.8,0,0,10)",
+                )?;
+                let mut ts = history_start;
+                while ts < new_day_start {
+                    ins.execute(params![ts, 1000.0])?;
+                    ts += 300;
+                }
+                // Newly-expired raw day at 30s spacing, distinct value.
+                let mut ts = new_day_start;
+                while ts < cutoff {
+                    ins.execute(params![ts, 2000.0])?;
+                    ts += 30;
+                }
+                // Recent raw points above the cutoff stay untouched.
+                for i in 0..5 {
+                    ins.execute(params![cutoff + i * 2, 3500.0])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .unwrap();
+
+        let rep = db.run_telemetry_retention(now_ts, 30, true).unwrap();
+        assert_eq!(rep.raw_deleted, 2880, "only the new raw day is deleted");
+        assert_eq!(
+            rep.downsampled_inserted, 288,
+            "only its 288 buckets inserted"
+        );
+        assert!(rep.vacuumed);
+
+        let (history_rows, history_pv, new_rows, recent_rows) = db
+            .read(|conn| {
+                let count = |lo: i64, hi: i64| -> Result<i64> {
+                    Ok(conn.query_row(
+                        "SELECT COUNT(*) FROM telemetry_points WHERE ts>=?1 AND ts<?2",
+                        params![lo, hi],
+                        |r| r.get(0),
+                    )?)
+                };
+                Ok((
+                    count(history_start, new_day_start)?,
+                    conn.query_row(
+                        "SELECT AVG(pv_w) FROM telemetry_points WHERE ts<?1",
+                        params![new_day_start],
+                        |r| r.get::<_, f64>(0),
+                    )?,
+                    count(new_day_start, cutoff)?,
+                    count(cutoff, cutoff + 86_400)?,
+                ))
+            })
+            .unwrap();
+        assert_eq!(history_rows, 730 * 288, "2y of buckets untouched");
+        assert!((history_pv - 1000.0).abs() < 1e-9);
+        assert_eq!(new_rows, 288);
+        assert_eq!(recent_rows, 5);
+
+        // Next day: another raw day crosses; again only that day moves.
+        db.write(move |conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut ins = tx.prepare_cached(
+                    "INSERT OR REPLACE INTO telemetry_points VALUES (?1,3000,0,1000,0,75,52.8,0,0,10)",
+                )?;
+                let mut ts = cutoff;
+                while ts < cutoff + 86_400 {
+                    ins.execute(params![ts])?;
+                    ts += 30;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .unwrap();
+        let rep2 = db
+            .run_telemetry_retention(now_ts + 86_400, 30, true)
+            .unwrap();
+        // 2880 grid points + 4 unaligned recent points from day one.
+        assert_eq!(rep2.raw_deleted, 2884);
+        assert_eq!(rep2.downsampled_inserted, 288);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn wal_readers_run_during_writer_transaction_and_backup() {
+        let tmp = temp_db("walreader");
+        let backup = temp_db("walbackup");
+        let db = std::sync::Arc::new(Storage::open(&tmp).unwrap());
+        db.save_kv("seed", "1").unwrap();
+
+        // Writer holds an open transaction (simulated SD stall mid-flush);
+        // WAL readers must still answer promptly with pre-tx data.
+        let writer_db = std::sync::Arc::clone(&db);
+        let writer = std::thread::spawn(move || {
+            writer_db.write(|conn| {
+                let tx = conn.transaction()?;
+                tx.execute("INSERT INTO kv_config VALUES ('in_tx','x','now')", [])?;
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                tx.commit()?;
+                Ok(())
+            })
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let t0 = std::time::Instant::now();
+        assert_eq!(db.load_kv("seed").unwrap().as_deref(), Some("1"));
+        assert!(db.load_kv("in_tx").unwrap().is_none());
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(200),
+            "reader blocked behind writer tx: {:?}",
+            t0.elapsed()
+        );
+        writer.join().unwrap().unwrap();
+        assert_eq!(db.load_kv("in_tx").unwrap().as_deref(), Some("x"));
+
+        // Readers also keep working while VACUUM INTO backup runs.
+        let backup_db = std::sync::Arc::clone(&db);
+        let backup_path = backup.clone();
+        let backup_thread = std::thread::spawn(move || backup_db.backup_to_file(&backup_path));
+        for _ in 0..20 {
+            assert_eq!(db.load_kv("seed").unwrap().as_deref(), Some("1"));
+        }
+        backup_thread.join().unwrap().unwrap();
+        let restored = Storage::open(&backup).unwrap();
+        assert_eq!(restored.load_kv("seed").unwrap().as_deref(), Some("1"));
+        drop(restored);
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&backup);
+    }
+    #[test]
+    fn retention_vacuum_migrates_legacy_db_to_incremental_auto_vacuum() {
+        let tmp = temp_db("legacyvac");
+        // Legacy DB: a table exists before Storage::open, so the
+        // auto_vacuum pragma at open cannot take effect.
+        {
+            let conn = Connection::open(&tmp).unwrap();
+            conn.execute_batch("CREATE TABLE legacy_marker (x INTEGER);")
+                .unwrap();
+        }
+        let db = Storage::open(&tmp).unwrap();
+        let before: i64 = db
+            .read(|c| Ok(c.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(before, 0);
+        let now_ts: i64 = 1_750_000_000;
+        let old = ((now_ts - 35 * 86_400) / 300) * 300;
+        db.write(move |conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut ins = tx.prepare_cached(
+                    "INSERT INTO telemetry_points VALUES (?1,1000,0,1000,0,75,52.8,0,0,10)",
+                )?;
+                for i in 0..10 {
+                    ins.execute(params![old + i * 2])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .unwrap();
+        let rep = db.run_telemetry_retention(now_ts, 30, true).unwrap();
+        assert!(rep.vacuumed);
+        // Via the writer: pooled readers opened pre-migration may
+        // still report the header value they started with.
+        let after: i64 = db
+            .write(|c| Ok(c.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(after, 2, "one full VACUUM migrates to INCREMENTAL");
         let _ = std::fs::remove_file(&tmp);
     }
 }

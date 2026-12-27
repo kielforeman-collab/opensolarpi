@@ -6,8 +6,8 @@ use opensolar_automation::AutomationEngine;
 use opensolar_core::TailscaleLoginManager;
 use opensolar_core::{
     active_tou_rate, AppConfig, AutomationRule, BatteryBankMetrics, BatteryPackMetrics,
-    DeviceConfig, DeviceKind, DeviceSettingState, EnergyIntegrator, ForecastReport,
-    InverterMetrics, SiteSnapshot, TotalsMetrics,
+    DailyEnergyTotals, DeviceConfig, DeviceKind, DeviceSettingState, EnergyIntegrator,
+    ForecastReport, InverterMetrics, SiteSnapshot, TotalsMetrics,
 };
 use opensolar_drivers::{
     poll_battery_bms_with_bus, poll_inverter_with_bus, ProfileRegistry, WritePipeline,
@@ -252,7 +252,8 @@ pub fn spawn_settings_cache_refresher(state: Arc<SharedState>) -> tokio::task::J
 
 /// Spawn a daily SQLite telemetry retention job:
 /// keeps raw 2-second telemetry for 30 days, downsamples older rows into 5-minute buckets,
-/// deletes raw rows older than 30 days, and runs periodic `VACUUM` every 7 days.
+/// deletes raw rows older than 30 days, and reclaims freelist pages
+/// incrementally every 7 days (Phase 1.1: watermark retention).
 pub fn spawn_telemetry_retention_loop(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         const RAW_KEEP_DAYS: i64 = 30;
@@ -287,8 +288,135 @@ pub fn spawn_telemetry_retention_loop(state: Arc<SharedState>) -> tokio::task::J
     })
 }
 
+/// Phase 1.1 (audit 2.2): telemetry flush decoupled from the poller.
+///
+/// The poller only buffers snapshots in RAM and `try_send`s a batch to
+/// a dedicated flusher task when the configured flush interval has
+/// elapsed — it never awaits SQLite, so an SD-card stall cannot stall
+/// the 1-2s poll tick. The interval is respected as configured: the
+/// old `pending >= 30` shortcut flushed every ~60s at a 2s poll (and
+/// every 15s at 500ms) regardless of a longer configured interval.
+/// If the bounded flusher queue is full (stall in progress), the
+/// batch is re-queued into the buffer and retried next tick; the
+/// buffer is capped, dropping oldest snapshots rather than growing
+/// without bound during a long stall.
+const MAX_PENDING_SNAPSHOTS: usize = 3600; // ~2h at a 2s poll
+const FLUSH_QUEUE_CAP: usize = 4;
+
+pub(crate) struct FlushBuffer {
+    pending: Vec<SiteSnapshot>,
+    last_flush: Instant,
+    dropped: u64,
+}
+
+impl FlushBuffer {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self {
+            pending: Vec::with_capacity(64),
+            last_flush: now,
+            dropped: 0,
+        }
+    }
+
+    /// Buffer one snapshot; returns the batch to flush iff the
+    /// configured interval has elapsed (count alone never flushes).
+    pub(crate) fn push(
+        &mut self,
+        snap: SiteSnapshot,
+        now: Instant,
+        flush_interval: Duration,
+    ) -> Option<Vec<SiteSnapshot>> {
+        self.pending.push(snap);
+        self.trim();
+        if now.duration_since(self.last_flush) >= flush_interval && !self.pending.is_empty() {
+            self.last_flush = now;
+            Some(std::mem::take(&mut self.pending))
+        } else {
+            None
+        }
+    }
+
+    /// Flusher queue was full: put the batch back (ahead of newer
+    /// snapshots) and make the next tick retry immediately.
+    pub(crate) fn requeue(
+        &mut self,
+        mut batch: Vec<SiteSnapshot>,
+        now: Instant,
+        flush_interval: Duration,
+    ) {
+        batch.append(&mut self.pending);
+        self.pending = batch;
+        self.trim();
+        self.last_flush = now.checked_sub(flush_interval).unwrap_or(now);
+    }
+
+    fn trim(&mut self) {
+        if self.pending.len() > MAX_PENDING_SNAPSHOTS {
+            let excess = self.pending.len() - MAX_PENDING_SNAPSHOTS;
+            self.pending.drain(..excess);
+            self.dropped += excess as u64;
+            tracing::warn!(
+                "Telemetry flush buffer full (SD stall?); dropped {excess} oldest snapshots ({} total)",
+                self.dropped
+            );
+        }
+    }
+}
+
+pub(crate) enum FlushJob {
+    Snapshots {
+        batch: Vec<SiteSnapshot>,
+        today: DailyEnergyTotals,
+    },
+    CompletedDay(DailyEnergyTotals),
+}
+
+/// Dedicated flusher task: the only place the poller's telemetry
+/// writes are awaited, off the poll tick entirely.
+fn spawn_flush_worker<F, Fut>(handler: F) -> mpsc::Sender<FlushJob>
+where
+    F: FnMut(FlushJob) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send,
+{
+    let (tx, mut rx) = mpsc::channel::<FlushJob>(FLUSH_QUEUE_CAP);
+    tokio::spawn(async move {
+        let mut handler = handler;
+        while let Some(job) = rx.recv().await {
+            handler(job).await;
+        }
+    });
+    tx
+}
+
+fn spawn_snapshot_flusher(storage: Arc<Storage>) -> mpsc::Sender<FlushJob> {
+    spawn_flush_worker(move |job| {
+        let storage = Arc::clone(&storage);
+        async move {
+            let result = tokio::task::spawn_blocking(move || match job {
+                FlushJob::Snapshots { batch, today } => {
+                    let r1 = storage.flush_snapshots(&batch);
+                    let r2 = storage.upsert_daily_totals(&today);
+                    (r1.map(|_| ()), r2)
+                }
+                FlushJob::CompletedDay(day) => (Ok(()), storage.upsert_daily_totals(&day)),
+            })
+            .await;
+            match result {
+                Ok((Err(e), _)) => {
+                    tracing::error!("Failed flushing telemetry batch to SQLite: {e}")
+                }
+                Ok((_, Err(e))) => {
+                    tracing::error!("Failed updating daily energy totals: {e}")
+                }
+                Err(e) => tracing::error!("Storage flush blocking task panicked: {e}"),
+                Ok((Ok(()), Ok(()))) => {}
+            }
+        }
+    })
+}
+
 /// Spawn the core 1-2s polling, hybrid battery fusion, energy integration,
-/// and 60s SD-safe batched storage flusher loop.
+/// with SD-safe batched storage flushing decoupled onto its own task.
 pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let now = Utc::now();
@@ -305,8 +433,9 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
             }
         }
 
-        let mut pending_flush: Vec<SiteSnapshot> = Vec::with_capacity(64);
-        let mut last_flush = Instant::now();
+        let flush_tx = spawn_snapshot_flusher(Arc::clone(&state.storage));
+        let mut flush_buffer = FlushBuffer::new(Instant::now());
+        let mut pending_completed_day: Option<DailyEnergyTotals> = None;
 
         loop {
             let cfg = state.config.read().await.clone();
@@ -333,11 +462,15 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
             if let Some(completed_day) =
                 integrator.update(ts, pv_w, grid_w, load_w, batt_w, gen_w, &cfg.tariff)
             {
-                let storage = Arc::clone(&state.storage);
-                let _ = tokio::task::spawn_blocking(move || {
-                    storage.upsert_daily_totals(&completed_day)
-                })
-                .await;
+                pending_completed_day = Some(completed_day);
+            }
+            if let Some(day) = pending_completed_day.take() {
+                // Queue full (SD stall): retry next tick, never block polling.
+                if let Err(mpsc::error::TrySendError::Full(FlushJob::CompletedDay(day))) =
+                    flush_tx.try_send(FlushJob::CompletedDay(day))
+                {
+                    pending_completed_day = Some(day);
+                }
             }
             let today = integrator.totals();
 
@@ -411,31 +544,24 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
                 alerts.tick_beacon(&beacon_cfg, Instant::now());
             }
 
-            // SD-safe batched persistence on blocking worker pool
-            pending_flush.push(snap);
-            if last_flush.elapsed() >= flush_interval || pending_flush.len() >= 30 {
-                let batch = std::mem::take(&mut pending_flush);
-                let today_totals = integrator.totals().clone();
-                let storage = Arc::clone(&state.storage);
-                match tokio::task::spawn_blocking(move || {
-                    let r1 = storage.flush_snapshots(&batch);
-                    let r2 = storage.upsert_daily_totals(&today_totals);
-                    (r1, r2)
-                })
-                .await
-                {
-                    Ok((Err(e), _)) => {
-                        tracing::error!("Failed flushing telemetry batch to SQLite: {e}");
+            // SD-safe batched persistence, decoupled: hand the batch
+            // to the flusher task without awaiting it (Phase 1.1).
+            if let Some(batch) = flush_buffer.push(snap, Instant::now(), flush_interval) {
+                let job = FlushJob::Snapshots {
+                    batch,
+                    today: integrator.totals().clone(),
+                };
+                if let Err(e) = flush_tx.try_send(job) {
+                    match e {
+                        mpsc::error::TrySendError::Full(FlushJob::Snapshots { batch, .. }) => {
+                            flush_buffer.requeue(batch, Instant::now(), flush_interval);
+                        }
+                        mpsc::error::TrySendError::Closed(_) => {
+                            tracing::error!("Telemetry flusher task is gone; batch dropped");
+                        }
+                        _ => {}
                     }
-                    Ok((_, Err(e))) => {
-                        tracing::error!("Failed updating daily energy totals: {e}");
-                    }
-                    Err(e) => {
-                        tracing::error!("Storage flush blocking task panicked: {e}");
-                    }
-                    Ok((Ok(_), Ok(_))) => {}
                 }
-                last_flush = Instant::now();
             }
 
             let elapsed = tick_start.elapsed();
@@ -778,5 +904,90 @@ mod tests {
         assert_eq!(wm.current_label.as_deref(), Some("Backup"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    fn bare_snap() -> SiteSnapshot {
+        SiteSnapshot {
+            site_id: "home".into(),
+            site_name: "Test".into(),
+            timestamp: Utc::now(),
+            stale: false,
+            age_seconds: 0.0,
+            totals: TotalsMetrics::default(),
+            inverters: vec![],
+            battery_bank: BatteryBankMetrics::default(),
+            system: Default::default(),
+            active_tou_tier: None,
+            active_tou_rate_usd: None,
+        }
+    }
+
+    #[test]
+    fn flush_buffer_respects_configured_interval_not_snapshot_count() {
+        let t0 = Instant::now();
+        let interval = Duration::from_secs(300);
+        let mut buf = FlushBuffer::new(t0);
+        // 100 snapshots inside the interval: old code flushed at 30.
+        for i in 0..100 {
+            assert!(buf
+                .push(bare_snap(), t0 + Duration::from_secs(i), interval)
+                .is_none());
+        }
+        let batch = buf
+            .push(bare_snap(), t0 + interval, interval)
+            .expect("interval elapsed flushes");
+        assert_eq!(batch.len(), 101);
+        // Requeue (flusher busy) retries on the very next tick.
+        buf.requeue(batch, t0 + interval, interval);
+        let retry = buf
+            .push(
+                bare_snap(),
+                t0 + interval + Duration::from_secs(2),
+                interval,
+            )
+            .expect("requeued batch retries immediately");
+        assert_eq!(retry.len(), 102);
+    }
+
+    #[tokio::test]
+    async fn poller_tick_not_blocked_by_simulated_sd_stall_flush() {
+        use std::sync::atomic::AtomicUsize;
+        let flushed = Arc::new(AtomicUsize::new(0));
+        let flushed_worker = Arc::clone(&flushed);
+        // Simulated SD stall: each flush blocks a thread for 400ms.
+        let tx = spawn_flush_worker(move |_job| {
+            let flushed = Arc::clone(&flushed_worker);
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    std::thread::sleep(Duration::from_millis(400));
+                    flushed.fetch_add(1, Ordering::SeqCst);
+                })
+                .await
+                .unwrap();
+            }
+        });
+        let t0 = Instant::now();
+        tx.try_send(FlushJob::Snapshots {
+            batch: vec![bare_snap()],
+            today: DailyEnergyTotals::new(chrono::NaiveDate::from_ymd_opt(2026, 12, 27).unwrap()),
+        })
+        .unwrap();
+        // Simulated poll ticks keep their cadence during the stall.
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_millis(200),
+            "poll ticks stalled behind flush: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(flushed.load(Ordering::SeqCst), 0, "flush still stalled");
+        // ...and the batch does land once the stall clears.
+        for _ in 0..100 {
+            if flushed.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(flushed.load(Ordering::SeqCst), 1);
     }
 }
