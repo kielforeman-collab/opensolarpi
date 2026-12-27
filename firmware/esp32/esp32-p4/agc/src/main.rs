@@ -11,8 +11,11 @@
 //!
 //! Live mode (Phase 4): the firmware boots into an empty state
 //! (`SystemState::empty`, `demo_mode` false) and the Modbus gateway
-//! polls the inverter and pack buses in the main loop — readings the
-//! gateway cannot decode yet stay stale ("—"), never sample numbers.
+//! polls the inverter and pack buses on its own thread (Phase 2.3 —
+//! a dead bus's 500 ms timeout used to freeze touch in the main
+//! loop), publishing through a double-buffered snapshot channel
+//! (`open-solar-esp32-common-net`). Readings the gateway cannot
+//! decode yet stay stale ("—"), never sample numbers.
 //! The old demo ticker is gone from firmware; the host build still
 //! renders the sample day for visual regression checks.
 //!
@@ -20,9 +23,9 @@
 //! 0x14 fallback — Waveshare docs, accepted by Kiel but still
 //! hardware-unverified against the real board, PLAN.md Q1). If the probe
 //! finds no device at either address, touch falls back to disabled and
-//! the UI renders with taps doing nothing. The single-threaded loop owns
-//! all state, so there is no shared mutex and the slint tap deadlock
-//! cannot occur here by construction.
+//! the UI renders with taps doing nothing. The UI loop owns all UI
+//! state; the poll thread only ever publishes snapshots into the
+//! double-buffer, so the slint tap deadlock cannot occur here.
 //!
 //! Networking (Dec 12, Kiel): Ethernet only — the P4 has no Wi-Fi
 //! radio, so this panel is hardwired (common::eth, internal EMAC +
@@ -60,7 +63,7 @@ use open_solar_esp32_common::dsi::{Display, DsiConfig};
 use open_solar_esp32_common::eth::EthNetwork;
 use open_solar_esp32_common::fb::Fb;
 #[cfg(target_os = "espidf")]
-use open_solar_esp32_common::gateway::{baud_switch, Gateway, PollPlan, StepOutcome};
+use open_solar_esp32_common::gateway::{baud_switch, Gateway, GatewayView, PollPlan, StepOutcome};
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::inverters::ruixu;
 #[cfg(target_os = "espidf")]
@@ -71,6 +74,10 @@ use open_solar_esp32_common::netsettings;
 use open_solar_esp32_common::ota::{self as ota_client, OtaHandle};
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::scanner::{self, ScanConfig, ScanTarget};
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common_net::{GatewaySnapshot, PollChannel};
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common_ui::geometry::TouchScale;
 // Host render main doesn't drive selection; the ESP main does.
 #[cfg_attr(not(target_os = "espidf"), allow(unused_imports))]
 use open_solar_esp32_common::selection::{self, BrandSelection};
@@ -400,16 +407,19 @@ fn main() -> anyhow::Result<()> {
         peripherals.pins.gpio7.into(),
         peripherals.pins.gpio8.into(),
         // GT911 wiring (Waveshare docs, hardware-unverified, PLAN.md Q1).
-        // Coordinate range and display size are both 1280x800 exactly
-        // as before — the 800x480 panel keeps the old 1280-wide touch
-        // mapping (preserved, not fixed here).
-        Gt911Config {
-            addr: TOUCH_ADDR,
-            addr_alt: TOUCH_ADDR_ALT,
-            touch_w: 1280.0,
-            touch_h: 800.0,
-            display_w: 1280.0,
-            display_h: 800.0,
+        // Touch range = display size = the actual panel (Phase 2.3,
+        // audit §2.7: this hardcoded 1280x800 even for the 800x480
+        // build, scaling every tap by 0.625).
+        {
+            let scale = TouchScale::for_panel(dsi_cfg.width, dsi_cfg.height);
+            Gt911Config {
+                addr: TOUCH_ADDR,
+                addr_alt: TOUCH_ADDR_ALT,
+                touch_w: scale.touch_w,
+                touch_h: scale.touch_h,
+                display_w: scale.display_w,
+                display_h: scale.display_h,
+            }
         },
     ) {
         Ok(t) => t,
@@ -455,8 +465,8 @@ fn main() -> anyhow::Result<()> {
     if plan.shared_bus_conflict {
         log::warn!("modbus: inverter/pack RTU settings conflict — separate UARTs in use");
     }
-    let mut baud_inv = plan.inverter_baud();
-    let mut baud_packs = plan.packs_baud();
+    let baud_inv = plan.inverter_baud();
+    let baud_packs = plan.packs_baud();
     log::info!(
         "modbus: UART1 TX/RX/DE GPIO {}/{}/{} @ {} baud; UART2 TX/RX/DE GPIO {}/{}/{} @ {} baud",
         modbus::UART1_TX_GPIO,
@@ -489,7 +499,6 @@ fn main() -> anyhow::Result<()> {
         Ok(ch) => modbus.packs = Some(ch),
         Err(e) => log::error!("modbus: UART2 init failed ({:?}) — pack bus dead", e),
     }
-    let mut gateway = Gateway::new(plan, sel.inverter, sel.battery);
 
     // --- Networking (Ethernet / MQTT / OTA). Ethernet bring-up
     // --- happens once, here, from the saved settings — the same
@@ -542,20 +551,130 @@ fn main() -> anyhow::Result<()> {
     }
     if ota_client::spawn(m::ota::VARIANT_AGC_P4, net.ota.clone()) {
         log::info!(
-            "ota: update thread started (firmware {}, variant {})",
+            "ota: update client registered, thread spawns on first tap (firmware {}, variant {})",
             ota_client::FIRMWARE_VERSION,
             m::ota::VARIANT_AGC_P4
         );
     }
 
-    let mut scanned = false;
-    let mut last_poll = Instant::now();
+    // --- Modbus poll thread (Phase 2.3, audit §2.7). Owns the
+    // --- gateway + both UART channels; the boot/brand-change scan
+    // --- and every 500 ms bus timeout happen here, never on the
+    // --- touch loop. Publishes through the double-buffer; brand
+    // --- changes arrive as PollChannel requests.
+    let boot = Instant::now();
+    let poll_channel = PollChannel::new(sel);
+    let mut requested = sel;
+    let mut poll_generation = 0u32;
+    let mut poll_seen = 0u32;
+    {
+        let channel = poll_channel.clone();
+        let spawned = std::thread::Builder::new()
+            .name("modbus-poll".into())
+            .stack_size(8192)
+            .spawn(move || {
+                let (mut baud_inv, mut baud_packs) = (baud_inv, baud_packs);
+                let mut gateway = Gateway::new(plan, sel.inverter, sel.battery);
+                let mut applied = 0u32;
+                let publish = |gateway: &Gateway, generation: u32, polled_ok: bool| {
+                    let (inverter_brand, battery_brand) = gateway.brands();
+                    channel.snapshots.publish(GatewaySnapshot {
+                        generation,
+                        inverter_brand,
+                        battery_brand,
+                        polled_ok,
+                        view: gateway.view().clone(),
+                    });
+                };
+                let scan = |modbus: &mut modbus::Modbus, gateway: &mut Gateway| {
+                    let (inv, batt) = gateway.brands();
+                    let target = ScanTarget {
+                        inverter_brand: inv,
+                        battery_brand: batt,
+                        inverter_slave: ruixu::SLAVE_ID,
+                        pack_master_slave: modbus::SLAVE_PACK_MASTER,
+                    };
+                    let report = scanner::run(modbus, &target, &ScanConfig::default());
+                    log::info!("modbus scan: {:?}", report);
+                    if let Some(base) = report.sunspec_802_base {
+                        gateway.set_sunspec_802_base(base);
+                    }
+                };
+                // Cleared view first (UI shows "—"), then the boot
+                // scan, then polling. The scan no longer waits for
+                // the first frame — it never blocks it now.
+                publish(&gateway, applied, false);
+                scan(&mut modbus, &mut gateway);
+                loop {
+                    let req = channel.latest_request();
+                    if req.generation != applied {
+                        applied = req.generation;
+                        let want = req.selection;
+                        log::info!(
+                            "modbus: brands changed to inverter={} battery={} — re-probing",
+                            want.inverter,
+                            want.battery
+                        );
+                        let plan = PollPlan::for_selection(
+                            &want,
+                            ruixu::SLAVE_ID,
+                            modbus::SLAVE_PACK_MASTER,
+                        );
+                        if plan.shared_bus_conflict {
+                            log::warn!("modbus: inverter/pack RTU settings conflict — separate UARTs in use");
+                        }
+                        let switch = baud_switch(baud_inv, baud_packs, &plan);
+                        if let Some(baud) = switch.inverter {
+                            match modbus.inverter.as_mut().map(|ch| ch.set_baud(baud)) {
+                                Some(Ok(())) => {
+                                    log::info!("modbus: UART1 baud {} -> {} (live)", baud_inv, baud);
+                                    baud_inv = baud;
+                                }
+                                Some(Err(e)) => log::error!(
+                                    "modbus: UART1 baud switch to {} failed ({:?}) — staying at {}",
+                                    baud, e, baud_inv
+                                ),
+                                None => baud_inv = baud,
+                            }
+                        }
+                        if let Some(baud) = switch.packs {
+                            match modbus.packs.as_mut().map(|ch| ch.set_baud(baud)) {
+                                Some(Ok(())) => {
+                                    log::info!("modbus: UART2 baud {} -> {} (live)", baud_packs, baud);
+                                    baud_packs = baud;
+                                }
+                                Some(Err(e)) => log::error!(
+                                    "modbus: UART2 baud switch to {} failed ({:?}) — staying at {}",
+                                    baud, e, baud_packs
+                                ),
+                                None => baud_packs = baud,
+                            }
+                        }
+                        gateway.reselect(plan, &want);
+                        publish(&gateway, applied, false);
+                        scan(&mut modbus, &mut gateway);
+                    }
+                    let now_ms = boot.elapsed().as_millis() as u64;
+                    let outcome = gateway.step(&mut modbus, now_ms);
+                    publish(
+                        &gateway,
+                        applied,
+                        matches!(outcome, StepOutcome::Polled { ok: true, .. }),
+                    );
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+        match spawned {
+            Ok(_) => log::info!("modbus: poll thread started"),
+            Err(e) => log::error!("modbus: poll thread spawn failed: {e} — no live data"),
+        }
+    }
+
     let mut touch_pressed = false;
     let mut screen = AgcScreen::Flow;
     let mut menu_open = false;
     let mut mode = UiMode::Agc;
     let mut crow_ui = crow_screens::Ui::default();
-    let boot = Instant::now();
     let mut last_tick = Instant::now();
     let mut dirty = true;
 
@@ -614,69 +733,41 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        // Brand picker changed the selection: persist, rebuild the
-        // plan, clear readings (old-brand values must not show as
-        // live), reconfigure any UART whose baud the new brands
-        // change (live, no reboot — this loop owns polling, so no
-        // poll is in flight), and re-probe.
+        // Brand picker changed the selection: persist, clear the
+        // readings locally at once (old-brand values must not show
+        // as live under the new label), and post the change to the
+        // poll thread, which rebuilds the plan, switches any UART
+        // baud the new brands change, and re-probes — off this loop.
         let want =
             BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
-        if want.inverter != gateway.brands().0 || want.battery != gateway.brands().1 {
-            log::info!(
-                "modbus: brands changed to inverter={} battery={} — re-probing",
-                want.inverter,
-                want.battery
-            );
+        if want.inverter != requested.inverter || want.battery != requested.battery {
             save_selection(&nvs, &want);
-            let plan = PollPlan::for_selection(&want, ruixu::SLAVE_ID, modbus::SLAVE_PACK_MASTER);
-            let switch = baud_switch(baud_inv, baud_packs, &plan);
-            if let Some(baud) = switch.inverter {
-                match modbus.inverter.as_mut().map(|ch| ch.set_baud(baud)) {
-                    Some(Ok(())) => {
-                        log::info!("modbus: UART1 baud {} -> {} (live)", baud_inv, baud);
-                        baud_inv = baud;
-                    }
-                    Some(Err(e)) => log::error!(
-                        "modbus: UART1 baud switch to {} failed ({:?}) — staying at {}",
-                        baud,
-                        e,
-                        baud_inv
-                    ),
-                    None => baud_inv = baud,
-                }
-            }
-            if let Some(baud) = switch.packs {
-                match modbus.packs.as_mut().map(|ch| ch.set_baud(baud)) {
-                    Some(Ok(())) => {
-                        log::info!("modbus: UART2 baud {} -> {} (live)", baud_packs, baud);
-                        baud_packs = baud;
-                    }
-                    Some(Err(e)) => log::error!(
-                        "modbus: UART2 baud switch to {} failed ({:?}) — staying at {}",
-                        baud,
-                        e,
-                        baud_packs
-                    ),
-                    None => baud_packs = baud,
-                }
-            }
-            gateway.reselect(plan, &want);
-            gateway.apply_to_state(&mut state);
-            scanned = false;
+            requested = want;
+            poll_generation = poll_channel.request(want);
+            Gateway::apply_view_to_state(
+                &GatewayView::default(),
+                want.inverter,
+                want.battery,
+                &mut state,
+            );
             dirty = true;
         }
 
-        // Gateway poll, at most once per 100 ms: one slot per step,
-        // round-robin. A step that times out (500 ms per dead bus)
-        // still advances the cursor, so a dead device cannot stall
-        // the other bus. A successful poll marks the screen dirty.
-        if last_poll.elapsed() >= Duration::from_millis(100) {
-            last_poll = Instant::now();
-            let now_ms = boot.elapsed().as_millis() as u64;
-            let outcome = gateway.step(&mut modbus, now_ms);
-            gateway.apply_to_state(&mut state);
-            if matches!(outcome, StepOutcome::Polled { ok: true, .. }) {
-                dirty = true;
+        // Newest poll snapshot, if one landed since the last pass.
+        // Snapshots from before the latest brand request are stale
+        // and ignored; applying one never waits on a bus.
+        if let Some((snap, seen)) = poll_channel.snapshots.take_new(poll_seen) {
+            poll_seen = seen;
+            if snap.generation >= poll_generation {
+                Gateway::apply_view_to_state(
+                    &snap.view,
+                    snap.inverter_brand,
+                    snap.battery_brand,
+                    &mut state,
+                );
+                if snap.polled_ok {
+                    dirty = true;
+                }
             }
         }
 
@@ -738,24 +829,6 @@ fn main() -> anyhow::Result<()> {
             if let Some(d) = &display {
                 if let Err(e) = d.push(&fb.buf) {
                     log::error!("agc: panel push failed ({:?})", e);
-                }
-            }
-            // One scan at boot, after the first frame is up (targeted
-            // probes, no sweep): logs what is actually wired up.
-            // Re-run after a brand change (scanned reset below).
-            if !scanned {
-                scanned = true;
-                let (inv, batt) = gateway.brands();
-                let target = ScanTarget {
-                    inverter_brand: inv,
-                    battery_brand: batt,
-                    inverter_slave: ruixu::SLAVE_ID,
-                    pack_master_slave: modbus::SLAVE_PACK_MASTER,
-                };
-                let report = scanner::run(&mut modbus, &target, &ScanConfig::default());
-                log::info!("modbus scan: {:?}", report);
-                if let Some(base) = report.sunspec_802_base {
-                    gateway.set_sunspec_802_base(base);
                 }
             }
         }

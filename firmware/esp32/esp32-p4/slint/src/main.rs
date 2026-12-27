@@ -266,6 +266,19 @@ fn main() -> anyhow::Result<()> {
     let window = platform.window();
     slint::platform::set_platform(Box::new(platform)).unwrap();
     let ui = MainWindow::new().map_err(|e| anyhow::anyhow!("slint window: {e:?}"))?;
+    // Stack high-water mark (Phase 2.3, audit §2.7): the 192 KB main
+    // stack exists because MainWindow construction peaks at ~109 KB
+    // (see sdkconfig.defaults) — the audit's 32-48 KB trim target is
+    // below that measured peak and would fault. Log the real
+    // headroom after the peak so a future trim is sized from data:
+    // trim only to (192 KB - headroom + margin), never blind.
+    // uxTaskGetStackHighWaterMark returns free stack in BYTES on
+    // ESP-IDF (StackType_t is uint8_t there, unlike vanilla FreeRTOS
+    // words). UNVERIFIED on hardware (no P4 in hand).
+    log::info!(
+        "stack: main task high-water headroom {} bytes of 196608 after MainWindow::new",
+        unsafe { esp_idf_svc::sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) }
+    );
     wire_callbacks(
         &ui,
         Arc::new(Actions {
@@ -323,7 +336,7 @@ fn main() -> anyhow::Result<()> {
     }
     if ota::spawn(m::ota::VARIANT_SLINT_P4, ota_handle.clone()) {
         log::info!(
-            "ota: update thread started (firmware {}, variant {})",
+            "ota: update client registered, thread spawns on first tap (firmware {}, variant {})",
             ota::FIRMWARE_VERSION,
             m::ota::VARIANT_SLINT_P4
         );

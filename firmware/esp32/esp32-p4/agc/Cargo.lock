@@ -1198,6 +1198,8 @@ dependencies = [
  "esp-idf-svc",
  "log",
  "open-solar-esp32-common",
+ "open-solar-esp32-common-net",
+ "open-solar-esp32-common-ui",
  "open-solar-esp32-model",
 ]
 
@@ -1214,6 +1216,17 @@ dependencies = [
  "rsa",
  "sha2",
 ]
+
+[[package]]
+name = "open-solar-esp32-common-net"
+version = "0.1.0"
+dependencies = [
+ "open-solar-esp32-common",
+]
+
+[[package]]
+name = "open-solar-esp32-common-ui"
+version = "0.1.0"
 
 [[package]]
 name = "open-solar-esp32-model"

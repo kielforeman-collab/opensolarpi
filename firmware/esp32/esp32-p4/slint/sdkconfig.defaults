@@ -11,6 +11,12 @@
 # it got as far as Default::default and tripped the P4 hardware stack
 # protection fault instead. 192 KB leaves ~80 KB headroom. This would fault
 # identically on real hardware, not just in the emulator.
+# Phase 2.3 (audit §2.7): the audit suggested trimming to 32-48 KB by
+# high-water mark, but that is below the measured ~109 KB construction
+# peak and would fault. The firmware now logs the main task's real
+# high-water headroom after MainWindow::new; trim only from that
+# number (192 KB - headroom + margin) once a P4 has reported it.
+# Kiel has no P4 — UNVERIFIED, stack stays 192 KB until measured.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=196608
 
 # Increase a bit these stack sizes as they are also a bit too small by default

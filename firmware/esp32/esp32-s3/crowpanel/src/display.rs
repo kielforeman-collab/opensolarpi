@@ -187,9 +187,23 @@ impl<'d> Display<'d> {
             config.bits_per_pixel = 16;
             // Two driver framebuffers (double-buffered); the driver
             // copies our render buffer in on draw_bitmap and swaps on
-            // VSYNC, so pushes are tear-free.
+            // VSYNC, so pushes are tear-free. Phase 2.3 evaluation
+            // (audit §2.7): dropping to one driver framebuffer would
+            // save 768 KB of PSRAM but reintroduce tearing on every
+            // push — the render buffer cannot double as the scanout
+            // buffer through esp_lcd (no get-framebuffer call), so
+            // double-buffering stays.
             config.num_fbs = 2;
-            config.bounce_buffer_size_px = 0;
+            // SRAM bounce buffers, 10 scanlines each (the driver allocates
+            // two, 32 KB internal SRAM total): LCD DMA scans out of
+            // SRAM while the driver refills from the PSRAM
+            // framebuffer, so Wi-Fi/flash bursts on
+            // the PSRAM bus cannot starve scanout and tear the
+            // picture (audit §2.7 — was 0, DMA straight from PSRAM).
+            // UNVERIFIED on hardware: if the panel shows artefacts,
+            // this is the first knob to bisect (0 restores the old
+            // behaviour).
+            config.bounce_buffer_size_px = PANEL_W * 10;
             config.hsync_gpio_num = HSYNC_GPIO;
             config.vsync_gpio_num = VSYNC_GPIO;
             config.de_gpio_num = DE_GPIO;

@@ -675,41 +675,54 @@ impl Gateway {
     /// Generator readings stay `None`: no documented map reports a
     /// generator power/voltage register for either reference inverter.
     pub fn apply_to_state(&self, state: &mut m::SystemState) {
-        state.inverter_brand = self.inverter_brand.to_string();
-        state.battery_brand = self.battery_brand.to_string();
-        let soc = self.view.battery_soc.or(self.view.inverter_soc);
+        Self::apply_view_to_state(&self.view, self.inverter_brand, self.battery_brand, state);
+    }
+
+    /// [`Self::apply_to_state`] for a published snapshot: the poll
+    /// thread owns the gateway (Phase 2.3) and the UI applies the
+    /// view it received through the double-buffer, so the apply
+    /// logic must not need the gateway itself.
+    pub fn apply_view_to_state(
+        view: &GatewayView,
+        inverter_brand: &str,
+        battery_brand: &str,
+        state: &mut m::SystemState,
+    ) {
+        state.inverter_brand = inverter_brand.to_string();
+        state.battery_brand = battery_brand.to_string();
+        let soc = view.battery_soc.or(view.inverter_soc);
         state.batt_soc = soc;
-        state.batt_v = self.view.battery_voltage_v;
-        state.batt_kw = self.view.battery_power_kw.or(self.view.inverter_power_kw);
+        state.batt_v = view.battery_voltage_v;
+        state.batt_kw = view.battery_power_kw.or(view.inverter_power_kw);
         state.batt_kwh = soc.map(|s| s / 100.0 * m::BANK_KWH);
-        state.packs = self.view.packs;
-        state.solar_kw = self.view.solar_kw;
-        state.solar_today_kwh = self.view.solar_today_kwh;
-        state.strings = self.view.strings;
-        state.load_kw = self.view.load_kw;
-        state.load_today_kwh = self.view.load_today_kwh;
-        state.ac_v = self.view.ac_v;
-        state.ac_hz = self.view.ac_hz;
-        state.inv_temp_c = self.view.inv_temp_c;
-        state.grid_kw = self.view.grid_kw;
-        state.gen_kw = self.view.gen_kw;
-        state.fault_code = self.view.fault_code;
-        state.detail_rows = self.view.detail_rows.clone();
+        state.packs = view.packs;
+        state.solar_kw = view.solar_kw;
+        state.solar_today_kwh = view.solar_today_kwh;
+        state.strings = view.strings;
+        state.load_kw = view.load_kw;
+        state.load_today_kwh = view.load_today_kwh;
+        state.ac_v = view.ac_v;
+        state.ac_hz = view.ac_hz;
+        state.inv_temp_c = view.inv_temp_c;
+        state.grid_kw = view.grid_kw;
+        state.gen_kw = view.gen_kw;
+        state.fault_code = view.fault_code;
+        state.detail_rows = view.detail_rows.clone();
         // Solar total is the sum of known strings where the map
         // reports per-string power (Sunon PV1+PV2); the headline
         // solar register alone is PV1-only there and must not be
         // labelled total. Brands without strings keep headline.
-        let string_kw: Vec<f32> = self.view.strings.iter().flatten().map(|s| s.kw).collect();
+        let string_kw: Vec<f32> = view.strings.iter().flatten().map(|s| s.kw).collect();
         if !string_kw.is_empty() {
             state.solar_kw = Some(string_kw.iter().sum());
         }
         // Inverter-domain battery voltage fallback (Sunon headline
         // voltage is on the inverter bus, not the pack bus).
         if state.batt_v.is_none() {
-            state.batt_v = self.view.inverter_voltage_v;
+            state.batt_v = view.inverter_voltage_v;
         }
-        state.inverter_ts_ms = self.view.inverter_ts_ms;
-        state.packs_ts_ms = self.view.packs_ts_ms;
+        state.inverter_ts_ms = view.inverter_ts_ms;
+        state.packs_ts_ms = view.packs_ts_ms;
         let fresh = |ts: Option<u64>| {
             ts.is_some_and(|t| state.now_ms.saturating_sub(t) <= m::STALE_AFTER_MS)
         };
@@ -877,29 +890,29 @@ fn fixture_headline_value(
             // Plausible SUNON 12 sample values for the detail list
             // (simulator day); unlisted registers stay 0 in fixture.
             let v = match addr {
-                100 => Some(0.0),   // fault bitmask: none
-                108 => Some(0.0),   // warning bitmask: none
-                201 => Some(3.0),   // operation mode: off-grid
-                203 => Some(0.0),   // grid frequency: off-grid
-                231 => Some(41.0),  // inverter temp
-                233 => Some(0.0),   // AC charge current: none
-                234 => Some(59.9),  // PV charge current
-                255 => Some(1836.0), // load apparent power
-                256 => Some(15.0),  // load rate %
-                281 => Some(39.0),  // DCDC temp
-                303 => Some(3180.0), // PV charge power
-                338 => Some(0.0),   // grid voltage: off-grid
-                601 => Some(1.0),   // output priority setting
-                605 => Some(7.5),   // output current
-                630 => Some(0.0),   // battery type setting
-                632 => Some(0.0),   // charge priority setting
-                647 => Some(20.0),  // SOC limit setting
-                648 => Some(30.0),  // SOC limit setting
-                650 => Some(85.0),  // SOC limit setting
+                100 => Some(0.0),     // fault bitmask: none
+                108 => Some(0.0),     // warning bitmask: none
+                201 => Some(3.0),     // operation mode: off-grid
+                203 => Some(0.0),     // grid frequency: off-grid
+                231 => Some(41.0),    // inverter temp
+                233 => Some(0.0),     // AC charge current: none
+                234 => Some(59.9),    // PV charge current
+                255 => Some(1836.0),  // load apparent power
+                256 => Some(15.0),    // load rate %
+                281 => Some(39.0),    // DCDC temp
+                303 => Some(3180.0),  // PV charge power
+                338 => Some(0.0),     // grid voltage: off-grid
+                601 => Some(1.0),     // output priority setting
+                605 => Some(7.5),     // output current
+                630 => Some(0.0),     // battery type setting
+                632 => Some(0.0),     // charge priority setting
+                647 => Some(20.0),    // SOC limit setting
+                648 => Some(30.0),    // SOC limit setting
+                650 => Some(85.0),    // SOC limit setting
                 691 => Some(12000.0), // rated power
-                693 => Some(1.0),   // turn-on / remote switch setting
-                694 => Some(1.0),   // turn-on / remote switch setting
-                707 => Some(1.0),   // N-G bond setting
+                693 => Some(1.0),     // turn-on / remote switch setting
+                694 => Some(1.0),     // turn-on / remote switch setting
+                707 => Some(1.0),     // N-G bond setting
                 _ => None,
             };
             if v.is_some() {

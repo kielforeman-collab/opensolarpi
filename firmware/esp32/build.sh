@@ -69,6 +69,8 @@ if [ "$TEST" -eq 1 ]; then
     }
     run_suite model     "$ROOT/firmware/esp32/common/model"
     run_suite common    "$ROOT/firmware/esp32/common"
+    run_suite common-ui "$ROOT/firmware/esp32/common-ui"
+    run_suite common-net "$ROOT/firmware/esp32/common-net"
     run_suite profiles  "$ROOT/firmware/esp32/profiles"
     run_suite crowpanel "$CROW_DIR"
     run_suite crowpanel-480x320 "$CROW_DIR" --features panel-480x320

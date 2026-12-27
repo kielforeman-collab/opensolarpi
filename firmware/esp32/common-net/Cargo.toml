@@ -1,0 +1,15 @@
+[package]
+name = "open-solar-esp32-common-net"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Shared networking/polling plumbing for the OpenSolarPi ESP32 panels: the double-buffered snapshot channel the Modbus poll thread publishes through so touch never waits on a bus timeout."
+license = "GPL-3.0-only"
+
+[dependencies]
+# BrandSelection: the poll-thread request the UI posts on a picker change.
+open-solar-esp32-common = { path = "../common" }
+
+[workspace]
+# Standalone crate (like common/model): keeps cargo from walking up to
+# the repo-root workspace when run from inside this directory.

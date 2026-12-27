@@ -8,7 +8,10 @@
 //!
 //! First flash shows live data (Phase 4): the firmware boots into an
 //! empty state (`SystemState::empty`, `demo_mode` false) and the Modbus
-//! gateway polls the inverter and the BMS master on the shared bus —
+//! gateway polls the inverter and the BMS master on the shared bus
+//! from its own thread (Phase 2.3 — a dead bus's 500 ms timeout used
+//! to freeze touch in the main loop), publishing through a
+//! double-buffered snapshot channel (`open-solar-esp32-common-net`) —
 //! readings the gateway cannot decode yet stay stale ("—"), never
 //! sample numbers. The old demo ticker is gone from firmware; the host
 //! build still renders the sample day for visual regression checks.
@@ -17,9 +20,9 @@
 //! 0x14 fallback — Elecrow wiki, accepted by Kiel but still
 //! hardware-unverified against the real unit's strapping). If the probe
 //! finds no device at either address, touch falls back to disabled and
-//! the UI renders with taps doing nothing. The single-threaded loop owns
-//! all state, so there is no shared mutex and the slint tap deadlock
-//! cannot occur here by construction.
+//! the UI renders with taps doing nothing. The UI loop owns all UI
+//! state; the poll thread only publishes snapshots into the
+//! double-buffer, so the slint tap deadlock cannot occur here.
 //!
 //! Generator Start/Stop lives ONLY on the Generator screen and stays
 //! LOCKED (gen_locked) until a live Modbus link is verified — the button
@@ -58,7 +61,9 @@ use open_solar_esp32_common::cpu::{CpuMeter, CpuTemp};
 // host render main also uses it for the sample day. Matches AGC.
 use open_solar_esp32_common::demo;
 #[cfg(target_os = "espidf")]
-use open_solar_esp32_common::gateway::{shared_baud_switch, Gateway, PollPlan, StepOutcome};
+use open_solar_esp32_common::gateway::{
+    shared_baud_switch, Gateway, GatewayView, PollPlan, StepOutcome,
+};
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::inverters::ruixu;
 #[cfg(target_os = "espidf")]
@@ -71,6 +76,8 @@ use open_solar_esp32_common::ota::{self as ota_client, OtaHandle};
 use open_solar_esp32_common::scanner::{self, ScanConfig, ScanTarget};
 #[cfg(target_os = "espidf")]
 use open_solar_esp32_common::wifi::{self, WifiCreds, WifiStatus};
+#[cfg(target_os = "espidf")]
+use open_solar_esp32_common_net::{GatewaySnapshot, PollChannel};
 #[cfg(target_os = "espidf")]
 use std::sync::{Arc, Mutex};
 // Host render main doesn't drive selection; the ESP main does.
@@ -465,7 +472,7 @@ fn main() -> anyhow::Result<()> {
     }
     // On conflict no baud satisfies both: start at the default and
     // stay there until the selection agrees (logged above).
-    let mut bus_baud = plan.shared_baud().unwrap_or(modbus::BUS_BAUD);
+    let bus_baud = plan.shared_baud().unwrap_or(modbus::BUS_BAUD);
     // Modbus shared bus (UART1, TX 43 / RX 44, DE 38 if the module needs
     // one). Read-only: the gateway polls it in the loop below. A bus
     // that answers nothing leaves the UI on stale ("—") readings.
@@ -483,7 +490,6 @@ fn main() -> anyhow::Result<()> {
             None
         }
     };
-    let mut gateway = Gateway::new(plan, sel.inverter, sel.battery);
 
     // --- Networking threads (Wi-Fi STA / MQTT / OTA). Settings and
     // --- telemetry cross to the threads as Arc<Mutex<..>> snapshots
@@ -534,19 +540,117 @@ fn main() -> anyhow::Result<()> {
     let ota_variant = m::ota::VARIANT_CROWPANEL_S3_SMALL;
     if ota_client::spawn(ota_variant, net.ota.clone()) {
         log::info!(
-            "ota: update thread started (firmware {}, variant {})",
+            "ota: update client registered, thread spawns on first tap (firmware {}, variant {})",
             ota_client::FIRMWARE_VERSION,
             ota_variant
         );
     }
 
+    // --- Modbus poll thread (Phase 2.3, audit §2.7). Owns the
+    // --- gateway + shared bus; the boot/brand-change scan and every
+    // --- 500 ms bus timeout happen here, never on the touch loop.
+    // --- Publishes through the double-buffer; brand changes arrive
+    // --- as PollChannel requests. No bus: the thread still applies
+    // --- brand changes and publishes the cleared view.
+    let boot = Instant::now();
+    let poll_channel = PollChannel::new(sel);
+    let mut requested = sel;
+    let mut poll_generation = 0u32;
+    let mut poll_seen = 0u32;
+    {
+        let channel = poll_channel.clone();
+        let spawned = std::thread::Builder::new()
+            .name("modbus-poll".into())
+            .stack_size(8192)
+            .spawn(move || {
+                let mut bus_baud = bus_baud;
+                let mut gateway = Gateway::new(plan, sel.inverter, sel.battery);
+                let mut applied = 0u32;
+                let publish = |gateway: &Gateway, generation: u32, polled_ok: bool| {
+                    let (inverter_brand, battery_brand) = gateway.brands();
+                    channel.snapshots.publish(GatewaySnapshot {
+                        generation,
+                        inverter_brand,
+                        battery_brand,
+                        polled_ok,
+                        view: gateway.view().clone(),
+                    });
+                };
+                let scan = |bus: &mut Option<modbus::SharedBus>, gateway: &mut Gateway| {
+                    if let Some(b) = bus {
+                        let (inv, batt) = gateway.brands();
+                        let target = ScanTarget {
+                            inverter_brand: inv,
+                            battery_brand: batt,
+                            inverter_slave: ruixu::SLAVE_ID,
+                            pack_master_slave: modbus::SLAVE_BMS,
+                        };
+                        let report = scanner::run(b, &target, &ScanConfig::default());
+                        log::info!("modbus scan: {:?}", report);
+                        if let Some(base) = report.sunspec_802_base {
+                            gateway.set_sunspec_802_base(base);
+                        }
+                    }
+                };
+                publish(&gateway, applied, false);
+                scan(&mut bus, &mut gateway);
+                loop {
+                    let req = channel.latest_request();
+                    if req.generation != applied {
+                        applied = req.generation;
+                        let want = req.selection;
+                        log::info!(
+                            "modbus: brands changed to inverter={} battery={} — re-probing",
+                            want.inverter,
+                            want.battery
+                        );
+                        let plan =
+                            PollPlan::for_selection(&want, ruixu::SLAVE_ID, modbus::SLAVE_BMS);
+                        if plan.shared_bus_conflict {
+                            log::warn!("modbus: inverter/pack RTU settings conflict — the two devices cannot share one bus; use the second bus (UART2) fallback");
+                        }
+                        if let Some(baud) = shared_baud_switch(bus_baud, &plan) {
+                            match bus.as_mut().map(|b| b.set_baud(baud)) {
+                                Some(Ok(())) => {
+                                    log::info!(
+                                        "modbus: shared bus baud {} -> {} (live)",
+                                        bus_baud, baud
+                                    );
+                                    bus_baud = baud;
+                                }
+                                Some(Err(e)) => log::error!(
+                                    "modbus: shared bus baud switch to {} failed ({:?}) — staying at {}",
+                                    baud, e, bus_baud
+                                ),
+                                None => bus_baud = baud,
+                            }
+                        }
+                        gateway.reselect(plan, &want);
+                        publish(&gateway, applied, false);
+                        scan(&mut bus, &mut gateway);
+                    }
+                    if let Some(b) = &mut bus {
+                        let now_ms = boot.elapsed().as_millis() as u64;
+                        let outcome = gateway.step(b, now_ms);
+                        publish(
+                            &gateway,
+                            applied,
+                            matches!(outcome, StepOutcome::Polled { ok: true, .. }),
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+        match spawned {
+            Ok(_) => log::info!("modbus: poll thread started"),
+            Err(e) => log::error!("modbus: poll thread spawn failed: {e} — no live data"),
+        }
+    }
+
     let mut ui = Ui::default();
     let mut touch_pressed = false;
-    let boot = Instant::now();
     let mut last_tick = Instant::now();
-    let mut last_poll = Instant::now();
     let mut dirty = true;
-    let mut probed = false;
 
     loop {
         // Touch -> tap action. No shared mutex anywhere in this loop, so
@@ -563,59 +667,41 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        // Brand picker changed the selection: persist, rebuild the
-        // plan, clear readings (old-brand values must not show as
-        // live), reconfigure the shared bus baud live if the new
-        // brands agree on a different one (no reboot — this loop
-        // owns polling, so no poll is in flight), and re-probe. A
-        // shared-bus RTU conflict keeps the current baud and is
-        // logged, as at boot.
+        // Brand picker changed the selection: persist, clear the
+        // readings locally at once (old-brand values must not show
+        // as live under the new label), and post the change to the
+        // poll thread, which rebuilds the plan, switches the shared
+        // bus baud if the new brands agree on a different one, and
+        // re-probes — off this loop. A shared-bus RTU conflict keeps
+        // the current baud and is logged by the poll thread.
         let want =
             BrandSelection::from_keys(Some(&state.inverter_brand), Some(&state.battery_brand));
-        if want.inverter != gateway.brands().0 || want.battery != gateway.brands().1 {
-            log::info!(
-                "modbus: brands changed to inverter={} battery={} — re-probing",
-                want.inverter,
-                want.battery
-            );
+        if want.inverter != requested.inverter || want.battery != requested.battery {
             save_selection(&nvs, &want);
-            let plan = PollPlan::for_selection(&want, ruixu::SLAVE_ID, modbus::SLAVE_BMS);
-            if plan.shared_bus_conflict {
-                log::warn!("modbus: inverter/pack RTU settings conflict — the two devices cannot share one bus; use the second bus (UART2) fallback");
-            }
-            if let Some(baud) = shared_baud_switch(bus_baud, &plan) {
-                match bus.as_mut().map(|b| b.set_baud(baud)) {
-                    Some(Ok(())) => {
-                        log::info!("modbus: shared bus baud {} -> {} (live)", bus_baud, baud);
-                        bus_baud = baud;
-                    }
-                    Some(Err(e)) => log::error!(
-                        "modbus: shared bus baud switch to {} failed ({:?}) — staying at {}",
-                        baud,
-                        e,
-                        bus_baud
-                    ),
-                    None => bus_baud = baud,
-                }
-            }
-            gateway.reselect(plan, &want);
-            gateway.apply_to_state(&mut state);
-            probed = false;
+            requested = want;
+            poll_generation = poll_channel.request(want);
+            Gateway::apply_view_to_state(
+                &GatewayView::default(),
+                want.inverter,
+                want.battery,
+                &mut state,
+            );
             dirty = true;
         }
 
-        // Gateway poll, at most once per 100 ms: one slot per step,
-        // round-robin, slave id per call on the shared bus. A step
-        // that times out (500 ms per dead bus) still advances the
-        // cursor, so a dead device cannot stall the other. A
-        // successful poll marks the screen dirty. No bus: skip.
-        if last_poll.elapsed() >= Duration::from_millis(100) {
-            last_poll = Instant::now();
-            if let Some(b) = &mut bus {
-                let now_ms = boot.elapsed().as_millis() as u64;
-                let outcome = gateway.step(b, now_ms);
-                gateway.apply_to_state(&mut state);
-                if matches!(outcome, StepOutcome::Polled { ok: true, .. }) {
+        // Newest poll snapshot, if one landed since the last pass.
+        // Snapshots from before the latest brand request are stale
+        // and ignored; applying one never waits on a bus.
+        if let Some((snap, seen)) = poll_channel.snapshots.take_new(poll_seen) {
+            poll_seen = seen;
+            if snap.generation >= poll_generation {
+                Gateway::apply_view_to_state(
+                    &snap.view,
+                    snap.inverter_brand,
+                    snap.battery_brand,
+                    &mut state,
+                );
+                if snap.polled_ok {
                     dirty = true;
                 }
             }
@@ -679,28 +765,6 @@ fn main() -> anyhow::Result<()> {
             if let Some(d) = &mut display {
                 if let Err(e) = d.push(&fb.buf) {
                     log::error!("crowpanel: panel push failed ({:?})", e);
-                }
-            }
-            // One scan at boot, after the first frame is up (targeted
-            // probes, no sweep): logs what is actually wired up, then
-            // polling (already running above) starts decoding what the
-            // scan found. Answering does NOT make the link live for the
-            // UI — only decoded polls with fresh timestamps do.
-            if !probed {
-                probed = true;
-                if let Some(b) = &mut bus {
-                    let (inv, batt) = gateway.brands();
-                    let target = ScanTarget {
-                        inverter_brand: inv,
-                        battery_brand: batt,
-                        inverter_slave: ruixu::SLAVE_ID,
-                        pack_master_slave: modbus::SLAVE_BMS,
-                    };
-                    let report = scanner::run(b, &target, &ScanConfig::default());
-                    log::info!("modbus scan: {:?}", report);
-                    if let Some(base) = report.sunspec_802_base {
-                        gateway.set_sunspec_802_base(base);
-                    }
                 }
             }
         }

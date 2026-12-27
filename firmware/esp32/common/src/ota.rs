@@ -29,9 +29,16 @@
 //!
 //! The pure half (manifest parse, base64/hex, RSA verify, streaming
 //! hash) is host-tested, including a real RSA-3072 sign/verify vector
-//! generated with openssl. The transport half is ESP-IDF's HTTP client +
-//! `EspOta` on a dedicated thread, like `mqtt`. UNVERIFIED on hardware:
-//! no panel or daemon firmware endpoint was available when this landed.
+//! generated with openssl. On the ESP target the verify runs through
+//! ESP-IDF's mbedTLS (already linked for Wi-Fi/TLS) instead of the
+//! pure-Rust `rsa` crate, which is now a host-only dependency
+//! (Phase 2.3, audit §2.7 — S3 flash headroom); the host vector tests
+//! pin the exact semantics both paths must satisfy. The transport
+//! half is ESP-IDF's HTTP client + `EspOta` on a thread spawned
+//! lazily by the first CHECK/INSTALL tap and exiting when its queue
+//! drains — no 16 KB stack idles for the life of the panel
+//! (Phase 2.3). UNVERIFIED on hardware: no panel or daemon firmware
+//! endpoint was available when this landed.
 
 use open_solar_esp32_model::ota::{
     canonical_payload, validate_manifest, ManifestDecision, ManifestFields, OtaState, Version,
@@ -477,11 +484,23 @@ pub fn verify_manifest_signature(
     manifest: &Manifest,
     public_key_der: &[u8],
 ) -> Result<(), VerifyError> {
-    use rsa::pkcs8::DecodePublicKey;
-    use rsa::traits::SignatureScheme;
     if public_key_der.is_empty() {
         return Err(VerifyError::NoKeyConfigured);
     }
+    let digest = Sha256::digest(manifest.canonical_payload().as_bytes());
+    verify_rsa3072_pkcs1v15_sha256(public_key_der, &digest, &manifest.signature)
+}
+
+/// Host verify: pure-Rust `rsa`. This is the path the openssl vector
+/// tests exercise; the ESP path below must match it exactly.
+#[cfg(not(target_os = "espidf"))]
+fn verify_rsa3072_pkcs1v15_sha256(
+    public_key_der: &[u8],
+    digest: &[u8],
+    signature: &[u8],
+) -> Result<(), VerifyError> {
+    use rsa::pkcs8::DecodePublicKey;
+    use rsa::traits::SignatureScheme;
     let key =
         rsa::RsaPublicKey::from_public_key_der(public_key_der).map_err(|_| VerifyError::BadKey)?;
     // RSA-3072 only (AR2026-006 policy): a smaller key embedded by
@@ -489,10 +508,53 @@ pub fn verify_manifest_signature(
     if rsa::traits::PublicKeyParts::size(&key) != SIGNATURE_LEN {
         return Err(VerifyError::BadKey);
     }
-    let digest = Sha256::digest(manifest.canonical_payload().as_bytes());
     rsa::Pkcs1v15Sign::new::<Sha256>()
-        .verify(&key, &digest, &manifest.signature)
+        .verify(&key, digest, signature)
         .map_err(|_| VerifyError::BadSignature)
+}
+
+/// ESP verify: ESP-IDF's mbedTLS, already linked into every variant
+/// (Wi-Fi WPA3 / TLS), so the pure-Rust `rsa` crate no longer ships
+/// in the firmware image (Phase 2.3, audit §2.7). Same policy as
+/// the host path: SPKI DER, RSA type, exactly 3072 bits, PKCS#1
+/// v1.5 over the SHA-256 digest. UNVERIFIED on hardware — the first
+/// real CHECK against a signed manifest is the gate.
+#[cfg(target_os = "espidf")]
+fn verify_rsa3072_pkcs1v15_sha256(
+    public_key_der: &[u8],
+    digest: &[u8],
+    signature: &[u8],
+) -> Result<(), VerifyError> {
+    use esp_idf_svc::sys::*;
+    // SAFETY: ctx is initialised before use and freed on every path;
+    // all pointers/lengths come from live slices.
+    unsafe {
+        let mut ctx: mbedtls_pk_context = core::mem::zeroed();
+        mbedtls_pk_init(&mut ctx);
+        let parsed =
+            mbedtls_pk_parse_public_key(&mut ctx, public_key_der.as_ptr(), public_key_der.len());
+        if parsed != 0
+            || mbedtls_pk_get_type(&ctx) != mbedtls_pk_type_t_MBEDTLS_PK_RSA
+            || mbedtls_pk_get_bitlen(&ctx) != SIGNATURE_LEN * 8
+        {
+            mbedtls_pk_free(&mut ctx);
+            return Err(VerifyError::BadKey);
+        }
+        let rc = mbedtls_pk_verify(
+            &mut ctx,
+            mbedtls_md_type_t_MBEDTLS_MD_SHA256,
+            digest.as_ptr(),
+            digest.len(),
+            signature.as_ptr(),
+            signature.len(),
+        );
+        mbedtls_pk_free(&mut ctx);
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(VerifyError::BadSignature)
+        }
+    }
 }
 
 /// Streaming SHA-256 for the image download: feed chunks as they land
@@ -577,6 +639,14 @@ enum OtaCommand {
 }
 
 struct OtaInner {
+    /// Variant registered by `spawn` (ESP only): the lazy thread
+    /// needs it when the first command queues.
+    #[cfg(target_os = "espidf")]
+    variant: std::sync::Mutex<Option<&'static str>>,
+    /// True while the lazy OTA thread is alive. Guarded together
+    /// with `command` (see transport::ensure_thread).
+    #[cfg(target_os = "espidf")]
+    thread_running: std::sync::Mutex<bool>,
     state: std::sync::Mutex<OtaState>,
     available_version: std::sync::Mutex<Option<Version>>,
     /// Manifest from the last successful CHECK, signature already
@@ -604,6 +674,10 @@ impl OtaHandle {
     pub fn new() -> Self {
         Self {
             inner: std::sync::Arc::new(OtaInner {
+                #[cfg(target_os = "espidf")]
+                variant: std::sync::Mutex::new(None),
+                #[cfg(target_os = "espidf")]
+                thread_running: std::sync::Mutex::new(false),
                 state: std::sync::Mutex::new(OtaState::Idle),
                 available_version: std::sync::Mutex::new(None),
                 manifest: std::sync::Mutex::new(None),
@@ -615,36 +689,56 @@ impl OtaHandle {
     /// CHECK tap. Returns the new state; a command is queued only when
     /// a check will actually run (valid host, not busy).
     pub fn request_check(&self, daemon_host: &str) -> OtaState {
-        let mut state = self.inner.state.lock().unwrap();
-        match open_solar_esp32_model::ota::on_check_requested(&state, daemon_host) {
-            Some(next) => {
-                if next == OtaState::Checking {
-                    *self.inner.command.lock().unwrap() = Some(OtaCommand::Check {
-                        host: daemon_host.trim().to_string(),
-                    });
+        let (next, queued) = {
+            let mut state = self.inner.state.lock().unwrap();
+            match open_solar_esp32_model::ota::on_check_requested(&state, daemon_host) {
+                Some(next) => {
+                    let queued = next == OtaState::Checking;
+                    if queued {
+                        *self.inner.command.lock().unwrap() = Some(OtaCommand::Check {
+                            host: daemon_host.trim().to_string(),
+                        });
+                    }
+                    *state = next.clone();
+                    (next, queued)
                 }
-                *state = next.clone();
-                next
+                None => (state.clone(), false),
             }
-            None => state.clone(),
+        };
+        #[cfg(target_os = "espidf")]
+        if queued {
+            transport::ensure_thread(self);
         }
+        #[cfg(not(target_os = "espidf"))]
+        let _ = queued;
+        next
     }
 
     /// INSTALL tap. Only a verified `Available` state proceeds.
     pub fn request_install(&self, daemon_host: &str) -> OtaState {
-        let mut state = self.inner.state.lock().unwrap();
-        match open_solar_esp32_model::ota::on_install_requested(&state, key_configured()) {
-            Some(next) => {
-                if next == OtaState::Verifying {
-                    *self.inner.command.lock().unwrap() = Some(OtaCommand::Install {
-                        host: daemon_host.trim().to_string(),
-                    });
+        let (next, queued) = {
+            let mut state = self.inner.state.lock().unwrap();
+            match open_solar_esp32_model::ota::on_install_requested(&state, key_configured()) {
+                Some(next) => {
+                    let queued = next == OtaState::Verifying;
+                    if queued {
+                        *self.inner.command.lock().unwrap() = Some(OtaCommand::Install {
+                            host: daemon_host.trim().to_string(),
+                        });
+                    }
+                    *state = next.clone();
+                    (next, queued)
                 }
-                *state = next.clone();
-                next
+                None => (state.clone(), false),
             }
-            None => state.clone(),
+        };
+        #[cfg(target_os = "espidf")]
+        if queued {
+            transport::ensure_thread(self);
         }
+        #[cfg(not(target_os = "espidf"))]
+        let _ = queued;
+        next
     }
 
     /// Daemon host changed in Settings: forget any prior check result
@@ -732,30 +826,66 @@ mod transport {
     };
     use std::time::Duration;
 
-    /// Spawn the OTA thread for `variant`. It idles until the UI queues
-    /// a CHECK or INSTALL command — no background polling, ever.
-    /// Returns `false` only when the thread itself cannot spawn.
+    /// Register the OTA client for `variant`. No thread is spawned
+    /// here (Phase 2.3, audit §2.7): the 16 KB OTA stack used to
+    /// idle for the life of the panel waiting for a tap that may
+    /// never come. The thread spawns lazily on the first queued
+    /// CHECK/INSTALL (`ensure_thread`) and exits when its queue
+    /// drains. Always returns `true` — registration cannot fail;
+    /// a lazy spawn failure surfaces as a Failed state on the tap.
     pub fn spawn(variant: &'static str, handle: OtaHandle) -> bool {
+        *handle.inner.variant.lock().unwrap() = Some(variant);
+        true
+    }
+
+    /// Spawn the OTA thread if a command is queued and none is
+    /// running. `command` is held across the running check so the
+    /// exiting thread (which clears `thread_running` under the same
+    /// lock) cannot strand a freshly queued command.
+    pub fn ensure_thread(handle: &OtaHandle) {
+        let Some(variant) = *handle.inner.variant.lock().unwrap() else {
+            return;
+        };
+        let command = handle.inner.command.lock().unwrap();
+        if command.is_none() {
+            return;
+        }
+        let mut running = handle.inner.thread_running.lock().unwrap();
+        if *running {
+            return;
+        }
+        *running = true;
+        drop(running);
+        drop(command);
+        let thread_handle = handle.clone();
         let spawned = std::thread::Builder::new()
             .name("ota".into())
             .stack_size(16384)
-            .spawn(move || run(variant, handle));
-        match spawned {
-            Ok(_) => true,
-            Err(e) => {
-                log::error!("ota: thread spawn failed: {e}");
-                false
-            }
+            .spawn(move || run(variant, thread_handle));
+        if let Err(e) = spawned {
+            *handle.inner.thread_running.lock().unwrap() = false;
+            log::error!("ota: thread spawn failed: {e}");
+            handle.fail(format!("Could not start the update thread ({e})."));
         }
     }
 
-    fn run(variant: &'static str, handle: OtaHandle) -> ! {
+    fn run(variant: &'static str, handle: OtaHandle) {
         loop {
             let command = handle.inner.command.lock().unwrap().take();
             match command {
                 Some(OtaCommand::Check { host }) => check(variant, &host, &handle),
                 Some(OtaCommand::Install { host }) => install(variant, &host, &handle),
-                None => std::thread::sleep(Duration::from_millis(200)),
+                None => {
+                    // Queue drained: release the 16 KB stack. Clear
+                    // `thread_running` under the command lock so a
+                    // command queued concurrently either is seen
+                    // here (loop continues) or spawns a fresh thread.
+                    let command = handle.inner.command.lock().unwrap();
+                    if command.is_none() {
+                        *handle.inner.thread_running.lock().unwrap() = false;
+                        return;
+                    }
+                }
             }
         }
     }

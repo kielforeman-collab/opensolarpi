@@ -335,6 +335,39 @@ RX-LFP48100 bus ──RS485 #2──┘          ↓
   at channel creation, so a different-baud brand applies fully on
   reboot. Generator stays locked regardless of brand.
 
+### Phase 2.3 shared crates + poll thread (Dec 27, 2026, audit §2.7/§3.2.4)
+- **`common-ui`** (`open-solar-esp32-common-ui`): theme palettes (was
+  byte-identical in crowpanel + agc; both files are now re-export
+  shims, nothing deleted) and panel/touch geometry. The AGC 800x480
+  build's hardcoded 1280x800 GT911 scaling is fixed by deriving the
+  touch range from the actual panel.
+- **`common-net`** (`open-solar-esp32-common-net`): the double-buffered
+  snapshot channel. AGC and CrowPanel now poll Modbus on a dedicated
+  thread like Slint always did — boot scan, brand re-probe, baud
+  switch and every 500 ms bus timeout are off the touch loop; the UI
+  applies the newest snapshot and ignores pre-brand-change ones by
+  generation tag.
+- **S3 display**: SRAM bounce buffers enabled (10 scanlines x2 =
+  32 KB); double-buffering kept (dropping a driver framebuffer would
+  tear — esp_lcd has no get-framebuffer call). UNVERIFIED on hardware.
+- **OTA**: manifest RSA-3072 verify runs through ESP-IDF mbedTLS on
+  device (pure-Rust `rsa` is host-only now, pinned by the openssl
+  vector tests); the OTA thread spawns lazily on the first
+  CHECK/INSTALL tap and exits when its queue drains, so no 16 KB
+  stack idles. UNVERIFIED on hardware.
+- **Slint main stack stays 192 KB**: construction peaks ~109 KB, so
+  the audit's 32-48 KB trim target would fault. The firmware logs the
+  real high-water headroom after `MainWindow::new`; trim from that
+  number once a P4 reports it (Kiel has no P4).
+- **Deferred extraction**: the Crow screens/network/keyboard code in
+  crowpanel vs agc has diverged by panel size (hi-res native +
+  scaled backport vs essentials layout, per-crate baked font atlases).
+  Merging it is a rewrite across three panel sizes with no hardware
+  to verify on, not an extraction — it stays split until a panel is
+  in hand. The genuinely identical pieces (theme, geometry, poll
+  channel) are the ones extracted above; gateway/mqtt/ota/wifi/
+  netsettings/fb/font-trait were already shared via `common`.
+
 ## 5. Memory budget (targets — estimates, not measurements)
 
 | Item | Target | Where | Notes |
