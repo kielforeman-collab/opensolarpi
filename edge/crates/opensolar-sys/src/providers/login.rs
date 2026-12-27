@@ -539,9 +539,17 @@ impl TailscaleLoginManager {
     /// (fresh node key, new machine entry — see the module docs).
     pub async fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
+        #[cfg(test)]
+        eprintln!("[cancel()] taking child");
         if let Some(mut child) = self.child.lock().await.take() {
+            #[cfg(test)]
+            eprintln!("[cancel()] killing child");
             let _ = child.kill().await;
+            #[cfg(test)]
+            eprintln!("[cancel()] waiting child");
             let _ = child.wait().await;
+            #[cfg(test)]
+            eprintln!("[cancel()] child reaped");
         }
         self.update_session(|s| {
             s.phase = TailscaleLoginPhase::Cancelled;
