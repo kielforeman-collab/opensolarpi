@@ -1,0 +1,13 @@
+[package]
+name = "open-solar-esp32-common-ui"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Shared direct-draw UI pieces for the OpenSolarPi ESP32 panels (P4 agc Crow UI, S3 crowpanel): theme palettes and panel/touch geometry. Variant screens stay in their own crates."
+license = "GPL-3.0-only"
+
+[dependencies]
+
+[workspace]
+# Standalone crate (like common/model): keeps cargo from walking up to
+# the repo-root workspace when run from inside this directory.

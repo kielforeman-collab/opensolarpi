@@ -38,6 +38,10 @@ open-solar-esp32-common = { path = "../../common" }
 # Shared system model (state, sample data, Modbus CRC, touch transitions),
 # from common/model/ — also re-exported by the common crate's modules.
 open-solar-esp32-model = { path = "../../common/model" }
+# Phase 2.3 extraction: theme palettes + touch geometry (common-ui)
+# and the double-buffered Modbus poll channel (common-net).
+open-solar-esp32-common-ui = { path = "../../common-ui" }
+open-solar-esp32-common-net = { path = "../../common-net" }
 log = "0.4"
 anyhow = "1"
 
