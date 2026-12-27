@@ -207,6 +207,7 @@ jobs:
             --version "$VERSION" \
             --channel stable \
             --artifact-url "$ARTIFACT_URL" \
+            --arch aarch64 \
             --out dist/manifest.json \
             --detached-sig-out "dist/opensolarpi-${VERSION}-arm64.tar.gz.sig"
           # Self-checks: the manifest and the detached sig must verify
