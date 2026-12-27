@@ -12,80 +12,304 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR supersedes the old run — cancel it instead of
+# burning Groundbox minutes on a stale head. Tag/main runs never cancel.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Phase 3.1 gates (audit 3.3.2): the old single rust-and-web-ci job ran
+# web + audit + `cargo test --workspace` + binary build serially on one
+# runner and timed out on Groundbox (69 min, PRs #160-#162). Every gate
+# below is its own parallel job, cargo tests split per crate, and each
+# job has a timeout so a hung runner fails in minutes, not hours.
+# scripts/ci-gates.sh mirrors every gate locally (development builds
+# run on the VM/desktop; CI is the final check). Keep the two in sync.
 jobs:
-  rust-and-web-ci:
-    name: Rust Workspace Tests & Svelte 5 PWA Build
+  fmt:
+    name: rustfmt --check (workspace + standalone crates)
     runs-on: groundbox-4vcpu
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-
       - uses: dtolnay/rust-toolchain@stable
-
-      # Build-speed stack (see Cargo.toml [profile.release-fast]):
-      # mold links far faster than the default linker, sccache reuses
-      # compilation results across runs, and rust-cache persists the
-      # target dir + registry. All three are best-effort: if mold is
-      # unavailable the build falls back to the default linker.
-      - name: Install mold linker
+        with:
+          components: rustfmt
+      - name: rustfmt --check
         run: |
-          if command -v mold >/dev/null 2>&1; then
-            echo "mold already installed"
-          elif sudo apt-get update -qq && sudo apt-get install -y -qq mold; then
-            echo "mold installed"
-          else
-            echo "mold unavailable — falling back to the default linker"
-          fi
-          if command -v mold >/dev/null 2>&1; then
-            echo 'RUSTFLAGS=-C link-arg=-fuse-ld=mold' >> "$GITHUB_ENV"
-          fi
+          cargo fmt --all -- --check
+          for m in xanbus-scanner xanbus-emu pi-native-egui pi-native \
+              firmware/esp32/common firmware/esp32/common/model \
+              firmware/esp32/common-ui firmware/esp32/common-net \
+              firmware/esp32/profiles; do
+            cargo fmt --manifest-path "$m/Cargo.toml" -- --check
+          done
 
-      - name: Enable sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
+  clippy:
+    name: clippy -D warnings (workspace)
+    runs-on: groundbox-4vcpu
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-shared-key: clippy-workspace
+      - name: cargo clippy --workspace -D warnings
+        run: >-
+          cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - uses: Swatinem/rust-cache@v2
+  clippy-standalone:
+    name: clippy -D warnings (${{ matrix.crate }})
+    runs-on: groundbox-4vcpu
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        crate:
+          - xanbus-scanner
+          - xanbus-emu
+          - firmware/esp32/common
+          - firmware/esp32/common/model
+          - firmware/esp32/common-ui
+          - firmware/esp32/common-net
+          - firmware/esp32/profiles
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-workspaces: ${{ matrix.crate }}
+          cache-shared-key: clippy-${{ matrix.crate }}
+      - name: cargo clippy -D warnings
+        run: >-
+          cargo clippy --manifest-path ${{ matrix.crate }}/Cargo.toml
+          --all-targets --locked -- -D warnings
 
-      # Tag builds use the full-LTO release profile. Every other run
-      # (PRs, pushes to main, dispatch) uses release-fast: same
-      # binaries, no LTO, 16 codegen units. (This job's amd64 binaries
-      # are a compile check — the shipped artifacts are built by the
-      # tag-only jobs below.)
-      - name: Select build profile
-        id: profile
-        run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            echo "name=release" >> "$GITHUB_OUTPUT"
-            echo "dir=release" >> "$GITHUB_OUTPUT"
-          else
-            echo "name=release-fast" >> "$GITHUB_OUTPUT"
-            echo "dir=release-fast" >> "$GITHUB_OUTPUT"
-          fi
-
+  web:
+    name: Svelte 5 PWA (check, tests, chrome, build)
+    runs-on: groundbox-4vcpu
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - name: Build Svelte 5 PWA
         working-directory: web
         run: |
           npm ci
           npm run check
           npm test
+          npm run layouts:chrome:check
           npm run build
 
-      - name: Dependency audit
+  mobile:
+    name: Mobile (Capacitor shell typecheck + tests)
+    runs-on: groundbox-4vcpu
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      # Mobile is kept (Kiel's call); its tests gate like everything
+      # else. The Capacitor 9 upgrade is Phase 3.2 dependency work.
+      - name: Mobile typecheck + tests
+        working-directory: mobile
         run: |
-          cargo install cargo-audit --locked || true
-          cargo audit || true
-          (cd web && npm audit --audit-level=high || true)
-      - name: Run Cargo Workspace Tests
-        run: cargo test --workspace --locked
+          npm ci
+          npm run typecheck
+          npm test
 
+  rust-test:
+    name: cargo test (${{ matrix.crate }})
+    runs-on: groundbox-4vcpu
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        crate:
+          - opensolar-core
+          - opensolar-hal
+          - opensolar-drivers
+          - opensolar-storage
+          - opensolar-automation
+          - opensolar-mqtt
+          - opensolar-alerts
+          - opensolar-sys
+          - opensolar-plugins
+          - opensolar-offgrid
+          - opensolar-api
+          - opensolar-mcp-server
+          - opensolar-voice
+          - opensolar-sim
+          - oscli
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-shared-key: test-${{ matrix.crate }}
+      # opensolar-voice's load_sustained tests spawn the real
+      # opensolarpi-mcp-server binary; per-crate testing must build
+      # it first (the old workspace-wide run built it implicitly).
+      - name: Build MCP server binary (voice tests spawn it)
+        if: matrix.crate == 'opensolar-voice'
+        run: cargo build -p opensolar-mcp-server --locked
+      # timeout + nocapture: a hung test must fail in minutes with
+      # its last checkpoint in the log, not burn the job timeout
+      # (opensolar-sys double_start hang, Phase 3.1 CI).
+      - name: cargo test -p ${{ matrix.crate }}
+        run: timeout 600 cargo test -p ${{ matrix.crate }} --locked -- --nocapture
+
+  xanbus:
+    name: Xanbus scanner + emulator tests
+    runs-on: groundbox-4vcpu
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-workspaces: |
+            xanbus-scanner
+            xanbus-emu
+          cache-shared-key: xanbus
+      - name: cargo test (xanbus-scanner, xanbus-emu)
+        run: |
+          cargo test --manifest-path xanbus-scanner/Cargo.toml --locked
+          cargo test --manifest-path xanbus-emu/Cargo.toml --locked
+
+  egui:
+    name: pi-native-egui tests
+    runs-on: groundbox-4vcpu
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-workspaces: pi-native-egui
+          cache-shared-key: egui
+      # eframe/winit link against X11/Wayland/xkbcommon system libs.
+      - name: Install GUI system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libxkbcommon-dev \
+            libwayland-dev libx11-dev libxcursor-dev libxrandr-dev \
+            libxi-dev libgl1-mesa-dev
+      # Check/test gate, not clippy -D: the kept fallback views carry
+      # ~99 clippy warnings (mostly dead code Kiel chose to keep);
+      # cleaning those is not a Phase 3.1 deletion.
+      - name: cargo test (pi-native-egui)
+        run: cargo test --manifest-path pi-native-egui/Cargo.toml --locked
+
+  firmware-host:
+    name: ESP32 firmware host tests (all variants)
+    runs-on: groundbox-4vcpu
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-workspaces: |
+            firmware/esp32/common
+            firmware/esp32/common/model
+            firmware/esp32/common-ui
+            firmware/esp32/common-net
+            firmware/esp32/profiles
+            firmware/esp32/esp32-s3/crowpanel
+            firmware/esp32/esp32-p4/agc
+            firmware/esp32/esp32-p4/slint
+          cache-shared-key: firmware-host
+      # The slint simulator links fontconfig (yeslogic-fontconfig-sys
+      # build script) and the usual GUI system libs.
+      - name: Install GUI system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libfontconfig1-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libgl1-mesa-dev
+      # Host suites for every variant + shared crates (no ESP
+      # toolchain): model, common, common-ui, common-net, profiles,
+      # crowpanel x2, agc x2, slint lib + simulator.
+      - name: firmware/esp32/build.sh --test
+        run: bash firmware/esp32/build.sh --test
+
+  audit:
+    name: Dependency audit (cargo + npm, no || true)
+    runs-on: groundbox-4vcpu
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # Advisory ignores go through docs/ci-audit-allowlist.md +
+      # .cargo/audit.toml. Mobile audits production deps only: the
+      # dev-only tar advisories ride in via @capacitor/cli 6 and
+      # clear with the Capacitor 9 decision (Phase 3.2).
+      - name: cargo audit + npm audit
+        run: |
+          # Retry only the advisory-DB fetch (DNS flake on runners);
+          # a real advisory still fails the final attempt.
+          for attempt in 1 2 3; do
+            cargo audit && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep 10
+          done
+          (cd web && npm audit --omit=dev --audit-level=high)
+          (cd mobile && npm audit --omit=dev --audit-level=high)
+
+  build-binaries:
+    name: Build Binaries (amd64, incl. voice + mcp-server)
+    runs-on: groundbox-4vcpu
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-shared-key: build-binaries
+      # Tag builds use the full-LTO release profile. Every other run
+      # (PRs, pushes to main, dispatch) uses release-fast: same
+      # binaries, no LTO, 16 codegen units. (This job's amd64 binaries
+      # are a compile check — the shipped artifacts are built by the
+      # tag-only jobs below.) Voice + MCP server build on PRs too
+      # (Phase 3.1), not only in the tag image.
+      - name: Select build profile
+        id: profile
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "name=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=release-fast" >> "$GITHUB_OUTPUT"
+          fi
       - name: Build Binaries (amd64)
-        run: cargo build --profile ${{ steps.profile.outputs.name }} --locked --bin opensolarpi --bin oscli --bin opensolar-sim
+        run: >-
+          cargo build --profile ${{ steps.profile.outputs.name }} --locked
+          --bin opensolarpi --bin oscli --bin opensolar-sim
+          --bin opensolarpi-voice --bin opensolarpi-mcp-server
 
   esp32-profiles:
     name: ESP32 Profile Validation (YAML discipline)
     runs-on: groundbox-4vcpu
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -110,32 +334,18 @@ jobs:
     name: Raspberry Pi ARM64 Native Build, OTA Tarball & pi-gen SD Image
     runs-on: groundbox-arm
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [rust-and-web-ci]
+    needs: [fmt, clippy, clippy-standalone, web, mobile, rust-test, xanbus, egui, firmware-host, esp32-profiles, audit, build-binaries]
     steps:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
-      # Same build-speed stack as rust-and-web-ci, minus the profile
-      # switch: this job only runs on tags and ships the OTA tarball +
-      # Pi image, so it stays on the full-LTO release profile.
-      - name: Install mold linker
-        run: |
-          if command -v mold >/dev/null 2>&1; then
-            echo "mold already installed"
-          elif sudo apt-get update -qq && sudo apt-get install -y -qq mold; then
-            echo "mold installed"
-          else
-            echo "mold unavailable — falling back to the default linker"
-          fi
-          if command -v mold >/dev/null 2>&1; then
-            echo 'RUSTFLAGS=-C link-arg=-fuse-ld=mold' >> "$GITHUB_ENV"
-          fi
-
-      - name: Enable sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-
-      - uses: Swatinem/rust-cache@v2
+      # Same build-speed stack as the gate jobs (composite action),
+      # minus the profile switch: this job only runs on tags and ships
+      # the OTA tarball + Pi image, so it stays on full-LTO release.
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-shared-key: arm64-release
 
       - uses: actions/setup-node@v4
         with:
@@ -274,7 +484,7 @@ jobs:
     # publish step below is tag-only).
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
     runs-on: groundbox-4vcpu
-    needs: [rust-and-web-ci]
+    needs: [fmt, clippy, clippy-standalone, web, mobile, rust-test, xanbus, egui, firmware-host, esp32-profiles, audit, build-binaries]
     steps:
       - uses: actions/checkout@v7
 
@@ -322,7 +532,7 @@ jobs:
     # job is the test.
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: groundbox-windows-4vcpu
-    needs: [rust-and-web-ci]
+    needs: [fmt, clippy, clippy-standalone, web, mobile, rust-test, xanbus, egui, firmware-host, esp32-profiles, audit, build-binaries]
     steps:
       - uses: actions/checkout@v7
 

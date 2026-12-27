@@ -143,7 +143,7 @@ pub async fn list_custom_profiles(State(state): State<Arc<SharedState>>) -> impl
 
 fn scan_custom_profiles(dir: &std::path::Path) -> Vec<CustomProfileEntry> {
     let mut entries: Vec<CustomProfileEntry> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&dir) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
         for entry in rd.flatten() {
             let path = entry.path();
             let is_yaml = matches!(

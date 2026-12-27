@@ -416,7 +416,9 @@ mod tests {
         assert_eq!(regs.len(), 38);
         assert!(regs.iter().all(|r| !r.invert), "Sumry needs no invert_sign");
         let addrs: Vec<u16> = regs.iter().map(|r| r.addr).collect();
-        for want in [100, 201, 233, 234, 254, 277, 278, 279, 280, 351, 389, 605, 606, 607, 691] {
+        for want in [
+            100, 201, 233, 234, 254, 277, 278, 279, 280, 351, 389, 605, 606, 607, 691,
+        ] {
             assert!(addrs.contains(&want), "missing Sumry register {want}");
         }
         // Old Deye proxy headline addresses are gone.

@@ -70,7 +70,7 @@ export const DAEMON_PORT = 18081;
 export function tailnetDashboardUrl(dnsName: string, port = DAEMON_PORT): string {
   const host = dnsName.replace(/\.$/, '');
   if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(host) || !host.endsWith('.ts.net')) throw new Error('Invalid tailnet DNS name');
-  return `https://${host}:${port}`;
+  return `http://${host}:${port}`;
 }
 
 export function keyExpiryFromStatus(

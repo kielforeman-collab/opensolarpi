@@ -17,8 +17,8 @@ mod sound;
 
 use chrono::{Local, Timelike};
 use slint::Color;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy)]
@@ -1436,7 +1436,11 @@ fn spawn_refresh_devices(shared: &std::sync::Arc<Shared>, weak: slint::Weak<AppW
                         format!(
                             "Mode: {} · Tailscale: {}",
                             js(r, "mode"),
-                            if jb(r, "tailscale_enabled") { "on" } else { "off" },
+                            if jb(r, "tailscale_enabled") {
+                                "on"
+                            } else {
+                                "off"
+                            },
                         )
                         .into(),
                     );
@@ -3390,226 +3394,217 @@ fn main() -> Result<(), slint::PlatformError> {
     std::thread::spawn(move || {
         // Edge-triggered alert state: one chirp per transition.
         let mut prev_alert = (false, false, false); // (batt low, grid out, fault)
-        // Last good live history: a failed fetch reuses it instead of
-        // flashing back to demo data.
+                                                    // Last good live history: a failed fetch reuses it instead of
+                                                    // flashing back to demo data.
         let mut last_live_series: Option<HistorySeries> = None;
         loop {
-        let now = Local::now();
-        let clock = format!("{:02}:{:02}", now.hour(), now.minute());
-        if let Some(s) = fetch_sample(&poll_base) {
-            // (batt_meta is built with the remain line below, so the
-            // pack count fits the narrowed battery box.)
-            // The right-hand box is the backup generator: Running
-            // means the gen-port is producing, not the grid port.
-            let gen_running = s.gen_w > 50.0;
-            let gen_meta = if gen_running {
-                "Running".to_string()
-            } else {
-                "Standby".to_string()
-            };
-            let pv_meta = match s.pv_today_kwh {
-                Some(kwh) => format!("{:.1} kWh today", kwh),
-                None => "PV array".to_string(),
-            };
-            let load_meta = match s.load_today_kwh {
-                Some(kwh) => format!("{:.1} kWh today", kwh),
-                None => "Split-phase".to_string(),
-            };
-            let status = format!(
-                "● {} · updated {}",
-                if s.live { "Live" } else { "History" },
-                now.format("%H:%M:%S")
-            );
-            let pv_text = fmt_watts(s.pv_w);
-            let load_text = fmt_watts(s.load_w);
-            let batt_text = format!("{:.0}%", s.soc);
-            let gen_text = fmt_watts(s.gen_w);
-            let soc_frac = (s.soc.clamp(0.0, 100.0) / 100.0) as f32;
-            let pv_active = s.pv_w > 20.0;
-            let batt_charging = s.batt_w > 20.0;
-            let batt_discharging = s.batt_w < -20.0;
-            let load_active = s.load_w > 20.0;
-            // Soft alert chirp on status transitions — battery low
-            // (SOC < 20%), grid outage, or a new inverter fault. One
-            // chirp per transition; only while sounds are on + LCARS.
-            let batt_low = s.soc < 20.0;
-            let grid_out = s.grid_present == Some(false);
-            let fault = s.fault;
-            if (batt_low && !prev_alert.0)
-                || (grid_out && !prev_alert.1)
-                || (fault && !prev_alert.2)
-            {
-                if poll_sound_enabled.load(Ordering::Relaxed)
-                    && poll_sound_lcars.load(Ordering::Relaxed)
-                {
-                    sound::alert();
-                }
-            }
-            prev_alert = (batt_low, grid_out, fault);
-            // Warp Core extras: per-string rows, status pills, core fill.
-            let max_str_w = s
-                .strings
-                .iter()
-                .map(|(_, p, _)| *p)
-                .fold(0.0f64, f64::max)
-                .max(1.0);
-            let mut str_texts = Vec::new();
-            let mut str_fracs = Vec::new();
-            for i in 0..4 {
-                match s.strings.get(i) {
-                    Some((label, p, v)) => {
-                        str_texts.push(format!(
-                            "{} · {} · {:.0} V",
-                            label,
-                            fmt_watts(*p),
-                            v
-                        ));
-                        str_fracs.push((*p / max_str_w) as f32);
-                    }
-                    None => {
-                        str_texts.push(format!("STR-0{} · —", i + 1));
-                        str_fracs.push(0.0);
-                    }
-                }
-            }
-            let solar_pill = if pv_active { "GENERATING" } else { "IDLE" };
-            let gen_pill = if gen_running {
-                "RUNNING"
-            } else {
-                "STANDBY"
-            };
-            let batt_pill = if batt_charging {
-                "CHARGING"
-            } else if batt_discharging {
-                "DISCHARGING"
-            } else {
-                "STANDBY"
-            };
-            // Core-box inverter stats: live value / RX-12K rating.
-            // AC out is the live load power (max 11.4 kW), PV is the
-            // live PV total (max 17.1 kW), battery is the live battery
-            // current (max 228 A), MPPT is the live tracker count (4).
-            let stat_out = format!("AC OUT {} / 11.4 kW", fmt_kw(s.load_w));
-            let stat_pv = format!("PV {} / 17.1 kW", fmt_kw(s.inv_pv_w));
-            let stat_batt = match s.inv_batt_a {
-                Some(a) => format!("BATT {:.1} / 228 A", a.abs()),
-                None => "BATT — / 228 A".to_string(),
-            };
-            let stat_mppt = if s.live && s.inv_mppt_count > 0 {
-                format!("MPPT {} / 4", s.inv_mppt_count)
-            } else {
-                "MPPT — / 4".to_string()
-            };
-            let stat_extra = {
-                let mut parts: Vec<String> = Vec::new();
-                if !s.mode.is_empty() && s.mode != "—" {
-                    parts.push(s.mode.clone());
-                }
-                if let Some(v) = s.dc_bus_v {
-                    parts.push(format!("DC {:.0} V", v));
-                }
-                if let Some(t) = s.inv_temp_c {
-                    parts.push(format!("{:.0}°C", t));
-                }
-                parts.join(" · ")
-            };
-            let core_frac = (s.load_pct.clamp(0.0, 100.0) / 100.0) as f32;
-            // Narrowed battery box: remain line is just the kWh pair;
-            // the pack count moves to the meta line so both fit.
-            let batt_remain = match (s.batt_remaining_kwh, s.batt_full_kwh) {
-                (Some(rem), Some(full)) => format!("{:.1} / {:.1} kWh", rem, full),
-                _ => String::new(),
-            };
-            let batt_meta = format!(
-                "{} · {:.1} V{}",
-                fmt_watts(s.batt_w),
-                s.batt_v,
-                if s.batt_packs > 0 {
-                    format!(" · {} packs", s.batt_packs)
+            let now = Local::now();
+            let clock = format!("{:02}:{:02}", now.hour(), now.minute());
+            if let Some(s) = fetch_sample(&poll_base) {
+                // (batt_meta is built with the remain line below, so the
+                // pack count fits the narrowed battery box.)
+                // The right-hand box is the backup generator: Running
+                // means the gen-port is producing, not the grid port.
+                let gen_running = s.gen_w > 50.0;
+                let gen_meta = if gen_running {
+                    "Running".to_string()
                 } else {
-                    String::new()
-                }
-            );
-            // Energy graphs: only fetched while on the Energy view.
-            let chart = if *poll_view_state.lock().unwrap() == 1 {
-                let (series, live) = match fetch_history_series(&poll_base) {
-                    Some(series) => {
-                        last_live_series = Some(series.clone());
-                        (series, true)
+                    "Standby".to_string()
+                };
+                let pv_meta = match s.pv_today_kwh {
+                    Some(kwh) => format!("{:.1} kWh today", kwh),
+                    None => "PV array".to_string(),
+                };
+                let load_meta = match s.load_today_kwh {
+                    Some(kwh) => format!("{:.1} kWh today", kwh),
+                    None => "Split-phase".to_string(),
+                };
+                let status = format!(
+                    "● {} · updated {}",
+                    if s.live { "Live" } else { "History" },
+                    now.format("%H:%M:%S")
+                );
+                let pv_text = fmt_watts(s.pv_w);
+                let load_text = fmt_watts(s.load_w);
+                let batt_text = format!("{:.0}%", s.soc);
+                let gen_text = fmt_watts(s.gen_w);
+                let soc_frac = (s.soc.clamp(0.0, 100.0) / 100.0) as f32;
+                let pv_active = s.pv_w > 20.0;
+                let batt_charging = s.batt_w > 20.0;
+                let batt_discharging = s.batt_w < -20.0;
+                let load_active = s.load_w > 20.0;
+                // Soft alert chirp on status transitions — battery low
+                // (SOC < 20%), grid outage, or a new inverter fault. One
+                // chirp per transition; only while sounds are on + LCARS.
+                let batt_low = s.soc < 20.0;
+                let grid_out = s.grid_present == Some(false);
+                let fault = s.fault;
+                if (batt_low && !prev_alert.0)
+                    || (grid_out && !prev_alert.1)
+                    || (fault && !prev_alert.2)
+                {
+                    if poll_sound_enabled.load(Ordering::Relaxed)
+                        && poll_sound_lcars.load(Ordering::Relaxed)
+                    {
+                        sound::alert();
                     }
-                    None => match &last_live_series {
-                        Some(series) => (series.clone(), true),
-                        None => (demo_series(), false),
-                    },
+                }
+                prev_alert = (batt_low, grid_out, fault);
+                // Warp Core extras: per-string rows, status pills, core fill.
+                let max_str_w = s
+                    .strings
+                    .iter()
+                    .map(|(_, p, _)| *p)
+                    .fold(0.0f64, f64::max)
+                    .max(1.0);
+                let mut str_texts = Vec::new();
+                let mut str_fracs = Vec::new();
+                for i in 0..4 {
+                    match s.strings.get(i) {
+                        Some((label, p, v)) => {
+                            str_texts.push(format!("{} · {} · {:.0} V", label, fmt_watts(*p), v));
+                            str_fracs.push((*p / max_str_w) as f32);
+                        }
+                        None => {
+                            str_texts.push(format!("STR-0{} · —", i + 1));
+                            str_fracs.push(0.0);
+                        }
+                    }
+                }
+                let solar_pill = if pv_active { "GENERATING" } else { "IDLE" };
+                let gen_pill = if gen_running { "RUNNING" } else { "STANDBY" };
+                let batt_pill = if batt_charging {
+                    "CHARGING"
+                } else if batt_discharging {
+                    "DISCHARGING"
+                } else {
+                    "STANDBY"
                 };
-                Some(chart_update(
-                    &series,
-                    live,
-                    totals_text(&s),
-                    s.pv_w / 1000.0,
-                    s.load_w / 1000.0,
-                    s.soc,
-                ))
+                // Core-box inverter stats: live value / RX-12K rating.
+                // AC out is the live load power (max 11.4 kW), PV is the
+                // live PV total (max 17.1 kW), battery is the live battery
+                // current (max 228 A), MPPT is the live tracker count (4).
+                let stat_out = format!("AC OUT {} / 11.4 kW", fmt_kw(s.load_w));
+                let stat_pv = format!("PV {} / 17.1 kW", fmt_kw(s.inv_pv_w));
+                let stat_batt = match s.inv_batt_a {
+                    Some(a) => format!("BATT {:.1} / 228 A", a.abs()),
+                    None => "BATT — / 228 A".to_string(),
+                };
+                let stat_mppt = if s.live && s.inv_mppt_count > 0 {
+                    format!("MPPT {} / 4", s.inv_mppt_count)
+                } else {
+                    "MPPT — / 4".to_string()
+                };
+                let stat_extra = {
+                    let mut parts: Vec<String> = Vec::new();
+                    if !s.mode.is_empty() && s.mode != "—" {
+                        parts.push(s.mode.clone());
+                    }
+                    if let Some(v) = s.dc_bus_v {
+                        parts.push(format!("DC {:.0} V", v));
+                    }
+                    if let Some(t) = s.inv_temp_c {
+                        parts.push(format!("{:.0}°C", t));
+                    }
+                    parts.join(" · ")
+                };
+                let core_frac = (s.load_pct.clamp(0.0, 100.0) / 100.0) as f32;
+                // Narrowed battery box: remain line is just the kWh pair;
+                // the pack count moves to the meta line so both fit.
+                let batt_remain = match (s.batt_remaining_kwh, s.batt_full_kwh) {
+                    (Some(rem), Some(full)) => format!("{:.1} / {:.1} kWh", rem, full),
+                    _ => String::new(),
+                };
+                let batt_meta = format!(
+                    "{} · {:.1} V{}",
+                    fmt_watts(s.batt_w),
+                    s.batt_v,
+                    if s.batt_packs > 0 {
+                        format!(" · {} packs", s.batt_packs)
+                    } else {
+                        String::new()
+                    }
+                );
+                // Energy graphs: only fetched while on the Energy view.
+                let chart = if *poll_view_state.lock().unwrap() == 1 {
+                    let (series, live) = match fetch_history_series(&poll_base) {
+                        Some(series) => {
+                            last_live_series = Some(series.clone());
+                            (series, true)
+                        }
+                        None => match &last_live_series {
+                            Some(series) => (series.clone(), true),
+                            None => (demo_series(), false),
+                        },
+                    };
+                    Some(chart_update(
+                        &series,
+                        live,
+                        totals_text(&s),
+                        s.pv_w / 1000.0,
+                        s.load_w / 1000.0,
+                        s.soc,
+                    ))
+                } else {
+                    None
+                };
+                let weak = ui_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = weak.upgrade() else {
+                        return;
+                    };
+                    if let Some(c) = &chart {
+                        apply_chart_update(&ui, c);
+                    }
+                    ui.set_pv_text(pv_text.into());
+                    ui.set_load_text(load_text.into());
+                    ui.set_batt_text(batt_text.into());
+                    ui.set_gen_text(gen_text.into());
+                    ui.set_soc_frac(soc_frac);
+                    ui.set_pv_meta(pv_meta.into());
+                    ui.set_load_meta(load_meta.into());
+                    ui.set_batt_meta(batt_meta.into());
+                    ui.set_gen_meta(gen_meta.into());
+                    ui.set_batt_remain_text(batt_remain.into());
+                    ui.set_solar_pill_text(solar_pill.into());
+                    ui.set_gen_pill_text(gen_pill.into());
+                    ui.set_batt_pill_text(batt_pill.into());
+                    ui.set_str1_text(str_texts[0].clone().into());
+                    ui.set_str2_text(str_texts[1].clone().into());
+                    ui.set_str3_text(str_texts[2].clone().into());
+                    ui.set_str4_text(str_texts[3].clone().into());
+                    ui.set_str1_frac(str_fracs[0]);
+                    ui.set_str2_frac(str_fracs[1]);
+                    ui.set_str3_frac(str_fracs[2]);
+                    ui.set_str4_frac(str_fracs[3]);
+                    ui.set_inv_name_text(s.inv_name.clone().into());
+                    ui.set_stat_out_text(stat_out.into());
+                    ui.set_stat_pv_text(stat_pv.into());
+                    ui.set_stat_batt_text(stat_batt.into());
+                    ui.set_stat_mppt_text(stat_mppt.into());
+                    ui.set_stat_extra_text(stat_extra.into());
+                    ui.set_core_frac(core_frac);
+                    ui.set_status_text(status.into());
+                    ui.set_clock_text(clock.into());
+                    ui.set_pv_active(pv_active);
+                    ui.set_batt_charging(batt_charging);
+                    ui.set_batt_discharging(batt_discharging);
+                    ui.set_gen_running(gen_running);
+                    ui.set_load_active(load_active);
+                });
             } else {
-                None
-            };
-            let weak = ui_weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                let Some(ui) = weak.upgrade() else {
-                    return;
-                };
-                if let Some(c) = &chart {
-                    apply_chart_update(&ui, c);
-                }
-                ui.set_pv_text(pv_text.into());
-                ui.set_load_text(load_text.into());
-                ui.set_batt_text(batt_text.into());
-                ui.set_gen_text(gen_text.into());
-                ui.set_soc_frac(soc_frac);
-                ui.set_pv_meta(pv_meta.into());
-                ui.set_load_meta(load_meta.into());
-                ui.set_batt_meta(batt_meta.into());
-                ui.set_gen_meta(gen_meta.into());
-                ui.set_batt_remain_text(batt_remain.into());
-                ui.set_solar_pill_text(solar_pill.into());
-                ui.set_gen_pill_text(gen_pill.into());
-                ui.set_batt_pill_text(batt_pill.into());
-                ui.set_str1_text(str_texts[0].clone().into());
-                ui.set_str2_text(str_texts[1].clone().into());
-                ui.set_str3_text(str_texts[2].clone().into());
-                ui.set_str4_text(str_texts[3].clone().into());
-                ui.set_str1_frac(str_fracs[0]);
-                ui.set_str2_frac(str_fracs[1]);
-                ui.set_str3_frac(str_fracs[2]);
-                ui.set_str4_frac(str_fracs[3]);
-                ui.set_inv_name_text(s.inv_name.clone().into());
-                ui.set_stat_out_text(stat_out.into());
-                ui.set_stat_pv_text(stat_pv.into());
-                ui.set_stat_batt_text(stat_batt.into());
-                ui.set_stat_mppt_text(stat_mppt.into());
-                ui.set_stat_extra_text(stat_extra.into());
-                ui.set_core_frac(core_frac);
-                ui.set_status_text(status.into());
-                ui.set_clock_text(clock.into());
-                ui.set_pv_active(pv_active);
-                ui.set_batt_charging(batt_charging);
-                ui.set_batt_discharging(batt_discharging);
-                ui.set_gen_running(gen_running);
-                ui.set_load_active(load_active);
-            });
-        } else {
-            let clock2 = clock.clone();
-            let weak = ui_weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak.upgrade() {
-                    ui.set_clock_text(clock2.into());
-                    ui.set_status_text(
-                        "Waiting for telemetry… (is the daemon running?)".into(),
-                    );
-                }
-            });
-        }
-        std::thread::sleep(Duration::from_secs(3));
+                let clock2 = clock.clone();
+                let weak = ui_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_clock_text(clock2.into());
+                        ui.set_status_text(
+                            "Waiting for telemetry… (is the daemon running?)".into(),
+                        );
+                    }
+                });
+            }
+            std::thread::sleep(Duration::from_secs(3));
         }
     });
 

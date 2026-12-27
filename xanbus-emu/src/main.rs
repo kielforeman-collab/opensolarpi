@@ -304,9 +304,11 @@ mod linux {
         }
 
         pub fn send(&mut self, frame: &Frame) -> io::Result<()> {
-            let mut raw = CanFrame::default();
-            raw.can_id = frame.id | CAN_EFF_FLAG;
-            raw.len = frame.data.len() as u8;
+            let mut raw = CanFrame {
+                can_id: frame.id | CAN_EFF_FLAG,
+                len: frame.data.len() as u8,
+                ..CanFrame::default()
+            };
             raw.data[..frame.data.len()].copy_from_slice(&frame.data);
             // SAFETY: raw valid can_frame; fd is the bound CAN socket.
             let n = unsafe {

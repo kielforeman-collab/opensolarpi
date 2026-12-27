@@ -18,6 +18,10 @@ use tokio_serial::SerialPortBuilderExt;
 /// VE.Direct text protocol baud rate (8N1, no flow control).
 pub const VEDIRECT_BAUD_RATE: u32 = 19200;
 
+/// Latest complete block published by the reader task: when it
+/// arrived plus the raw bytes (shared, never copied per reader).
+pub type LatestBlock = Option<(Instant, Arc<Vec<u8>>)>;
+
 /// A VE.Direct block is ~200 bytes and arrives about once a second; anything
 /// much larger without a checksum line is stale/garbled stream data.
 const MAX_BUFFER_BYTES: usize = 4096;
@@ -127,7 +131,7 @@ where
 /// Reconnects with backoff on EOF/error. Hardware-unverified.
 pub struct VeDirectReader {
     port: String,
-    latest: tokio::sync::watch::Receiver<Option<(Instant, Arc<Vec<u8>>)>>,
+    latest: tokio::sync::watch::Receiver<LatestBlock>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -182,7 +186,7 @@ impl VeDirectReader {
 /// Read side of [`VeDirectReader`]; cheap to clone, holds no task.
 #[derive(Clone)]
 pub struct VeDirectHandle {
-    latest: tokio::sync::watch::Receiver<Option<(Instant, Arc<Vec<u8>>)>>,
+    latest: tokio::sync::watch::Receiver<LatestBlock>,
 }
 
 impl VeDirectHandle {
@@ -224,7 +228,7 @@ impl Drop for VeDirectReader {
 /// over the byte source so tests drive it with an in-memory duplex.
 pub async fn pump_vedirect_blocks<R>(
     mut stream: R,
-    tx: &tokio::sync::watch::Sender<Option<(Instant, Arc<Vec<u8>>)>>,
+    tx: &tokio::sync::watch::Sender<LatestBlock>,
 ) -> Result<()>
 where
     R: AsyncReadExt + Unpin,

@@ -67,16 +67,27 @@ pub fn run_command_timeout(
         .spawn()?;
     let mut out_pipe = child.stdout.take().expect("stdout piped");
     let mut err_pipe = child.stderr.take().expect("stderr piped");
-    let out_thread = std::thread::spawn(move || {
+    // Reader threads report over a channel so collecting output is
+    // bounded too: joining them directly hangs forever when a
+    // grandchild inherits the pipe and outlives the killed child
+    // (observed wedging `tailscale status` detection on CI runners,
+    // which then hung the tokio runtime drop in tests).
+    let (out_tx, out_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = out_pipe.read_to_end(&mut buf);
-        buf
+        let _ = out_tx.send(buf);
     });
-    let err_thread = std::thread::spawn(move || {
+    let (err_tx, err_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = err_pipe.read_to_end(&mut buf);
-        buf
+        let _ = err_tx.send(buf);
     });
+    let collect = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
+        rx.recv_timeout(Duration::from_millis(500))
+            .unwrap_or_default()
+    };
     let deadline = std::time::Instant::now() + timeout;
     let status = loop {
         match child.try_wait()? {
@@ -84,8 +95,6 @@ pub fn run_command_timeout(
             None if std::time::Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = out_thread.join();
-                let _ = err_thread.join();
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     format!("{program} timed out after {timeout:?}"),
@@ -96,8 +105,8 @@ pub fn run_command_timeout(
     };
     Ok(std::process::Output {
         status,
-        stdout: out_thread.join().unwrap_or_default(),
-        stderr: err_thread.join().unwrap_or_default(),
+        stdout: collect(out_rx),
+        stderr: collect(err_rx),
     })
 }
 
@@ -171,6 +180,17 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
         let out = run_command_timeout("true", &[], Duration::from_secs(5)).unwrap();
         assert!(out.status.success());
+        // A grandchild inheriting stdout must not wedge collection
+        // after the direct child is killed at the deadline.
+        let started = std::time::Instant::now();
+        let err = run_command_timeout(
+            "sh",
+            &["-c", "sleep 30 & echo hi; sleep 30"],
+            Duration::from_millis(200),
+        )
+        .expect_err("wedged child with grandchild must time out");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

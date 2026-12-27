@@ -41,10 +41,10 @@
 //! The brand modules below carry only what the YAML does not: display
 //! strings, slave ids, transport quirks and provenance docs.
 
-pub mod sunon12;
 pub mod eg4;
 pub mod ruixu;
 pub mod schneider;
+pub mod sunon12;
 pub mod victron;
 
 pub use open_solar_esp32_profiles::{

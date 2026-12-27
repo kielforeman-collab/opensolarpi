@@ -142,7 +142,7 @@ fn listen_process_running() -> bool {
             .filter_map(|p| std::str::from_utf8(p).ok())
             .filter(|p| !p.is_empty())
             .collect();
-        args.iter().any(|a| a.contains("opensolarpi-voice")) && args.iter().any(|a| *a == "listen")
+        args.iter().any(|a| a.contains("opensolarpi-voice")) && args.contains(&"listen")
     })
 }
 

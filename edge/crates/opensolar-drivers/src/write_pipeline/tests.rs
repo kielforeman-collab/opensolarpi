@@ -1,3 +1,6 @@
+// Test setup mutates a Default config field by field for readability.
+#![allow(clippy::field_reassign_with_default)]
+
 #[allow(unused_imports)]
 use super::*;
 

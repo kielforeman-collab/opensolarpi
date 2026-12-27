@@ -1,0 +1,42 @@
+name: Setup Rust build-speed stack
+description: >
+  mold linker + sccache + rust-cache, shared by every Rust CI job.
+  All three are best-effort speedups: if mold is unavailable the build
+  falls back to the default linker. The caller must run
+  actions/checkout and dtolnay/rust-toolchain first (this is a local
+  composite action, so the checkout must exist before it can load).
+
+inputs:
+  cache-workspaces:
+    description: rust-cache `workspaces` input (one workspace per line)
+    required: false
+    default: '.'
+  cache-shared-key:
+    description: rust-cache `shared-key` input (separates per-crate caches)
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Install mold linker
+      shell: bash
+      run: |
+        if command -v mold >/dev/null 2>&1; then
+          echo "mold already installed"
+        elif sudo apt-get update -qq && sudo apt-get install -y -qq mold; then
+          echo "mold installed"
+        else
+          echo "mold unavailable — falling back to the default linker"
+        fi
+        if command -v mold >/dev/null 2>&1; then
+          echo 'RUSTFLAGS=-C link-arg=-fuse-ld=mold' >> "$GITHUB_ENV"
+        fi
+
+    - name: Enable sccache
+      uses: mozilla-actions/sccache-action@v0.0.11
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: ${{ inputs.cache-workspaces }}
+        shared-key: ${{ inputs.cache-shared-key }}

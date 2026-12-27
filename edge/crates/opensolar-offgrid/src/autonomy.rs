@@ -58,7 +58,8 @@ pub fn compute_autonomy_forecast(
     let avg_load_w = if !history.is_empty() {
         history.iter().map(|h| h.load_w.max(0.0)).sum::<f64>() / history.len() as f64
     } else {
-        snap.map(|s| s.totals.load_power_w.max(350.0)).unwrap_or(1100.0)
+        snap.map(|s| s.totals.load_power_w.max(350.0))
+            .unwrap_or(1100.0)
     };
     let avg_load_kw = (avg_load_w / 1000.0).max(0.2);
 
@@ -190,7 +191,8 @@ pub fn evaluate_offgrid_diagnostics(
             category: "battery".into(),
             severity: "critical".into(),
             title: format!("High 24h Cell Imbalance ({max_delta:.0} mV peak)"),
-            detail: "Inspect pack connections and schedule a controlled 55.6V top-balance cycle.".into(),
+            detail: "Inspect pack connections and schedule a controlled 55.6V top-balance cycle."
+                .into(),
         });
     } else if max_delta >= 60.0 {
         findings.push(DiagnosticFinding {
@@ -203,7 +205,9 @@ pub fn evaluate_offgrid_diagnostics(
         findings.push(DiagnosticFinding {
             category: "battery".into(),
             severity: "ok".into(),
-            title: format!("LiFePO4 Cell Balance Healthy ({avg_delta:.0} mV avg, {max_delta:.0} mV max)"),
+            title: format!(
+                "LiFePO4 Cell Balance Healthy ({avg_delta:.0} mV avg, {max_delta:.0} mV max)"
+            ),
             detail: format!("Estimated surge sag: {sag_mv_per_100a:.1} mV/cell per 100A."),
         });
     }
@@ -212,11 +216,7 @@ pub fn evaluate_offgrid_diagnostics(
     if let Some(s) = snap {
         for inv in &s.inverters {
             if inv.mppts.len() >= 2 {
-                let max_pv = inv
-                    .mppts
-                    .iter()
-                    .map(|p| p.power_w)
-                    .fold(0.0_f64, f64::max);
+                let max_pv = inv.mppts.iter().map(|p| p.power_w).fold(0.0_f64, f64::max);
                 if max_pv >= 1200.0 {
                     for st in &inv.mppts {
                         if st.power_w < max_pv * 0.45 && st.voltage_v < 80.0 {
@@ -292,7 +292,9 @@ pub fn evaluate_offgrid_diagnostics(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opensolar_core::{BatteryBankMetrics, InverterMetrics, MpptReading, SystemMetrics, TotalsMetrics};
+    use opensolar_core::{
+        BatteryBankMetrics, InverterMetrics, MpptReading, SystemMetrics, TotalsMetrics,
+    };
 
     #[test]
     fn autonomy_and_diagnostics_detect_mppt_dropoff_and_high_imbalance() {
@@ -315,8 +317,18 @@ mod tests {
                 online: true,
                 inverter_temp_c: 68.0,
                 mppts: vec![
-                    MpptReading { index: 1, voltage_v: 340.0, current_a: 8.0, power_w: 2720.0 },
-                    MpptReading { index: 2, voltage_v: 12.0, current_a: 0.0, power_w: 0.0 },
+                    MpptReading {
+                        index: 1,
+                        voltage_v: 340.0,
+                        current_a: 8.0,
+                        power_w: 2720.0,
+                    },
+                    MpptReading {
+                        index: 2,
+                        voltage_v: 12.0,
+                        current_a: 0.0,
+                        power_w: 0.0,
+                    },
                 ],
                 ..Default::default()
             }],
@@ -335,8 +347,17 @@ mod tests {
 
         let diag = evaluate_offgrid_diagnostics(Some(&snap), &[], Utc::now());
         assert_eq!(diag.overall_health, "critical");
-        assert!(diag.findings.iter().any(|f| f.category == "mppt" && f.severity == "warning"));
-        assert!(diag.findings.iter().any(|f| f.category == "thermal" && f.severity == "critical"));
-        assert!(diag.findings.iter().any(|f| f.category == "battery" && f.severity == "critical"));
+        assert!(diag
+            .findings
+            .iter()
+            .any(|f| f.category == "mppt" && f.severity == "warning"));
+        assert!(diag
+            .findings
+            .iter()
+            .any(|f| f.category == "thermal" && f.severity == "critical"));
+        assert!(diag
+            .findings
+            .iter()
+            .any(|f| f.category == "battery" && f.severity == "critical"));
     }
 }

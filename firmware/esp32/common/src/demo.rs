@@ -157,8 +157,7 @@ fn shape(s: &mut m::SystemState, sel: &BrandSelection, day: &DemoDay) {
     let inv = sel.inverter_profile();
     let batt = sel.battery_profile();
     let addrs = inv.inverter;
-    let has =
-        |f: fn(&crate::batteries::InverterAddrs) -> Option<u16>| addrs.and_then(|a| f(a)).is_some();
+    let has = |f: fn(&crate::batteries::InverterAddrs) -> Option<u16>| addrs.and_then(f).is_some();
 
     // --- inverter domain headlines ---
     s.solar_kw = has(|a| a.solar_power).then_some(day.solar_kw);
@@ -840,7 +839,7 @@ mod tests {
     fn switching_selection_reshapes_demo_without_touching_settings() {
         let mut s = sample_state_for(&BrandSelection::default());
         tick_demo(&mut s, 120.0);
-        let net_before = s.net.clone();
+        let net_before = s.net;
         let mqtt_host = s.mqtt.host.clone();
         let sel = BrandSelection::from_keys(Some("sunon12"), Some("eg4"));
         apply_demo_selection(&mut s, &sel);

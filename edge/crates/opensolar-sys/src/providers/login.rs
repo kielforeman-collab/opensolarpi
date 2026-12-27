@@ -109,6 +109,26 @@ pub async fn connect_tailscale_async(
         command_hint: None,
     })
 }
+/// Kill a child and reap it by polling `try_wait`, bounded at 5 s.
+///
+/// Deliberately not `child.kill().await` / `child.wait().await`:
+/// tokio's SIGCHLD-driven wait hung indefinitely on CI runners
+/// (cancel() never returned and even the caller's 10 s timeout
+/// never fired — Phase 3.1 gate investigation, checkpoints showed
+/// the hang inside `kill().await`). Polling try_wait is the same
+/// mechanism the watchdog already uses successfully.
+pub(super) async fn kill_child_bounded(child: &mut tokio::process::Child) {
+    let _ = child.start_kill();
+    for _ in 0..50 {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) => {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
 impl TailscaleLoginManager {
     pub fn new() -> Self {
         Self::default()
@@ -440,8 +460,7 @@ impl TailscaleLoginManager {
             }
             if tokio::time::Instant::now() >= deadline {
                 if let Some(mut child) = self.child.lock().await.take() {
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
+                    kill_child_bounded(&mut child).await;
                 }
                 break WaitOutcome::TimedOut;
             }
@@ -540,8 +559,7 @@ impl TailscaleLoginManager {
     pub async fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
         if let Some(mut child) = self.child.lock().await.take() {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            kill_child_bounded(&mut child).await;
         }
         self.update_session(|s| {
             s.phase = TailscaleLoginPhase::Cancelled;

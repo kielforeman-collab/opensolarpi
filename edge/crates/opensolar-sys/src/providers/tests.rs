@@ -83,6 +83,15 @@ pub(super) fn status_json_expiring_soon_warns() {
     assert_eq!(st.key_expires_in_days, Some(5));
     assert!(st.key_expiry_warning);
 }
+/// The two login tests each spawn a mock `up` child and wait on it
+/// from separate tokio runtimes (one per #[tokio::test], run in
+/// parallel by the harness). Tokio's SIGCHLD driver is process-global,
+/// so parallel runtimes can steal each other's child-exit wakeup and
+/// hang `wait()` indefinitely (observed on CI: one of the pair hung
+/// in 3 of 4 runs while passing locally). Serialize them.
+#[cfg(unix)]
+static LOGIN_TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Mock `tailscale`: `version` succeeds, `up` records its pid and
 /// sleeps like a login awaiting approval. Returns (manager, pid file).
 #[cfg(unix)]
@@ -144,6 +153,7 @@ pub(super) async fn wait_mock_pids(pids: &std::path::Path, want: usize) -> Vec<i
 #[cfg(unix)]
 #[tokio::test]
 pub(super) async fn double_start_returns_existing_session_without_duplicate_child() {
+    let _serial = LOGIN_TEST_SERIAL.lock().await;
     let (mgr, pids) = mock_login_manager("double");
     let first = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -170,7 +180,9 @@ pub(super) async fn double_start_returns_existing_session_without_duplicate_chil
         1,
         "exactly one `up` child"
     );
-    mgr.cancel().await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), mgr.cancel())
+        .await
+        .expect("cancel must not deadlock");
 }
 /// Regression (1.1): cancel() must actually kill the `up` child.
 /// The watchdog used to take the child out of the slot, so cancel
@@ -178,8 +190,14 @@ pub(super) async fn double_start_returns_existing_session_without_duplicate_chil
 #[cfg(unix)]
 #[tokio::test]
 pub(super) async fn cancel_kills_login_child() {
+    let _serial = LOGIN_TEST_SERIAL.lock().await;
     let (mgr, pids) = mock_login_manager("cancel");
-    mgr.start("pi", None, false).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        mgr.start("pi", None, false),
+    )
+    .await
+    .expect("start must not deadlock");
     let pid = wait_mock_pids(&pids, 1).await[0];
     // Alive before cancel (signal 0 probe).
     assert!(Command::new("kill")
@@ -187,7 +205,9 @@ pub(super) async fn cancel_kills_login_child() {
         .status()
         .unwrap()
         .success());
-    mgr.cancel().await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), mgr.cancel())
+        .await
+        .expect("cancel must not deadlock");
     assert!(mgr.child.lock().await.is_none());
     assert_eq!(mgr.status().phase, TailscaleLoginPhase::Cancelled);
     // Dead after cancel: poll briefly for reaping.

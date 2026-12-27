@@ -35,7 +35,10 @@ pub fn discover_serial_ports() -> Vec<DiscoveredSerialPort> {
     if let Ok(entries) = std::fs::read_dir("/dev") {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("ttyUSB") || name.starts_with("ttyACM") || name.starts_with("ttyAMA") {
+            if name.starts_with("ttyUSB")
+                || name.starts_with("ttyACM")
+                || name.starts_with("ttyAMA")
+            {
                 let full = format!("/dev/{name}");
                 if !results.iter().any(|r| r.path == full) {
                     results.push(DiscoveredSerialPort {

@@ -47,28 +47,25 @@ pub fn dispatch_gpio_pin(pin_str: &str, energized: bool) -> bool {
             let _ = prev.kill();
             let _ = prev.wait();
         }
-        match std::process::Command::new("gpioset")
+        if let Ok(mut child) = std::process::Command::new("gpioset")
             .args(["gpiochip0", &format!("{pin}={val}")])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
         {
-            Ok(mut child) => {
-                // Give gpioset a moment to fail fast (bad chip/pin,
-                // permission) vs settle into holding the line (v2)
-                // or exit cleanly after setting it (v1).
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                match child.try_wait() {
-                    Ok(None) => {
-                        holders.insert(pin, child);
-                        return true;
-                    }
-                    Ok(Some(st)) if st.success() => return true,
-                    _ => {}
+            // Give gpioset a moment to fail fast (bad chip/pin,
+            // permission) vs settle into holding the line (v2)
+            // or exit cleanly after setting it (v1).
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            match child.try_wait() {
+                Ok(None) => {
+                    holders.insert(pin, child);
+                    return true;
                 }
+                Ok(Some(st)) if st.success() => return true,
+                _ => {}
             }
-            Err(_) => {}
         }
     }
     let sysfs = format!("/sys/class/gpio/gpio{pin}/value");

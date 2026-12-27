@@ -536,7 +536,6 @@ async fn run_set(
 /// GitHub repo secret (set once from `oscli ota keygen` output); the public
 /// key is public and baked into release builds from
 /// `deploy/ota-mldsa87-public-key.hex`.
-
 fn resolve_ota_seed(
     seed_hex: Option<&str>,
     seed_file: Option<&std::path::Path>,

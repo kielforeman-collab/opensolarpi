@@ -515,6 +515,7 @@ pub async fn actuate_circuit_relay(relay_kind: &str, endpoint: &str, energized: 
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)] // test setup mutates Default configs
 mod tests {
     use super::*;
     use chrono::Duration;

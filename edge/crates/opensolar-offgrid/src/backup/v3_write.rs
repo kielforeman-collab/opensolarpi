@@ -177,7 +177,7 @@ pub(super) fn write_backup_v3(
 
     let tag = mac.finalize().into_bytes();
     out.write_all(&tag)?;
-    hasher.update(&tag);
+    hasher.update(tag);
     written += tag.len() as u64;
     out.flush()?;
     out.sync_all()?;
