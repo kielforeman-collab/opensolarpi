@@ -20,13 +20,21 @@ mod execute;
 mod read_write;
 mod scan;
 mod server;
+#[allow(unused_imports)]
 pub use pool::*;
+#[allow(unused_imports)]
 pub use errors::*;
+#[allow(unused_imports)]
 pub use circuit::*;
+#[allow(unused_imports)]
 pub use transport::*;
+#[allow(unused_imports)]
 pub use execute::*;
+#[allow(unused_imports)]
 pub use read_write::*;
+#[allow(unused_imports)]
 pub use scan::*;
+#[allow(unused_imports)]
 pub use server::*;
 #[cfg(test)]
 #[allow(unused_imports)]
