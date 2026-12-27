@@ -1,0 +1,467 @@
+/* Battery ring card */
+.batt-body {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  padding: 14px 18px 6px;
+}
+
+.ring {
+  position: relative;
+  width: 128px;
+  height: 128px;
+  flex: 0 0 128px;
+}
+
+.ring .center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.ring .pct {
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.ring .cap {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+.batt-stats {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 14px;
+}
+
+.stat .l {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.stat .v {
+  font-size: 16.5px;
+  font-weight: 600;
+  margin-top: 1px;
+}
+
+.stat .v small {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.batt-bar {
+  height: 8px;
+  border-radius: 99px;
+  background: var(--surface-elevated);
+  overflow: hidden;
+  margin: 12px 18px 4px;
+}
+
+.batt-bar i {
+  display: block;
+  height: 100%;
+  background: var(--battery);
+  border-radius: 99px;
+}
+
+.batt-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 18px 15px;
+  font-size: 12px;
+  color: var(--text-muted);
+  flex-wrap: wrap;
+}
+
+/* Mini summary cards (inverter / generator / load-shed) */
+.mini {
+  padding: 15px 17px 16px;
+}
+
+.mini .top {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+
+.mini-ic {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+  flex: 0 0 40px;
+  color: var(--text-muted);
+}
+
+.mini h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.mini .sub {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.mini .big {
+  font-size: 22px;
+  font-weight: 600;
+  margin-top: 12px;
+  line-height: 1.1;
+}
+
+.mini .big small {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.mini .rows {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.mini .rows .r {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--text-muted);
+}
+
+.mini .rows .r b {
+  color: var(--text);
+  font-weight: 600;
+  text-align: right;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 99px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.chip.ok {
+  background: var(--battery-soft);
+  color: var(--battery);
+}
+
+.chip.warn {
+  background: var(--solar-soft);
+  color: var(--solar);
+}
+
+.chip.off {
+  background: var(--surface-elevated);
+  color: var(--text-muted);
+}
+
+.chip.bad {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 0;
+  border-top: 1px solid var(--border);
+}
+
+.toggle-row:first-of-type {
+  border-top: 0;
+}
+
+.toggle-row .tx {
+  flex: 1;
+  min-width: 0;
+}
+
+.toggle-row .tx b {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.toggle-row .tx span {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Devices list + events list (Overview grid-2b, Alerts view) */
+.list {
+  padding: 6px 8px 10px;
+}
+
+.list .item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  width: 100%;
+  text-align: left;
+  min-height: 48px;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  color: var(--text);
+  font-family: inherit;
+}
+
+.list .item:hover {
+  background: var(--surface-elevated);
+}
+
+.list .item .ic {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+  flex: 0 0 36px;
+  color: var(--text-muted);
+}
+
+.list .item .tx {
+  flex: 1;
+  min-width: 0;
+}
+
+.list .item .tx b {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.list .item .tx span {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.list .item .end {
+  text-align: right;
+}
+
+.list .item .end b {
+  display: block;
+  font-size: 13.5px;
+}
+
+.list .item .end span {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.events {
+  padding: 8px 18px 14px;
+  display: flex;
+  flex-direction: column;
+}
+
+.event {
+  display: flex;
+  gap: 11px;
+  padding: 9px 0;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+  align-items: flex-start;
+}
+
+.event:first-child {
+  border-top: 0;
+}
+
+.event .dot {
+  margin-top: 6px;
+}
+
+.event .when {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  padding-left: 10px;
+}
+
+.event p {
+  margin: 0;
+}
+
+.event p span {
+  color: var(--text-muted);
+}
+
+.event .btn {
+  flex: 0 0 auto;
+  align-self: center;
+}
+
+/* Bottom nav (mobile, ≤900px) */
+.bottomnav {
+  display: none;
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+}
+
+.bottomnav .row {
+  display: grid;
+  /* Four most-used destinations + Menu (hamburger). */
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.bottomnav button {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 7px 4px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  min-height: 52px;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+  position: relative;
+}
+
+.bottomnav button svg {
+  width: 20px;
+  height: 20px;
+}
+
+.bottomnav button.active {
+  color: var(--solar);
+  background: var(--solar-soft);
+}
+
+.bottomnav .badge {
+  position: absolute;
+  top: 2px;
+  right: calc(50% - 22px);
+}
+
+/* Hamburger drawer (mobile only): full desktop menu above the bottom
+   bar. Rendered only while open; hidden outright above 900px so a
+   resize/rotate to desktop can never strand it over the sidebar. */
+.menu-backdrop,
+.mobile-menu {
+  display: none;
+}
+@media (max-width: 900px) {
+  .menu-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 28;
+    background: rgba(0, 0, 0, 0.45);
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+  }
+  .mobile-menu {
+    display: block;
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: calc(72px + env(safe-area-inset-bottom));
+    z-index: 29;
+    max-height: min(70dvh, 560px);
+    overflow-y: auto;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.28);
+    padding: 10px;
+  }
+  .mobile-menu .navlabel {
+    padding: 10px 10px 4px;
+  }
+  .mobile-menu .menu-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    min-height: 48px;
+    padding: 10px;
+    border: 0;
+    border-radius: 10px;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+  }
+  .mobile-menu .menu-row.active {
+    color: var(--solar);
+    background: var(--solar-soft);
+  }
+  .mobile-menu .menu-info {
+    cursor: default;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+  .mobile-menu .menu-sub {
+    display: block;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+  .mobile-menu .menu-foot {
+    padding: 10px;
+    font-size: 11.5px;
+    color: var(--text-faint);
+  }
+}
+

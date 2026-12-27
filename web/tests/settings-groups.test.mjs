@@ -15,6 +15,12 @@ import {
 } from './.compiled/themes/index.js';
 
 const webDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// Phase 2.2 split: Settings shell + settings/* group components.
+const settingsSrc = () =>
+  fs.readdirSync(path.join(webDir, 'src/lib/components/settings'))
+    .map((f) => fs.readFileSync(path.join(webDir, 'src/lib/components/settings', f), 'utf8'))
+    .join('\n') +
+  fs.readFileSync(path.join(webDir, 'src/lib/components/Settings.svelte'), 'utf8');
 
 test('exactly 8 groups, setup order, off-grid first, security last', () => {
   assert.deepEqual(
@@ -84,10 +90,7 @@ test('saved theme preferences migrate, never reset', () => {
 test('theme switcher lives in Settings only, not the title bar', () => {
   const app = fs.readFileSync(path.join(webDir, 'src/App.svelte'), 'utf8');
   assert.ok(!app.includes('ThemePicker'), 'App.svelte must not render the theme switcher');
-  const settings = fs.readFileSync(
-    path.join(webDir, 'src/lib/components/Settings.svelte'),
-    'utf8'
-  );
+  const settings = settingsSrc();
   assert.ok(settings.includes('<ThemePicker'));
 });
 
@@ -118,8 +121,7 @@ test('settings filter finds fields and jumps to their group', () => {
 });
 
 test('filter index labels all exist in Settings.svelte (no drift)', () => {
-  const src = fs.readFileSync(path.join(webDir, 'src/lib/components/Settings.svelte'), 'utf8')
-    .replaceAll('&amp;', '&');
+  const src = settingsSrc().replaceAll('&amp;', '&');
   for (const f of SETTINGS_FIELD_INDEX) {
     assert.ok(src.includes(f.label), `stale filter label: ${f.label}`);
     if (f.fieldId) assert.ok(src.includes(`id="${f.fieldId}"`), `stale field id: ${f.fieldId}`);
@@ -127,7 +129,7 @@ test('filter index labels all exist in Settings.svelte (no drift)', () => {
 });
 
 test('list nav with value summaries, phone detail, power sub-nav', () => {
-  const src = fs.readFileSync(path.join(webDir, 'src/lib/components/Settings.svelte'), 'utf8');
+  const src = settingsSrc();
   assert.ok(src.includes('settings-nav-row') && src.includes('groupSummary(g.id)'));
   assert.ok(src.includes('settings-back') && src.includes('mobileDetail'));
   assert.ok(src.includes('settings-subnav') && src.includes('panel-battery'));
@@ -135,19 +137,22 @@ test('list nav with value summaries, phone detail, power sub-nav', () => {
 });
 
 test('every number input carries min and max', () => {
-  const src = fs.readFileSync(path.join(webDir, 'src/lib/components/Settings.svelte'), 'utf8');
+  const src = settingsSrc();
   const nums = src.match(/<input[^>]*type="number"[^>]*>/g) ?? [];
   assert.equal(nums.length, 62);
   for (const n of nums) assert.ok(n.includes('min=') && n.includes('max='), n);
 });
 
 test('reset uses daemon defaults, danger zoned, link rows present', () => {
-  const src = fs.readFileSync(path.join(webDir, 'src/lib/components/Settings.svelte'), 'utf8');
+  const src = settingsSrc();
   assert.ok(src.includes('fetchConfigDefaults') && src.includes('dangerArmed'));
-  assert.ok((src.match(/to defaults/g) ?? []).length >= 9);
+  assert.ok((src.match(/<ResetButton/g) ?? []).length >= 9);
+  assert.ok(src.includes('to defaults'));
   assert.ok(src.includes('danger-zone'));
   assert.ok(src.includes("onShowView?.('settings', 'remote')"));
   assert.ok(src.includes("onShowView?.('settings', 'ecosystem')"));
-  const api = fs.readFileSync(path.join(webDir, 'src/lib/api.ts'), 'utf8');
+  const api = fs.readdirSync(path.join(webDir, 'src/lib/api'))
+    .map((f) => fs.readFileSync(path.join(webDir, 'src/lib/api', f), 'utf8'))
+    .join('\n');
   assert.ok(api.includes('/api/v1/config/defaults'));
 });

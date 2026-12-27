@@ -80,7 +80,9 @@ test('leak and animation guards stay in place', () => {
   assert.ok(read('src/lib/components/SoundToggle.svelte').includes('$effect(() => soundEnabled.subscribe'));
   assert.ok(read('src/lib/components/QrScanner.svelte').includes('destroyed'));
   assert.ok(!read('src/lib/components/CellChart.svelte').includes('transition: height'));
-  assert.ok(!read('src/app.css').includes('box-shadow: 0 0 0 6px'));
+  const css = fs.readdirSync(path.join(webDir, 'src/styles'))
+    .map((f) => read(path.join('src/styles', f))).join('\n');
+  assert.ok(!css.includes('box-shadow: 0 0 0 6px'));
   const uplot = read('src/lib/components/UplotChart.svelte');
   assert.ok(!uplot.includes('let lastThemeId = $state'));
 });
