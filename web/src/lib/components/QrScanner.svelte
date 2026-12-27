@@ -21,6 +21,7 @@
 
   let readerId = 'osp-qr-reader';
   let scanner: { stop: () => Promise<void>; clear: () => void } | null = null;
+  let destroyed = false;
   let starting = $state(true);
   let error = $state<string | null>(null);
   let scanned = $state(false);
@@ -38,6 +39,7 @@
     }
     try {
       const { Html5Qrcode } = await import('html5-qrcode');
+      if (destroyed) return;
       const qr = new Html5Qrcode(readerId);
       scanner = qr as unknown as typeof scanner;
       await qr.start(
@@ -54,6 +56,9 @@
         }
       );
       starting = false;
+      // Unmounted while the camera was starting: stop immediately
+      // or the MediaStream tracks leak with the camera light on.
+      if (destroyed) await stop();
     } catch (e: any) {
       const msg = String(e?.message ?? e ?? 'Camera unavailable');
       const reason = /permission|denied|NotAllowed/i.test(msg)
@@ -68,22 +73,35 @@
   }
 
   async function stop() {
-    try {
-      await scanner?.stop();
-    } catch {
-      // already stopped
-    }
+    const s = scanner;
     scanner = null;
+    try {
+      await s?.stop();
+    } catch {
+      // already stopped / never fully started
+    }
+    try {
+      s?.clear();
+    } catch {
+      // reader element already gone
+    }
+    // Belt and braces: stop any track still attached to the video.
+    const video = document.querySelector<HTMLVideoElement>(`#${readerId} video`);
+    const stream = video?.srcObject as MediaStream | null;
+    stream?.getTracks().forEach((t) => t.stop());
+    if (video) video.srcObject = null;
   }
 
   $effect(() => {
     void start();
     return () => {
+      destroyed = true;
       void stop();
     };
   });
 
   onDestroy(() => {
+    destroyed = true;
     void stop();
   });
 </script>

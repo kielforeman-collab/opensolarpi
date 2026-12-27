@@ -205,13 +205,18 @@ fn run_voice_wav_once(binary: &str, args: &[String]) -> Result<(String, String),
 /// False on machines without ALSA (e.g. a desktop without it): the
 /// bar then says so plainly instead of failing silently.
 pub fn arecord_available() -> bool {
-    Command::new("arecord")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    // Cached: this runs on the UI thread at TALK tap; probing PATH
+    // with a fork+exec every tap is wasteful.
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        Command::new("arecord")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    })
 }
 
 /// Start capturing 16 kHz mono WAV to `wav_path`. The caller kills
@@ -239,16 +244,45 @@ pub fn spawn_arecord(wav_path: &PathBuf) -> Result<Child, String> {
         })
 }
 
-/// Play a reply WAV with `aplay`, detached. Best-effort: a missing
-/// player (or a failed spawn) is silent — the text reply still shows.
+/// Play a reply WAV with `aplay`. Best-effort: a missing player (or
+/// a failed spawn) is silent — the text reply still shows. The
+/// child is always reaped on a helper thread (Phase 1.4: the old
+/// detached spawn leaked a zombie per voice turn).
 pub fn play_wav_file(wav_path: &PathBuf) {
-    let _ = Command::new("aplay")
+    if let Ok(mut child) = Command::new("aplay")
         .arg("-q")
         .arg(wav_path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
+/// Play a reply WAV, then remove its temp directory — only after
+/// `aplay` has finished reading it. (The caller used to
+/// `remove_dir_all` immediately after the detached spawn, racing
+/// playback and leaking the zombie.)
+pub fn play_wav_file_and_cleanup(wav_path: &PathBuf, dir: &PathBuf) {
+    let wav_path = wav_path.clone();
+    let dir = dir.clone();
+    std::thread::spawn(move || {
+        if let Ok(mut child) = Command::new("aplay")
+            .arg("-q")
+            .arg(&wav_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    });
 }
 
 #[cfg(test)]

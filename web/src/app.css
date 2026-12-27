@@ -986,16 +986,25 @@ pre.codebox {
   animation: none;
 }
 
+/* Compositor-only pulse (transform/opacity). The old box-shadow
+   ring repainted on the Pi's software/VC4 GPU at 60 fps forever. */
 @keyframes livePulse {
-  0% {
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.45);
-  }
-  70% {
-    box-shadow: 0 0 0 6px transparent;
-  }
+  0%,
   100% {
-    box-shadow: 0 0 0 0 transparent;
+    transform: scale(1);
+    opacity: 1;
   }
+  50% {
+    transform: scale(1.45);
+    opacity: 0.55;
+  }
+}
+
+/* Hidden tab / screen-off kiosk: freeze every animation. */
+html.osp-hidden *,
+html.osp-hidden *::before,
+html.osp-hidden *::after {
+  animation-play-state: paused !important;
 }
 
 .alert-strip {

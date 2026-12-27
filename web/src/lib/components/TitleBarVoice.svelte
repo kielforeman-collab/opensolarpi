@@ -57,6 +57,9 @@
 
   async function pollStatus() {
     if (document.visibilityState !== 'visible') return;
+    // The bar is display:none at <=900px (app.css) — don't poll a
+    // status nobody can see.
+    if (window.matchMedia('(max-width: 900px)').matches) return;
     try {
       const s = await fetchVoiceStatus();
       listener = s.listening ? 'listening' : 'off';
@@ -149,15 +152,22 @@
     }
   }
 
+  const mobileMq = typeof window !== 'undefined' ? window.matchMedia('(max-width: 900px)') : null;
+  function onMqChange() {
+    if (!mobileMq?.matches) void pollStatus();
+  }
+
   onMount(() => {
     void pollStatus();
     pollTimer = setInterval(() => void pollStatus(), 20_000);
     document.addEventListener('visibilitychange', onVisibility);
+    mobileMq?.addEventListener('change', onMqChange);
   });
 
   onDestroy(() => {
     if (pollTimer) clearInterval(pollTimer);
     document.removeEventListener('visibilitychange', onVisibility);
+    mobileMq?.removeEventListener('change', onMqChange);
     recorder?.cancel();
   });
 </script>
@@ -230,8 +240,8 @@
     animation: tbv-pulse 1.2s ease-in-out infinite;
   }
   @keyframes tbv-pulse {
-    0%, 100% { box-shadow: 0 0 0 0 rgba(255, 90, 90, 0.35); }
-    50% { box-shadow: 0 0 0 5px rgba(255, 90, 90, 0); }
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.07); }
   }
   .tbv-dot {
     position: absolute;

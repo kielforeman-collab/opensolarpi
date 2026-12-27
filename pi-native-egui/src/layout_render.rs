@@ -419,9 +419,8 @@ fn draw_widget(
             crate::sound::play(lcars::SoundEvent::CardTap);
             outcome.nav = LayoutNav::SetTheme(next.id().to_string());
         }
-        let mut cycled = w.clone();
-        cycled.label = format!("THEME: {} — TAP TO CHANGE", cur.label().to_uppercase());
-        widgets::draw_button(p, ctx, &cycled, rect);
+        let label = format!("THEME: {} — TAP TO CHANGE", cur.label().to_uppercase());
+        widgets::draw_button_label(p, ctx, w, rect, &label);
         return;
     }
     match w.widget_type {

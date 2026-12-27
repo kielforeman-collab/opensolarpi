@@ -30,22 +30,34 @@
   let selectionStats = $state<RangeStats[] | null>(null);
 
   function buildData(pts: HistoryPoint[]): uPlot.AlignedData {
-    const ts = pts.map((p) => p.ts);
+    const n = pts.length;
+    const ts = new Array<number>(n);
     if (mode === 'power') {
-      return [
-        ts,
-        pts.map((p) => p.pv_w),
-        pts.map((p) => p.load_w),
-        pts.map((p) => p.battery_w),
-        pts.map((p) => p.grid_w)
-      ];
+      const pv = new Array<number>(n);
+      const load = new Array<number>(n);
+      const batt = new Array<number>(n);
+      const grid = new Array<number>(n);
+      for (let i = 0; i < n; i++) {
+        const p = pts[i];
+        ts[i] = p.ts;
+        pv[i] = p.pv_w;
+        load[i] = p.load_w;
+        batt[i] = p.battery_w;
+        grid[i] = p.grid_w;
+      }
+      return [ts, pv, load, batt, grid];
     }
-    return [
-      ts,
-      pts.map((p) => p.soc_pct),
-      pts.map((p) => p.battery_v),
-      pts.map((p) => p.cell_delta_mv)
-    ];
+    const soc = new Array<number>(n);
+    const volts = new Array<number>(n);
+    const delta = new Array<number>(n);
+    for (let i = 0; i < n; i++) {
+      const p = pts[i];
+      ts[i] = p.ts;
+      soc[i] = p.soc_pct;
+      volts[i] = p.battery_v;
+      delta[i] = p.cell_delta_mv;
+    }
+    return [ts, soc, volts, delta];
   }
 
   function computeRangeStats(u: uPlot) {
@@ -170,17 +182,27 @@
 
   onMount(() => {
     createChart();
+    let lastWidth = 0;
     resizeObserver = new ResizeObserver(() => {
       if (chart && container) {
         // Floor guards the hidden-container (0px) mount case; 240px
         // still fits the narrowest supported phone (320px viewport).
-        chart.setSize({ width: Math.max(container.clientWidth, 240), height: 290 });
+        const width = Math.max(container.clientWidth, 240);
+        if (width !== lastWidth) {
+          lastWidth = width;
+          chart.setSize({ width, height: 290 });
+        }
       }
     });
     resizeObserver.observe(container);
   });
 
-  let lastThemeId = $state<string | null>(null);
+  // Plain (non-reactive) on purpose: as $state it re-ran the effect
+  // below, building the chart twice and setData-ing a third time on
+  // every mount. Initialised to the mount theme so the first effect
+  // run is a no-op setData, not a rebuild.
+  // svelte-ignore state_referenced_locally
+  let lastThemeId: string | null = theme.id;
 
   $effect(() => {
     // Re-render when points, mode, or theme changes. A theme change

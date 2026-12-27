@@ -1,6 +1,7 @@
 //! Split out of `layout_render.rs` — moved verbatim.
 
 use super::lists::status_row_center;
+use super::lists::trapezoid_strips;
 use super::power_flow::enforce_vertical_gaps;
 use super::power_flow::flow_anim_offset;
 use super::power_flow::inverter_spec_lines;
@@ -574,4 +575,32 @@ fn elbow_inner_arc_stays_curved_at_all_scales() {
             }
         }
     }
+}
+
+#[test]
+fn trapezoid_strips_fill_non_convex_series() {
+    // Peak, deep dip, peak (y down): the dip segment must fill only
+    // under itself, not under the convex hull of the whole series.
+    let pts = vec![
+        Pos2::new(0.0, 10.0),
+        Pos2::new(10.0, 90.0),
+        Pos2::new(20.0, 10.0),
+    ];
+    let strips = trapezoid_strips(&pts, 100.0);
+    assert_eq!(strips.len(), 2);
+    assert_eq!(
+        strips[0],
+        [
+            Pos2::new(0.0, 10.0),
+            Pos2::new(10.0, 90.0),
+            Pos2::new(10.0, 100.0),
+            Pos2::new(0.0, 100.0),
+        ]
+    );
+    // A point under the dip but above the strip edge is outside;
+    // a point inside the strip is inside.
+    let polys: Vec<Vec<Pos2>> = strips.iter().map(|s| s.to_vec()).collect();
+    assert!(in_any(&polys, Pos2::new(5.0, 80.0)));
+    assert!(!in_any(&polys, Pos2::new(5.0, 20.0)));
+    assert!(trapezoid_strips(&pts[..1], 100.0).is_empty());
 }

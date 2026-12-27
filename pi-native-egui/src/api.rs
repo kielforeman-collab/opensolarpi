@@ -152,6 +152,11 @@ pub fn save_setup_done() {
 pub struct Api {
     pub base: String,
     pub token: Option<String>,
+    /// Persistent agent (Phase 1.4): keep-alive connection pooling
+    /// instead of top-level ureq::get/post building a fresh agent —
+    /// and a fresh TCP/TLS handshake — for every call. Cloning Api
+    /// shares the pool (ureq::Agent is an Arc inside).
+    agent: ureq::Agent,
 }
 
 // Not every endpoint is wired to a button yet (HDMI live-switch,
@@ -160,16 +165,19 @@ pub struct Api {
 #[allow(dead_code)]
 impl Api {
     pub fn new(base: String, token: Option<String>) -> Self {
-        Api { base, token }
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(3))
+            .build();
+        Api { base, token, agent }
     }
 
     fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
         let url = format!("{}{}", self.base, path);
         let mut req = match method {
-            "GET" => ureq::get(&url),
-            "POST" => ureq::post(&url),
-            "PUT" => ureq::put(&url),
-            "DELETE" => ureq::delete(&url),
+            "GET" => self.agent.get(&url),
+            "POST" => self.agent.post(&url),
+            "PUT" => self.agent.put(&url),
+            "DELETE" => self.agent.delete(&url),
             _ => return Err(format!("bad method {method}")),
         };
         if let Some(t) = &self.token {

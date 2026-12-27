@@ -112,23 +112,28 @@
         : null
   );
 
+  let totalsAt = 0;
+  let totalsCache: { pv: number | null; load: number | null } = { pv: null, load: null };
   async function pollHistory() {
+    if (document.hidden) return;
     try {
       const pts = await fetchHistory(1);
       const last = pts[pts.length - 1];
       if (!last) return;
-      let pvToday: number | null = null;
-      let loadToday: number | null = null;
-      try {
-        const t = await fetchTotals();
-        const today = t.days?.[t.days.length - 1];
-        if (today) {
-          pvToday = today.pv_kwh;
-          loadToday = today.load_kwh;
+      // Day totals change slowly — at most once a minute, not on
+      // every history poll.
+      if (Date.now() - totalsAt > 60_000) {
+        totalsAt = Date.now();
+        try {
+          const t = await fetchTotals();
+          const today = t.days?.[t.days.length - 1];
+          if (today) totalsCache = { pv: today.pv_kwh, load: today.load_kwh };
+        } catch {
+          // totals are best-effort in kiosk mode
         }
-      } catch {
-        // totals are best-effort in kiosk mode
       }
+      const pvToday = totalsCache.pv;
+      const loadToday = totalsCache.load;
       hist = {
         pvW: last.pv_w,
         loadW: last.load_w,
@@ -147,11 +152,15 @@
   }
 
   onMount(() => {
-    pollHistory();
+    // Logged-in kiosk rides the live stream; the history fallback
+    // poll runs only while there is no snapshot, pauses while the
+    // screen is hidden, and runs at 15 s (history step is 10 s).
+    if (!snap) pollHistory();
     pollTimer = setInterval(() => {
+      if (document.hidden) return;
       clock = new Date();
       if (!snap) pollHistory();
-    }, 5000);
+    }, 15_000);
   });
 
   onDestroy(() => {

@@ -24,7 +24,7 @@
           class="cell-bar"
           class:min={isMin}
           class:max={isMax}
-          style="height: {heightPct(mv)}%"
+          style="transform: scaleY({heightPct(mv) / 100})"
         ></div>
       </div>
       <span class="cell-idx mono">C{cellNum}</span>
@@ -62,8 +62,12 @@
   }
   .cell-bar {
     width: 100%;
+    height: 100%;
     background: var(--battery);
-    transition: height 280ms ease;
+    /* Compositor-only: animating height on 160 bars forced layout
+       + paint every frame on the Pi GPU. */
+    transform-origin: bottom;
+    transition: transform 280ms ease;
   }
   .cell-bar.min {
     background: var(--grid);

@@ -556,6 +556,9 @@ export function connectLiveStream(
   let closed = false;
   let ws: WebSocket | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  // Exponential backoff (2 s → 30 s cap): a logged-out kiosk whose
+  // stream is refused must not reconnect-storm the daemon forever.
+  let retryDelayMs = 2000;
 
   const connect = () => {
     if (closed) return;
@@ -563,7 +566,10 @@ export function connectLiveStream(
     const protocols = buildStreamWsProtocols();
     ws = protocols.length > 0 ? new WebSocket(url, protocols) : new WebSocket(url);
 
-    ws.onopen = () => onStatus(true);
+    ws.onopen = () => {
+      retryDelayMs = 2000;
+      onStatus(true);
+    };
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
@@ -577,7 +583,8 @@ export function connectLiveStream(
     ws.onclose = () => {
       onStatus(false);
       if (!closed) {
-        retryTimer = setTimeout(connect, 2000);
+        retryTimer = setTimeout(connect, retryDelayMs);
+        retryDelayMs = Math.min(retryDelayMs * 2, 30_000);
       }
     };
     ws.onerror = () => ws?.close();
