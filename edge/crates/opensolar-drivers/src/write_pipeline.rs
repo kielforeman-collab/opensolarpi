@@ -3,7 +3,7 @@ use opensolar_core::{
     AppConfig, DataType, DeviceConfig, DeviceProfile, DeviceSettingState, RegisterSpace,
     SettingBinding, WriteRequest, WriteResult, WriteSource, WriteStatus,
 };
-use opensolar_hal::{read_registers, write_holding_registers, BusArbitrator};
+use opensolar_hal::{is_modbus_exception, read_registers, write_holding_registers, BusArbitrator};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -142,26 +142,12 @@ impl WritePipeline {
                 || map_verified_by_scan
                 || cfg.control.allow_unverified_register_writes);
 
-        for s in &profile.settings {
-            let reg_count = register_width(s.data_type);
-            let current_value = {
-                // Acquire physical bus lock per Modbus transaction only so polling can interleave.
-                let _bus_guard = self.arbitrator.lock_bus(&dev.transport).await;
-                match read_registers(
-                    &dev.transport,
-                    RegisterSpace::Holding,
-                    s.address,
-                    reg_count,
-                    profile.transport_defaults.timeout_ms,
-                    profile.transport_defaults.inter_frame_delay_ms.min(20),
-                )
-                .await
-                {
-                    Ok((regs, _)) => decode_setting_value(s, &regs),
-                    Err(_) => None,
-                }
-            };
-
+        // Audit 2.4: coalesce settings reads across the declared
+        // settings_blocks (trimmed to the settings span) instead of
+        // one transaction per setting — EG4 goes 55 -> 6, RX-12K
+        // 12 -> 1. Bus lock is per transaction so polling interleaves.
+        let values = self.read_setting_values(dev, profile).await;
+        for (s, current_value) in profile.settings.iter().zip(values) {
             let current_label = current_value.and_then(|v| {
                 let raw_key = (v / s.scale).round() as i64;
                 if (0..=u16::MAX as i64).contains(&raw_key) {
@@ -214,6 +200,66 @@ impl WritePipeline {
         }
 
         out
+    }
+
+    /// Current value per setting, coalesced by covering block.
+    /// A span read that returns a Modbus exception (a hole register
+    /// inside the span) falls back to individual reads so one bad
+    /// address cannot blank the whole group; a transport failure
+    /// does not fall back (that would multiply timeouts — the HAL
+    /// circuit breaker bounds those instead).
+    async fn read_setting_values(
+        &self,
+        dev: &DeviceConfig,
+        profile: &DeviceProfile,
+    ) -> Vec<Option<f64>> {
+        let mut values: Vec<Option<f64>> = vec![None; profile.settings.len()];
+        for (start, count, idxs) in settings_read_groups(profile) {
+            let read = {
+                let _bus_guard = self.arbitrator.lock_bus(&dev.transport).await;
+                read_registers(
+                    &dev.transport,
+                    RegisterSpace::Holding,
+                    start,
+                    count,
+                    profile.transport_defaults.timeout_ms,
+                    profile.transport_defaults.inter_frame_delay_ms.min(20),
+                )
+                .await
+            };
+            match read {
+                Ok((regs, _)) => {
+                    for &i in &idxs {
+                        let s = &profile.settings[i];
+                        let off = (s.address - start) as usize;
+                        let width = register_width(s.data_type) as usize;
+                        if off + width <= regs.len() {
+                            values[i] = decode_setting_value(s, &regs[off..off + width]);
+                        }
+                    }
+                }
+                Err(e) if idxs.len() > 1 && is_modbus_exception(&e) => {
+                    for &i in &idxs {
+                        let s = &profile.settings[i];
+                        let _bus_guard = self.arbitrator.lock_bus(&dev.transport).await;
+                        if let Ok((regs, _)) = read_registers(
+                            &dev.transport,
+                            RegisterSpace::Holding,
+                            s.address,
+                            register_width(s.data_type),
+                            profile.transport_defaults.timeout_ms,
+                            profile.transport_defaults.inter_frame_delay_ms.min(20),
+                        )
+                        .await
+                        {
+                            values[i] = decode_setting_value(s, &regs);
+                        }
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        values
     }
 
     /// Execute a full safety-gated, EEPROM-protected, read-verified setting write.
@@ -585,6 +631,52 @@ impl WritePipeline {
             )
         }
     }
+}
+
+/// Group setting indices by the declared block covering them
+/// (`settings_blocks` first, then holding `read_blocks`), returning
+/// `(span_start, span_count, setting_indices)` trimmed to the
+/// settings actually in the block. Settings covered by no usable
+/// block (or crossing a block edge) form singleton groups, which
+/// preserves the old one-transaction-per-setting behaviour for them.
+fn settings_read_groups(profile: &DeviceProfile) -> Vec<(u16, u16, Vec<usize>)> {
+    let blocks: Vec<&opensolar_core::RegisterBlock> = profile
+        .settings_blocks
+        .iter()
+        .chain(profile.read_blocks.iter())
+        .filter(|b| b.space == RegisterSpace::Holding && (1..=125).contains(&b.count))
+        .collect();
+    let mut by_block: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
+    let mut groups: Vec<(u16, u16, Vec<usize>)> = Vec::new();
+    for (i, s) in profile.settings.iter().enumerate() {
+        let width = register_width(s.data_type) as u32;
+        let addr = s.address as u32;
+        match blocks
+            .iter()
+            .position(|b| addr >= b.start as u32 && addr + width <= b.start as u32 + b.count as u32)
+        {
+            Some(b) => by_block[b].push(i),
+            None => groups.push((s.address, width as u16, vec![i])),
+        }
+    }
+    for idxs in by_block.into_iter().filter(|g| !g.is_empty()) {
+        let start = idxs
+            .iter()
+            .map(|&i| profile.settings[i].address)
+            .min()
+            .unwrap();
+        let end = idxs
+            .iter()
+            .map(|&i| {
+                profile.settings[i].address as u32
+                    + register_width(profile.settings[i].data_type) as u32
+            })
+            .max()
+            .unwrap();
+        groups.push((start, (end - start as u32) as u16, idxs));
+    }
+    groups.sort_by_key(|(start, _, _)| *start);
+    groups
 }
 
 fn register_width(dt: DataType) -> u16 {
@@ -1008,5 +1100,115 @@ mod tests {
         assert_eq!(g.daily_setting_writes.len(), 1);
         assert!(g.daily_device_writes.is_empty());
         assert!(g.last_write.len() <= MAX_EEPROM_GUARD_ENTRIES);
+    }
+    #[test]
+    fn settings_read_groups_coalesce_by_declared_blocks() {
+        let reg = ProfileRegistry::load(None).unwrap();
+        let rx = reg.get("ruixu_rx12k_saj_h2").unwrap();
+        let groups = settings_read_groups(rx);
+        assert_eq!(
+            groups.len(),
+            1,
+            "RX-12K settings share one block: {groups:?}"
+        );
+        assert_eq!(groups[0].2.len(), rx.settings.len());
+        let eg4 = reg.get("eg4_12000xp_luxpower").unwrap();
+        let groups = settings_read_groups(eg4);
+        let covered: usize = groups.iter().map(|g| g.2.len()).sum();
+        assert_eq!(covered, eg4.settings.len(), "every setting grouped");
+        assert!(
+            groups.len() <= 6,
+            "EG4 {} settings coalesce to <=6 transactions, got {}",
+            eg4.settings.len(),
+            groups.len()
+        );
+        for (start, count, _) in &groups {
+            assert!(*count >= 1 && *count <= 125, "span {start}x{count}");
+        }
+    }
+
+    /// Integration: reading all RX-12K settings is ONE Modbus
+    /// transaction (was one per setting), values decoded per setting.
+    #[tokio::test]
+    async fn read_device_settings_coalesces_to_one_transaction() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let reg = ProfileRegistry::load(None).unwrap();
+        let profile = reg.get("ruixu_rx12k_saj_h2").unwrap().clone();
+        let bank: Arc<Mutex<HashMap<u16, u16>>> = Arc::new(Mutex::new(
+            profile.settings.iter().map(|s| (s.address, 7u16)).collect(),
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let requests_srv = Arc::clone(&requests);
+        let bank_srv = Arc::clone(&bank);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let requests = Arc::clone(&requests_srv);
+                let bank = Arc::clone(&bank_srv);
+                tokio::spawn(async move {
+                    let mut mbap = [0u8; 7];
+                    while socket.read_exact(&mut mbap).await.is_ok() {
+                        let length = u16::from_be_bytes([mbap[4], mbap[5]]) as usize;
+                        let mut pdu = vec![0u8; length - 1];
+                        if socket.read_exact(&mut pdu).await.is_err() {
+                            break;
+                        }
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        let start = u16::from_be_bytes([pdu[1], pdu[2]]);
+                        let count = u16::from_be_bytes([pdu[3], pdu[4]]);
+                        let mut resp = vec![pdu[0], (count * 2) as u8];
+                        {
+                            let bank = bank.lock().unwrap();
+                            for i in 0..count {
+                                let v = bank.get(&(start + i)).copied().unwrap_or(0);
+                                resp.extend_from_slice(&v.to_be_bytes());
+                            }
+                        }
+                        let mut frame = Vec::new();
+                        frame.extend_from_slice(&mbap[0..2]);
+                        frame.extend_from_slice(&0u16.to_be_bytes());
+                        frame.extend_from_slice(&((resp.len() + 1) as u16).to_be_bytes());
+                        frame.push(mbap[6]);
+                        frame.extend_from_slice(&resp);
+                        if socket.write_all(&frame).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let dev = DeviceConfig {
+            id: "inverter_1".into(),
+            name: "RUiXU RX-12K".into(),
+            profile_id: profile.id.clone(),
+            enabled: true,
+            allow_writes: false,
+            transport: TransportConfig::ModbusTcp {
+                host: "127.0.0.1".into(),
+                port,
+                unit_id: 1,
+            },
+        };
+        let cfg = AppConfig::default();
+        let pipeline = WritePipeline::new(BusArbitrator::new());
+        let states = pipeline
+            .read_device_settings(&dev, &profile, &cfg, false)
+            .await;
+        assert_eq!(states.len(), profile.settings.len());
+        assert!(
+            states.iter().all(|s| s.current_value.is_some()),
+            "all settings decoded from the coalesced span: {states:?}"
+        );
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            1,
+            "{} settings must coalesce into 1 transaction",
+            profile.settings.len()
+        );
     }
 }
