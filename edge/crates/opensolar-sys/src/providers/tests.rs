@@ -145,12 +145,14 @@ pub(super) async fn wait_mock_pids(pids: &std::path::Path, want: usize) -> Vec<i
 #[tokio::test]
 pub(super) async fn double_start_returns_existing_session_without_duplicate_child() {
     let (mgr, pids) = mock_login_manager("double");
+    eprintln!("[double_start] mock ready");
     let first = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         mgr.start("pi", None, false),
     )
     .await
     .expect("first start must not deadlock");
+    eprintln!("[double_start] first start returned: {:?}", first.phase);
     assert!(matches!(
         first.phase,
         TailscaleLoginPhase::Starting | TailscaleLoginPhase::WaitingLogin
@@ -161,6 +163,7 @@ pub(super) async fn double_start_returns_existing_session_without_duplicate_chil
     )
     .await
     .expect("double start must not deadlock");
+    eprintln!("[double_start] second start returned: {:?}", second.phase);
     assert!(matches!(
         second.phase,
         TailscaleLoginPhase::Starting | TailscaleLoginPhase::WaitingLogin
@@ -170,6 +173,7 @@ pub(super) async fn double_start_returns_existing_session_without_duplicate_chil
         1,
         "exactly one `up` child"
     );
+    eprintln!("[double_start] cancelling");
     tokio::time::timeout(std::time::Duration::from_secs(10), mgr.cancel())
         .await
         .expect("cancel must not deadlock");

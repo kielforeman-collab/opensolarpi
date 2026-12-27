@@ -165,8 +165,11 @@ jobs:
       - name: Build MCP server binary (voice tests spawn it)
         if: matrix.crate == 'opensolar-voice'
         run: cargo build -p opensolar-mcp-server --locked
+      # timeout + nocapture: a hung test must fail in minutes with
+      # its last checkpoint in the log, not burn the job timeout
+      # (opensolar-sys double_start hang, Phase 3.1 CI).
       - name: cargo test -p ${{ matrix.crate }}
-        run: cargo test -p ${{ matrix.crate }} --locked
+        run: timeout 600 cargo test -p ${{ matrix.crate }} --locked -- --nocapture
 
   xanbus:
     name: Xanbus scanner + emulator tests
@@ -263,7 +266,13 @@ jobs:
       # clear with the Capacitor 9 decision (Phase 3.2).
       - name: cargo audit + npm audit
         run: |
-          cargo audit
+          # Retry only the advisory-DB fetch (DNS flake on runners);
+          # a real advisory still fails the final attempt.
+          for attempt in 1 2 3; do
+            cargo audit && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep 10
+          done
           (cd web && npm audit --omit=dev --audit-level=high)
           (cd mobile && npm audit --omit=dev --audit-level=high)
 

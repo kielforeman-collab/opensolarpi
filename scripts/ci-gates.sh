@@ -104,7 +104,12 @@ gate_audit() {
     fi
     # Advisory ignores live in .cargo/audit.toml (allowlist process:
     # docs/ci-audit-allowlist.md). No `|| true` anywhere.
-    cargo audit || return 1
+    local attempt
+    for attempt in 1 2 3; do
+        cargo audit && break
+        [ "$attempt" = 3 ] && return 1
+        sleep 10
+    done
     (cd web && npm audit --omit=dev --audit-level=high) || return 1
     # Mobile: production deps only. The dev-only tar advisories ride
     # in via @capacitor/cli 6 and clear with the Capacitor 9 decision
