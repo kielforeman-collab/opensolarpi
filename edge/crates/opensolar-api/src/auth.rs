@@ -28,7 +28,7 @@ use sha2::{Sha256, Sha512};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as StdDuration, Instant};
 use tokio::sync::RwLock;
@@ -127,20 +127,159 @@ pub const SESSION_TTL_SECS: i64 = 3600;
 const BOOTSTRAP_TOKEN_TTL_SECS: i64 = 24 * 3600;
 const RATE_LIMIT_FREE_ATTEMPTS: u32 = 5;
 const RATE_LIMIT_MAX_BACKOFF_SECS: u64 = 900;
+/// Hard cap on rate-limiter buckets (Phase 0.1, audit 1.9): distinct
+/// client IPs must not grow the map without bound. Eviction prefers
+/// expired, then oldest-unlocked buckets, so an actively locked-out
+/// global key (`edge:admin`, `edge:device-token`, …) is evicted last.
+const RATE_LIMIT_MAX_BUCKETS: usize = 4096;
+/// A bucket idle this long (and not locked) is forgotten: stale failure
+/// counts must not lock the owner out months later.
+const RATE_LIMIT_BUCKET_TTL: StdDuration = StdDuration::from_secs(3600);
+/// Cap/TTL for in-flight Google OAuth flows (Phase 0.1, audit 1.9).
+/// Single-owner daemon: a handful of concurrent flows is plenty; the
+/// public start endpoint must not be a memory-flood vector.
+const GOOGLE_PENDING_MAX: usize = 32;
+const GOOGLE_PENDING_TTL_SECS: i64 = 600;
+/// Google sign-in starts allowed per IP (and globally) per minute.
+const GOOGLE_START_MAX_PER_MIN: u32 = 10;
+/// Cap on cached `tailscale whois` verdicts (5-minute TTL per entry).
+const WHOIS_CACHE_MAX: usize = 256;
+const WHOIS_CACHE_TTL: StdDuration = StdDuration::from_secs(300);
+/// Paired-device `last_seen_at` persistence debounce: at most one
+/// background write per hour (legacy-credential upgrade excepted).
+const PAIRED_PERSIST_INTERVAL_SECS: i64 = 3600;
+const PAIRED_PERSIST_RETRY_SECS: i64 = 60;
 
-#[derive(Debug, Default)]
+/// The one truthiness rule for `OPENSOLAR_DISABLE_AUTH` (Phase 0.1,
+/// audit 1.4). Auth gating and the non-loopback bind guard MUST agree:
+/// previously auth accepted `true`/`yes`/`on` while the bind guard only
+/// recognised `1`, so `OPENSOLAR_DISABLE_AUTH=true` on `0.0.0.0` served
+/// the whole API unauthenticated.
+pub(crate) fn auth_disabled_value(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+/// Shared `OPENSOLAR_DISABLE_AUTH` check — the only place the env var
+/// is read, so every caller sees the same verdict.
+pub(crate) fn auth_disabled_from_env() -> bool {
+    std::env::var("OPENSOLAR_DISABLE_AUTH")
+        .map(|v| auth_disabled_value(&v))
+        .unwrap_or(false)
+}
+
+/// True when `bind` (`host:port`, as passed to `TcpListener::bind`) is
+/// loopback-only: a loopback IP (127.0.0.0/8, ::1, IPv4-mapped forms)
+/// or `localhost`. Anything unparseable is NOT loopback (fail closed).
+pub(crate) fn bind_is_loopback(bind: &str) -> bool {
+    let bind = bind.trim();
+    if let Ok(addr) = bind.parse::<SocketAddr>() {
+        return ip_is_loopback(addr.ip());
+    }
+    // host:port with a hostname (SocketAddr parse rejects those).
+    let host = match bind.rsplit_once(':') {
+        Some((host, _port)) => host.trim().trim_start_matches('[').trim_end_matches(']'),
+        None => bind,
+    };
+    if host.eq_ignore_ascii_case("localhost") || host.eq_ignore_ascii_case("localhost.") {
+        return true;
+    }
+    host.parse::<IpAddr>().map(ip_is_loopback).unwrap_or(false)
+}
+
+fn ip_is_loopback(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6
+                    .to_ipv4_mapped()
+                    .map(|v4| v4.is_loopback())
+                    .unwrap_or(false)
+        }
+    }
+}
+
+/// The bind guard: auth disabled + non-loopback bind is refused, for
+/// every truthy spelling of the env var.
+pub(crate) fn auth_disabled_bind_refused(bind: &str, auth_disabled: bool) -> bool {
+    auth_disabled && !bind_is_loopback(bind)
+}
+
+#[derive(Debug)]
 struct RateBucket {
     failures: u32,
     locked_until: Option<Instant>,
+    updated_at: Instant,
+    /// Fixed-window attempt counter (Google sign-in start limit).
+    attempts: u32,
+    attempts_window_start: Option<Instant>,
+}
+
+impl RateBucket {
+    fn new(now: Instant) -> Self {
+        Self {
+            failures: 0,
+            locked_until: None,
+            updated_at: now,
+            attempts: 0,
+            attempts_window_start: None,
+        }
+    }
+
+    fn is_locked(&self, now: Instant) -> bool {
+        self.locked_until.map(|until| until > now).unwrap_or(false)
+    }
+
+    fn is_expired(&self, now: Instant) -> bool {
+        !self.is_locked(now) && now.duration_since(self.updated_at) >= RATE_LIMIT_BUCKET_TTL
+    }
 }
 
 /// Per-IP and per-account exponential backoff lockout tracker.
+/// Buckets are capped (`RATE_LIMIT_MAX_BUCKETS`) and expire after
+/// `RATE_LIMIT_BUCKET_TTL` idle — a flood of distinct client IPs can
+/// neither grow memory without bound nor evict an active lockout.
 #[derive(Debug, Default)]
 pub struct AuthRateLimiter {
     buckets: Mutex<HashMap<String, RateBucket>>,
 }
 
 impl AuthRateLimiter {
+    /// Makes room for `keys` in a full map, evicting in batches (down
+    /// to `RATE_LIMIT_MAX_BUCKETS - 256`) so a flood cannot force a
+    /// full scan per request. Eviction order: expired buckets first,
+    /// then oldest unlocked, locked buckets only as a last resort.
+    /// Keys in the current call are never evicted.
+    fn ensure_capacity(map: &mut HashMap<String, RateBucket>, keys: &[&str], now: Instant) {
+        let new_keys = keys.iter().filter(|k| !map.contains_key(**k)).count();
+        if map.len() + new_keys <= RATE_LIMIT_MAX_BUCKETS {
+            return;
+        }
+        let target = RATE_LIMIT_MAX_BUCKETS - 256;
+        let evict_count = (map.len() + new_keys).saturating_sub(target);
+        let mut candidates: Vec<(u8, Instant, String)> = map
+            .iter()
+            .filter(|(k, _)| !keys.contains(&k.as_str()))
+            .map(|(k, b)| {
+                let priority = if b.is_expired(now) {
+                    0
+                } else if b.is_locked(now) {
+                    2
+                } else {
+                    1
+                };
+                (priority, b.updated_at, k.clone())
+            })
+            .collect();
+        candidates.sort();
+        for (_, _, k) in candidates.into_iter().take(evict_count) {
+            map.remove(&k);
+        }
+    }
+
     /// Returns `Ok(())` if the keys are allowed, or `Err(retry_after_secs)` if locked out.
     pub fn check(&self, keys: &[&str]) -> std::result::Result<(), u64> {
         let now = Instant::now();
@@ -167,10 +306,19 @@ impl AuthRateLimiter {
     pub fn record_failure(&self, keys: &[&str]) -> u32 {
         let now = Instant::now();
         let mut map = self.buckets.lock().unwrap();
+        Self::ensure_capacity(&mut map, keys, now);
         let mut worst = 0u32;
         for k in keys {
-            let entry = map.entry((*k).to_string()).or_default();
+            let entry = map
+                .entry((*k).to_string())
+                .or_insert_with(|| RateBucket::new(now));
+            if entry.is_expired(now) {
+                // Idle past the TTL: stale failures no longer count.
+                entry.failures = 0;
+                entry.locked_until = None;
+            }
             entry.failures = entry.failures.saturating_add(1);
+            entry.updated_at = now;
             if entry.failures >= RATE_LIMIT_FREE_ATTEMPTS {
                 let exp = (entry.failures - RATE_LIMIT_FREE_ATTEMPTS).min(10);
                 let delay_s = (5u64.saturating_mul(1u64 << exp)).min(RATE_LIMIT_MAX_BACKOFF_SECS);
@@ -186,6 +334,52 @@ impl AuthRateLimiter {
         for k in keys {
             map.remove(*k);
         }
+    }
+
+    /// Fixed-window attempt limit (not a failure lockout): at most
+    /// `max` attempts per `window` across each key. Returns
+    /// `Err(retry_after_secs)` without counting the attempt when any
+    /// key is already at the limit.
+    pub fn check_attempt(
+        &self,
+        keys: &[&str],
+        max: u32,
+        window: StdDuration,
+    ) -> std::result::Result<(), u64> {
+        let now = Instant::now();
+        let mut map = self.buckets.lock().unwrap();
+        Self::ensure_capacity(&mut map, keys, now);
+        for k in keys {
+            if let Some(b) = map.get(*k) {
+                if let Some(start) = b.attempts_window_start {
+                    let elapsed = now.duration_since(start);
+                    if elapsed < window && b.attempts >= max {
+                        return Err((window - elapsed).as_secs().max(1));
+                    }
+                }
+            }
+        }
+        for k in keys {
+            let entry = map
+                .entry((*k).to_string())
+                .or_insert_with(|| RateBucket::new(now));
+            let window_live = entry
+                .attempts_window_start
+                .map(|start| now.duration_since(start) < window)
+                .unwrap_or(false);
+            if !window_live {
+                entry.attempts = 0;
+                entry.attempts_window_start = Some(now);
+            }
+            entry.attempts = entry.attempts.saturating_add(1);
+            entry.updated_at = now;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn bucket_count(&self) -> usize {
+        self.buckets.lock().unwrap().len()
     }
 }
 
@@ -319,7 +513,24 @@ pub struct EdgeAuthManager {
     /// the claim handshake, stored hashed, revocable in Settings. Loaded
     /// from SQLite at startup and kept in memory so the sync session
     /// verifier can check them without storage access.
-    paired_devices: RwLock<Vec<PairedDevice>>,
+    ///
+    /// ArcSwap-style snapshot (Phase 0.1, audit 1.2): verification clones
+    /// the `Arc` under a brief mutex and checks lock-free — it can never
+    /// fail closed because a writer holds a lock, which previously
+    /// turned a parallel paired-device burst into 401s and then a
+    /// rate-limiter lockout of the owner. Writers swap in a whole new
+    /// snapshot; no lock is ever held across storage I/O on the verify
+    /// path.
+    paired_devices: Mutex<Arc<Vec<PairedDeviceEntry>>>,
+    /// Serializes paired-device snapshot swaps with their persistence
+    /// (mint / revoke / debounced last-seen write) so the stored JSON
+    /// can never regress behind the in-memory snapshot.
+    paired_persist_lock: tokio::sync::Mutex<()>,
+    /// A debounced last-seen/upgrade persistence task is in flight.
+    paired_persist_pending: AtomicBool,
+    /// Unix time of the last paired-device persistence attempt/success,
+    /// for the hourly debounce (see `note_device_token_use`).
+    paired_last_persist_ts: AtomicI64,
     /// Google owner account, once the first Google sign-in creates it.
     owner_account: RwLock<Option<OwnerAccount>>,
     /// Effective Google OIDC client config (None = Google sign-in off):
@@ -794,6 +1005,47 @@ pub struct PairedDeviceInfo {
     pub last_used_at: Option<i64>,
 }
 
+/// Runtime paired-device record: the persisted form plus an atomic
+/// `last_seen_at`, so noting a token use never needs a write lock
+/// (Phase 0.1, audit 1.2). The atomic is authoritative in memory;
+/// `record.last_used_at` is the last persisted value.
+struct PairedDeviceEntry {
+    record: PairedDevice,
+    last_seen: AtomicI64,
+}
+
+impl PairedDeviceEntry {
+    fn new(record: PairedDevice) -> Self {
+        let last_seen = AtomicI64::new(record.last_used_at.unwrap_or(0));
+        Self { record, last_seen }
+    }
+
+    fn clone_entry(&self) -> Self {
+        Self {
+            record: self.record.clone(),
+            last_seen: AtomicI64::new(self.last_seen.load(Ordering::Relaxed)),
+        }
+    }
+
+    fn last_seen_at(&self) -> Option<i64> {
+        let ts = self.last_seen.load(Ordering::Relaxed);
+        (ts > 0).then_some(ts)
+    }
+
+    fn info(&self) -> PairedDeviceInfo {
+        let mut info = self.record.info();
+        info.last_used_at = self.last_seen_at();
+        info
+    }
+
+    /// The form written to SQLite, with the atomic last-seen folded in.
+    fn persisted(&self) -> PairedDevice {
+        let mut record = self.record.clone();
+        record.last_used_at = self.last_seen_at();
+        record
+    }
+}
+
 impl PairedDevice {
     pub fn info(&self) -> PairedDeviceInfo {
         PairedDeviceInfo {
@@ -1104,14 +1356,9 @@ impl EdgeAuthManager {
         // GUI-only first-boot setup from the local network (default on).
         // OPENSOLAR_ALLOW_LAN_SETUP=0 disables it: setup then always needs
         // the bootstrap token.
-        let auth_disabled = std::env::var("OPENSOLAR_DISABLE_AUTH")
-            .map(|v| {
-                matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            })
-            .unwrap_or(false);
+        // Shared with the non-loopback bind guard in main.rs — the two
+        // must never disagree on what counts as truthy (audit 1.4).
+        let auth_disabled = auth_disabled_from_env();
         if auth_disabled {
             tracing::warn!(
                 "Edge API authentication DISABLED via OPENSOLAR_DISABLE_AUTH — anyone who can reach this daemon has full access"
@@ -1218,7 +1465,15 @@ impl EdgeAuthManager {
                 .filter(|v| !v.is_empty()),
             tailnet_whois_cache: Mutex::new(HashMap::new()),
             recovery_codes: RwLock::new(recovery_codes),
-            paired_devices: RwLock::new(paired_devices),
+            paired_devices: Mutex::new(Arc::new(
+                paired_devices
+                    .into_iter()
+                    .map(PairedDeviceEntry::new)
+                    .collect(),
+            )),
+            paired_persist_lock: tokio::sync::Mutex::new(()),
+            paired_persist_pending: AtomicBool::new(false),
+            paired_last_persist_ts: AtomicI64::new(0),
             owner_account: RwLock::new(owner_account),
             google: RwLock::new(google),
             google_env,
@@ -1497,17 +1752,25 @@ impl EdgeAuthManager {
         Ok(true)
     }
 
+    /// Current paired-device snapshot. Cloning the `Arc` is the only
+    /// lock taken on the verify path, and it is never held across I/O.
+    fn paired_snapshot(&self) -> Arc<Vec<PairedDeviceEntry>> {
+        Arc::clone(&self.paired_devices.lock().unwrap())
+    }
+
+    fn swap_paired_snapshot(&self, entries: Vec<PairedDeviceEntry>) {
+        *self.paired_devices.lock().unwrap() = Arc::new(entries);
+    }
+
     pub async fn has_paired_devices(&self) -> bool {
-        !self.paired_devices.read().await.is_empty()
+        !self.paired_snapshot().is_empty()
     }
 
     /// Public list of paired devices for Settings (no token hashes).
     pub async fn list_paired_devices(&self) -> Vec<PairedDeviceInfo> {
-        self.paired_devices
-            .read()
-            .await
+        self.paired_snapshot()
             .iter()
-            .map(PairedDevice::info)
+            .map(PairedDeviceEntry::info)
             .collect()
     }
 
@@ -1539,82 +1802,161 @@ impl EdgeAuthManager {
             last_used_at: None,
         };
         let info = device.info();
-        {
-            let mut guard = self.paired_devices.write().await;
-            guard.push(device);
-            let json = serde_json::to_string(&*guard)?;
-            storage.save_kv(PAIRED_DEVICES_KV_KEY, &json)?;
-        }
+        // Persist before swapping the snapshot in, serialized with every
+        // other paired-device write: a failed save mints nothing.
+        let _persist = self.paired_persist_lock.lock().await;
+        let mut entries: Vec<PairedDeviceEntry> = self
+            .paired_snapshot()
+            .iter()
+            .map(PairedDeviceEntry::clone_entry)
+            .collect();
+        entries.push(PairedDeviceEntry::new(device));
+        let json = serde_json::to_string(
+            &entries
+                .iter()
+                .map(PairedDeviceEntry::persisted)
+                .collect::<Vec<_>>(),
+        )?;
+        storage.save_kv(PAIRED_DEVICES_KV_KEY, &json)?;
+        self.swap_paired_snapshot(entries);
         Ok((info, token))
     }
 
     /// Revokes a paired device by id. Returns true when one was removed.
     pub async fn revoke_paired_device(&self, storage: &Storage, id: &str) -> Result<bool> {
-        let mut guard = self.paired_devices.write().await;
-        let before = guard.len();
-        guard.retain(|d| d.id != id);
-        if guard.len() == before {
+        let _persist = self.paired_persist_lock.lock().await;
+        let snapshot = self.paired_snapshot();
+        if !snapshot.iter().any(|d| d.record.id == id) {
             return Ok(false);
         }
-        let json = serde_json::to_string(&*guard)?;
+        let entries: Vec<PairedDeviceEntry> = snapshot
+            .iter()
+            .filter(|d| d.record.id != id)
+            .map(PairedDeviceEntry::clone_entry)
+            .collect();
+        let json = serde_json::to_string(
+            &entries
+                .iter()
+                .map(PairedDeviceEntry::persisted)
+                .collect::<Vec<_>>(),
+        )?;
         storage.save_kv(PAIRED_DEVICES_KV_KEY, &json)?;
+        self.swap_paired_snapshot(entries);
         Ok(true)
     }
 
     /// Verifies a `osp_dev_…` device token against the stored hashes.
-    /// Sync (used by the session verifier); uses `try_read` and fails
-    /// closed when the lock is contended.
+    /// Sync (used by the session verifier) and lock-free after cloning
+    /// the snapshot `Arc`: a concurrent mint/revoke/last-seen write can
+    /// never make a valid token fail verification (audit 1.2 — the old
+    /// `try_read` fail-closed path 401'd parallel owner requests and
+    /// fed them to the rate limiter as failures).
     pub fn verify_device_token(&self, token: &str) -> bool {
         let trimmed = token.trim();
         if !is_device_token(trimmed) || trimmed.len() < 16 {
             return false;
         }
-        match self.paired_devices.try_read() {
-            Ok(guard) => guard.iter().any(|d| device_token_matches(d, trimmed)),
-            Err(_) => false,
-        }
+        self.paired_snapshot()
+            .iter()
+            .any(|d| device_token_matches(&d.record, trimmed))
     }
 
-    /// Bookkeeping after a device token authenticated: upgrade a legacy
-    /// Phase 1 record to v1/SHA-512 (the raw token is in hand exactly
-    /// here, so rehashing is possible) and stamp `last_used_at`
-    /// (throttled to hourly writes). Best-effort: failures are logged,
-    /// never fail the request that already authenticated.
-    pub async fn note_device_token_use(&self, storage: &Storage, token: &str) {
+    /// Bookkeeping after a device token authenticated: stamp the atomic
+    /// `last_seen_at` immediately and, debounced to hourly, persist it
+    /// (plus any legacy Phase 1 → v1/SHA-512 credential upgrade, which
+    /// needs the raw token in hand) from a background task via
+    /// `spawn_blocking`. Never blocks or fails the request that already
+    /// authenticated. Returns the persistence task handle when one was
+    /// spawned (tests await it; the middleware drops it).
+    pub fn note_device_token_use(
+        self: &Arc<Self>,
+        storage: Arc<Storage>,
+        token: &str,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         let trimmed = token.trim();
         if !is_device_token(trimmed) {
-            return;
+            return None;
         }
+        let snapshot = self.paired_snapshot();
+        let entry = snapshot
+            .iter()
+            .find(|d| device_token_matches(&d.record, trimmed))?;
         let now = Utc::now().timestamp();
-        let mut guard = self.paired_devices.write().await;
-        let Some(device) = guard.iter_mut().find(|d| device_token_matches(d, trimmed)) else {
-            return;
+        entry.last_seen.store(now, Ordering::Relaxed);
+        let device_id = entry.record.id.clone();
+        let needs_upgrade = entry.record.hash_alg != CNSA_HASH_ALG;
+        let last_persist = self.paired_last_persist_ts.load(Ordering::Relaxed);
+        let due = if needs_upgrade {
+            now - last_persist >= PAIRED_PERSIST_RETRY_SECS || last_persist == 0
+        } else {
+            now - last_persist >= PAIRED_PERSIST_INTERVAL_SECS
         };
-        let mut changed = false;
-        if device.hash_alg != CNSA_HASH_ALG {
-            device.token_hash = hash_device_token(trimmed);
-            device.credential_version = DEVICE_CREDENTIAL_VERSION;
-            device.hash_alg = CNSA_HASH_ALG.to_string();
-            changed = true;
-            tracing::info!(
-                "Upgraded paired device {} credential to v1 ({})",
-                device.id,
-                CNSA_HASH_ALG
-            );
+        if !due
+            || self
+                .paired_persist_pending
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return None;
         }
-        if device.last_used_at.map(|t| now - t >= 3600).unwrap_or(true) {
-            device.last_used_at = Some(now);
-            changed = true;
-        }
-        if changed {
-            match serde_json::to_string(&*guard)
-                .map_err(|e| anyhow!("{e}"))
-                .and_then(|json| storage.save_kv(PAIRED_DEVICES_KV_KEY, &json))
-            {
-                Ok(()) => {}
-                Err(e) => tracing::error!("Failed persisting paired-device update: {e}"),
+        self.paired_last_persist_ts.store(now, Ordering::Relaxed);
+        let auth = Arc::clone(self);
+        let presented = trimmed.to_string();
+        Some(tokio::spawn(async move {
+            let _persist = auth.paired_persist_lock.lock().await;
+            // Re-read under the persist lock: a mint/revoke that landed
+            // first must be reflected, and a revoked device must not be
+            // resurrected by this write.
+            let snapshot = auth.paired_snapshot();
+            if snapshot.iter().any(|d| d.record.id == device_id) {
+                let mut upgraded = false;
+                let entries: Vec<PairedDeviceEntry> = snapshot
+                    .iter()
+                    .map(|d| {
+                        let mut entry = d.clone_entry();
+                        if entry.record.id == device_id && entry.record.hash_alg != CNSA_HASH_ALG {
+                            entry.record.token_hash = hash_device_token(&presented);
+                            entry.record.credential_version = DEVICE_CREDENTIAL_VERSION;
+                            entry.record.hash_alg = CNSA_HASH_ALG.to_string();
+                            upgraded = true;
+                        }
+                        entry
+                    })
+                    .collect();
+                let json = serde_json::to_string(
+                    &entries
+                        .iter()
+                        .map(PairedDeviceEntry::persisted)
+                        .collect::<Vec<_>>(),
+                );
+                let saved = match json {
+                    Ok(json) => {
+                        let storage = Arc::clone(&storage);
+                        tokio::task::spawn_blocking(move || {
+                            storage.save_kv(PAIRED_DEVICES_KV_KEY, &json)
+                        })
+                        .await
+                        .map_err(|e| anyhow!("paired-device persist task failed: {e}"))
+                        .and_then(|r| r)
+                    }
+                    Err(e) => Err(anyhow!("{e}")),
+                };
+                match saved {
+                    Ok(()) => {
+                        if upgraded {
+                            tracing::info!(
+                                "Upgraded paired device {device_id} credential to v1 ({CNSA_HASH_ALG})"
+                            );
+                            auth.swap_paired_snapshot(entries);
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed persisting paired-device update: {e}")
+                    }
+                }
             }
-        }
+            auth.paired_persist_pending.store(false, Ordering::SeqCst);
+        }))
     }
 
     /// Whether this request may complete first-boot setup with no token at
@@ -1652,11 +1994,7 @@ impl EdgeAuthManager {
             .try_read()
             .map(|g| g.is_some())
             .unwrap_or(false);
-        let has_paired = self
-            .paired_devices
-            .try_read()
-            .map(|g| !g.is_empty())
-            .unwrap_or(false);
+        let has_paired = !self.paired_snapshot().is_empty();
         let has_owner = self
             .owner_account
             .try_read()
@@ -2064,7 +2402,7 @@ impl EdgeAuthManager {
         {
             let cache = self.tailnet_whois_cache.lock().unwrap();
             if let Some((at, verdict)) = cache.get(&peer_ip) {
-                if at.elapsed() < StdDuration::from_secs(300) {
+                if at.elapsed() < WHOIS_CACHE_TTL {
                     return *verdict;
                 }
             }
@@ -2072,10 +2410,8 @@ impl EdgeAuthManager {
         let verdict = tailscale_whois_login(peer_ip)
             .map(|login| login.eq_ignore_ascii_case(owner))
             .unwrap_or(false);
-        self.tailnet_whois_cache
-            .lock()
-            .unwrap()
-            .insert(peer_ip, (Instant::now(), verdict));
+        let mut cache = self.tailnet_whois_cache.lock().unwrap();
+        whois_cache_insert(&mut cache, peer_ip, verdict, Instant::now());
         verdict
     }
 
@@ -2089,6 +2425,45 @@ impl EdgeAuthManager {
         }
         false
     }
+}
+
+/// Bounded insert into the whois verdict cache: expired entries are
+/// pruned, and at `WHOIS_CACHE_MAX` the oldest verdict is evicted
+/// (Phase 0.1, audit 1.9 — the cache previously only ever grew).
+fn whois_cache_insert(
+    cache: &mut HashMap<IpAddr, (Instant, bool)>,
+    ip: IpAddr,
+    verdict: bool,
+    now: Instant,
+) {
+    cache.retain(|_, (at, _)| now.duration_since(*at) < WHOIS_CACHE_TTL);
+    while cache.len() >= WHOIS_CACHE_MAX && !cache.contains_key(&ip) {
+        let oldest = cache.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| *k);
+        match oldest {
+            Some(k) => {
+                cache.remove(&k);
+            }
+            None => break,
+        }
+    }
+    cache.insert(ip, (now, verdict));
+}
+
+/// Bounded insert into the in-flight Google OAuth flow map: expired
+/// flows are pruned and, at `GOOGLE_PENDING_MAX`, new flows are
+/// refused (returns false) instead of growing memory (audit 1.9).
+fn google_pending_insert(
+    pending: &mut HashMap<String, (String, String, String, i64)>,
+    state: String,
+    entry: (String, String, String, i64),
+    now_ts: i64,
+) -> bool {
+    pending.retain(|_, (_, _, _, exp)| *exp > now_ts);
+    if pending.len() >= GOOGLE_PENDING_MAX && !pending.contains_key(&state) {
+        return false;
+    }
+    pending.insert(state, entry);
+    true
 }
 
 fn load_or_create_secret_file(
@@ -2564,7 +2939,9 @@ pub async fn require_edge_auth(
         }
         if state.auth.verify_device_token(tok) {
             state.auth.rate_limiter.record_success(&keys);
-            state.auth.note_device_token_use(&state.storage, tok).await;
+            let _ = state
+                .auth
+                .note_device_token_use(Arc::clone(&state.storage), tok);
             return next.run(req).await;
         }
         state.auth.rate_limiter.record_failure(&keys);
@@ -3076,8 +3453,28 @@ fn google_error_redirect(message: &str) -> Response {
 
 pub async fn get_google_start(
     State(state): State<Arc<SharedState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
+    // Public endpoint: bound sign-in starts per IP and globally so a
+    // flood cannot fill the pending-flow map (Phase 0.1, audit 1.9).
+    let ip_key = format!("ip-google:{}", state.auth.client_ip(peer, &headers));
+    let keys = [ip_key.as_str(), "edge:google-start"];
+    if let Err(retry_after) = state.auth.rate_limiter.check_attempt(
+        &keys,
+        GOOGLE_START_MAX_PER_MIN,
+        StdDuration::from_secs(60),
+    ) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, retry_after.to_string())],
+            Json(serde_json::json!({
+                "error": format!("Too many Google sign-in attempts. Retry in {retry_after}s."),
+                "retry_after_seconds": retry_after,
+            })),
+        )
+            .into_response();
+    }
     let Some(cfg) = state.auth.google_config().await else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -3101,11 +3498,27 @@ pub async fn get_google_start(
     {
         let mut pending = state.auth.google_pending.lock().unwrap();
         let now = Utc::now().timestamp();
-        pending.retain(|_, (_, _, _, exp)| *exp > now);
-        pending.insert(
+        if !google_pending_insert(
+            &mut pending,
             flow_state.clone(),
-            (nonce.clone(), verifier, redirect_uri.clone(), now + 600),
-        );
+            (
+                nonce.clone(),
+                verifier,
+                redirect_uri.clone(),
+                now + GOOGLE_PENDING_TTL_SECS,
+            ),
+            now,
+        ) {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, "60")],
+                Json(serde_json::json!({
+                    "error": "Too many Google sign-in flows in progress. Retry in 60s.",
+                    "retry_after_seconds": 60,
+                })),
+            )
+                .into_response();
+        }
     }
     (
         StatusCode::FOUND,
@@ -4443,11 +4856,16 @@ mod tests {
         storage
             .save_kv(PAIRED_DEVICES_KV_KEY, &legacy_json)
             .unwrap();
-        let mgr = EdgeAuthManager::load_or_init(&dir, &storage).unwrap();
+        let mgr = Arc::new(EdgeAuthManager::load_or_init(&dir, &storage).unwrap());
         assert!(mgr.verify_device_token(&legacy_token));
         assert!(!mgr.setup_required().await);
 
-        mgr.note_device_token_use(&storage, &legacy_token).await;
+        // Persistence is debounced/background now: await its task.
+        let storage = Arc::new(storage);
+        mgr.note_device_token_use(Arc::clone(&storage), &legacy_token)
+            .expect("legacy upgrade must spawn persistence")
+            .await
+            .unwrap();
         let raw_kv = storage.load_kv(PAIRED_DEVICES_KV_KEY).unwrap().unwrap();
         let records: Vec<PairedDevice> = serde_json::from_str(&raw_kv).unwrap();
         assert_eq!(records[0].credential_version, 1);
@@ -4886,5 +5304,236 @@ mod tests {
             assert!(!reloaded.google_configured().await);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// Phase 0.1 (audit 1.4): every truthy spelling of
+    /// OPENSOLAR_DISABLE_AUTH must refuse a non-loopback bind — the
+    /// bind guard previously only recognised `1` while auth gating
+    /// also accepted `true`/`yes`/`on`, exposing the API.
+    #[test]
+    fn auth_disabled_bind_guard_matrix() {
+        let non_loopback = [
+            "0.0.0.0:8080",
+            "[::]:8080",
+            "192.168.1.10:8080",
+            "10.0.0.5:8080",
+            "172.16.0.9:8080",
+            "100.64.0.7:8080",
+            "8.8.8.8:8080",
+            "opensolar.local:8080",
+            "example.com:8080",
+            "not-a-bind",
+            "",
+        ];
+        let loopback = [
+            "127.0.0.1:8080",
+            "127.0.0.2:8080",
+            "127.255.0.1:8080",
+            "[::1]:8080",
+            "[::ffff:127.0.0.1]:8080",
+            "localhost:8080",
+            "LOCALHOST:8080",
+            "localhost.:8080",
+        ];
+        for spelling in [
+            "1", "true", "TRUE", "True", "yes", "YES", "Yes", "on", "ON", "On", " 1 ", " true ",
+            "\tyes\n",
+        ] {
+            assert!(
+                auth_disabled_value(spelling),
+                "{spelling:?} must count as auth-disabled"
+            );
+            for bind in non_loopback {
+                assert!(
+                    auth_disabled_bind_refused(bind, auth_disabled_value(spelling)),
+                    "OPENSOLAR_DISABLE_AUTH={spelling:?} must refuse bind {bind:?}"
+                );
+            }
+            for bind in loopback {
+                assert!(
+                    !auth_disabled_bind_refused(bind, auth_disabled_value(spelling)),
+                    "OPENSOLAR_DISABLE_AUTH={spelling:?} must allow loopback bind {bind:?}"
+                );
+            }
+        }
+        for spelling in ["0", "false", "FALSE", "no", "off", "", "2", "enabled", "y"] {
+            assert!(
+                !auth_disabled_value(spelling),
+                "{spelling:?} must not disable auth"
+            );
+            for bind in non_loopback {
+                assert!(
+                    !auth_disabled_bind_refused(bind, auth_disabled_value(spelling)),
+                    "auth enabled must not refuse bind {bind:?}"
+                );
+            }
+        }
+    }
+
+    /// Phase 0.1 (audit 1.2): a parallel burst of paired-device
+    /// requests must never 401 or trip the rate limiter, even while a
+    /// last-seen persistence write is in flight.
+    #[tokio::test]
+    async fn paired_device_parallel_burst_no_lockout() {
+        let dir = std::env::temp_dir().join(format!("osp_burst_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(Storage::open(&dir.join("test.db")).unwrap());
+        let mgr = Arc::new(EdgeAuthManager::load_or_init(&dir, &storage).unwrap());
+        let (_info, token) = mgr
+            .mint_paired_device(&storage, "Burst Phone", None)
+            .await
+            .unwrap();
+
+        // Hold the persist lock so the debounced write stays in flight
+        // for the whole burst (the old write-lock-across-save shape).
+        let persist_guard = mgr.paired_persist_lock.lock().await;
+        let persist_task = mgr
+            .note_device_token_use(Arc::clone(&storage), &token)
+            .expect("first use must spawn debounced persistence");
+
+        let keys = ["ip:192.168.1.50", "edge:device-token"];
+        let mut tasks = Vec::new();
+        for _ in 0..64 {
+            let mgr = Arc::clone(&mgr);
+            let storage = Arc::clone(&storage);
+            let token = token.clone();
+            tasks.push(tokio::spawn(async move {
+                // Mirror require_edge_auth's device-token path.
+                assert!(mgr.rate_limiter.check(&keys).is_ok());
+                assert!(mgr.verify_device_token(&token));
+                mgr.rate_limiter.record_success(&keys);
+                let _ = mgr.note_device_token_use(storage, &token);
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert!(
+            mgr.rate_limiter.check(&keys).is_ok(),
+            "owner burst must not be rate-limited"
+        );
+        // last_seen is stamped atomically, visible before persistence.
+        let listed = mgr.list_paired_devices().await;
+        assert!(listed[0].last_used_at.is_some());
+
+        drop(persist_guard);
+        persist_task.await.unwrap();
+        // Debounce: a further use within the hour spawns no new write.
+        assert!(mgr
+            .note_device_token_use(Arc::clone(&storage), &token)
+            .is_none());
+        let raw_kv = storage.load_kv(PAIRED_DEVICES_KV_KEY).unwrap().unwrap();
+        let records: Vec<PairedDevice> = serde_json::from_str(&raw_kv).unwrap();
+        assert!(records[0].last_used_at.is_some());
+        assert!(mgr.verify_device_token(&token));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 0.1 (audit 1.9): rate-limiter buckets, google_pending and
+    /// the whois cache are all capped/TTL-pruned under flood, and an
+    /// active lockout survives bucket eviction.
+    #[test]
+    fn bounded_maps_survive_flood() {
+        // Rate limiter: lock the global key, then flood distinct IPs.
+        let rl = AuthRateLimiter::default();
+        // 15 failures = backoff capped at 900s, so the lock cannot
+        // legitimately expire while the flood below runs.
+        for _ in 0..15 {
+            rl.record_failure(&["ip:203.0.113.1", "edge:device-token"]);
+        }
+        assert!(rl.check(&["edge:device-token"]).is_err());
+        for i in 0..(RATE_LIMIT_MAX_BUCKETS + 2000) {
+            let ip_key = format!("ip:198.51.{}.{}", i / 256, i % 256);
+            rl.record_failure(&[ip_key.as_str()]);
+        }
+        assert!(
+            rl.bucket_count() <= RATE_LIMIT_MAX_BUCKETS,
+            "buckets must stay capped, got {}",
+            rl.bucket_count()
+        );
+        assert!(
+            rl.check(&["edge:device-token"]).is_err(),
+            "flood must not evict the active global lockout"
+        );
+
+        // Attempt window (Google start): max per window, then refused.
+        let rl = AuthRateLimiter::default();
+        for _ in 0..GOOGLE_START_MAX_PER_MIN {
+            assert!(rl
+                .check_attempt(
+                    &["ip-google:192.168.1.50", "edge:google-start"],
+                    GOOGLE_START_MAX_PER_MIN,
+                    StdDuration::from_secs(60),
+                )
+                .is_ok());
+        }
+        assert!(rl
+            .check_attempt(
+                &["ip-google:192.168.1.50", "edge:google-start"],
+                GOOGLE_START_MAX_PER_MIN,
+                StdDuration::from_secs(60),
+            )
+            .is_err());
+        // A different IP is still bounded by the global key.
+        assert!(rl
+            .check_attempt(
+                &["ip-google:192.168.1.51", "edge:google-start"],
+                GOOGLE_START_MAX_PER_MIN,
+                StdDuration::from_secs(60),
+            )
+            .is_err());
+
+        // google_pending: cap refuses new flows, TTL prune frees room.
+        let mut pending: HashMap<String, (String, String, String, i64)> = HashMap::new();
+        let now = 1_700_000_000i64;
+        for i in 0..(GOOGLE_PENDING_MAX + 100) {
+            let inserted = google_pending_insert(
+                &mut pending,
+                format!("state-{i}"),
+                (
+                    "n".into(),
+                    "v".into(),
+                    "r".into(),
+                    now + GOOGLE_PENDING_TTL_SECS,
+                ),
+                now,
+            );
+            assert_eq!(inserted, i < GOOGLE_PENDING_MAX);
+        }
+        assert_eq!(pending.len(), GOOGLE_PENDING_MAX);
+        assert!(google_pending_insert(
+            &mut pending,
+            "state-after-ttl".into(),
+            (
+                "n".into(),
+                "v".into(),
+                "r".into(),
+                now + 2 * GOOGLE_PENDING_TTL_SECS,
+            ),
+            now + GOOGLE_PENDING_TTL_SECS + 1,
+        ));
+        assert_eq!(pending.len(), 1, "expired flows must be pruned");
+
+        // whois cache: cap + TTL prune.
+        let mut cache: HashMap<IpAddr, (Instant, bool)> = HashMap::new();
+        let t0 = Instant::now();
+        for i in 0..(WHOIS_CACHE_MAX + 500) {
+            let ip: IpAddr = format!("100.64.{}.{}", i / 256, i % 256).parse().unwrap();
+            whois_cache_insert(&mut cache, ip, false, t0);
+        }
+        assert!(
+            cache.len() <= WHOIS_CACHE_MAX,
+            "whois cache must stay capped, got {}",
+            cache.len()
+        );
+        let ip: IpAddr = "100.64.9.9".parse().unwrap();
+        whois_cache_insert(
+            &mut cache,
+            ip,
+            true,
+            t0 + WHOIS_CACHE_TTL + StdDuration::from_secs(1),
+        );
+        assert_eq!(cache.len(), 1, "expired verdicts must be pruned");
+        assert!(cache[&ip].1);
     }
 }
