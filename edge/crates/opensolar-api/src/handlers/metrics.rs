@@ -20,7 +20,7 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 pub(crate) async fn get_health(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await;
+    let cfg = state.config.load();
     let latest = state.latest.read().await.clone();
     let has_snap = latest.is_some();
     // Phase 4 #24: health must not report "telemetry ready" for a frozen
@@ -49,7 +49,7 @@ pub(crate) async fn get_metrics(State(state): State<Arc<SharedState>>) -> Respon
         // Phase 4 #24: never serve the last good value as if it were
         // live — a stale snapshot is served marked stale with every
         // reading replaced by unknown (see SiteSnapshot::serve_view).
-        Some(snap) => Json(snap.serve_view(Utc::now())).into_response(),
+        Some(snap) => Json((*snap).clone().serve_view(Utc::now())).into_response(),
         None => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({"error": "Waiting for first hardware poll"})),
@@ -72,7 +72,7 @@ pub(crate) async fn get_metric_topics(
         Some(snap) => {
             // Phase 4 #24: topic values come from the stale-marked serving
             // projection, never the raw last-good snapshot.
-            let snap = snap.serve_view(Utc::now());
+            let snap = (*snap).clone().serve_view(Utc::now());
             let mut filtered: serde_json::Map<String, serde_json::Value> = snap
                 .to_topic_map()
                 .into_iter()
@@ -146,33 +146,19 @@ pub(crate) async fn get_history(
 ) -> Response {
     let (from, to, step) = clamp_history_window(q.from, q.to, q.step, 6 * 3600);
 
-    let storage = Arc::clone(&state.storage);
-    let mut points: Vec<HistoryPoint> = tokio::task::spawn_blocking(move || {
-        storage.query_history(from, to, step).unwrap_or_default()
-    })
-    .await
-    .unwrap_or_default();
+    let mut points: Vec<HistoryPoint> = state
+        .storage
+        .query_history_async(from, to, step)
+        .await
+        .unwrap_or_default();
 
     // Append recent in-memory ring points not yet flushed to SQLite for seamless live charts
     let last_db_ts = points.last().map(|p| p.ts).unwrap_or(0);
+    // Phase 1.2: the ring already stores compact HistoryPoints.
     let ring = state.live_ring.read().await;
-    for snap in ring.iter() {
-        let ts = snap.timestamp.timestamp();
-        if ts > last_db_ts && ts >= from && ts <= to {
-            let l1: f64 = snap.inverters.iter().map(|i| i.load_power_l1_w).sum();
-            let l2: f64 = snap.inverters.iter().map(|i| i.load_power_l2_w).sum();
-            points.push(HistoryPoint {
-                ts,
-                pv_w: snap.totals.pv_power_w,
-                grid_w: snap.totals.grid_power_w,
-                load_w: snap.totals.load_power_w,
-                battery_w: snap.totals.battery_power_w,
-                soc_pct: snap.totals.battery_soc_pct,
-                battery_v: snap.totals.battery_voltage_v,
-                load_l1_w: l1,
-                load_l2_w: l2,
-                cell_delta_mv: snap.battery_bank.cell_delta_mv.unwrap_or(0) as f64,
-            });
+    for point in ring.iter() {
+        if point.ts > last_db_ts && point.ts >= from && point.ts <= to {
+            points.push(point.clone());
         }
     }
 
@@ -196,10 +182,8 @@ pub(crate) async fn export_history_csv(
     Query(q): Query<HistoryQuery>,
 ) -> Response {
     let (from, to, step) = clamp_history_window(q.from, q.to, q.step.or(Some(60)), 24 * 3600);
-    let storage = Arc::clone(&state.storage);
-
-    match tokio::task::spawn_blocking(move || storage.export_history_csv(from, to, step)).await {
-        Ok(Ok(csv)) => (
+    match state.storage.export_history_csv_async(from, to, step).await {
+        Ok(csv) => (
             [
                 (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
                 (
@@ -208,11 +192,6 @@ pub(crate) async fn export_history_csv(
                 ),
             ],
             csv,
-        )
-            .into_response(),
-        Ok(Err(e)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e.to_string()})),
         )
             .into_response(),
         Err(e) => (
@@ -224,12 +203,12 @@ pub(crate) async fn export_history_csv(
 }
 
 pub(crate) async fn get_totals(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await.clone();
-    let storage = Arc::clone(&state.storage);
-    let all_days =
-        tokio::task::spawn_blocking(move || storage.query_daily_totals(400).unwrap_or_default())
-            .await
-            .unwrap_or_default();
+    let cfg = state.config.load();
+    let all_days = state
+        .storage
+        .query_daily_totals_async(400)
+        .await
+        .unwrap_or_default();
     let analytics =
         compute_totals_analytics(&all_days, Utc::now(), cfg.tz_offset_hours, &cfg.tariff);
     Json(analytics)
@@ -246,8 +225,12 @@ pub(crate) async fn post_resample_totals(
     body: Option<Json<ResampleRequest>>,
 ) -> Response {
     let req = body.map(|b| b.0).unwrap_or_default();
-    let cfg = state.config.read().await.clone();
-    let samples = match state.storage.query_telemetry_for_resample(req.from, req.to) {
+    let cfg = state.config.load();
+    let samples = match state
+        .storage
+        .query_telemetry_for_resample_async(req.from, req.to)
+        .await
+    {
         Ok(s) => s,
         Err(e) => {
             return (
@@ -258,7 +241,11 @@ pub(crate) async fn post_resample_totals(
         }
     };
     let recomputed = resample_daily_totals(&samples, cfg.tz_offset_hours, &cfg.tariff);
-    let updated_days = match state.storage.upsert_daily_totals_batch(&recomputed) {
+    let updated_days = match state
+        .storage
+        .upsert_daily_totals_batch_async(recomputed.clone())
+        .await
+    {
         Ok(n) => n,
         Err(e) => {
             return (
@@ -278,7 +265,7 @@ pub(crate) async fn post_resample_totals(
 }
 
 pub(crate) async fn export_totals_csv(State(state): State<Arc<SharedState>>) -> Response {
-    match state.storage.export_daily_totals_csv(365) {
+    match state.storage.export_daily_totals_csv_async(365).await {
         Ok(csv) => (
             [
                 (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
@@ -299,7 +286,7 @@ pub(crate) async fn export_totals_csv(State(state): State<Arc<SharedState>>) -> 
 }
 
 pub(crate) async fn get_tariffs(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await;
+    let cfg = state.config.load();
     Json(cfg.tariff.clone())
 }
 
@@ -307,9 +294,9 @@ pub(crate) async fn put_tariffs(
     State(state): State<Arc<SharedState>>,
     Json(new_tariff): Json<TariffConfig>,
 ) -> Response {
-    let mut cfg = state.config.write().await;
-    cfg.tariff = new_tariff.clone();
-    if let Err(e) = state.storage.save_config(&cfg) {
+    let _w = state.config.lock_writes().await;
+    let (_, cfg) = state.config.update(|c| c.tariff = new_tariff.clone());
+    if let Err(e) = state.storage.save_config_arc_async(cfg).await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),
@@ -328,7 +315,7 @@ pub(crate) async fn get_forecast(State(state): State<Arc<SharedState>>) -> Respo
         return Json(fc).into_response();
     }
     let (fc_cfg, tz) = {
-        let cfg = state.config.read().await;
+        let cfg = state.config.load();
         (cfg.forecast.clone(), cfg.tz_offset_hours)
     };
     let report = fetch_pv_forecast(&fc_cfg, tz).await;
@@ -340,7 +327,7 @@ pub(crate) async fn post_refresh_forecast(
     State(state): State<Arc<SharedState>>,
 ) -> impl IntoResponse {
     let (fc_cfg, tz) = {
-        let cfg = state.config.read().await;
+        let cfg = state.config.load();
         (cfg.forecast.clone(), cfg.tz_offset_hours)
     };
     let report = fetch_pv_forecast(&fc_cfg, tz).await;

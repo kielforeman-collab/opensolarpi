@@ -13,8 +13,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 /// Admin Console deep link shown on the "you're connected" screen so the
 /// owner can disable the 180-day node-key expiry for this Pi
 /// (Admin Console → Machines → Pi → Disable key expiry).
-pub const TAILSCALE_DISABLE_KEY_EXPIRY_URL: &str =
-    "https://login.tailscale.com/admin/machines";
+pub const TAILSCALE_DISABLE_KEY_EXPIRY_URL: &str = "https://login.tailscale.com/admin/machines";
 
 /// How long an interactive `tailscale up` login session is given before the
 /// login URL is treated as expired and the process is stopped (the exact
@@ -67,7 +66,10 @@ pub struct ProviderActionResult {
 
 /// Inspect Tailscale / Headscale mesh VPN state on the Raspberry Pi.
 pub fn detect_tailscale_status() -> TailscaleStatus {
-    let Ok(output) = Command::new("tailscale").args(["status", "--json"]).output() else {
+    let Ok(output) = Command::new("tailscale")
+        .args(["status", "--json"])
+        .output()
+    else {
         return TailscaleStatus {
             installed: false,
             running: false,
@@ -104,6 +106,25 @@ pub fn detect_tailscale_status() -> TailscaleStatus {
 
     let val: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
     parse_tailscale_status_json(&val)
+}
+
+/// Phase 1.2 (audit 2.1): async twin — the `tailscale` subprocess
+/// runs on the blocking pool, never on an async worker.
+pub async fn detect_tailscale_status_async() -> TailscaleStatus {
+    tokio::task::spawn_blocking(detect_tailscale_status)
+        .await
+        .unwrap_or_else(|_| TailscaleStatus {
+            installed: false,
+            running: false,
+            ip_addresses: Vec::new(),
+            dns_name: None,
+            detail: "tailscale status check failed".into(),
+            tailnet: None,
+            key_expiry: None,
+            key_expires_in_days: None,
+            key_expiry_warning: false,
+            disable_key_expiry_url: None,
+        })
 }
 
 /// Pure parse of `tailscale status --json` output (kept separate from the
@@ -367,6 +388,23 @@ impl Default for TailscaleLoginManager {
     }
 }
 
+/// Phase 1.2: async twin of [`connect_tailscale`] (subprocess off workers).
+pub async fn connect_tailscale_async(
+    auth_key: String,
+    login_server: Option<String>,
+    hostname: String,
+) -> ProviderActionResult {
+    tokio::task::spawn_blocking(move || {
+        connect_tailscale(&auth_key, login_server.as_deref(), &hostname)
+    })
+    .await
+    .unwrap_or_else(|_| ProviderActionResult {
+        ok: false,
+        message: "tailscale connect task failed".into(),
+        command_hint: None,
+    })
+}
+
 impl TailscaleLoginManager {
     pub fn new() -> Self {
         Self::default()
@@ -385,7 +423,16 @@ impl TailscaleLoginManager {
     /// admin approved it in the console after sign-in — reports Connected
     /// even if the `tailscale up` process has already exited.
     pub fn status(&self) -> TailscaleLoginStatus {
-        let live = detect_tailscale_status();
+        self.status_with_live(detect_tailscale_status())
+    }
+
+    /// Phase 1.2: status with the live `tailscale status` subprocess
+    /// off the async worker.
+    pub async fn status_async(&self) -> TailscaleLoginStatus {
+        self.status_with_live(detect_tailscale_status_async().await)
+    }
+
+    fn status_with_live(&self, live: TailscaleStatus) -> TailscaleLoginStatus {
         let sess = self.session.lock().ok().and_then(|g| g.clone());
         let now = Utc::now().timestamp();
 
@@ -460,39 +507,47 @@ impl TailscaleLoginManager {
         // existing session instead of spawning a duplicate `up`.
         // The guard is dropped before status() — status() locks the
         // same std Mutex, so calling it under the guard deadlocked.
-        {
+        let already_running = {
             let mut sess = self.session.lock().unwrap();
-            if let Some(s) = sess.as_ref() {
-                match s.phase {
+            let running = sess.as_ref().is_some_and(|s| {
+                matches!(
+                    s.phase,
                     TailscaleLoginPhase::Starting
-                    | TailscaleLoginPhase::WaitingLogin
-                    | TailscaleLoginPhase::WaitingApproval => {
-                        drop(sess);
-                        return self.status();
-                    }
-                    _ => {}
-                }
-            }
-            *sess = Some(LoginSession {
-                phase: TailscaleLoginPhase::Starting,
-                login_url: None,
-                started_at: Utc::now().timestamp(),
-                detail: "Waiting for the Tailscale login URL…".into(),
-                error_kind: None,
+                        | TailscaleLoginPhase::WaitingLogin
+                        | TailscaleLoginPhase::WaitingApproval
+                )
             });
-            self.cancelled.store(false, Ordering::SeqCst);
+            if !running {
+                *sess = Some(LoginSession {
+                    phase: TailscaleLoginPhase::Starting,
+                    login_url: None,
+                    started_at: Utc::now().timestamp(),
+                    detail: "Waiting for the Tailscale login URL…".into(),
+                    error_kind: None,
+                });
+                self.cancelled.store(false, Ordering::SeqCst);
+            }
+            running
+        };
+        if already_running {
+            return self.status_async().await;
         }
 
         // A usable binary answers either `tailscale version` (the
         // documented subcommand) or `tailscale --version`; accept either
         // so a CLI shape difference never misreports a real install.
-        let version_ok = ["version", "--version"].iter().any(|arg| {
-            Command::new(&self.program)
-                .arg(arg)
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-        });
+        let program = self.program.clone();
+        let version_ok = tokio::task::spawn_blocking(move || {
+            ["version", "--version"].iter().any(|arg| {
+                Command::new(&program)
+                    .arg(arg)
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false)
+            })
+        })
+        .await
+        .unwrap_or(false);
         if !version_ok {
             self.set_session(LoginSession {
                 phase: TailscaleLoginPhase::Failed,
@@ -501,16 +556,16 @@ impl TailscaleLoginManager {
                 detail: "tailscale binary not found on this host. Install Tailscale on the Pi first (the Pi image bundles it; curl installs can run `curl -fsSL https://tailscale.com/install.sh | sh`).".into(),
                 error_kind: Some("not_installed".into()),
             });
-            return self.status();
+            return self.status_async().await;
         }
 
         // Already on the tailnet: nothing to log in to.
-        if detect_tailscale_status().running {
+        if detect_tailscale_status_async().await.running {
             self.update_session(|s| {
                 s.phase = TailscaleLoginPhase::Connected;
                 s.detail = "Connected to tailnet.".into();
             });
-            return self.status();
+            return self.status_async().await;
         }
 
         let mut args: Vec<String> = vec!["up".into(), format!("--hostname={hostname}")];
@@ -536,7 +591,7 @@ impl TailscaleLoginManager {
                     detail: format!("Failed spawning tailscale: {e}"),
                     error_kind: Some("other".into()),
                 });
-                return self.status();
+                return self.status_async().await;
             }
         };
 
@@ -548,7 +603,7 @@ impl TailscaleLoginManager {
         tokio::spawn(async move {
             mgr.run_login_watchdog(stdout, stderr).await;
         });
-        self.status()
+        self.status_async().await
     }
 
     fn set_session(&self, session: LoginSession) {
@@ -692,7 +747,7 @@ impl TailscaleLoginManager {
                 // reading the stderr tail for the failure message.
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(5), drain).await;
                 let tail = stderr_tail.lock().map(|g| g.clone()).unwrap_or_default();
-                self.finish_after_exit(status.success(), &tail);
+                self.finish_after_exit(status.success(), &tail).await;
             }
             WaitOutcome::Exited(Err(e)) => {
                 drain.abort();
@@ -719,11 +774,11 @@ impl TailscaleLoginManager {
     /// Decides the terminal phase after `tailscale up` exits, consulting
     /// live status so an approved-while-we-weren't-looking node still
     /// lands on Connected.
-    fn finish_after_exit(&self, exit_ok: bool, stderr_tail: &str) {
+    async fn finish_after_exit(&self, exit_ok: bool, stderr_tail: &str) {
         if self.cancelled.load(Ordering::SeqCst) {
             return;
         }
-        let live = detect_tailscale_status();
+        let live = detect_tailscale_status_async().await;
         if live.running {
             self.update_session(|s| {
                 s.phase = TailscaleLoginPhase::Connected;
@@ -793,7 +848,11 @@ impl TailscaleLoginManager {
     /// login session. Used for the wrong-account unjoin / resale-reset path.
     pub async fn logout(&self) -> ProviderActionResult {
         self.cancel().await;
-        match Command::new("tailscale").args(["logout"]).output() {
+        match tokio::process::Command::new("tailscale")
+            .args(["logout"])
+            .output()
+            .await
+        {
             Ok(out) if out.status.success() => ProviderActionResult {
                 ok: true,
                 message: "Logged out of Tailscale tailnet.".into(),
@@ -992,7 +1051,11 @@ mod tests {
             second.phase,
             TailscaleLoginPhase::Starting | TailscaleLoginPhase::WaitingLogin
         ));
-        assert_eq!(wait_mock_pids(&pids, 1).await.len(), 1, "exactly one `up` child");
+        assert_eq!(
+            wait_mock_pids(&pids, 1).await.len(),
+            1,
+            "exactly one `up` child"
+        );
         mgr.cancel().await;
     }
 

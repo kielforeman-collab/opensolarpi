@@ -18,20 +18,15 @@ pub use load_manager::*;
 pub use local_alerts::*;
 pub use shunt_parallel::*;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
-/// Shared HTTP client reused across LAN relay actuations, homestead sensor polls,
-/// and local Meshtastic LoRa dispatches (avoids rebuilding TLS/connection pools per call).
+/// Phase 1.2: the process-wide shared client (core). Callers MUST
+/// apply [`LAN_TIMEOUT`] per request — the old crate client baked
+/// in a 2 s total timeout, and LAN relay/sensor calls must never
+/// become unbounded on the shared pool.
+pub const LAN_TIMEOUT: Duration = Duration::from_secs(2);
+
 pub fn shared_http_client() -> Arc<reqwest::Client> {
-    static CLIENT: OnceLock<Arc<reqwest::Client>> = OnceLock::new();
-    Arc::clone(CLIENT.get_or_init(|| {
-        Arc::new(
-            reqwest::Client::builder()
-                .timeout(Duration::from_secs(2))
-                .pool_idle_timeout(Duration::from_secs(30))
-                .build()
-                .expect("Failed initializing shared off-grid HTTP client"),
-        )
-    }))
+    opensolar_core::shared_http_client()
 }

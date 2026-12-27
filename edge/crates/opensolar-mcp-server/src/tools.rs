@@ -146,7 +146,10 @@ impl Daemon {
     /// The one and only HTTP call in this crate. GET, nothing else.
     async fn get(&self, path: &str) -> Result<Value> {
         let url = format!("{}{}", self.base, path);
-        let mut req = self.client.get(&url);
+        let mut req = self
+            .client
+            .get(&url)
+            .timeout(std::time::Duration::from_secs(10));
         if let Some(t) = &self.token {
             req = req.header("Authorization", format!("Bearer {t}"));
         }

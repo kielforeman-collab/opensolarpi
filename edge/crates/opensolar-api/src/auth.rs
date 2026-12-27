@@ -1657,7 +1657,9 @@ impl EdgeAuthManager {
             redirect_uris: redirect_uris.clone(),
             allowed_email: allowed_email.clone(),
         };
-        storage.save_kv(GOOGLE_CONFIG_KV_KEY, &serde_json::to_string(&stored)?)?;
+        storage
+            .save_kv_async(GOOGLE_CONFIG_KV_KEY, &serde_json::to_string(&stored)?)
+            .await?;
         let cfg = GoogleConfig {
             client_id,
             client_secret,
@@ -1677,7 +1679,7 @@ impl EdgeAuthManager {
     /// Clear the GUI-saved Google config; the env fallback (if any)
     /// becomes effective again.
     pub async fn clear_google_config(&self, storage: &Storage) -> Result<GoogleConfigInfo> {
-        storage.save_kv(GOOGLE_CONFIG_KV_KEY, "")?;
+        storage.save_kv_async(GOOGLE_CONFIG_KV_KEY, "").await?;
         let mut guard = self.google.write().await;
         *guard = self.google_env.clone();
         tracing::info!(
@@ -1743,8 +1745,12 @@ impl EdgeAuthManager {
                 "First Google sign-in must come from the local network or tailnet (or set OPENSOLAR_GOOGLE_ALLOWED_EMAIL)"
             ));
         }
-        storage.save_kv(OWNER_EMAIL_KV_KEY, &email)?;
-        storage.save_kv(OWNER_GOOGLE_SUB_KV_KEY, google_sub)?;
+        storage
+            .save_kv_batch_async(vec![
+                (OWNER_EMAIL_KV_KEY.to_string(), email.clone()),
+                (OWNER_GOOGLE_SUB_KV_KEY.to_string(), google_sub.to_string()),
+            ])
+            .await?;
         *guard = Some(OwnerAccount {
             email,
             google_sub: google_sub.to_string(),
@@ -1817,7 +1823,7 @@ impl EdgeAuthManager {
                 .map(PairedDeviceEntry::persisted)
                 .collect::<Vec<_>>(),
         )?;
-        storage.save_kv(PAIRED_DEVICES_KV_KEY, &json)?;
+        storage.save_kv_async(PAIRED_DEVICES_KV_KEY, &json).await?;
         self.swap_paired_snapshot(entries);
         Ok((info, token))
     }
@@ -1840,7 +1846,7 @@ impl EdgeAuthManager {
                 .map(PairedDeviceEntry::persisted)
                 .collect::<Vec<_>>(),
         )?;
-        storage.save_kv(PAIRED_DEVICES_KV_KEY, &json)?;
+        storage.save_kv_async(PAIRED_DEVICES_KV_KEY, &json).await?;
         self.swap_paired_snapshot(entries);
         Ok(true)
     }
@@ -1930,15 +1936,7 @@ impl EdgeAuthManager {
                         .collect::<Vec<_>>(),
                 );
                 let saved = match json {
-                    Ok(json) => {
-                        let storage = Arc::clone(&storage);
-                        tokio::task::spawn_blocking(move || {
-                            storage.save_kv(PAIRED_DEVICES_KV_KEY, &json)
-                        })
-                        .await
-                        .map_err(|e| anyhow!("paired-device persist task failed: {e}"))
-                        .and_then(|r| r)
-                    }
+                    Ok(json) => storage.save_kv_async(PAIRED_DEVICES_KV_KEY, &json).await,
                     Err(e) => Err(anyhow!("{e}")),
                 };
                 match saved {
@@ -2029,9 +2027,11 @@ impl EdgeAuthManager {
     /// the bootstrap token). Used to re-authenticate sensitive actions like TOTP disable
     /// and OTA signing-key rotation.
     pub async fn verify_admin_password(&self, candidate: &str) -> bool {
-        let guard = self.password_hash.read().await;
-        match guard.as_deref() {
-            Some(phc) => verify_password(candidate, phc),
+        // Clone the hash and drop the lock before the KDF (audit 2.1:
+        // the read lock was held across 80-250 ms of Argon2 on a worker).
+        let phc = self.password_hash.read().await.clone();
+        match phc {
+            Some(phc) => verify_password_async(candidate.to_string(), phc).await,
             None => false,
         }
     }
@@ -2040,9 +2040,9 @@ impl EdgeAuthManager {
         if self.matches_bootstrap_token(candidate) {
             return true;
         }
-        let guard = self.password_hash.read().await;
-        if let Some(phc) = guard.as_deref() {
-            return verify_password(candidate, phc);
+        let phc = self.password_hash.read().await.clone();
+        if let Some(phc) = phc {
+            return verify_password_async(candidate.to_string(), phc).await;
         }
         false
     }
@@ -2053,8 +2053,8 @@ impl EdgeAuthManager {
         if new_password.len() < 8 {
             return Err(anyhow!("Password must be at least 8 characters long"));
         }
-        let hash = hash_password(new_password)?;
-        storage.save_kv(ADMIN_HASH_KV_KEY, &hash)?;
+        let hash = hash_password_async(new_password.to_string()).await?;
+        storage.save_kv_async(ADMIN_HASH_KV_KEY, &hash).await?;
         self.rotate_epoch(storage).await?;
         *self.password_hash.write().await = Some(hash);
         Ok(())
@@ -2065,7 +2065,9 @@ impl EdgeAuthManager {
     /// TOTP enable/disable, so a second-factor change also ends old sessions.
     async fn rotate_epoch(&self, storage: &Storage) -> Result<()> {
         let next_epoch = self.token_epoch.fetch_add(1, Ordering::SeqCst) + 1;
-        storage.save_kv(TOKEN_EPOCH_KV_KEY, &next_epoch.to_string())?;
+        storage
+            .save_kv_async(TOKEN_EPOCH_KV_KEY, &next_epoch.to_string())
+            .await?;
         Ok(())
     }
 
@@ -2143,9 +2145,13 @@ impl EdgeAuthManager {
             return Ok(None);
         };
         let enc = encrypt_totp_secret(&self.totp_wrap_key, &secret)?;
-        storage.save_kv(TOTP_SECRET_ENC_KV_KEY, &enc)?;
-        storage.save_kv(TOTP_SECRET_KV_KEY, "")?;
-        storage.save_kv(TOTP_ENABLED_KV_KEY, "1")?;
+        storage
+            .save_kv_batch_async(vec![
+                (TOTP_SECRET_ENC_KV_KEY.to_string(), enc),
+                (TOTP_SECRET_KV_KEY.to_string(), String::new()),
+                (TOTP_ENABLED_KV_KEY.to_string(), "1".to_string()),
+            ])
+            .await?;
         *self.totp_secret.write().await = Some(secret);
         *self.totp_enabled.write().await = true;
         *self.totp_pending_secret.write().await = None;
@@ -2164,10 +2170,14 @@ impl EdgeAuthManager {
         if !self.verify_admin_password(password).await {
             return Err(anyhow!("Invalid admin password"));
         }
-        storage.save_kv(TOTP_SECRET_ENC_KV_KEY, "")?;
-        storage.save_kv(TOTP_SECRET_KV_KEY, "")?;
-        storage.save_kv(TOTP_ENABLED_KV_KEY, "0")?;
-        storage.save_kv(TOTP_RECOVERY_CODES_KV_KEY, "[]")?;
+        storage
+            .save_kv_batch_async(vec![
+                (TOTP_SECRET_ENC_KV_KEY.to_string(), String::new()),
+                (TOTP_SECRET_KV_KEY.to_string(), String::new()),
+                (TOTP_ENABLED_KV_KEY.to_string(), "0".to_string()),
+                (TOTP_RECOVERY_CODES_KV_KEY.to_string(), "[]".to_string()),
+            ])
+            .await?;
         *self.totp_secret.write().await = None;
         *self.totp_enabled.write().await = false;
         *self.totp_pending_secret.write().await = None;
@@ -2190,7 +2200,9 @@ impl EdgeAuthManager {
             let mut guard = self.recovery_codes.write().await;
             *guard = records;
             let json = serde_json::to_string(&*guard)?;
-            storage.save_kv(TOTP_RECOVERY_CODES_KV_KEY, &json)?;
+            storage
+                .save_kv_async(TOTP_RECOVERY_CODES_KV_KEY, &json)
+                .await?;
         }
         Ok(raw_codes)
     }
@@ -2246,9 +2258,14 @@ impl EdgeAuthManager {
             return false;
         };
         record.used_at = Some(Utc::now().timestamp());
-        let persisted = serde_json::to_string(&*guard)
-            .map_err(|e| anyhow!("{e}"))
-            .and_then(|json| storage.save_kv(TOTP_RECOVERY_CODES_KV_KEY, &json));
+        let persisted = match serde_json::to_string(&*guard) {
+            Ok(json) => {
+                storage
+                    .save_kv_async(TOTP_RECOVERY_CODES_KV_KEY, &json)
+                    .await
+            }
+            Err(e) => Err(anyhow!("{e}")),
+        };
         if let Err(e) = persisted {
             // The code is already consumed in memory; a persist failure only
             // risks it surviving a restart — log loudly, do not re-arm it.
@@ -2266,7 +2283,9 @@ impl EdgeAuthManager {
             return Ok(false);
         }
         let json = serde_json::to_string(&*guard)?;
-        storage.save_kv(TOTP_RECOVERY_CODES_KV_KEY, &json)?;
+        storage
+            .save_kv_async(TOTP_RECOVERY_CODES_KV_KEY, &json)
+            .await?;
         Ok(true)
     }
 
@@ -2274,7 +2293,9 @@ impl EdgeAuthManager {
     /// simply has no recovery path until a fresh set is generated.
     pub async fn revoke_all_recovery_codes(&self, storage: &Storage) -> Result<()> {
         *self.recovery_codes.write().await = Vec::new();
-        storage.save_kv(TOTP_RECOVERY_CODES_KV_KEY, "[]")?;
+        storage
+            .save_kv_async(TOTP_RECOVERY_CODES_KV_KEY, "[]")
+            .await?;
         Ok(())
     }
 
@@ -2545,6 +2566,72 @@ fn verify_password(password: &str, phc: &str) -> bool {
     Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
         .is_ok()
+}
+
+/// Phase 1.2 (audit 2.1): Argon2id is ~80-250 ms CPU + ~19 MiB per
+/// operation on a Pi. It must never run on an async worker, and a
+/// login burst must not allocate unbounded KDF memory: at most 2
+/// concurrent KDFs process-wide, the rest queue on the semaphore
+/// (rate limiting still applies before this point).
+fn argon2_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(2))
+}
+
+/// Test/observability hook: KDF permits currently available.
+#[cfg(test)]
+pub(crate) fn argon2_permits_available() -> usize {
+    argon2_semaphore().available_permits()
+}
+
+/// KDF concurrency observability (login-burst test + diagnostics):
+/// current and peak concurrent Argon2 operations.
+static ARGON2_CURRENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static ARGON2_PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn argon2_peak_concurrency() -> usize {
+    ARGON2_PEAK.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+struct Argon2RunGuard;
+impl Argon2RunGuard {
+    fn new() -> Self {
+        use std::sync::atomic::Ordering;
+        let cur = ARGON2_CURRENT.fetch_add(1, Ordering::SeqCst) + 1;
+        ARGON2_PEAK.fetch_max(cur, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for Argon2RunGuard {
+    fn drop(&mut self) {
+        ARGON2_CURRENT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+async fn hash_password_async(password: String) -> Result<String> {
+    let _permit = argon2_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| anyhow!("Argon2 semaphore closed"))?;
+    tokio::task::spawn_blocking(move || {
+        let _run = Argon2RunGuard::new();
+        hash_password(&password)
+    })
+    .await
+    .map_err(|e| anyhow!("Argon2 hashing task failed: {e}"))?
+}
+
+async fn verify_password_async(password: String, phc: String) -> bool {
+    let Ok(_permit) = argon2_semaphore().acquire().await else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || {
+        let _run = Argon2RunGuard::new();
+        verify_password(&password, &phc)
+    })
+    .await
+    .unwrap_or(false)
 }
 
 // --- TOTP (RFC 6238) helpers, mirroring the Relay's implementation so the
@@ -3667,15 +3754,11 @@ pub async fn get_google_callback(
     }
 
     // Exchange the code (PKCE verifier proves this daemon started it).
-    let http = match reqwest::Client::builder()
-        .timeout(StdDuration::from_secs(15))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => return google_error_redirect(&format!("Google sign-in failed: {e}")),
-    };
+    // Phase 1.2: shared client, per-request timeout.
+    let http = opensolar_core::shared_http_client();
     let token_res = http
         .post("https://oauth2.googleapis.com/token")
+        .timeout(StdDuration::from_secs(15))
         .form(&[
             ("code", code.as_str()),
             ("client_id", cfg.client_id.as_str()),
@@ -3711,6 +3794,7 @@ pub async fn get_google_callback(
     // Validate signature/audience/expiry with Google, then our checks.
     let claims: serde_json::Value = match http
         .get("https://oauth2.googleapis.com/tokeninfo")
+        .timeout(StdDuration::from_secs(15))
         .query(&[("id_token", id_token)])
         .send()
         .await
@@ -5551,5 +5635,44 @@ mod tests {
         );
         assert_eq!(cache.len(), 1, "expired verdicts must be pruned");
         assert!(cache[&ip].1);
+    }
+
+    #[tokio::test]
+    async fn login_burst_argon2_concurrency_capped_at_two() {
+        // Phase 1.2: a burst of concurrent password verifications
+        // queues on the semaphore — never more than 2 KDFs (and
+        // their ~19 MiB allocations) at once, all still complete
+        // with correct verdicts, and permits return afterwards.
+        let phc = hash_password_async("correct horse battery staple".into())
+            .await
+            .unwrap();
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let phc = phc.clone();
+            handles.push(tokio::spawn(async move {
+                if i % 2 == 0 {
+                    verify_password_async("correct horse battery staple".into(), phc).await
+                } else {
+                    verify_password_async("wrong password".into(), phc).await
+                }
+            }));
+        }
+        for (i, h) in handles.into_iter().enumerate() {
+            assert_eq!(h.await.unwrap(), i % 2 == 0, "verdict {i}");
+        }
+        assert!(
+            argon2_peak_concurrency() <= 2,
+            "peak KDF concurrency {} exceeded semaphore",
+            argon2_peak_concurrency()
+        );
+        // Other tests share the process-wide semaphore; permits must
+        // return once the whole burst (and any neighbours) finish.
+        for _ in 0..100 {
+            if argon2_permits_available() == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(argon2_permits_available(), 2, "permits must be returned");
     }
 }

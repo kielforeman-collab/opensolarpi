@@ -16,13 +16,14 @@ pub(crate) fn make_test_state(dir: &std::path::Path) -> Arc<SharedState> {
     storage.save_config(&cfg).unwrap();
     let profiles = Arc::new(ProfileRegistry::load(None).unwrap());
     let auth = Arc::new(EdgeAuthManager::load_or_init(dir, &storage).unwrap());
-    let (tx, _) = broadcast::channel::<SiteSnapshot>(16);
+    let (tx, _) = broadcast::channel::<Arc<SiteSnapshot>>(16);
+    let (ws_tx, _) = broadcast::channel::<Arc<str>>(16);
     let (mqtt_pub_tx, _mqtt_pub_rx) = mpsc::channel::<MqttPublishCommand>(16);
     Arc::new(SharedState {
-        config: RwLock::new(cfg),
+        config: poller::ConfigCell::new(cfg),
         profiles,
         storage,
-        latest: RwLock::new(Some(SiteSnapshot {
+        latest: RwLock::new(Some(Arc::new(SiteSnapshot {
             site_id: "test-site".into(),
             site_name: "Test Site".into(),
             timestamp: Utc::now(),
@@ -40,7 +41,9 @@ pub(crate) fn make_test_state(dir: &std::path::Path) -> Arc<SharedState> {
             system: Default::default(),
             active_tou_tier: None,
             active_tou_rate_usd: None,
-        })),
+        }))),
+        latest_ws: RwLock::new(None),
+        ws_tx,
         live_ring: RwLock::new(VecDeque::with_capacity(16)),
         settings_cache: RwLock::new(None),
         tx,
@@ -56,7 +59,7 @@ pub(crate) fn make_test_state(dir: &std::path::Path) -> Arc<SharedState> {
         offgrid_local_alerts: RwLock::new(LocalAlertManager::default()),
         offgrid_hw_guard: Arc::new(StdMutex::new(HardwareGuardEngine::default())),
         mqtt_pub_tx,
-        http_client: Arc::new(reqwest::Client::new()),
+        http_client: opensolar_core::shared_http_client(),
         auth,
         data_dir: dir.to_path_buf(),
         detection_scans: RwLock::new(HashMap::new()),
@@ -241,7 +244,7 @@ async fn admin_get_config_redacts_all_secret_fields() {
     let put_plugins_json: serde_json::Value = serde_json::from_str(&put_plugins_body).unwrap();
     assert_eq!(put_plugins_json["spot_tariff"]["api_token"], "***");
     assert_eq!(put_plugins_json["smart_meter"]["api_token"], "***");
-    let saved_cfg = state.config.read().await;
+    let saved_cfg = state.config.load();
     assert_eq!(
         saved_cfg.plugins.spot_tariff.api_token.as_deref(),
         Some("amber-token-12345")
@@ -280,7 +283,7 @@ async fn get_offgrid_status_is_strictly_read_only() {
     }
     {
         let mut snap = state.latest.write().await;
-        if let Some(s) = snap.as_mut() {
+        if let Some(s) = snap.as_mut().map(Arc::make_mut) {
             s.totals.battery_soc_pct = 15.0;
             s.totals.battery_voltage_v = 44.0;
             s.battery_bank.soc_pct = 15.0;
@@ -403,7 +406,7 @@ async fn put_config_validates_devices_clamps_limits_and_forbids_ota_key_change()
     let client = reqwest::Client::new();
     let url = format!("http://{addr}/api/v1/config");
 
-    let base_cfg = state.config.read().await.clone();
+    let base_cfg = (*state.config.load()).clone();
 
     // Default config ships with no devices (Phase 2 #12), so build the
     // one-device config these validation cases exercise.
@@ -1257,7 +1260,7 @@ async fn ags_unsupported_dry_contact_refuses_once_without_alert_loop() {
     let state = make_test_state(&dir);
 
     // Configure AGS enabled in InverterDryContact mode targeting a profile without generator_dry_contact_enable
-    let mut cfg = state.config.read().await.clone();
+    let mut cfg = (*state.config.load()).clone();
     cfg.offgrid.ags.enabled = true;
     cfg.offgrid.ags.relay_mode = opensolar_core::AgsRelayMode::InverterDryContact;
     cfg.offgrid.ags.relay_target = "inverter_1".into();
@@ -1267,7 +1270,7 @@ async fn ags_unsupported_dry_contact_refuses_once_without_alert_loop() {
     let ags_status = {
         let mut ags = state.offgrid_ags.write().await;
         ags.apply_manual_command("start", None, now);
-        ags.evaluate(&cfg.offgrid.ags, snap.as_ref(), cfg.tz_offset_hours, now)
+        ags.evaluate(&cfg.offgrid.ags, snap.as_deref(), cfg.tz_offset_hours, now)
     };
 
     let mut last_ags_relay: Option<bool> = None;
@@ -1365,7 +1368,7 @@ async fn metrics_serves_stale_snapshot_as_unknown_after_threshold() {
         active_tou_tier: None,
         active_tou_rate_usd: None,
     };
-    *state.latest.write().await = Some(stale_snap);
+    *state.latest.write().await = Some(Arc::new(stale_snap));
 
     // 1. GET /api/v1/metrics serves stale + unknown, never last-good.
     let resp = client
@@ -1418,7 +1421,7 @@ async fn metrics_serves_stale_snapshot_as_unknown_after_threshold() {
     assert!(health["telemetry_age_seconds"].as_f64().unwrap() >= 30.0);
 
     // 4. Fresh snapshot (poller alive) is served normally — control case.
-    *state.latest.write().await = Some(SiteSnapshot {
+    *state.latest.write().await = Some(Arc::new(SiteSnapshot {
         site_id: "test-site".into(),
         site_name: "Test Site".into(),
         timestamp: Utc::now(),
@@ -1436,7 +1439,7 @@ async fn metrics_serves_stale_snapshot_as_unknown_after_threshold() {
         system: Default::default(),
         active_tou_tier: None,
         active_tou_rate_usd: None,
-    });
+    }));
     let resp = client
         .get(format!("http://{addr}/api/v1/metrics"))
         .bearer_auth(&tok)
@@ -1459,7 +1462,7 @@ async fn ags_does_not_start_on_stale_snapshot_at_api_level() {
     let dir = std::env::temp_dir().join(format!("osp_ags_stale_{}", Uuid::new_v4()));
     let state = make_test_state(&dir);
 
-    let mut cfg = state.config.read().await.clone();
+    let mut cfg = (*state.config.load()).clone();
     cfg.offgrid.ags.enabled = true;
     cfg.offgrid.ags.relay_mode = opensolar_core::AgsRelayMode::DryRun;
     cfg.offgrid.ags.start_soc_pct = 20.0;
@@ -1467,7 +1470,7 @@ async fn ags_does_not_start_on_stale_snapshot_at_api_level() {
     let now = Utc::now();
 
     // Frozen emergency-low snapshot: poller died with SOC at 10%.
-    *state.latest.write().await = Some(SiteSnapshot {
+    *state.latest.write().await = Some(Arc::new(SiteSnapshot {
         site_id: "test-site".into(),
         site_name: "Test Site".into(),
         timestamp: now - chrono::Duration::seconds(30),
@@ -1484,12 +1487,12 @@ async fn ags_does_not_start_on_stale_snapshot_at_api_level() {
         system: Default::default(),
         active_tou_tier: None,
         active_tou_rate_usd: None,
-    });
+    }));
     let snap = state.latest.read().await.clone();
 
     let ags_status = {
         let mut ags = state.offgrid_ags.write().await;
-        ags.evaluate(&cfg.offgrid.ags, snap.as_ref(), cfg.tz_offset_hours, now)
+        ags.evaluate(&cfg.offgrid.ags, snap.as_deref(), cfg.tz_offset_hours, now)
     };
     assert_eq!(ags_status.state, opensolar_offgrid::AgsRunState::Stopped);
     assert!(!ags_status.relay_energized);
@@ -1525,7 +1528,7 @@ async fn ags_interlocks_ignore_offline_fuel_and_inverter_temp_and_fire_on_manual
     let state = make_test_state(&dir);
 
     // 1. Offline fuel sensor (returns simulated 62.0% / "offline-estimate") must NOT be treated as 62% full
-    let mut cfg = state.config.read().await.clone();
+    let mut cfg = (*state.config.load()).clone();
     cfg.offgrid.homestead.enabled = true;
     cfg.offgrid.homestead.fuel_tank_endpoint = Some("http://127.0.0.1:1/sensor/fuel".into());
     let offline_homestead = opensolar_offgrid::poll_homestead_sensors(
@@ -2154,8 +2157,7 @@ async fn ota_key_rotation_requires_password_totp_and_rate_limits() {
     assert_eq!(wrong_pw.status(), StatusCode::UNAUTHORIZED);
     assert!(state
         .config
-        .read()
-        .await
+        .load()
         .appliance
         .ota_mldsa87_public_key_hex
         .is_none());
@@ -2206,8 +2208,7 @@ async fn ota_key_rotation_requires_password_totp_and_rate_limits() {
     assert_eq!(
         state
             .config
-            .read()
-            .await
+            .load()
             .appliance
             .ota_mldsa87_public_key_hex
             .as_deref(),
@@ -2448,7 +2449,7 @@ async fn setup_claim_flow_single_use_and_device_token() {
 
     // …but the rotated code (as an authenticated owner would fetch via
     // the rotate endpoint) re-pairs a second phone.
-    let rotated = state.config.read().await.remote.claim_code.clone();
+    let rotated = state.config.load().remote.claim_code.clone();
     assert_ne!(rotated, "OSP-2345-6789");
     let repair = client
         .post(format!("http://{addr}/api/v1/setup/claim"))
@@ -2747,7 +2748,7 @@ async fn detection_scan_to_confirm_flow_over_http() {
     assert_eq!(bad_idx.status(), StatusCode::BAD_REQUEST);
     // Phase 2 #12: first-run defaults ship an empty device list, so
     // a failed confirm must leave zero devices behind.
-    assert_eq!(state.config.read().await.devices.len(), 0);
+    assert_eq!(state.config.load().devices.len(), 0);
 
     // 5. Confirm the RX-12K candidate -> 201 + created device.
     let confirm = client
@@ -2814,7 +2815,7 @@ async fn detection_scan_to_confirm_flow_over_http() {
     assert_eq!(again.status(), StatusCode::CONFLICT);
     // Empty first-run defaults (Phase 2 #12) + the one confirmed
     // device = 1; the duplicate confirm must not add a second.
-    assert_eq!(state.config.read().await.devices.len(), 1);
+    assert_eq!(state.config.load().devices.len(), 1);
 
     // 8. Phase 3 #19: the verification row is listed, and the shipped
     // profile YAML is untouched (still register_map_verified: false).
@@ -2839,15 +2840,8 @@ async fn detection_scan_to_confirm_flow_over_http() {
     // allow_writes on (the manual unverified-writes opt-in stays
     // OFF), a setting write to the scan-verified device applies —
     // the live scan lifted the map gate, nothing else.
-    assert!(
-        !state
-            .config
-            .read()
-            .await
-            .control
-            .allow_unverified_register_writes
-    );
-    let mut enabled_cfg = state.config.read().await.clone();
+    assert!(!state.config.load().control.allow_unverified_register_writes);
+    let mut enabled_cfg = (*state.config.load()).clone();
     enabled_cfg.read_only_mode = false;
     enabled_cfg.control.allow_ui_writes = true;
     enabled_cfg.control.allow_rest_writes = true;
@@ -2918,7 +2912,7 @@ async fn backup_download_is_auth_gated_and_streams_ospbak() {
     let bytes = resp.bytes().await.unwrap();
     assert!(!bytes.is_empty(), "downloaded backup must not be empty");
     // A fresh backup must also have landed in the inventory.
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.load();
     let inv = opensolar_offgrid::list_backups(&dir, &cfg.offgrid.backup);
     assert_eq!(inv.backups.len(), 1);
     assert!(inv.backups[0].filename.ends_with(".ospbak"));
@@ -3093,5 +3087,47 @@ async fn voice_text_rejects_empty_and_reports_missing_binary() {
         .unwrap();
     assert_eq!(missing.status(), StatusCode::SERVICE_UNAVAILABLE);
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn shutdown_flushes_buffered_telemetry_and_daily_totals() {
+    // Phase 1.2 graceful shutdown: with a long flush interval the
+    // poller buffers snapshots in RAM; the shutdown signal must
+    // flush them (and today's totals) before the task ends —
+    // SIGTERM must not lose the last flush interval.
+    let dir = std::env::temp_dir().join(format!("osp_shutdown_flush_{}", Uuid::new_v4()));
+    let state = make_test_state(&dir);
+    state.config.update(|c| {
+        c.poll_interval_ms = 500;
+        c.storage_flush_interval_s = 300;
+    });
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let handle = poller::spawn_poller(Arc::clone(&state), shutdown_rx);
+    // Let a few ticks buffer snapshots (no interval flush at 300 s).
+    tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+    let before = state
+        .storage
+        .query_history(Utc::now().timestamp() - 60, Utc::now().timestamp() + 60, 1)
+        .unwrap();
+    shutdown_tx.send(true).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(15), handle)
+        .await
+        .expect("poller must finish shutdown flush promptly")
+        .unwrap();
+    let after = state
+        .storage
+        .query_history(Utc::now().timestamp() - 60, Utc::now().timestamp() + 60, 1)
+        .unwrap();
+    assert!(
+        after.len() > before.len(),
+        "shutdown must flush buffered snapshots (before {}, after {})",
+        before.len(),
+        after.len()
+    );
+    let days = state.storage.query_daily_totals(1).unwrap();
+    assert!(!days.is_empty(), "shutdown must flush today's totals");
+    // WAL checkpoint (main's post-poller shutdown step) succeeds.
+    state.storage.checkpoint_wal_async().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

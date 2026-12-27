@@ -17,7 +17,7 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 pub(crate) async fn get_settings(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.load();
     let cached = state.settings_cache.read().await.clone();
     let all_settings: Vec<DeviceSettingState> = match cached {
         Some(list) => list,
@@ -77,11 +77,11 @@ pub(crate) async fn put_device_setting(
 }
 
 pub(crate) async fn get_settings_audit(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let storage = Arc::clone(&state.storage);
-    let audits =
-        tokio::task::spawn_blocking(move || storage.recent_write_audits(100).unwrap_or_default())
-            .await
-            .unwrap_or_default();
+    let audits = state
+        .storage
+        .recent_write_audits_async(100)
+        .await
+        .unwrap_or_default();
     Json(audits)
 }
 

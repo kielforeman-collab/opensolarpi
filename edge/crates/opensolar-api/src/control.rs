@@ -12,7 +12,7 @@ use uuid::Uuid;
 /// Execute a verified setting write, persist the audit record to SQLite,
 /// and publish state/result notifications to MQTT when enabled.
 pub async fn execute_audited_write(state: &SharedState, req: WriteRequest) -> WriteResult {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.load();
     let Some(dev) = cfg.devices.iter().find(|d| d.id == req.device_id) else {
         let res = WriteResult {
             id: Uuid::new_v4().to_string(),
@@ -28,9 +28,7 @@ pub async fn execute_audited_write(state: &SharedState, req: WriteRequest) -> Wr
             source: req.source,
             latency_ms: 0,
         };
-        let storage = Arc::clone(&state.storage);
-        let res_clone = res.clone();
-        let _ = tokio::task::spawn_blocking(move || storage.record_write_audit(&res_clone)).await;
+        let _ = state.storage.record_write_audit_async(res.clone()).await;
         return res;
     };
 
@@ -49,37 +47,25 @@ pub async fn execute_audited_write(state: &SharedState, req: WriteRequest) -> Wr
             source: req.source,
             latency_ms: 0,
         };
-        let storage = Arc::clone(&state.storage);
-        let res_clone = res.clone();
-        let _ = tokio::task::spawn_blocking(move || storage.record_write_audit(&res_clone)).await;
+        let _ = state.storage.record_write_audit_async(res.clone()).await;
         return res;
     };
 
     // Phase 3 #19: a live-scan verification for this exact device lifts
     // the unverified-map gate. The lookup is a blocking SQLite read, so
     // it runs off the async runtime like the audit write below.
-    let map_verified_by_scan = {
-        let storage = Arc::clone(&state.storage);
-        let dev_clone = dev.clone();
-        let hash = profile.content_hash().to_owned();
-        tokio::task::spawn_blocking(move || storage.device_map_verified(&dev_clone, &hash))
-            .await
-            .unwrap_or(false)
-    };
+    let map_verified_by_scan = state
+        .storage
+        .device_map_verified_async(dev.clone(), profile.content_hash().to_owned())
+        .await;
 
     let res = state
         .write_pipeline
         .execute_write(&req, &cfg, dev, profile, map_verified_by_scan)
         .await;
 
-    {
-        let storage = Arc::clone(&state.storage);
-        let res_clone = res.clone();
-        if let Ok(Err(e)) =
-            tokio::task::spawn_blocking(move || storage.record_write_audit(&res_clone)).await
-        {
-            tracing::error!("Failed persisting write audit log: {e}");
-        }
+    if let Err(e) = state.storage.record_write_audit_async(res.clone()).await {
+        tracing::error!("Failed persisting write audit log: {e}");
     }
 
     if res.status == WriteStatus::Applied {
@@ -193,7 +179,7 @@ async fn parse_mqtt_setting_payload(
         }
     }
     // 3. Home Assistant `select` enum label lookup
-    let cfg = state.config.read().await;
+    let cfg = state.config.load();
     if let Some(dev) = cfg.devices.iter().find(|d| d.id == cmd.device_id) {
         if let Some(profile) = state.profiles.get(&dev.profile_id) {
             if let Some(setting) = profile.settings.iter().find(|s| s.key == cmd.setting_key) {
@@ -232,7 +218,7 @@ pub fn spawn_automation_loop(state: Arc<SharedState>) -> tokio::task::JoinHandle
                 );
                 continue;
             }
-            let cfg = state.config.read().await.clone();
+            let cfg = state.config.load();
             let rules = state.automation_rules.read().await.clone();
             let forecast = state.forecast.read().await.clone();
 
@@ -267,16 +253,10 @@ pub fn spawn_automation_loop(state: Arc<SharedState>) -> tokio::task::JoinHandle
                         }
                         let summary = format!("{reason} => {}", outcomes.join("; "));
                         let kind = if dry_run { "dry_run" } else { "triggered" };
-                        {
-                            let storage = Arc::clone(&state.storage);
-                            let rid = rule_id.clone();
-                            let rname = rule_name.clone();
-                            let sum = summary.clone();
-                            let _ = tokio::task::spawn_blocking(move || {
-                                storage.record_automation_audit(&rid, &rname, kind, &sum)
-                            })
+                        let _ = state
+                            .storage
+                            .record_automation_audit_async(&rule_id, &rule_name, kind, &summary)
                             .await;
-                        }
                         state
                             .automation_engine
                             .write()
@@ -295,18 +275,15 @@ pub fn spawn_automation_loop(state: Arc<SharedState>) -> tokio::task::JoinHandle
                                     .await;
                             }
                         }
-                        let storage = Arc::clone(&state.storage);
-                        let rid = rule_id.clone();
-                        let rname = rule_name.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            storage.record_automation_audit(
-                                &rid,
-                                &rname,
+                        let _ = state
+                            .storage
+                            .record_automation_audit_async(
+                                &rule_id,
+                                &rule_name,
                                 "cleared",
                                 "Rule condition cleared",
                             )
-                        })
-                        .await;
+                            .await;
                     }
                 }
             }
@@ -368,12 +345,16 @@ async fn execute_rule_action(
             } else if dry_run {
                 format!("would POST webhook {url}")
             } else {
-                let mut req = state.http_client.post(&url).json(&serde_json::json!({
-                    "source": "opensolarpi_automation",
-                    "rule": rule_name,
-                    "note": payload_note,
-                    "timestamp": Utc::now().to_rfc3339(),
-                }));
+                let mut req = state
+                    .http_client
+                    .post(&url)
+                    .timeout(Duration::from_secs(10))
+                    .json(&serde_json::json!({
+                        "source": "opensolarpi_automation",
+                        "rule": rule_name,
+                        "note": payload_note,
+                        "timestamp": Utc::now().to_rfc3339(),
+                    }));
                 if let Some(tok) = token {
                     if !tok.is_empty() {
                         req = req.bearer_auth(tok);
@@ -409,13 +390,10 @@ async fn dispatch_to_channels(
     title: &str,
     message: &str,
 ) {
-    {
-        let storage = Arc::clone(&state.storage);
-        let sev = severity.to_string();
-        let tit = title.to_string();
-        let msg = message.to_string();
-        let _ = tokio::task::spawn_blocking(move || storage.record_alert(&sev, &tit, &msg)).await;
-    }
+    let _ = state
+        .storage
+        .record_alert_async(severity, title, message)
+        .await;
     for ch in &cfg.alert_channels {
         if ch.enabled {
             if let Err(e) = send_alert(ch, title, message, severity).await {
@@ -430,7 +408,7 @@ pub fn spawn_forecast_loop(state: Arc<SharedState>) -> tokio::task::JoinHandle<(
     tokio::spawn(async move {
         loop {
             let (fc_cfg, tz) = {
-                let cfg = state.config.read().await;
+                let cfg = state.config.load();
                 (cfg.forecast.clone(), cfg.tz_offset_hours)
             };
             let report = fetch_pv_forecast(&fc_cfg, tz).await;

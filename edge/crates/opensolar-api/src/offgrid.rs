@@ -11,12 +11,13 @@ use opensolar_core::{
 use opensolar_drivers::ProfileRegistry;
 use opensolar_offgrid::{
     actuate_circuit_relay, compute_autonomy_forecast, create_encrypted_backup,
-    device_download_passphrase, dispatch_gpio_pin, dispatch_shelly_relay,
-    evaluate_offgrid_diagnostics, evaluate_parallel_stack, list_backups, poll_homestead_sensors,
-    read_live_shunt, resolve_backup_passphrase, restore_encrypted_backup, verify_encrypted_backup,
-    AgsPersistedStats, AgsStatus, AutonomyForecast, BackupInventory, HardwareGuardStatus,
-    HomesteadSensorSnapshot, LoadManagerStatus, LocalAlertingStatus, OffGridHealthReport,
-    ParallelStackReport, VirtualCanBmsStatus,
+    device_download_passphrase, dispatch_gpio_pin, dispatch_gpio_pin_async, dispatch_meshtastic,
+    dispatch_shelly_relay, evaluate_offgrid_diagnostics, evaluate_parallel_stack, list_backups,
+    poll_homestead_sensors, read_live_shunt_cached, resolve_backup_passphrase,
+    restore_encrypted_backup, verify_encrypted_backup, AgsPersistedStats, AgsStatus,
+    AutonomyForecast, BackupInventory, HardwareGuardStatus, HomesteadSensorSnapshot,
+    LoadManagerStatus, LocalAlertingStatus, OffGridHealthReport, ParallelStackReport,
+    VirtualCanBmsStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -244,7 +245,7 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
             tokio::time::sleep(Duration::from_secs(5)).await;
             tick_count += 1;
 
-            let cfg = state.config.read().await.clone();
+            let cfg = state.config.load();
             let snap = state.latest.read().await.clone();
             let now = Utc::now();
 
@@ -262,7 +263,7 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
             // None they fall back to documented-safe defaults (22 °C min
             // cell temp → heater off; 75% SOC / 0 W load → no shed),
             // instead of actuating on frozen readings.
-            let snap_for_control = snap.as_ref().filter(|s| !s.is_stale_at(now));
+            let snap_for_control = snap.as_deref().filter(|s| !s.is_stale_at(now));
 
             // 1. Generator Auto-Start (AGS) evaluation (with hard safety interlocks) & actuation
             let (ags_status, stats_snapshot) = {
@@ -270,7 +271,7 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                 ags.set_interlock_warnings(interlock_warnings);
                 let st = ags.evaluate_with_interlocks(
                     &cfg.offgrid.ags,
-                    snap.as_ref(),
+                    snap.as_deref(),
                     cfg.tz_offset_hours,
                     now,
                     fuel_pct,
@@ -355,7 +356,7 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                 // voltage from this snapshot — a frozen low voltage must
                 // not arm a shutdown countdown, so it gets the filtered
                 // snapshot too (None → healthy 52.8 V default → no trip).
-                let snap_clone = snap_for_control.map(|s| s.clone());
+                let snap_clone = snap.clone().filter(|s| !s.is_stale_at(now));
                 let storage = Arc::clone(&state.storage);
                 let _ = tokio::task::spawn_blocking(move || {
                     if let Ok(mut hw) = hw_lock.lock() {
@@ -363,7 +364,7 @@ pub fn spawn_offgrid_supervisor(state: Arc<SharedState>) -> tokio::task::JoinHan
                             &hw_cfg,
                             &can_iface,
                             &frames,
-                            snap_clone.as_ref(),
+                            snap_clone.as_deref(),
                             Some(&storage),
                             now,
                         );
@@ -511,7 +512,7 @@ pub struct OffGridDashboardResponse {
 }
 
 pub async fn get_offgrid_status(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.load();
     let snap = state.latest.read().await.clone();
     let forecast = state.forecast.read().await.clone();
     let now = Utc::now();
@@ -538,53 +539,42 @@ pub async fn get_offgrid_status(State(state): State<Arc<SharedState>>) -> impl I
 
     let ags = {
         let a = state.offgrid_ags.read().await;
-        a.status(&cfg.offgrid.ags, snap.as_ref(), cfg.tz_offset_hours, now)
+        a.status(&cfg.offgrid.ags, snap.as_deref(), cfg.tz_offset_hours, now)
     };
     let can_bms = {
         let c = state.offgrid_can_bms.read().await;
-        c.status(&cfg.offgrid.can_bms, snap.as_ref())
+        c.status(&cfg.offgrid.can_bms, snap.as_deref())
     };
     let loads = {
         let l = state.offgrid_loads.read().await;
-        l.status(&cfg.offgrid.load_shedding, snap.as_ref(), now)
+        l.status(&cfg.offgrid.load_shedding, snap.as_deref(), now)
     };
     let autonomy =
-        compute_autonomy_forecast(&cfg.offgrid, snap.as_ref(), &history, forecast.as_ref());
-    let diagnostics = evaluate_offgrid_diagnostics(snap.as_ref(), &history, now);
+        compute_autonomy_forecast(&cfg.offgrid, snap.as_deref(), &history, forecast.as_ref());
+    let diagnostics = evaluate_offgrid_diagnostics(snap.as_deref(), &history, now);
     // VE.Direct shunt (item #27): when a shunt port is configured and attached,
     // read one live block from it and feed the parsed reading into telemetry.
     // Any failure (port unreadable, silent device, garbled block) falls back
     // to fused inverter/BMS telemetry — never to stale or fake shunt data.
     // The read is capped so a silent port cannot stall the status endpoint.
+    // Phase 1.2: persistent VE.Direct reader — latest complete
+    // block from the cache, no serial-port reopen per status poll.
     let live_shunt = if cfg.offgrid.shunt.enabled
         && std::path::Path::new(&cfg.offgrid.shunt.vedirect_port).exists()
     {
         let port = cfg.offgrid.shunt.vedirect_port.clone();
-        match tokio::time::timeout(
-            Duration::from_secs(3),
-            read_live_shunt(&port, Duration::from_secs(3)),
-        )
-        .await
-        {
-            Ok(Ok(reading)) => Some(reading),
-            Ok(Err(e)) => {
-                tracing::warn!(
-                    "VE.Direct shunt read failed on {port}: {e:#} — falling back to fused inverter/BMS telemetry"
-                );
-                None
-            }
-            Err(_) => {
-                tracing::warn!(
-                    "VE.Direct shunt read timed out on {port} — falling back to fused inverter/BMS telemetry"
-                );
-                None
-            }
+        let reading = read_live_shunt_cached(&port).await;
+        if reading.is_none() {
+            tracing::warn!(
+                "VE.Direct shunt on {port} has no fresh block — falling back to fused inverter/BMS telemetry"
+            );
         }
+        reading
     } else {
         None
     };
     let parallel_stack =
-        evaluate_parallel_stack(&cfg.offgrid.shunt, snap.as_ref(), now, live_shunt);
+        evaluate_parallel_stack(&cfg.offgrid.shunt, snap.as_deref(), now, live_shunt);
     let homestead =
         poll_homestead_sensors(&cfg.offgrid.homestead, &cfg.offgrid.ags, None, None).await;
     let local_alerts = {
@@ -596,13 +586,13 @@ pub async fn get_offgrid_status(State(state): State<Arc<SharedState>>) -> impl I
         hw.status(
             &cfg.offgrid.hardware_guard,
             &cfg.offgrid.can_bms.interface,
-            snap.as_ref(),
+            snap.as_deref(),
             now,
         )
     };
 
     Json(OffGridDashboardResponse {
-        config: cfg.offgrid,
+        config: cfg.offgrid.clone(),
         ags,
         can_bms,
         loads,
@@ -621,9 +611,9 @@ pub async fn put_offgrid_config(
     State(state): State<Arc<SharedState>>,
     Json(offgrid): Json<OffGridConfig>,
 ) -> impl IntoResponse {
+    let _w = state.config.lock_writes().await;
     let updated_cfg = {
-        let mut cfg = state.config.write().await;
-        let mut candidate = cfg.clone();
+        let mut candidate = (*state.config.load()).clone();
         candidate.offgrid = offgrid.clone();
         // Same Settings bounds as the full-config endpoint.
         if let Err(reason) = validate_offgrid_bounds(&candidate.offgrid) {
@@ -640,17 +630,11 @@ pub async fn put_offgrid_config(
             )
                 .into_response();
         }
-        *cfg = candidate.clone();
+        state.config.store(candidate.clone());
         candidate
     };
-    let storage = Arc::clone(&state.storage);
-    match tokio::task::spawn_blocking(move || storage.save_config(&updated_cfg)).await {
-        Ok(Ok(())) => Json(offgrid).into_response(),
-        Ok(Err(e)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+    match state.storage.save_config_async(updated_cfg).await {
+        Ok(()) => Json(offgrid).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
@@ -670,7 +654,7 @@ pub async fn post_ags_command(
     State(state): State<Arc<SharedState>>,
     Json(body): Json<AgsCommandBody>,
 ) -> impl IntoResponse {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.load();
     let snap = state.latest.read().await.clone();
     let now = Utc::now();
 
@@ -689,7 +673,7 @@ pub async fn post_ags_command(
         let msg = ags.apply_manual_command(&body.command, body.fuel_units, now);
         let st = ags.evaluate_with_interlocks(
             &cfg.offgrid.ags,
-            snap.as_ref(),
+            snap.as_deref(),
             cfg.tz_offset_hours,
             now,
             fuel_pct,
@@ -723,14 +707,14 @@ pub async fn post_load_override(
     State(state): State<Arc<SharedState>>,
     Json(body): Json<LoadOverrideBody>,
 ) -> impl IntoResponse {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.load();
     let snap = state.latest.read().await.clone();
     let now = Utc::now();
 
     let (message, status) = {
         let mut loads = state.offgrid_loads.write().await;
         let msg = loads.set_override(&body.kind, &body.id, &body.mode, now);
-        let st = loads.evaluate(&cfg.offgrid.load_shedding, snap.as_ref(), now);
+        let st = loads.evaluate(&cfg.offgrid.load_shedding, snap.as_deref(), now);
         (msg, st)
     };
 
@@ -751,7 +735,7 @@ pub async fn post_offgrid_backup_run(
     State(state): State<Arc<SharedState>>,
     Json(body): Json<RunBackupBody>,
 ) -> impl IntoResponse {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.load();
     let storage = Arc::clone(&state.storage);
     let data_dir = state.data_dir.clone();
     let passphrase = body.passphrase;
@@ -788,18 +772,29 @@ pub async fn post_offgrid_backup_run(
 pub async fn get_offgrid_backup_download(
     State(state): State<Arc<SharedState>>,
 ) -> impl IntoResponse {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.load();
     let storage = Arc::clone(&state.storage);
     let data_dir = state.data_dir.clone();
     let created = tokio::task::spawn_blocking(move || {
         let passphrase = device_download_passphrase(&data_dir)?;
-        let res = create_encrypted_backup(&storage, &data_dir, &cfg, &passphrase)?;
-        let bytes = std::fs::read(&res.path)?;
-        Ok::<_, anyhow::Error>((res, bytes))
+        create_encrypted_backup(&storage, &data_dir, &cfg, &passphrase)
     })
     .await;
     match created {
-        Ok(Ok((res, bytes))) => {
+        Ok(Ok(res)) => {
+            // Phase 1.2 (audit 2.3): stream the .ospbak with
+            // ReaderStream — never buffer the whole backup in RAM.
+            let file = match tokio::fs::File::open(&res.path).await {
+                Ok(f) => f,
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": e.to_string() })),
+                    )
+                        .into_response()
+                }
+            };
+            let len = file.metadata().await.map(|m| m.len()).unwrap_or(0);
             let filename = std::path::Path::new(&res.path)
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
@@ -816,7 +811,7 @@ pub async fn get_offgrid_backup_download(
             );
             headers.insert(
                 header::CONTENT_LENGTH,
-                header::HeaderValue::from_str(&bytes.len().to_string())
+                header::HeaderValue::from_str(&len.to_string())
                     .unwrap_or_else(|_| header::HeaderValue::from_static("0")),
             );
             headers.insert(
@@ -824,7 +819,11 @@ pub async fn get_offgrid_backup_download(
                 header::HeaderValue::from_str(&res.sha256_hex)
                     .unwrap_or_else(|_| header::HeaderValue::from_static("")),
             );
-            (headers, bytes).into_response()
+            (
+                headers,
+                axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file)),
+            )
+                .into_response()
         }
         Ok(Err(e)) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -861,7 +860,7 @@ pub async fn post_offgrid_backup_verify(
         )
             .into_response();
     }
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.load();
     let dir = opensolar_offgrid::resolve_backup_dir(&state.data_dir, &cfg.offgrid.backup);
     let path: PathBuf = dir.join(&body.filename);
     let data_dir = state.data_dir.clone();
@@ -911,7 +910,7 @@ pub async fn post_offgrid_backup_restore(
         )
             .into_response();
     }
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.load();
     let dir = opensolar_offgrid::resolve_backup_dir(&state.data_dir, &cfg.offgrid.backup);
     let path: PathBuf = dir.join(&body.filename);
     let stage_dir = state.data_dir.join("restored");
@@ -951,18 +950,56 @@ pub async fn post_local_alert_dispatch(
     State(state): State<Arc<SharedState>>,
     Json(body): Json<LocalAlertDispatchBody>,
 ) -> impl IntoResponse {
-    let cfg = state.config.read().await.offgrid.local_alerts.clone();
-    let mut mgr = state.offgrid_local_alerts.write().await;
-    match mgr
-        .dispatch(&cfg, &body.channel, &body.severity, &body.message)
-        .await
-    {
-        Ok(entry) => Json(serde_json::json!({
-            "ok": true,
-            "entry": entry,
-            "status": mgr.status(&cfg),
-        }))
-        .into_response(),
+    let cfg = state.config.load().offgrid.local_alerts.clone();
+    // Phase 1.2 (audit 2.1): transport (Meshtastic HTTP / GPIO drive)
+    // runs WITHOUT the manager lock; the lock is taken only to plan
+    // and to record the honest outcome.
+    let entry = match body.channel.as_str() {
+        "meshtastic_lora" => {
+            let (delivered, detail) =
+                dispatch_meshtastic(&cfg, &body.severity, &body.message).await;
+            let mut mgr = state.offgrid_local_alerts.write().await;
+            Ok(mgr.record_dispatch(
+                "meshtastic_lora",
+                &body.severity,
+                &body.message,
+                delivered,
+                detail,
+            ))
+        }
+        "cabin_beacon" => {
+            let plan = {
+                let mut mgr = state.offgrid_local_alerts.write().await;
+                mgr.beacon_announce_plan(&cfg, &body.severity)
+            };
+            let driven = match plan {
+                Some((pin, level)) => Some(dispatch_gpio_pin_async(pin.to_string(), level).await),
+                None => None,
+            };
+            let mut mgr = state.offgrid_local_alerts.write().await;
+            if let (Some((_, level)), Some(ok)) = (plan, driven) {
+                mgr.note_beacon_drive(level, ok);
+            }
+            Ok(mgr.finish_beacon_announce(&cfg, &body.severity, &body.message, driven))
+        }
+        // SMS records synchronously (no transport is opened); unknown
+        // channels error from dispatch() as before.
+        _ => {
+            let mut mgr = state.offgrid_local_alerts.write().await;
+            mgr.dispatch(&cfg, &body.channel, &body.severity, &body.message)
+                .await
+        }
+    };
+    match entry {
+        Ok(entry) => {
+            let mgr = state.offgrid_local_alerts.read().await;
+            Json(serde_json::json!({
+                "ok": true,
+                "entry": entry,
+                "status": mgr.status(&cfg),
+            }))
+            .into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": e.to_string() })),
@@ -972,9 +1009,22 @@ pub async fn post_local_alert_dispatch(
 }
 
 pub async fn post_local_alert_silence(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
-    let cfg = state.config.read().await.offgrid.local_alerts.clone();
+    let cfg = state.config.load().offgrid.local_alerts.clone();
+    // Phase 1.2: pin drive off-lock/off-worker, outcome recorded after.
+    let needs_drive = {
+        let mut mgr = state.offgrid_local_alerts.write().await;
+        mgr.begin_silence()
+    };
+    let driven = if needs_drive {
+        dispatch_gpio_pin_async(cfg.cabin_beacon_gpio_pin.to_string(), false).await
+    } else {
+        true
+    };
     let mut mgr = state.offgrid_local_alerts.write().await;
-    let message = mgr.silence_beacon(cfg.cabin_beacon_gpio_pin);
+    if needs_drive {
+        mgr.note_beacon_drive(false, driven);
+    }
+    let message = mgr.finish_silence(driven);
     Json(serde_json::json!({
         "ok": true,
         "message": message,
@@ -1022,7 +1072,7 @@ pub async fn post_save_custom_profile(
     match ProfileRegistry::validate_profile_yaml_ex(&body.yaml, true) {
         Ok(prof) => {
             let dir = state.data_dir.join("profiles");
-            if let Err(e) = std::fs::create_dir_all(&dir) {
+            if let Err(e) = tokio::fs::create_dir_all(&dir).await {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(serde_json::json!({ "error": e.to_string() })),
@@ -1042,10 +1092,12 @@ pub async fn post_save_custom_profile(
                     .map(|d| d.as_nanos())
                     .unwrap_or(0)
             ));
-            let save_res =
-                std::fs::write(&tmp, &body.yaml).and_then(|_| std::fs::rename(&tmp, &dest));
+            let save_res = match tokio::fs::write(&tmp, &body.yaml).await {
+                Ok(()) => tokio::fs::rename(&tmp, &dest).await,
+                Err(e) => Err(e),
+            };
             if let Err(e) = save_res {
-                let _ = std::fs::remove_file(&tmp);
+                let _ = tokio::fs::remove_file(&tmp).await;
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(serde_json::json!({ "error": e.to_string() })),
@@ -1104,7 +1156,15 @@ pub struct CustomProfileEntry {
 /// custom profiles at daemon startup, so a profile deleted here (or saved
 /// in Studio) takes effect after a restart.
 pub async fn list_custom_profiles(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
+    // Phase 1.2: directory scan + YAML reads off the async worker.
     let dir = state.data_dir.join("profiles");
+    let entries = tokio::task::spawn_blocking(move || scan_custom_profiles(&dir))
+        .await
+        .unwrap_or_default();
+    Json(serde_json::json!({ "profiles": entries })).into_response()
+}
+
+fn scan_custom_profiles(dir: &std::path::Path) -> Vec<CustomProfileEntry> {
     let mut entries: Vec<CustomProfileEntry> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for entry in rd.flatten() {
@@ -1144,7 +1204,7 @@ pub async fn list_custom_profiles(State(state): State<Arc<SharedState>>) -> impl
         }
     }
     entries.sort_by(|a, b| a.id.cmp(&b.id));
-    Json(serde_json::json!({ "profiles": entries })).into_response()
+    entries
 }
 
 /// Deletes a user-saved custom profile file. Refuses unsafe ids, 404s when
@@ -1164,9 +1224,9 @@ pub async fn delete_custom_profile(
     let dir = state.data_dir.join("profiles");
     let yaml_path = dir.join(format!("{id}.yaml"));
     let yml_path = dir.join(format!("{id}.yml"));
-    let target = if yaml_path.exists() {
+    let target = if tokio::fs::try_exists(&yaml_path).await.unwrap_or(false) {
         Some(yaml_path)
-    } else if yml_path.exists() {
+    } else if tokio::fs::try_exists(&yml_path).await.unwrap_or(false) {
         Some(yml_path)
     } else {
         None
@@ -1178,7 +1238,7 @@ pub async fn delete_custom_profile(
         )
             .into_response();
     };
-    match std::fs::remove_file(&target) {
+    match tokio::fs::remove_file(&target).await {
         Ok(()) => Json(serde_json::json!({
             "ok": true,
             "id": id,

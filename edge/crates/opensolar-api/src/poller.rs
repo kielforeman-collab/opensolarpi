@@ -18,22 +18,120 @@ use opensolar_offgrid::{
     AgsController, HardwareGuardEngine, LocalAlertManager, OffGridLoadManager, VirtualCanBmsEngine,
 };
 use opensolar_plugins::SpotTariffSchedule;
-use opensolar_storage::Storage;
+use opensolar_storage::{HistoryPoint, Storage};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, mpsc, RwLock};
+use tokio::sync::{broadcast, mpsc, watch, RwLock};
+
+/// Phase 1.2 (audit 2.3): lock-free-ish config cell — the ArcSwap
+/// pattern without a new dependency. Readers clone an
+/// `Arc<AppConfig>` under a brief std RwLock read (no `.await`, no
+/// deep clone of the whole config per 2 s/5 s tick); writers
+/// clone-on-write and swap the Arc, so in-flight readers keep a
+/// consistent snapshot and never block behind a writer persisting
+/// to SQLite.
+pub struct ConfigCell {
+    inner: std::sync::RwLock<Arc<AppConfig>>,
+    /// Serializes config WRITERS against each other (the F2 claim /
+    /// F4 PUT-config races): held across validate+persist+publish,
+    /// while readers stay lock-free on the Arc snapshot.
+    write_lock: tokio::sync::Mutex<()>,
+}
+
+impl ConfigCell {
+    pub fn new(cfg: AppConfig) -> Self {
+        Self {
+            inner: std::sync::RwLock::new(Arc::new(cfg)),
+            write_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Take the writer-serialization lock. Every config mutation
+    /// path holds this across its read-modify-persist-publish cycle.
+    pub async fn lock_writes(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.write_lock.lock().await
+    }
+
+    /// Current config snapshot (cheap Arc clone).
+    pub fn load(&self) -> Arc<AppConfig> {
+        Arc::clone(&self.inner.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Replace the whole config; returns the stored snapshot.
+    pub fn store(&self, cfg: AppConfig) -> Arc<AppConfig> {
+        let arc = Arc::new(cfg);
+        *self.inner.write().unwrap_or_else(|e| e.into_inner()) = Arc::clone(&arc);
+        arc
+    }
+
+    /// Clone-on-write update: mutate a private copy, swap it in,
+    /// return `(closure result, stored snapshot)` for persistence.
+    /// The write lock is held only for the swap, never across I/O.
+    /// Test-only write guard with the old `RwLock<AppConfig>`
+    /// ergonomics: mutate a private clone, publish on drop.
+    #[cfg(test)]
+    pub async fn write(&self) -> ConfigWriteGuard<'_> {
+        ConfigWriteGuard {
+            cell: self,
+            cfg: (*self.load()).clone(),
+        }
+    }
+
+    pub fn update<R, F>(&self, f: F) -> (R, Arc<AppConfig>)
+    where
+        F: FnOnce(&mut AppConfig) -> R,
+    {
+        let mut next = (*self.load()).clone();
+        let out = f(&mut next);
+        let arc = self.store(next);
+        (out, arc)
+    }
+}
+
+#[cfg(test)]
+pub struct ConfigWriteGuard<'a> {
+    cell: &'a ConfigCell,
+    cfg: AppConfig,
+}
+
+#[cfg(test)]
+impl std::ops::Deref for ConfigWriteGuard<'_> {
+    type Target = AppConfig;
+    fn deref(&self) -> &AppConfig {
+        &self.cfg
+    }
+}
+
+#[cfg(test)]
+impl std::ops::DerefMut for ConfigWriteGuard<'_> {
+    fn deref_mut(&mut self) -> &mut AppConfig {
+        &mut self.cfg
+    }
+}
+
+#[cfg(test)]
+impl Drop for ConfigWriteGuard<'_> {
+    fn drop(&mut self) {
+        self.cell.store(self.cfg.clone());
+    }
+}
 
 pub struct SharedState {
-    pub config: RwLock<AppConfig>,
+    pub config: ConfigCell,
     pub profiles: Arc<ProfileRegistry>,
     pub storage: Arc<Storage>,
-    pub latest: RwLock<Option<SiteSnapshot>>,
-    pub live_ring: RwLock<VecDeque<SiteSnapshot>>,
+    pub latest: RwLock<Option<Arc<SiteSnapshot>>>,
+    /// Last tick's pre-serialized WS `snapshot` frame (audit 2.3:
+    /// serialize once per tick into a shared `Arc<str>`, not once
+    /// per WebSocket client). `(snapshot_ts, frame)`.
+    pub latest_ws: RwLock<Option<(i64, Arc<str>)>>,
+    pub ws_tx: broadcast::Sender<Arc<str>>,
+    pub live_ring: RwLock<VecDeque<HistoryPoint>>,
     pub settings_cache: RwLock<Option<Vec<DeviceSettingState>>>,
-    pub tx: broadcast::Sender<SiteSnapshot>,
+    pub tx: broadcast::Sender<Arc<SiteSnapshot>>,
     pub mqtt_connected: Arc<AtomicBool>,
     pub write_pipeline: WritePipeline,
     pub automation_engine: RwLock<AutomationEngine>,
@@ -173,7 +271,7 @@ pub(crate) async fn poll_devices_concurrent_by_bus(
 /// Preserves the last good `current_value`/`current_label` per `(device_id, key)` when a transient
 /// Modbus read fails so temporary bus glitches never wipe a warm settings cache.
 pub async fn refresh_settings_cache(state: &SharedState) -> Vec<DeviceSettingState> {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.load();
     // Phase 3 #19: live-scan verifications, loaded once per refresh so
     // the per-device `writable` flag reflects the scan that verified
     // each device's map (matched by device id + profile + transport).
@@ -350,6 +448,11 @@ impl FlushBuffer {
         self.last_flush = now.checked_sub(flush_interval).unwrap_or(now);
     }
 
+    /// Phase 1.2 shutdown: take everything still buffered.
+    pub(crate) fn take_pending(&mut self) -> Vec<SiteSnapshot> {
+        std::mem::take(&mut self.pending)
+    }
+
     fn trim(&mut self) {
         if self.pending.len() > MAX_PENDING_SNAPSHOTS {
             let excess = self.pending.len() - MAX_PENDING_SNAPSHOTS;
@@ -373,22 +476,24 @@ pub(crate) enum FlushJob {
 
 /// Dedicated flusher task: the only place the poller's telemetry
 /// writes are awaited, off the poll tick entirely.
-fn spawn_flush_worker<F, Fut>(handler: F) -> mpsc::Sender<FlushJob>
+fn spawn_flush_worker<F, Fut>(handler: F) -> (mpsc::Sender<FlushJob>, tokio::task::JoinHandle<()>)
 where
     F: FnMut(FlushJob) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send,
 {
     let (tx, mut rx) = mpsc::channel::<FlushJob>(FLUSH_QUEUE_CAP);
-    tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         let mut handler = handler;
         while let Some(job) = rx.recv().await {
             handler(job).await;
         }
     });
-    tx
+    (tx, handle)
 }
 
-fn spawn_snapshot_flusher(storage: Arc<Storage>) -> mpsc::Sender<FlushJob> {
+fn spawn_snapshot_flusher(
+    storage: Arc<Storage>,
+) -> (mpsc::Sender<FlushJob>, tokio::task::JoinHandle<()>) {
     spawn_flush_worker(move |job| {
         let storage = Arc::clone(&storage);
         async move {
@@ -417,10 +522,13 @@ fn spawn_snapshot_flusher(storage: Arc<Storage>) -> mpsc::Sender<FlushJob> {
 
 /// Spawn the core 1-2s polling, hybrid battery fusion, energy integration,
 /// with SD-safe batched storage flushing decoupled onto its own task.
-pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
+pub fn spawn_poller(
+    state: Arc<SharedState>,
+    mut shutdown: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let now = Utc::now();
-        let initial_tz = state.config.read().await.tz_offset_hours;
+        let initial_tz = state.config.load().tz_offset_hours;
         let mut integrator = EnergyIntegrator::new(now, initial_tz);
 
         // Restore today's kWh totals from SQLite via spawn_blocking if restarting mid-day
@@ -433,12 +541,17 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
             }
         }
 
-        let flush_tx = spawn_snapshot_flusher(Arc::clone(&state.storage));
+        let (flush_tx, flush_handle) = spawn_snapshot_flusher(Arc::clone(&state.storage));
         let mut flush_buffer = FlushBuffer::new(Instant::now());
         let mut pending_completed_day: Option<DailyEnergyTotals> = None;
 
         loop {
-            let cfg = state.config.read().await.clone();
+            if *shutdown.borrow() {
+                break;
+            }
+            let cfg = state.config.load();
+            // Phase 1.2: timezone changes apply without a restart.
+            integrator.set_tz_offset_hours(cfg.tz_offset_hours);
             let poll_interval = Duration::from_millis(cfg.poll_interval_ms.clamp(500, 30_000));
             let flush_interval = Duration::from_secs(cfg.storage_flush_interval_s.clamp(5, 300));
             let tick_start = Instant::now();
@@ -521,16 +634,27 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
                 active_tou_rate_usd: Some(tou_import_rate),
             };
 
-            // Update latest snapshot & RAM ring buffer (last 1800 points = ~1 hr at 2s)
-            *state.latest.write().await = Some(snap.clone());
+            // Publish once, share everywhere (audit 2.3): one Arc
+            // snapshot for latest/MQTT, one pre-serialized Arc<str>
+            // WS frame for every "*" subscriber, and a compact
+            // HistoryPoint (not a full snapshot clone) in the ring.
+            let snap = Arc::new(snap);
+            *state.latest.write().await = Some(Arc::clone(&snap));
             {
                 let mut ring = state.live_ring.write().await;
-                ring.push_back(snap.clone());
+                ring.push_back(HistoryPoint::from_snapshot(&snap));
                 while ring.len() > 1800 {
                     ring.pop_front();
                 }
             }
-            let _ = state.tx.send(snap.clone());
+            if let Some(frame) = crate::handlers::ws::format_ws_snapshot(&snap, "*") {
+                let frame: Arc<str> = Arc::from(frame);
+                *state.latest_ws.write().await =
+                    Some((snap.timestamp.timestamp(), Arc::clone(&frame)));
+                let _ = state.ws_tx.send(frame);
+            }
+            let _ = state.tx.send(Arc::clone(&snap));
+            let snap = (*snap).clone();
 
             // Cabin beacon announce (Phase 4 #31): keep the GPIO pattern
             // alive — critical steady on, warning blinking, normal /
@@ -539,9 +663,20 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
             // A host with no GPIO hardware records the failed drive in
             // the alert log instead of pretending the beacon sounded.
             {
+                // Phase 1.2: plan under the lock, drive GPIO on the
+                // blocking pool, record the outcome after — the
+                // poller worker never blocks on gpioset/sysfs.
                 let beacon_cfg = cfg.offgrid.local_alerts.clone();
-                let mut alerts = state.offgrid_local_alerts.write().await;
-                alerts.tick_beacon(&beacon_cfg, Instant::now());
+                let target = {
+                    let mut alerts = state.offgrid_local_alerts.write().await;
+                    alerts.beacon_tick_target(&beacon_cfg, Instant::now())
+                };
+                if let Some((pin, level)) = target {
+                    let ok =
+                        opensolar_offgrid::dispatch_gpio_pin_async(pin.to_string(), level).await;
+                    let mut alerts = state.offgrid_local_alerts.write().await;
+                    alerts.note_beacon_drive(level, ok);
+                }
             }
 
             // SD-safe batched persistence, decoupled: hand the batch
@@ -566,9 +701,41 @@ pub fn spawn_poller(state: Arc<SharedState>) -> tokio::task::JoinHandle<()> {
 
             let elapsed = tick_start.elapsed();
             if elapsed < poll_interval {
-                tokio::time::sleep(poll_interval - elapsed).await;
+                // Wake immediately on shutdown instead of sleeping
+                // out the poll interval.
+                tokio::select! {
+                    _ = tokio::time::sleep(poll_interval - elapsed) => {}
+                    _ = shutdown.changed() => {}
+                }
             }
         }
+
+        // Phase 1.2 graceful shutdown (audit 2.1): drain the flusher
+        // queue, then flush whatever is still buffered (pending
+        // snapshots, completed day, today's totals) and WAIT for it
+        // — SIGTERM must not lose the last flush interval.
+        tracing::info!("Poller shutting down: flushing telemetry");
+        drop(flush_tx);
+        let _ = tokio::time::timeout(Duration::from_secs(10), flush_handle).await;
+        let pending = flush_buffer.take_pending();
+        if !pending.is_empty() {
+            if let Err(e) = state.storage.flush_snapshots_async(pending).await {
+                tracing::error!("Final telemetry flush failed: {e}");
+            }
+        }
+        if let Some(day) = pending_completed_day.take() {
+            if let Err(e) = state.storage.upsert_daily_totals_async(day).await {
+                tracing::error!("Final completed-day totals flush failed: {e}");
+            }
+        }
+        if let Err(e) = state
+            .storage
+            .upsert_daily_totals_async(integrator.totals().clone())
+            .await
+        {
+            tracing::error!("Final daily totals flush failed: {e}");
+        }
+        tracing::info!("Poller shutdown flush complete");
     })
 }
 
@@ -840,11 +1007,14 @@ mod tests {
 
         let (tx, _) = broadcast::channel(8);
         let (mqtt_pub_tx, _rx) = mpsc::channel(8);
+        let (ws_tx, _) = broadcast::channel(8);
         let state = SharedState {
-            config: RwLock::new(cfg),
+            config: ConfigCell::new(cfg),
             profiles,
             storage,
             latest: RwLock::new(None),
+            latest_ws: RwLock::new(None),
+            ws_tx,
             live_ring: RwLock::new(VecDeque::new()),
             settings_cache: RwLock::new(Some(vec![DeviceSettingState {
                 device_id: "inv_1".into(),
@@ -881,7 +1051,7 @@ mod tests {
             offgrid_local_alerts: RwLock::new(LocalAlertManager::default()),
             offgrid_hw_guard: Arc::new(StdMutex::new(HardwareGuardEngine::default())),
             mqtt_pub_tx,
-            http_client: Arc::new(reqwest::Client::new()),
+            http_client: opensolar_core::shared_http_client(),
             auth,
             data_dir: dir.clone(),
             detection_scans: RwLock::new(HashMap::new()),
@@ -954,7 +1124,7 @@ mod tests {
         let flushed = Arc::new(AtomicUsize::new(0));
         let flushed_worker = Arc::clone(&flushed);
         // Simulated SD stall: each flush blocks a thread for 400ms.
-        let tx = spawn_flush_worker(move |_job| {
+        let (tx, _flush_handle) = spawn_flush_worker(move |_job| {
             let flushed = Arc::clone(&flushed_worker);
             async move {
                 tokio::task::spawn_blocking(move || {

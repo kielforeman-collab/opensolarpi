@@ -132,11 +132,26 @@ impl LocalAlertManager {
     /// traffic. `now` is a parameter (not `Instant::now()`) so tests
     /// can step the blink clock.
     pub fn tick_beacon(&mut self, cfg: &LocalAlertingConfig, now: Instant) {
+        if let Some((pin, level)) = self.beacon_tick_target(cfg, now) {
+            let ok = crate::ags::dispatch_gpio_pin(&pin.to_string(), level);
+            self.note_beacon_drive(level, ok);
+        }
+    }
+
+    /// Phase 1.2 (audit 2.1): compute the beacon tick's target level
+    /// WITHOUT driving GPIO, so async callers can drop the manager
+    /// lock, drive the pin on the blocking pool, then report back
+    /// via [`Self::note_beacon_drive`]. Returns `(pin, level)` when
+    /// a drive is needed.
+    pub fn beacon_tick_target(
+        &mut self,
+        cfg: &LocalAlertingConfig,
+        now: Instant,
+    ) -> Option<(u8, bool)> {
         if !cfg.cabin_beacon_enabled {
-            if self.beacon_pin_level {
-                self.drive_beacon_pin(cfg.cabin_beacon_gpio_pin, false);
-            }
-            return;
+            return self
+                .beacon_pin_level
+                .then_some((cfg.cabin_beacon_gpio_pin, false));
         }
         let target = match self.beacon_mode {
             BeaconMode::Critical => true,
@@ -153,20 +168,35 @@ impl LocalAlertManager {
             }
             BeaconMode::Normal | BeaconMode::Silenced => false,
         };
-        if target != self.beacon_pin_level {
-            self.drive_beacon_pin(cfg.cabin_beacon_gpio_pin, target);
-        }
+        (target != self.beacon_pin_level).then_some((cfg.cabin_beacon_gpio_pin, target))
+    }
+
+    /// Record the outcome of an off-lock beacon GPIO drive.
+    pub fn note_beacon_drive(&mut self, level: bool, ok: bool) {
+        self.beacon_pin_level = level;
+        self.beacon_gpio_ok = ok;
     }
 
     pub fn silence_beacon(&mut self, pin: u8) -> String {
-        self.beacon_mode = BeaconMode::Silenced;
         // Silence is immediate: drop the pin now, don't wait for the
         // next poll tick. A failed drive is recorded honestly.
-        let driven = if self.beacon_pin_level {
+        let driven = if self.begin_silence() {
             self.drive_beacon_pin(pin, false)
         } else {
             true
         };
+        self.finish_silence(driven)
+    }
+
+    /// Phase 1.2: mark silenced; returns whether the pin still needs
+    /// an (off-lock) drive low. Pair with [`Self::finish_silence`].
+    pub fn begin_silence(&mut self) -> bool {
+        self.beacon_mode = BeaconMode::Silenced;
+        self.beacon_pin_level
+    }
+
+    /// Record the silence outcome after the pin drive.
+    pub fn finish_silence(&mut self, driven: bool) -> String {
         let detail = if driven {
             "GPIO buzzer muted until next critical edge".to_string()
         } else {
@@ -201,6 +231,20 @@ impl LocalAlertManager {
         delivered_live: bool,
         detail: impl Into<String>,
     ) {
+        self.record_dispatch(channel, severity, message, delivered_live, detail.into());
+    }
+
+    /// Phase 1.2: record a dispatch whose transport ran WITHOUT the
+    /// manager lock held (Meshtastic HTTP / GPIO drive), returning
+    /// the stored entry.
+    pub fn record_dispatch(
+        &mut self,
+        channel: &str,
+        severity: &str,
+        message: &str,
+        delivered_live: bool,
+        detail: String,
+    ) -> LocalAlertLogEntry {
         if self.history.len() >= 20 {
             self.history.pop_back();
         }
@@ -215,8 +259,9 @@ impl LocalAlertManager {
             } else {
                 "not_dispatched".into()
             },
-            detail: detail.into(),
+            detail,
         });
+        self.history.front().cloned().unwrap()
     }
 
     pub fn status(&self, cfg: &LocalAlertingConfig) -> LocalAlertingStatus {
@@ -243,38 +288,67 @@ impl LocalAlertManager {
         severity: &str,
         message: &str,
     ) -> LocalAlertLogEntry {
+        let plan = self.beacon_announce_plan(cfg, severity);
+        let driven = plan.map(|(pin, level)| self.drive_beacon_pin(pin, level));
+        self.finish_beacon_announce(cfg, severity, message, driven)
+    }
+
+    /// Phase 1.2: set beacon severity and compute the announce drive
+    /// WITHOUT touching GPIO, so async callers drive off-lock.
+    /// `None` = beacon disabled, nothing to drive.
+    pub fn beacon_announce_plan(
+        &mut self,
+        cfg: &LocalAlertingConfig,
+        severity: &str,
+    ) -> Option<(u8, bool)> {
         self.set_beacon_severity(severity);
+        if !cfg.cabin_beacon_enabled {
+            return None;
+        }
+        // Announce NOW (don't wait for the next poll tick): critical
+        // holds the pin high, warning starts the blink on, normal
+        // drops it. The tick keeps the pattern alive afterwards.
+        let level = matches!(self.beacon_mode, BeaconMode::Critical | BeaconMode::Warning);
+        if level {
+            self.beacon_last_toggle = Some(Instant::now());
+        }
+        Some((cfg.cabin_beacon_gpio_pin, level))
+    }
+
+    /// Record the announce after its (possibly off-lock) GPIO drive.
+    /// `driven: None` means the beacon is disabled in config.
+    pub fn finish_beacon_announce(
+        &mut self,
+        cfg: &LocalAlertingConfig,
+        severity: &str,
+        message: &str,
+        driven: Option<bool>,
+    ) -> LocalAlertLogEntry {
         let pin = cfg.cabin_beacon_gpio_pin;
-        let (delivered, detail) = if !cfg.cabin_beacon_enabled {
-            (
+        let (delivered, detail) = match driven {
+            None => (
                 false,
                 format!("Cabin beacon disabled in config — GPIO {pin} not driven ({severity})"),
-            )
-        } else {
-            // Announce NOW (don't wait for the next poll tick):
-            // critical holds the pin high, warning starts the
-            // blink on, normal drops it. The tick keeps the
-            // pattern alive afterwards.
-            let level = matches!(self.beacon_mode, BeaconMode::Critical | BeaconMode::Warning);
-            if level {
-                self.beacon_last_toggle = Some(Instant::now());
+            ),
+            Some(ok) => {
+                // Sync path already noted the drive via
+                // drive_beacon_pin; off-lock callers rely on this.
+                self.beacon_gpio_ok = ok;
+                (
+                    ok,
+                    format!(
+                        "Cabin beacon GPIO {pin} -> {:?} ({severity}) — GPIO drive {}",
+                        self.beacon_mode,
+                        if ok {
+                            "succeeded"
+                        } else {
+                            "FAILED (no GPIO hardware on this host?)"
+                        }
+                    ),
+                )
             }
-            let ok = self.drive_beacon_pin(pin, level);
-            (
-                ok,
-                format!(
-                    "Cabin beacon GPIO {pin} -> {:?} ({severity}) — GPIO drive {}",
-                    self.beacon_mode,
-                    if ok {
-                        "succeeded"
-                    } else {
-                        "FAILED (no GPIO hardware on this host?)"
-                    }
-                ),
-            )
         };
-        self.record("cabin_beacon", severity, message, delivered, detail);
-        self.history.front().cloned().unwrap()
+        self.record_dispatch("cabin_beacon", severity, message, delivered, detail)
     }
 
     /// Dispatches a zero-internet alert across Meshtastic LoRa, GSM SMS, and/or Cabin Beacon.
@@ -288,32 +362,7 @@ impl LocalAlertManager {
         let now = Utc::now();
         match channel {
             "meshtastic_lora" => {
-                let mut delivered = false;
-                let mut detail = format!(
-                    "Formatted LoRa ch{} packet ({} bytes) for {}",
-                    cfg.meshtastic_channel,
-                    message.len(),
-                    cfg.meshtastic_endpoint
-                );
-                if cfg.meshtastic_endpoint.starts_with("http://")
-                    || cfg.meshtastic_endpoint.starts_with("https://")
-                {
-                    let client = crate::shared_http_client();
-                    let url = format!(
-                        "{}/json/send",
-                        cfg.meshtastic_endpoint.trim_end_matches('/')
-                    );
-                    let payload = serde_json::json!({
-                        "channel": cfg.meshtastic_channel,
-                        "text": format!("[OpenSolarPi/{}] {}", severity.to_uppercase(), message),
-                    });
-                    if let Ok(resp) = client.post(&url).json(&payload).send().await {
-                        if resp.status().is_success() {
-                            delivered = true;
-                            detail = format!("Delivered to Meshtastic node at {url}");
-                        }
-                    }
-                }
+                let (delivered, detail) = dispatch_meshtastic(cfg, severity, message).await;
                 self.record("meshtastic_lora", severity, message, delivered, detail);
             }
             "usb_gsm_sms" => {
@@ -349,6 +398,51 @@ impl LocalAlertManager {
             detail: "Recorded".into(),
         }))
     }
+}
+
+/// Phase 1.2 (audit 2.1): Meshtastic HTTP dispatch with NO manager
+/// lock held — callers run this first, then record the outcome via
+/// [`LocalAlertManager::record_dispatch`]. Returns
+/// `(delivered_live, detail)`; delivery is claimed only on HTTP
+/// success from the node.
+pub async fn dispatch_meshtastic(
+    cfg: &LocalAlertingConfig,
+    severity: &str,
+    message: &str,
+) -> (bool, String) {
+    let mut delivered = false;
+    let mut detail = format!(
+        "Formatted LoRa ch{} packet ({} bytes) for {}",
+        cfg.meshtastic_channel,
+        message.len(),
+        cfg.meshtastic_endpoint
+    );
+    if cfg.meshtastic_endpoint.starts_with("http://")
+        || cfg.meshtastic_endpoint.starts_with("https://")
+    {
+        let client = crate::shared_http_client();
+        let url = format!(
+            "{}/json/send",
+            cfg.meshtastic_endpoint.trim_end_matches('/')
+        );
+        let payload = serde_json::json!({
+            "channel": cfg.meshtastic_channel,
+            "text": format!("[OpenSolarPi/{}] {}", severity.to_uppercase(), message),
+        });
+        if let Ok(resp) = client
+            .post(&url)
+            .timeout(crate::LAN_TIMEOUT)
+            .json(&payload)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                delivered = true;
+                detail = format!("Delivered to Meshtastic node at {url}");
+            }
+        }
+    }
+    (delivered, detail)
 }
 
 #[cfg(test)]
