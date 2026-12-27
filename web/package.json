@@ -12,7 +12,7 @@
     "layouts:chrome:check": "node ../layouts/generate-chrome.mjs --check"
   },
   "dependencies": {
-    "html5-qrcode": "^2.3.8",
+    "html5-qrcode": "^2.3.9",
     "qrcode": "^1.5.4",
     "uplot": "^1.6.31"
   },
