@@ -215,11 +215,15 @@ pub(super) async fn cancel_kills_login_child() {
         .status()
         .unwrap()
         .success());
+    eprintln!("[cancel] alive probe done, cancelling");
     tokio::time::timeout(std::time::Duration::from_secs(10), mgr.cancel())
         .await
         .expect("cancel must not deadlock");
+    eprintln!("[cancel] cancel done");
     assert!(mgr.child.lock().await.is_none());
+    eprintln!("[cancel] child slot empty, checking status");
     assert_eq!(mgr.status().phase, TailscaleLoginPhase::Cancelled);
+    eprintln!("[cancel] status done");
     // Dead after cancel: poll briefly for reaping.
     let mut dead = false;
     for _ in 0..50 {
