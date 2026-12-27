@@ -13,7 +13,7 @@
 use crate::frame::Frame;
 use crate::source::{CaptureSource, Poll};
 use std::fs::OpenOptions;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::time::Duration;
 
@@ -35,6 +35,48 @@ pub fn parse_slcan_line(line: &str, timestamp_us: u64) -> Option<Frame> {
         data.push(u8::from_str_radix(&rest[9 + i * 2..11 + i * 2], 16).ok()?);
     }
     Frame::new(timestamp_us, id, data).ok()
+}
+
+/// Longest SLCAN record we will buffer: `T` + 8 id + 1 len + 16 data
+/// hex + CR is 27 bytes; 256 leaves room for version/status replies
+/// while bounding memory if a wedged adapter streams garbage with no
+/// CR terminator (audit 1.8).
+pub const MAX_SLCAN_RECORD_BYTES: usize = 256;
+
+/// Read ONE CR-terminated SLCAN record from a (mock or real) serial
+/// stream and decode it. Lawicel adapters terminate frames with `\r`,
+/// never `\n` — `read_line` here hung live capture forever (audit
+/// 1.8). Handles `\r\n` pairs (the `\n` prefixes the next record)
+/// and `0x07` BEL error bytes (skipped; a BEL-only record decodes to
+/// `None`). Returns `Ok(None)` for status/ack/BEL records AND for
+/// clean EOF — callers that must tell them apart check
+/// `reader.buffer()` / use [`read_slcan_record`].
+pub fn read_slcan_record<R: BufRead>(
+    reader: &mut R,
+    timestamp_us: u64,
+) -> io::Result<Option<Option<Frame>>> {
+    let mut buf = Vec::new();
+    // Bounded read: never buffer more than one max-size record.
+    let n = reader
+        .by_ref()
+        .take(MAX_SLCAN_RECORD_BYTES as u64)
+        .read_until(b'\r', &mut buf)?;
+    if n == 0 {
+        return Ok(None); // EOF
+    }
+    if buf.last() != Some(&b'\r') {
+        // Over-long garbage with no CR in the window: drop it as a
+        // status record rather than growing without bound.
+        return Ok(Some(None));
+    }
+    let text = String::from_utf8_lossy(&buf);
+    // Strip leading CRLF leftovers and BEL error bytes anywhere.
+    let cleaned: String = text
+        .trim_start_matches(['\r', '\n'])
+        .chars()
+        .filter(|c| *c != '\u{7}')
+        .collect();
+    Ok(Some(parse_slcan_line(&cleaned, timestamp_us)))
 }
 
 /// Init command sequence. Default is listen-only `L`; `ack_open`
@@ -100,7 +142,6 @@ fn set_57600_8n1(fd: i32) -> io::Result<()> {
 
 impl CaptureSource for SlcanSource {
     fn poll_frame(&mut self, timeout: Duration) -> io::Result<Poll> {
-        let mut line = String::new();
         loop {
             if self.reader.buffer().is_empty() {
                 let mut pfd = libc::pollfd {
@@ -127,13 +168,11 @@ impl CaptureSource for SlcanSource {
                     return Err(e);
                 }
             }
-            line.clear();
-            if self.reader.read_line(&mut line)? == 0 {
-                return Ok(Poll::Eof);
-            }
             let now = Frame::now(0, vec![]).map(|f| f.timestamp_us).unwrap_or(0);
-            if let Some(frame) = parse_slcan_line(&line, now) {
-                return Ok(Poll::Frame(frame));
+            match read_slcan_record(&mut self.reader, now)? {
+                None => return Ok(Poll::Eof),
+                Some(Some(frame)) => return Ok(Poll::Frame(frame)),
+                Some(None) => {}
             }
             // status/ack line: ignore, but do not block past timeout
             // waiting for a frame line on a chatty adapter.
@@ -173,6 +212,41 @@ mod tests {
     fn init_defaults_to_listen_only() {
         assert_eq!(init_commands(false), ["S5\r", "X1\r", "Z0\r", "L\r"]);
         assert_eq!(init_commands(true)[3], "O\r");
+    }
+
+    #[test]
+    fn mock_serial_cr_terminated_frames_bel_and_crlf() {
+        // Audit 1.8 regression: Lawicel frames end with CR, never LF.
+        // A mock serial stream feeding CR-only frames must yield them
+        // (read_line hung forever waiting for LF), skipping BEL error
+        // bytes and CRLF pairs.
+        let wire: &[u8] = b"\x07\rT19F0C48030102AB\r\nT19F0C4800\rV1013\r\x07T19F0C4801FF\r";
+        let mut reader = io::Cursor::new(wire.to_vec());
+        let mut frames = Vec::new();
+        loop {
+            match read_slcan_record(&mut reader, 7).unwrap() {
+                None => break,
+                Some(Some(f)) => frames.push(f),
+                Some(None) => {}
+            }
+        }
+        assert_eq!(frames.len(), 3, "frames: {frames:?}");
+        assert_eq!(frames[0].data, vec![1, 2, 0xAB]);
+        assert_eq!(frames[1].data, Vec::<u8>::new());
+        assert_eq!(frames[2].data, vec![0xFF]);
+        assert!(frames.iter().all(|f| f.timestamp_us == 7));
+    }
+
+    #[test]
+    fn mock_serial_overlong_garbage_is_bounded() {
+        let mut wire = vec![b'X'; MAX_SLCAN_RECORD_BYTES * 4];
+        wire.extend_from_slice(b"\rT19F0C4801FF\r");
+        let mut reader = io::Cursor::new(wire);
+        // First record(s): bounded garbage chunks, never a frame, and
+        // the reader position advances at most one window per call.
+        let first = read_slcan_record(&mut reader, 0).unwrap();
+        assert_eq!(first, Some(None));
+        assert!(reader.position() <= MAX_SLCAN_RECORD_BYTES as u64);
     }
 
     #[test]

@@ -112,9 +112,7 @@ enum BackupAction {
 #[derive(Subcommand, Debug)]
 enum ProfileAction {
     /// Validate a YAML inverter/BMS/meter profile against OpenSolarPi's schema and read_block coverage
-    Validate {
-        file: PathBuf,
-    },
+    Validate { file: PathBuf },
 }
 
 #[derive(Subcommand, Debug)]
@@ -156,6 +154,11 @@ enum OtaAction {
         /// URL the daemon will download the tarball from (GitHub release asset URL)
         #[arg(long)]
         artifact_url: String,
+        /// Target architecture of the tarball (e.g. aarch64) — explicit,
+        /// never the signing host's arch (audit 1.10: cross-signing an
+        /// ARM64 tarball on x86_64 embedded the wrong arch).
+        #[arg(long)]
+        arch: String,
         /// 32-byte seed hex (64 chars)
         #[arg(long, env = "OTA_MLDSA87_SIGNING_KEY")]
         seed_hex: Option<String>,
@@ -199,10 +202,18 @@ struct SettingsApiResponse {
 }
 
 fn resolve_local_api_token(cli: &Cli) -> Option<String> {
-    if let Some(tok) = cli.api_token.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+    if let Some(tok) = cli
+        .api_token
+        .as_ref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
         return Some(tok.to_string());
     }
-    for candidate in ["./data/keys/admin.token", "/var/lib/opensolarpi/keys/admin.token"] {
+    for candidate in [
+        "./data/keys/admin.token",
+        "/var/lib/opensolarpi/keys/admin.token",
+    ] {
         if let Ok(raw) = std::fs::read_to_string(candidate) {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
@@ -237,7 +248,15 @@ async fn main() -> Result<()> {
             dry_run,
         } => {
             let local_tok = resolve_local_api_token(&cli);
-            run_set(&local_base, device_id, key, *value, *dry_run, local_tok.as_deref()).await?;
+            run_set(
+                &local_base,
+                device_id,
+                key,
+                *value,
+                *dry_run,
+                local_tok.as_deref(),
+            )
+            .await?;
         }
         Commands::Forecast => {
             let fc: ForecastReport = reqwest::get(format!("{local_base}/api/v1/forecast"))
@@ -309,10 +328,7 @@ async fn main() -> Result<()> {
                 dry_run,
             } => {
                 let res = opensolar_offgrid::restore_encrypted_backup(
-                    file,
-                    passphrase,
-                    target_dir,
-                    *dry_run,
+                    file, passphrase, target_dir, *dry_run,
                 )?;
                 println!("{}", res.message);
                 println!("SHA-256: {}", res.sha256_hex);
@@ -348,6 +364,7 @@ async fn main() -> Result<()> {
                 version,
                 channel,
                 artifact_url,
+                arch,
                 seed_hex,
                 seed_file,
                 out,
@@ -357,6 +374,7 @@ async fn main() -> Result<()> {
                 version,
                 channel,
                 artifact_url,
+                arch,
                 seed_hex.as_deref(),
                 seed_file.as_deref(),
                 out,
@@ -558,12 +576,25 @@ fn run_ota_keygen(seed_out: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+fn validate_ota_arch(arch: &str) -> Result<String> {
+    let arch = arch.trim();
+    if arch.is_empty()
+        || !arch
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        bail!("--arch must be a plain architecture name (e.g. aarch64), got {arch:?}");
+    }
+    Ok(arch.to_string())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_ota_sign_manifest(
     tarball: &std::path::Path,
     version: &str,
     channel: &str,
     artifact_url: &str,
+    arch: &str,
     seed_hex: Option<&str>,
     seed_file: Option<&std::path::Path>,
     out: &std::path::Path,
@@ -579,7 +610,7 @@ fn run_ota_sign_manifest(
         released_at: chrono::Utc::now().to_rfc3339(),
         release_notes: format!("OpenSolarPi {}", version.trim()),
         signature_b64: String::new(),
-        arch: std::env::consts::ARCH.into(),
+        arch: validate_ota_arch(arch)?,
     };
     opensolar_sys::sign_ota_manifest(&mut manifest, &sk);
     // Self-check before writing anything: the manifest must verify against
@@ -606,10 +637,7 @@ fn run_ota_sign_manifest(
     Ok(())
 }
 
-fn run_ota_verify_manifest(
-    manifest: &std::path::Path,
-    public_key_hex: &str,
-) -> Result<()> {
+fn run_ota_verify_manifest(manifest: &std::path::Path, public_key_hex: &str) -> Result<()> {
     let raw = std::fs::read_to_string(manifest)?;
     let m: opensolar_sys::OtaReleaseManifest = serde_json::from_str(&raw)?;
     opensolar_sys::verify_ota_manifest_signature(&m, public_key_hex)?;
@@ -635,4 +663,49 @@ fn run_ota_verify_file(
         sig.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn ota_arch_is_explicit_and_validated() {
+        assert_eq!(validate_ota_arch("aarch64").unwrap(), "aarch64");
+        assert_eq!(validate_ota_arch(" x86_64 ").unwrap(), "x86_64");
+        assert!(validate_ota_arch("").is_err());
+        assert!(validate_ota_arch("../aarch64").is_err());
+        // --arch is required: signing without naming the target fails.
+        let missing = Cli::try_parse_from([
+            "oscli",
+            "ota",
+            "sign-manifest",
+            "--tarball",
+            "t.tgz",
+            "--version",
+            "0.1.4",
+            "--artifact-url",
+            "https://example.invalid/t.tgz",
+            "--out",
+            "manifest.json",
+        ]);
+        assert!(missing.is_err(), "sign-manifest without --arch must fail");
+        let ok = Cli::try_parse_from([
+            "oscli",
+            "ota",
+            "sign-manifest",
+            "--tarball",
+            "t.tgz",
+            "--version",
+            "0.1.4",
+            "--artifact-url",
+            "https://example.invalid/t.tgz",
+            "--arch",
+            "aarch64",
+            "--out",
+            "manifest.json",
+        ]);
+        assert!(ok.is_ok());
+    }
 }

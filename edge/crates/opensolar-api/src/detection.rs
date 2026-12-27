@@ -35,7 +35,48 @@ use opensolar_drivers::{
 };
 use opensolar_storage::ProfileVerificationRecord;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
+
+/// Audit 1.9: scan records are capped + TTL'd — every POST used to
+/// insert a record that lived forever.
+pub const MAX_DETECTION_SCANS: usize = 32;
+pub const DETECTION_SCAN_TTL_SECS: i64 = 3600;
+
+/// Drop expired records, then evict oldest finished (then oldest
+/// overall, never `keep_id`) until within cap.
+pub fn prune_detection_scans(
+    scans: &mut HashMap<String, DetectionScanRecord>,
+    now: DateTime<Utc>,
+    keep_id: &str,
+) {
+    scans.retain(|id, rec| {
+        id == keep_id
+            || now
+                .signed_duration_since(rec.finished_at.unwrap_or(rec.started_at))
+                .num_seconds()
+                < DETECTION_SCAN_TTL_SECS
+    });
+    while scans.len() > MAX_DETECTION_SCANS {
+        let victim = scans
+            .values()
+            .filter(|r| r.scan_id != keep_id && r.status != DetectionScanStatus::Running)
+            .min_by_key(|r| r.started_at)
+            .or_else(|| {
+                scans
+                    .values()
+                    .filter(|r| r.scan_id != keep_id)
+                    .min_by_key(|r| r.started_at)
+            })
+            .map(|r| r.scan_id.clone());
+        match victim {
+            Some(id) => {
+                scans.remove(&id);
+            }
+            None => break,
+        }
+    }
+}
 
 /// Scan lifecycle as the API contract spells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,6 +347,7 @@ pub async fn post_detection_scan(
     let scan_id = uuid::Uuid::new_v4().to_string();
     {
         let mut scans = state.detection_scans.write().await;
+        prune_detection_scans(&mut scans, Utc::now(), &scan_id);
         scans.insert(
             scan_id.clone(),
             DetectionScanRecord {
@@ -318,6 +360,7 @@ pub async fn post_detection_scan(
                 finished_at: None,
             },
         );
+        prune_detection_scans(&mut scans, Utc::now(), &scan_id);
     }
 
     let task_state = Arc::clone(&state);
@@ -630,5 +673,42 @@ mod tests {
             declaring.is_empty(),
             "profiles declaring `{GENERATOR_DRY_CONTACT_SETTING_KEY}` without a live-scan-verified address: {declaring:?}"
         );
+    }
+    #[test]
+    fn detection_scans_capped_and_ttl_pruned() {
+        let now = Utc::now();
+        let mut scans: HashMap<String, DetectionScanRecord> = HashMap::new();
+        for i in 0..(MAX_DETECTION_SCANS + 10) {
+            let id = format!("scan-{i}");
+            scans.insert(
+                id.clone(),
+                DetectionScanRecord {
+                    scan_id: id,
+                    status: DetectionScanStatus::Done,
+                    candidates: Vec::new(),
+                    transports: Vec::new(),
+                    error: None,
+                    started_at: now - chrono::Duration::seconds(i as i64),
+                    finished_at: Some(now),
+                },
+            );
+        }
+        // One long-expired record.
+        scans.insert(
+            "ancient".into(),
+            DetectionScanRecord {
+                scan_id: "ancient".into(),
+                status: DetectionScanStatus::Done,
+                candidates: Vec::new(),
+                transports: Vec::new(),
+                error: None,
+                started_at: now - chrono::Duration::seconds(DETECTION_SCAN_TTL_SECS + 60),
+                finished_at: Some(now - chrono::Duration::seconds(DETECTION_SCAN_TTL_SECS + 60)),
+            },
+        );
+        prune_detection_scans(&mut scans, now, "scan-0");
+        assert!(scans.len() <= MAX_DETECTION_SCANS, "{}", scans.len());
+        assert!(!scans.contains_key("ancient"));
+        assert!(scans.contains_key("scan-0"), "kept id survives");
     }
 }

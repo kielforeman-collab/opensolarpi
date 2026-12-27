@@ -2503,14 +2503,30 @@ fn generate_secret(prefix: &str) -> String {
     format!("{prefix}{hex}")
 }
 
+/// Write a secret file with mode 0600 FROM CREATION (audit 1.10):
+/// `OpenOptionsExt::mode(0o600)` on create, and for a pre-existing
+/// looser file, tighten via the open handle BEFORE any secret bytes
+/// are written — no 0644 window, no TOCTOU chmod-after-write race.
 fn write_secret_file_0600(path: &Path, content: &str) -> Result<()> {
-    std::fs::write(path, format!("{content}\n"))
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(path)
         .with_context(|| format!("Failed writing secret {}", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("Failed chmod 0600 {}", path.display()))?;
     }
+    file.write_all(format!("{content}\n").as_bytes())
+        .with_context(|| format!("Failed writing secret {}", path.display()))?;
     Ok(())
 }
 

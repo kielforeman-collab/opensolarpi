@@ -1159,6 +1159,7 @@ export interface OffGridDashboardResponse {
     }>;
     shunt: {
       online: boolean;
+      status: string;
       port: string;
       voltage_v: number;
       current_a: number;
@@ -1206,6 +1207,7 @@ export interface OffGridDashboardResponse {
       severity: string;
       message: string;
       delivered_live: boolean;
+      dispatch_status: string;
       detail: string;
     }>;
   };

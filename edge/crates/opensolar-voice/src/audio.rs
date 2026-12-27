@@ -126,9 +126,16 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Vec<i16>> {
     while pos + 8 <= bytes.len() {
         let id = &bytes[pos..pos + 4];
         let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
-        let body = &bytes[pos + 8..(pos + 8 + size).min(bytes.len())];
+        // Bounds-checked (audit 1.9): truncated chunk = error, and a
+        // short fmt chunk must not slice-panic.
+        let body = bytes
+            .get(pos + 8..pos.saturating_add(8).saturating_add(size))
+            .ok_or_else(|| anyhow!("WAV chunk is truncated"))?;
         match id {
             b"fmt " => {
+                if body.len() < 16 {
+                    return Err(anyhow!("WAV fmt chunk too short"));
+                }
                 let fmt = u16::from_le_bytes(body[0..2].try_into().unwrap());
                 if fmt != 1 {
                     return Err(anyhow!("WAV is not PCM (format {fmt})"));
@@ -140,7 +147,9 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Vec<i16>> {
             b"data" => data = body,
             _ => {}
         }
-        pos += 8 + size;
+        pos = pos
+            .checked_add(8 + size + (size % 2))
+            .ok_or_else(|| anyhow!("WAV chunk size overflow"))?;
     }
     if channels == 0 || rate == 0 {
         return Err(anyhow!("WAV has no fmt chunk"));
@@ -224,5 +233,15 @@ mod tests {
     fn silence_has_zero_rms() {
         assert_eq!(frame_rms(&[0i16; 160]), 0.0);
         assert!(frame_rms(&[16000i16; 160]) > 0.4);
+    }
+    #[test]
+    fn truncated_wav_errors_not_panics() {
+        let pcm: Vec<i16> = vec![0, 1000, 2000, 3000];
+        let mut bytes = write_wav_16k(&pcm);
+        bytes[16..20].copy_from_slice(&4u32.to_le_bytes()); // short fmt
+        assert!(decode_wav(&bytes).is_err());
+        let mut bytes = write_wav_16k(&pcm);
+        bytes[40..44].copy_from_slice(&u32::MAX.to_le_bytes()); // huge data
+        assert!(decode_wav(&bytes).is_err());
     }
 }

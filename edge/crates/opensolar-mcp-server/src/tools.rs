@@ -87,17 +87,17 @@ pub fn tools() -> [ToolDef; 8] {
     },
     ToolDef {
         name: "get_settings",
-        description: "Current settings as the GUI sees them (read-only copy). Read-only — this never writes a setting. Needs the Edge admin Bearer token (--daemon-token).",
+        description: "Current settings as the GUI sees them (read-only copy). Read-only — this never writes a setting. Needs the Edge admin Bearer token (OPENSOLAR_DAEMON_TOKEN env).",
         input_schema: no_args_schema(),
     },
     ToolDef {
         name: "get_alerts",
-        description: "Recent alert events (up to 50, newest first). Read-only — resolving an alert is a separate, deliberate action and is not exposed here. Needs the Edge admin Bearer token (--daemon-token).",
+        description: "Recent alert events (up to 50, newest first). Read-only — resolving an alert is a separate, deliberate action and is not exposed here. Needs the Edge admin Bearer token (OPENSOLAR_DAEMON_TOKEN env).",
         input_schema: no_args_schema(),
     },
     ToolDef {
         name: "get_sys_status",
-        description: "Daemon / system status: uptime, CPU, disk, MQTT, remote mode. Read-only. Needs the Edge admin Bearer token (--daemon-token).",
+        description: "Daemon / system status: uptime, CPU, disk, MQTT, remote mode. Read-only. Needs the Edge admin Bearer token (OPENSOLAR_DAEMON_TOKEN env).",
         input_schema: no_args_schema(),
     },
     ToolDef {
@@ -123,8 +123,9 @@ pub fn tools() -> [ToolDef; 8] {
 /// needs none). The other three — `get_settings`, `get_alerts`,
 /// `get_sys_status` — are behind the daemon's Edge auth, so they need
 /// the owner's Edge admin Bearer token (same token the egui app and web
-/// UI send on every call). Pass it via `--daemon-token` /
-/// `OPENSOLAR_DAEMON_TOKEN`; without it those three tools answer with a
+/// UI send on every call). Pass it via the `OPENSOLAR_DAEMON_TOKEN`
+/// env var only (never argv — audit 1.10); without it those three
+/// tools answer with a
 /// plain "sign in required" error instead of silently returning nothing.
 #[derive(Clone)]
 pub struct Daemon {
@@ -154,7 +155,7 @@ impl Daemon {
         let text = resp.text().await?;
         if !status.is_success() {
             let hint = if status == reqwest::StatusCode::UNAUTHORIZED {
-                " (this route needs the Edge admin Bearer token — pass --daemon-token / OPENSOLAR_DAEMON_TOKEN)"
+                " (this route needs the Edge admin Bearer token — set OPENSOLAR_DAEMON_TOKEN env)"
             } else {
                 ""
             };
@@ -170,22 +171,36 @@ impl Daemon {
     }
 }
 
+/// Format a float `age_seconds` (audit 1.10: it is f64 on the wire;
+/// reading it as u64 always yielded 0). Whole seconds print bare.
+pub fn fmt_age_seconds(age: f64) -> String {
+    if age.fract() == 0.0 {
+        format!("{}", age as i64)
+    } else {
+        format!("{age:.1}")
+    }
+}
+
 /// Outcome of a tool call: the text content for the MCP response.
 pub async fn call_tool(daemon: &Daemon, name: &str, args: &Value) -> Result<String> {
     match name {
         "get_metrics" => {
             let v = daemon.get("/api/v1/metrics").await?;
             let stale = v.get("stale").and_then(Value::as_bool).unwrap_or(false);
-            let age = v.get("age_seconds").and_then(Value::as_u64).unwrap_or(0);
+            let age = v.get("age_seconds").and_then(Value::as_f64).unwrap_or(0.0);
             let body = serde_json::to_string_pretty(&v)?;
             if stale {
                 Ok(format!(
-                    "STALE DATA — last successful poll was {age} seconds ago. \
+                    "STALE DATA — last successful poll was {} seconds ago. \
                      The readings below are unknown, not live; say the data is stale, \
-                     never read a number out loud as if it were current.\n{body}"
+                     never read a number out loud as if it were current.\n{body}",
+                    fmt_age_seconds(age)
                 ))
             } else {
-                Ok(format!("Live data (age {age} s).\n{body}"))
+                Ok(format!(
+                    "Live data (age {} s).\n{body}",
+                    fmt_age_seconds(age)
+                ))
             }
         }
         "get_totals" => Ok(serde_json::to_string_pretty(

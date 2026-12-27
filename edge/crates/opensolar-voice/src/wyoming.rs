@@ -21,12 +21,40 @@
 
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 
 use crate::stt::SttEngine;
 use crate::tts::WavSynth;
+
+/// Audit 1.9 caps: one packet payload, one header line, and one
+/// utterance (30 s of declared-rate PCM) are all bounded — a hostile
+/// or wedged client cannot OOM the Pi by declaring a huge
+/// `data_length` or streaming audio forever.
+pub const MAX_WYOMING_PACKET_BYTES: usize = 1024 * 1024;
+pub const MAX_WYOMING_HEADER_BYTES: usize = 64 * 1024;
+pub const MAX_UTTERANCE_SECS: u64 = 30;
+/// Absolute utterance ceiling regardless of declared rate/channels
+/// (30 s at 48 kHz stereo s16 = 5.76 MiB; 16 MiB leaves headroom).
+pub const MAX_UTTERANCE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Byte cap for one utterance at the declared format. Defaults
+/// (no/invalid audio-start) assume 16 kHz mono s16.
+pub fn utterance_cap_bytes(rate: u64, width: u64, channels: u64) -> usize {
+    let rate = if (1_000..=192_000).contains(&rate) {
+        rate
+    } else {
+        16_000
+    };
+    let width = if (1..=4).contains(&width) { width } else { 2 };
+    let channels = if (1..=8).contains(&channels) {
+        channels
+    } else {
+        1
+    };
+    ((rate * width * channels * MAX_UTTERANCE_SECS) as usize).min(MAX_UTTERANCE_BYTES)
+}
 
 /// One Wyoming event: a JSON header line plus an optional binary
 /// payload (audio bytes for `audio-chunk`).
@@ -62,9 +90,18 @@ pub fn write_event<W: Write>(
 /// silent truncation.
 pub fn read_event<R: BufRead>(r: &mut R) -> Result<Option<WyomingEvent>> {
     let mut line = String::new();
-    let n = r.read_line(&mut line)?;
+    // Bounded header line (audit 1.9).
+    let n = r
+        .by_ref()
+        .take(MAX_WYOMING_HEADER_BYTES as u64)
+        .read_line(&mut line)?;
     if n == 0 {
         return Ok(None);
+    }
+    if n >= MAX_WYOMING_HEADER_BYTES && !line.ends_with('\n') {
+        return Err(anyhow!(
+            "wyoming header exceeds {MAX_WYOMING_HEADER_BYTES} bytes"
+        ));
     }
     let header: Value = serde_json::from_str(line.trim())
         .map_err(|e| anyhow!("wyoming header is not JSON: {e}: {}", line.trim()))?;
@@ -74,10 +111,16 @@ pub fn read_event<R: BufRead>(r: &mut R) -> Result<Option<WyomingEvent>> {
         .ok_or_else(|| anyhow!("wyoming header has no type: {}", line.trim()))?
         .to_string();
     let data = header.get("data").cloned().unwrap_or(Value::Null);
-    let len = header
+    let len_u64 = header
         .get("data_length")
         .and_then(Value::as_u64)
-        .unwrap_or(0) as usize;
+        .unwrap_or(0);
+    if len_u64 > MAX_WYOMING_PACKET_BYTES as u64 {
+        return Err(anyhow!(
+            "wyoming data_length {len_u64} exceeds packet cap {MAX_WYOMING_PACKET_BYTES}"
+        ));
+    }
+    let len = len_u64 as usize;
     let mut payload = vec![0u8; len];
     if len > 0 {
         r.read_exact(&mut payload)?;
@@ -105,21 +148,28 @@ pub fn parse_wav_header(bytes: &[u8]) -> Result<(u32, u16, u16, usize, usize)> {
         let id = &bytes[off..off + 4];
         let size = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().unwrap()) as usize;
         let body = off + 8;
-        if id == b"fmt " && size >= 16 {
-            let audio_format = u16::from_le_bytes(bytes[body..body + 2].try_into().unwrap());
+        // Bounds-checked chunk body (audit 1.9: no slice panics on
+        // truncated/hostile WAV headers).
+        let chunk = bytes
+            .get(body..body.saturating_add(size))
+            .ok_or_else(|| anyhow!("WAV chunk is truncated"))?;
+        if id == b"fmt " {
+            if chunk.len() < 16 {
+                return Err(anyhow!("WAV fmt chunk too short"));
+            }
+            let audio_format = u16::from_le_bytes(chunk[0..2].try_into().unwrap());
             if audio_format != 1 {
                 return Err(anyhow!("WAV is not PCM (format {audio_format})"));
             }
-            channels = u16::from_le_bytes(bytes[body + 2..body + 4].try_into().unwrap());
-            rate = u32::from_le_bytes(bytes[body + 4..body + 8].try_into().unwrap());
-            bits = u16::from_le_bytes(bytes[body + 14..body + 16].try_into().unwrap());
+            channels = u16::from_le_bytes(chunk[2..4].try_into().unwrap());
+            rate = u32::from_le_bytes(chunk[4..8].try_into().unwrap());
+            bits = u16::from_le_bytes(chunk[14..16].try_into().unwrap());
         } else if id == b"data" {
-            if body + size > bytes.len() {
-                return Err(anyhow!("WAV data chunk is truncated"));
-            }
             return Ok((rate, channels, bits, body, size));
         }
-        off = body + size + (size % 2); // chunks are word-aligned
+        off = body
+            .checked_add(size + (size % 2))
+            .ok_or_else(|| anyhow!("WAV chunk size overflow"))?;
     }
     Err(anyhow!("WAV has no data chunk"))
 }
@@ -180,12 +230,35 @@ impl WyomingServer {
                     // transcribe the whole utterance at once (Whisper
                     // is not streaming in this service).
                     let mut pcm_bytes: Vec<u8> = Vec::new();
+                    let mut cap = utterance_cap_bytes(16_000, 2, 1);
                     loop {
                         let Some(chunk) = read_event(&mut reader)? else {
                             return Err(anyhow!("wyoming: client disconnected mid-utterance"));
                         };
                         match chunk.event_type.as_str() {
-                            "audio-chunk" => pcm_bytes.extend_from_slice(&chunk.payload),
+                            "audio-start" => {
+                                cap = utterance_cap_bytes(
+                                    chunk
+                                        .data
+                                        .get("rate")
+                                        .and_then(Value::as_u64)
+                                        .unwrap_or(16_000),
+                                    chunk.data.get("width").and_then(Value::as_u64).unwrap_or(2),
+                                    chunk
+                                        .data
+                                        .get("channels")
+                                        .and_then(Value::as_u64)
+                                        .unwrap_or(1),
+                                );
+                            }
+                            "audio-chunk" => {
+                                if pcm_bytes.len() + chunk.payload.len() > cap {
+                                    return Err(anyhow!(
+                                        "wyoming utterance exceeds {MAX_UTTERANCE_SECS}s cap ({cap} bytes)"
+                                    ));
+                                }
+                                pcm_bytes.extend_from_slice(&chunk.payload);
+                            }
                             "audio-stop" => break,
                             _ => {}
                         }
@@ -332,5 +405,32 @@ mod tests {
         assert_eq!(chunk.payload, vec![0x01, 0x02, 0x03, 0x04]);
         let stop = read_event(&mut reader).unwrap().unwrap();
         assert_eq!(stop.event_type, "audio-stop");
+    }
+    #[test]
+    fn oversized_packet_and_header_are_rejected() {
+        // Audit 1.9: declared data_length is never trusted for alloc.
+        let wire = format!(
+            "{{\"type\":\"audio-chunk\",\"data\":{{}},\"data_length\":{}}}\n",
+            MAX_WYOMING_PACKET_BYTES + 1
+        );
+        let mut reader = BufReader::new(Cursor::new(wire.into_bytes()));
+        assert!(read_event(&mut reader).is_err());
+        let big_header = vec![b'x'; MAX_WYOMING_HEADER_BYTES + 10];
+        let mut reader = BufReader::new(Cursor::new(big_header));
+        assert!(read_event(&mut reader).is_err());
+        assert_eq!(utterance_cap_bytes(16_000, 2, 1), 960_000);
+        assert!(utterance_cap_bytes(192_000, 4, 8) <= MAX_UTTERANCE_BYTES);
+        assert_eq!(utterance_cap_bytes(0, 0, 0), 960_000);
+    }
+
+    #[test]
+    fn truncated_wav_chunks_error_not_panic() {
+        let mut wav = test_wav();
+        // fmt chunk declares a huge size beyond the buffer.
+        wav[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse_wav_header(&wav).is_err());
+        let mut wav = test_wav();
+        wav[16..20].copy_from_slice(&4u32.to_le_bytes());
+        assert!(parse_wav_header(&wav).is_err());
     }
 }

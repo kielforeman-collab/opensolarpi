@@ -269,8 +269,7 @@ async fn daemon_token_is_sent_as_bearer() {
     let mut child = Command::new(bin)
         .arg("--daemon-url")
         .arg(format!("http://{addr}"))
-        .arg("--daemon-token")
-        .arg("test-token-123")
+        .env("OPENSOLAR_DAEMON_TOKEN", "test-token-123")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -327,7 +326,7 @@ async fn stale_metrics_are_flagged_not_read_as_live() {
                     .unwrap_or("")
                     .to_string();
                 methods.lock().unwrap().push(method);
-                let body = r#"{"stale":true,"age_seconds":120,"site_id":"test-site","totals":{"pv_power_w":0.0}}"#;
+                let body = r#"{"stale":true,"age_seconds":120.5,"site_id":"test-site","totals":{"pv_power_w":0.0}}"#;
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
@@ -341,6 +340,6 @@ async fn stale_metrics_are_flagged_not_read_as_live() {
     let _ = client.request("initialize", serde_json::json!({})).await;
     let metrics = tool_text(&client.call_tool("get_metrics", serde_json::json!({})).await);
     assert!(metrics.contains("STALE DATA"), "{metrics}");
-    assert!(metrics.contains("120 seconds"), "{metrics}");
+    assert!(metrics.contains("120.5 seconds"), "{metrics}");
     client.kill().await;
 }

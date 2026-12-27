@@ -21,7 +21,17 @@ pub struct LocalAlertLogEntry {
     pub severity: String,
     pub message: String,
     pub delivered_live: bool,
+    /// Honest dispatch outcome (audit 1.10): `"delivered"` only when a
+    /// transport actually carried the alert; `"not_dispatched"` when
+    /// nothing was sent (unimplemented SMS path, disabled/failed
+    /// beacon, unreachable Meshtastic node). Never fabricated.
+    #[serde(default = "default_dispatch_status")]
+    pub dispatch_status: String,
     pub detail: String,
+}
+
+fn default_dispatch_status() -> String {
+    "not_dispatched".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,7 +92,10 @@ impl Default for LocalAlertManager {
 /// Builds standard GSM 07.05 AT text-mode commands for USB LTE/GSM modems (SIM7600, Quectel EC25).
 pub fn build_gsm_sms_at_commands(phone_e164: &str, text: &str) -> Result<Vec<String>> {
     let cleaned = phone_e164.trim();
-    if !cleaned.starts_with('+') || cleaned.len() < 8 || !cleaned[1..].chars().all(|c| c.is_ascii_digit()) {
+    if !cleaned.starts_with('+')
+        || cleaned.len() < 8
+        || !cleaned[1..].chars().all(|c| c.is_ascii_digit())
+    {
         anyhow::bail!("Recipient phone must be valid E.164 format (e.g. +15551234567)");
     }
     let truncated: String = text.chars().take(160).collect();
@@ -197,6 +210,11 @@ impl LocalAlertManager {
             severity: severity.into(),
             message: message.into(),
             delivered_live,
+            dispatch_status: if delivered_live {
+                "delivered".into()
+            } else {
+                "not_dispatched".into()
+            },
             detail: detail.into(),
         });
     }
@@ -299,23 +317,21 @@ impl LocalAlertManager {
                 self.record("meshtastic_lora", severity, message, delivered, detail);
             }
             "usb_gsm_sms" => {
+                // Audit 1.10: no serial modem is ever opened here, so
+                // NOTHING is dispatched — port presence is not
+                // delivery. Report not_dispatched honestly until a
+                // real AT+CMGS exchange (with modem OK/+CMGS ack)
+                // exists.
                 let phone = cfg.sms_recipient_e164.as_deref().unwrap_or("+15550001234");
                 let cmds = build_gsm_sms_at_commands(phone, message)?;
                 let port_present = std::path::Path::new(&cfg.sms_modem_port).exists();
-                let detail = if port_present {
-                    format!(
-                        "Modem {} detected; queued {} AT+CMGS commands to {phone}",
-                        cfg.sms_modem_port,
-                        cmds.len()
-                    )
-                } else {
-                    format!(
-                        "Validated {} AT+CMGS frames for {phone} (modem {} not attached)",
-                        cmds.len(),
-                        cfg.sms_modem_port
-                    )
-                };
-                self.record("usb_gsm_sms", severity, message, port_present, detail);
+                let detail = format!(
+                    "not_dispatched: SMS transport not implemented — validated {} AT+CMGS commands for {phone}, modem {} {}, no message sent",
+                    cmds.len(),
+                    cfg.sms_modem_port,
+                    if port_present { "present" } else { "not attached" }
+                );
+                self.record("usb_gsm_sms", severity, message, false, detail);
             }
             "cabin_beacon" => {
                 self.dispatch_beacon(cfg, severity, message);
@@ -329,6 +345,7 @@ impl LocalAlertManager {
             severity: severity.into(),
             message: message.into(),
             delivered_live: false,
+            dispatch_status: "not_dispatched".into(),
             detail: "Recorded".into(),
         }))
     }
@@ -427,5 +444,23 @@ mod tests {
         mgr.set_beacon_severity("critical");
         mgr.tick_beacon(&cfg, Instant::now());
         assert!(!mgr.beacon_pin_level());
+    }
+    #[tokio::test]
+    async fn sms_dispatch_is_not_dispatched_even_when_port_exists() {
+        // Audit 1.10 regression: /dev/null exists, but no modem is
+        // opened, so delivered_live must stay false.
+        let cfg = LocalAlertingConfig {
+            sms_modem_port: "/dev/null".into(),
+            sms_recipient_e164: Some("+15551234567".into()),
+            ..Default::default()
+        };
+        let mut mgr = LocalAlertManager::default();
+        let entry = mgr
+            .dispatch(&cfg, "usb_gsm_sms", "critical", "Battery critical")
+            .await
+            .unwrap();
+        assert!(!entry.delivered_live);
+        assert_eq!(entry.dispatch_status, "not_dispatched");
+        assert!(entry.detail.contains("not_dispatched"), "{}", entry.detail);
     }
 }
