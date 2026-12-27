@@ -1,7 +1,7 @@
 //! Split out of `layout_render.rs` — moved verbatim.
 
 use crate::layout::Widget;
-use crate::layout::WidgetType;
+use crate::layout::WidgetKind;
 use crate::lcars;
 use egui::Align2;
 use egui::Color32;
@@ -19,26 +19,26 @@ pub(crate) struct Typo {
 
 pub(crate) fn typo(w: &Widget) -> Typo {
     let (dv, dl, ds) = match w.widget_type {
-        WidgetType::Elbow => (14.0, 14.0, 10.0),
-        WidgetType::Bar => (24.0, 24.0, 11.0),
-        WidgetType::TextBar => (30.0, 30.0, 12.0),
-        WidgetType::BarPanel | WidgetType::Cap => (14.0, 14.0, 12.0),
-        WidgetType::Button => (16.0, 16.0, 11.0),
-        WidgetType::FlatsideButton => (16.0, 16.0, 10.0),
-        WidgetType::ButtonGroup => (14.0, 14.0, 10.0),
-        WidgetType::Keypad => (12.0, 12.0, 10.0),
-        WidgetType::Slider | WidgetType::Toggle | WidgetType::Accordion => (14.0, 14.0, 12.0),
-        WidgetType::Readout => (30.0, 12.0, 10.0),
-        WidgetType::BarGraph => (11.0, 12.0, 9.0),
-        WidgetType::Gauge => (22.0, 12.0, 8.0),
-        WidgetType::Cascade => (11.0, 11.0, 10.0),
-        WidgetType::StatusList => (11.0, 12.0, 11.0),
-        WidgetType::PowerFlow | WidgetType::PowerNode | WidgetType::FlowLine => (30.0, 16.0, 14.0),
-        WidgetType::Dpad | WidgetType::AlertSymbol => (14.0, 16.0, 14.0),
-        WidgetType::Group => (14.0, 14.0, 11.0),
-        WidgetType::HeroReadout => (64.0, 16.0, 14.0),
-        WidgetType::StatusStrip => (16.0, 16.0, 14.0),
-        WidgetType::LineChart => (16.0, 16.0, 14.0),
+        WidgetKind::Elbow => (14.0, 14.0, 10.0),
+        WidgetKind::Bar => (24.0, 24.0, 11.0),
+        WidgetKind::TextBar => (30.0, 30.0, 12.0),
+        WidgetKind::BarPanel | WidgetKind::Cap => (14.0, 14.0, 12.0),
+        WidgetKind::Button => (16.0, 16.0, 11.0),
+        WidgetKind::FlatsideButton => (16.0, 16.0, 10.0),
+        WidgetKind::ButtonGroup => (14.0, 14.0, 10.0),
+        WidgetKind::Keypad => (12.0, 12.0, 10.0),
+        WidgetKind::Slider | WidgetKind::Toggle | WidgetKind::Accordion => (14.0, 14.0, 12.0),
+        WidgetKind::Readout => (30.0, 12.0, 10.0),
+        WidgetKind::BarGraph => (11.0, 12.0, 9.0),
+        WidgetKind::Gauge => (22.0, 12.0, 8.0),
+        WidgetKind::Cascade => (11.0, 11.0, 10.0),
+        WidgetKind::StatusList => (11.0, 12.0, 11.0),
+        WidgetKind::PowerFlow | WidgetKind::PowerNode | WidgetKind::FlowLine => (30.0, 16.0, 14.0),
+        WidgetKind::Dpad | WidgetKind::AlertSymbol => (14.0, 16.0, 14.0),
+        WidgetKind::Group => (14.0, 14.0, 11.0),
+        WidgetKind::HeroReadout => (64.0, 16.0, 14.0),
+        WidgetKind::StatusStrip => (16.0, 16.0, 14.0),
+        WidgetKind::LineChart => (16.0, 16.0, 14.0),
         // Not in the Studio's default table; same as a plain label.
         _ => (14.0, 14.0, 12.0),
     };

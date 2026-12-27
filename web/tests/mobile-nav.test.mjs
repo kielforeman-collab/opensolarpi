@@ -18,8 +18,15 @@ import {
 } from './.compiled/mobileNav.js';
 
 const webDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const app = fs.readFileSync(path.join(webDir, 'src/App.svelte'), 'utf8');
-const css = fs.readFileSync(path.join(webDir, 'src/app.css'), 'utf8');
+// Phase 2.2 split: App shell + lib/app/* chunks, app.css + styles/*.
+const readTree = (rel) =>
+  fs.readdirSync(path.join(webDir, rel), { recursive: true })
+    .filter((f) => /\.(svelte|css|ts)$/.test(f))
+    .map((f) => fs.readFileSync(path.join(webDir, rel, f), 'utf8'))
+    .join('\n');
+const app =
+  fs.readFileSync(path.join(webDir, 'src/App.svelte'), 'utf8') + readTree('src/lib/app');
+const css = readTree('src/styles');
 
 test('bottom bar is the four monitoring views; hamburger carries all six', () => {
   assert.deepEqual(BOTTOM_BAR_VIEWS, ['overview', 'energy', 'devices', 'controls']);

@@ -1,0 +1,575 @@
+/* ------------------------------------------------------------------ */
+/* Sidebar shell (mockup layout, all themes)                           */
+/* ------------------------------------------------------------------ */
+.sidebar {
+  width: 232px;
+  flex: 0 0 232px;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  padding: 18px 14px 14px;
+  z-index: 20;
+}
+
+.side-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 6px 16px;
+}
+
+.sidebar .brand-mark {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  flex: 0 0 38px;
+  background: var(--solar);
+  color: #1a1402;
+}
+
+.sidebar .brand-mark svg {
+  width: 22px;
+  height: 22px;
+}
+
+.brand-name {
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
+}
+
+.brand-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.navlabel {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding: 10px 10px 6px;
+}
+
+.side-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.side-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 9px;
+  min-height: 40px;
+  color: var(--text-muted);
+}
+
+.side-btn svg {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  opacity: 0.85;
+}
+
+.side-btn:hover {
+  background: var(--surface-elevated);
+  color: var(--text);
+}
+
+.side-btn.active {
+  background: var(--surface-elevated);
+  color: var(--text);
+  font-weight: 600;
+  border-color: var(--border-strong);
+}
+
+.side-btn.active svg {
+  opacity: 1;
+}
+
+.badge {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--danger);
+  color: #fff;
+  border-radius: 99px;
+  padding: 1px 7px;
+  line-height: 1.5;
+}
+
+/* Status badges (Settings profile verification, automation states).
+   Without these, VERIFIED inherited the alert-count red above. */
+.badge.active,
+.badge.muted,
+.badge.dry,
+.badge.dwell {
+  margin-left: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.badge.active {
+  background: var(--battery-soft);
+  color: var(--battery);
+}
+
+.badge.muted {
+  background: var(--surface-elevated);
+  color: var(--text-muted);
+}
+
+.badge.dry {
+  background: var(--grid-soft);
+  color: var(--grid);
+}
+
+.badge.dwell {
+  background: var(--solar-soft);
+  color: var(--solar);
+}
+
+.side-tou {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  padding: 10px 10px 0;
+}
+
+.side-foot {
+  margin-top: auto;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.pi-card {
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 11px 12px;
+}
+
+.pi-card .row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.pi-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 10px;
+}
+
+.pi-meta b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.version {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: center;
+  margin-top: 10px;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--battery);
+  flex: 0 0 8px;
+  box-shadow: 0 0 0 3px var(--battery-soft);
+}
+
+.dot.amber {
+  background: var(--solar);
+  box-shadow: 0 0 0 3px var(--solar-soft);
+}
+
+.dot.red {
+  background: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+
+.dot.live {
+  background: var(--battery);
+}
+
+/* Mockup topbar: site picker + LAN chip + icon buttons + clock */
+.mockup-topbar {
+  padding: 12px 22px;
+  gap: 12px;
+}
+
+.brand-mini {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+}
+
+.brand-mini .brand-mark {
+  width: 30px;
+  height: 30px;
+  flex-basis: 30px;
+  border-radius: 8px;
+  background: var(--solar);
+  color: #1a1402;
+}
+
+.brand-mini .brand-mark svg {
+  width: 17px;
+  height: 17px;
+}
+
+.site-pick {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 7px 12px;
+  min-height: 40px;
+  box-shadow: 0 1px 2px rgba(20, 26, 18, 0.05), 0 8px 24px rgba(20, 26, 18, 0.06);
+  text-align: left;
+  color: var(--text);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.site-pick .nm {
+  font-weight: 600;
+  font-size: 14px;
+  line-height: 1.15;
+}
+
+.site-pick .loc {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 7px 11px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  min-height: 36px;
+  color: var(--text);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.conn .dot {
+  box-shadow: none;
+}
+
+.icon-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 2px rgba(20, 26, 18, 0.05), 0 8px 24px rgba(20, 26, 18, 0.06);
+  position: relative;
+  color: var(--text);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.icon-btn svg {
+  width: 19px;
+  height: 19px;
+}
+
+.icon-btn .pip {
+  position: absolute;
+  top: 8px;
+  right: 9px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.clock {
+  text-align: right;
+  line-height: 1.15;
+}
+
+.clock .t {
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.clock .d {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* Pagehead, LIVE pill, alert strip (mockup Overview) */
+.pagehead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 18px;
+  margin-bottom: 2px;
+}
+
+.pagehead h1 {
+  font-size: 24px;
+  letter-spacing: -0.02em;
+  margin: 0;
+  font-weight: 700;
+}
+
+.pagehead p {
+  margin: 3px 0 0;
+  color: var(--text-muted);
+  font-size: 13.5px;
+}
+
+.live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--battery);
+  background: var(--battery-soft);
+  border-radius: 99px;
+  padding: 6px 11px;
+  min-height: 32px;
+}
+
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--battery);
+  animation: livePulse 1.8s infinite;
+}
+
+.live-dot.off {
+  background: var(--danger);
+  animation: none;
+}
+
+/* Compositor-only pulse (transform/opacity). The old box-shadow
+   ring repainted on the Pi's software/VC4 GPU at 60 fps forever. */
+@keyframes livePulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.45);
+    opacity: 0.55;
+  }
+}
+
+/* Hidden tab / screen-off kiosk: freeze every animation. */
+html.osp-hidden *,
+html.osp-hidden *::before,
+html.osp-hidden *::after {
+  animation-play-state: paused !important;
+}
+
+.alert-strip {
+  display: flex;
+  gap: 11px;
+  align-items: flex-start;
+  background: var(--solar-soft);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+.alert-strip svg {
+  width: 19px;
+  height: 19px;
+  flex: 0 0 19px;
+  color: var(--solar);
+  margin-top: 1px;
+}
+
+.alert-strip b {
+  font-size: 13.5px;
+}
+
+.alert-strip span {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.alert-strip button {
+  margin-left: auto;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--solar);
+  white-space: nowrap;
+  padding: 4px 6px;
+  min-height: 36px;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+/* Mockup grids + card headers */
+.grid-2 {
+  display: grid;
+  grid-template-columns: 1.9fr 1fr;
+  gap: 14px;
+}
+
+.grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+}
+
+.grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.grid-4 > * {
+  min-width: 0;
+}
+
+/* KPI / inset primitives used by Off-Grid, Ecosystem, Settings, TOTP. */
+.kpi-card {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+}
+
+.subbox {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+}
+
+.grid-2b {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+/* Grid items default to min-width:auto, so a panel's min-content
+   (the device-list rows: icon + name + status can't shrink below
+   ~288px) forces the single-column track wider than a 320px phone.
+   min-width:0 lets the track fit; the rows inside already
+   wrap/ellipsize by design. */
+.grid-2b > * {
+  min-width: 0;
+}
+
+.card-h {
+  padding: 15px 18px 0;
+}
+
+.card-h .panel-title {
+  font-size: 14.5px;
+}
+
+.card-h .right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.flow-panel {
+  padding: 0 0 4px;
+}
+
+.flow-panel .card-h {
+  margin-bottom: 0;
+}
+
+.seg {
+  display: inline-flex;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.seg button {
+  padding: 5px 12px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  min-height: 32px;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.seg button.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(20, 26, 18, 0.05), 0 8px 24px rgba(20, 26, 18, 0.06);
+}
+
+.chart-legend {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 0 18px 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.chart-legend span {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.lg {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  display: inline-block;
+}
+

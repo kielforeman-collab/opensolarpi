@@ -83,3 +83,9 @@ export function swipeStep(dx: number, dy: number): -1 | 0 | 1 {
   if (Math.abs(dx) < 64 || Math.abs(dx) < Math.abs(dy) * 1.6) return 0;
   return dx < 0 ? 1 : -1;
 }
+
+/** Settings sub-sections (Phase 2.2: moved from App.svelte so
+ * shell chunk components can type their props). */
+export type SettingsSection = 'settings' | 'remote' | 'ecosystem' | 'kiosk';
+/** Which view's auxiliary data a refresh covers. */
+export type AuxScope = View | 'all';

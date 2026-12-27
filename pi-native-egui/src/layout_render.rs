@@ -40,7 +40,7 @@
 
 use crate::layout::{
     self, Binding, BindingSource, BindingStatus, ColorToken, GridGeom, LayoutDoc, ThemePalette,
-    Widget, WidgetType,
+    Widget, WidgetKind,
 };
 use crate::layout_controls::{self, ControlAction};
 use crate::lcars::{self, AlertMode};
@@ -201,7 +201,12 @@ struct Live {
     unavailable: bool,
 }
 
-fn live_value(binding: Option<&Binding>, snapshot: Option<&Value>, fresh: bool) -> Live {
+fn live_value(
+    binding: Option<&Binding>,
+    snapshot: Option<&Value>,
+    fresh: bool,
+    compiled: &HashMap<String, layout::CompiledPath>,
+) -> Live {
     let none = Live {
         text: None,
         numeric: None,
@@ -225,7 +230,9 @@ fn live_value(binding: Option<&Binding>, snapshot: Option<&Value>, fresh: bool) 
                     ..none
                 };
             }
-            match snapshot.and_then(|s| layout::resolve_binding(s, b)) {
+            match snapshot
+                .and_then(|s| layout::resolve_binding_compiled(s, b, compiled.get(&b.path)))
+            {
                 Some(r) => Live {
                     text: Some(r.text),
                     numeric: r.display_numeric,
@@ -306,17 +313,18 @@ pub fn draw_layout(ui: &mut egui::Ui, doc: &LayoutDoc, data: &RenderData) -> Dra
         data,
         geom,
         map: &map,
+        compiled: &doc.compiled_paths,
     };
     // Paint order = array order (z-order); flow-lines render last as
     // an overlay spanning their endpoints.
     for w in doc.visible_widgets() {
-        if w.widget_type == WidgetType::FlowLine {
+        if w.widget_type == WidgetKind::FlowLine {
             continue;
         }
         draw_widget(ui, &p, &ctx, doc, w, &mut outcome);
     }
     for w in doc.visible_widgets() {
-        if w.widget_type == WidgetType::FlowLine {
+        if w.widget_type == WidgetKind::FlowLine {
             content::draw_flow_line(&p, &ctx, doc, w);
         }
     }
@@ -356,6 +364,8 @@ struct Ctx<'a> {
     data: &'a RenderData<'a>,
     geom: GridGeom,
     map: &'a dyn Fn(Rect) -> Rect,
+    /// The doc's precompiled binding paths (Phase 2.2).
+    compiled: &'a HashMap<String, layout::CompiledPath>,
 }
 
 impl<'a> Ctx<'a> {
@@ -366,7 +376,7 @@ impl<'a> Ctx<'a> {
         self.pal.token(t)
     }
     fn live(&self, b: Option<&Binding>) -> Live {
-        live_value(b, self.data.snapshot, self.data.fresh)
+        live_value(b, self.data.snapshot, self.data.fresh, self.compiled)
     }
     /// The value a wired control should display: staged edit, then
     /// live config, then `None` (authored value). See
@@ -424,32 +434,32 @@ fn draw_widget(
         return;
     }
     match w.widget_type {
-        WidgetType::Elbow => shapes::draw_elbow(p, ctx, w, rect),
-        WidgetType::Bar => widgets::draw_bar(p, ctx, w, rect),
-        WidgetType::TextBar => widgets::draw_text_bar(p, ctx, w, rect),
-        WidgetType::BarPanel => widgets::draw_bar_panel(p, ctx, w, rect),
-        WidgetType::Cap => widgets::draw_cap(p, ctx, w, rect),
-        WidgetType::Button => widgets::draw_wired_button(ui, p, ctx, w, rect, outcome, false),
-        WidgetType::FlatsideButton => {
+        WidgetKind::Elbow => shapes::draw_elbow(p, ctx, w, rect),
+        WidgetKind::Bar => widgets::draw_bar(p, ctx, w, rect),
+        WidgetKind::TextBar => widgets::draw_text_bar(p, ctx, w, rect),
+        WidgetKind::BarPanel => widgets::draw_bar_panel(p, ctx, w, rect),
+        WidgetKind::Cap => widgets::draw_cap(p, ctx, w, rect),
+        WidgetKind::Button => widgets::draw_wired_button(ui, p, ctx, w, rect, outcome, false),
+        WidgetKind::FlatsideButton => {
             widgets::draw_wired_button(ui, p, ctx, w, rect, outcome, true)
         }
-        WidgetType::ButtonGroup => widgets::draw_button_group(ui, p, ctx, w, rect, outcome),
-        WidgetType::Slider => widgets::draw_wired_slider(ui, p, ctx, w, rect, outcome),
-        WidgetType::Toggle => widgets::draw_wired_toggle(ui, p, ctx, w, rect, outcome),
-        WidgetType::Readout => widgets::draw_readout(p, ctx, w, rect, false),
-        WidgetType::HeroReadout => widgets::draw_readout(p, ctx, w, rect, true),
-        WidgetType::BarGraph => widgets::draw_bar_graph(p, ctx, w, rect),
-        WidgetType::Gauge => widgets::draw_gauge(p, ctx, w, rect),
-        WidgetType::StatusList => lists::draw_status_list(ui, p, ctx, w, rect, outcome),
-        WidgetType::StatusStrip => lists::draw_status_strip(p, ctx, w, rect),
-        WidgetType::LineChart => lists::draw_line_chart(p, ctx, w, rect),
-        WidgetType::PowerFlow => power_flow::draw_power_flow(p, ctx, w, rect),
-        WidgetType::PowerNode => power_flow::draw_power_node_widget(p, ctx, w, rect),
-        WidgetType::AlertSymbol => alerts::draw_alert_symbol(p, ctx, w, rect),
-        WidgetType::Group => content::draw_group(p, ctx, w, rect, doc),
-        WidgetType::Heading | WidgetType::Blockquote => content::draw_text_block(p, ctx, w, rect),
-        WidgetType::Clock => content::draw_clock(p, ctx, w, rect),
-        WidgetType::BulletList => content::draw_bullet_list(p, ctx, w, rect),
+        WidgetKind::ButtonGroup => widgets::draw_button_group(ui, p, ctx, w, rect, outcome),
+        WidgetKind::Slider => widgets::draw_wired_slider(ui, p, ctx, w, rect, outcome),
+        WidgetKind::Toggle => widgets::draw_wired_toggle(ui, p, ctx, w, rect, outcome),
+        WidgetKind::Readout => widgets::draw_readout(p, ctx, w, rect, false),
+        WidgetKind::HeroReadout => widgets::draw_readout(p, ctx, w, rect, true),
+        WidgetKind::BarGraph => widgets::draw_bar_graph(p, ctx, w, rect),
+        WidgetKind::Gauge => widgets::draw_gauge(p, ctx, w, rect),
+        WidgetKind::StatusList => lists::draw_status_list(ui, p, ctx, w, rect, outcome),
+        WidgetKind::StatusStrip => lists::draw_status_strip(p, ctx, w, rect),
+        WidgetKind::LineChart => lists::draw_line_chart(p, ctx, w, rect),
+        WidgetKind::PowerFlow => power_flow::draw_power_flow(p, ctx, w, rect),
+        WidgetKind::PowerNode => power_flow::draw_power_node_widget(p, ctx, w, rect),
+        WidgetKind::AlertSymbol => alerts::draw_alert_symbol(p, ctx, w, rect),
+        WidgetKind::Group => content::draw_group(p, ctx, w, rect, doc),
+        WidgetKind::Heading | WidgetKind::Blockquote => content::draw_text_block(p, ctx, w, rect),
+        WidgetKind::Clock => content::draw_clock(p, ctx, w, rect),
+        WidgetKind::BulletList => content::draw_bullet_list(p, ctx, w, rect),
         // Not used by any shipped layout; visible placeholder so the
         // widget is never silently missing (see module docs).
         other => {
