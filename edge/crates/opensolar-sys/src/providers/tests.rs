@@ -156,12 +156,10 @@ pub(super) async fn double_start_returns_existing_session_without_duplicate_chil
     // Bounded + checkpointed: this pair hangs on CI runners while
     // passing locally (Phase 3.1/3.2); the log must show where.
     eprintln!("double_start: waiting for serial lock");
-    let _serial = tokio::time::timeout(
-        std::time::Duration::from_secs(60),
-        LOGIN_TEST_SERIAL.lock(),
-    )
-    .await
-    .expect("serial lock must not deadlock");
+    let _serial =
+        tokio::time::timeout(std::time::Duration::from_secs(60), LOGIN_TEST_SERIAL.lock())
+            .await
+            .expect("serial lock must not deadlock");
     eprintln!("double_start: serial lock held, starting");
     let (mgr, pids) = mock_login_manager("double");
     let first = tokio::time::timeout(
@@ -200,12 +198,10 @@ pub(super) async fn double_start_returns_existing_session_without_duplicate_chil
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 pub(super) async fn cancel_kills_login_child() {
     eprintln!("cancel_kills: waiting for serial lock");
-    let _serial = tokio::time::timeout(
-        std::time::Duration::from_secs(60),
-        LOGIN_TEST_SERIAL.lock(),
-    )
-    .await
-    .expect("serial lock must not deadlock");
+    let _serial =
+        tokio::time::timeout(std::time::Duration::from_secs(60), LOGIN_TEST_SERIAL.lock())
+            .await
+            .expect("serial lock must not deadlock");
     eprintln!("cancel_kills: serial lock held, starting");
     let (mgr, pids) = mock_login_manager("cancel");
     tokio::time::timeout(
