@@ -71,8 +71,17 @@ pub async fn post_sys_hdmi(
     match applied.unwrap_or_else(|e| Err(anyhow::anyhow!("HDMI task failed: {e}"))) {
         Ok(res) => {
             let _w = state.config.lock_writes().await;
-            let (_, cfg) = state.config.update(|c| c.appliance.hdmi_mode = body.mode);
-            let _ = state.storage.save_config_arc_async(cfg).await;
+            let (_, candidate) = state
+                .config
+                .candidate(|c| c.appliance.hdmi_mode = body.mode);
+            if state
+                .storage
+                .save_config_async(candidate.clone())
+                .await
+                .is_ok()
+            {
+                state.config.store(candidate);
+            }
             Json(res).into_response()
         }
         Err(e) => (

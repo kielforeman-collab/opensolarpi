@@ -24,11 +24,15 @@ pub async fn put_offgrid_config(
             )
                 .into_response();
         }
-        state.config.store(candidate.clone());
         candidate
     };
-    match state.storage.save_config_async(updated_cfg).await {
-        Ok(()) => Json(offgrid).into_response(),
+    // Persist before publishing: on save failure RAM must keep
+    // agreeing with SQLite.
+    match state.storage.save_config_async(updated_cfg.clone()).await {
+        Ok(()) => {
+            state.config.store(updated_cfg);
+            Json(offgrid).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),

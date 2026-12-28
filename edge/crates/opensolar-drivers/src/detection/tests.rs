@@ -358,3 +358,83 @@ pub(super) async fn exception_responses_identify_framing_and_skip_other_mode() {
         "one framing probed once per profile; other framing skipped"
     );
 }
+/// Regression (audit-verification §2.2): a Waveshare-style
+/// RTU-over-TCP bridge silently ignores MBAP framing. The sweep
+/// probes ModbusTcp first, so >3 MBAP probes time out — that must
+/// not abort the host (circuit-open mapped to Unreachable did)
+/// before RtuOverTcp is ever attempted.
+#[tokio::test]
+pub(super) async fn rtu_over_tcp_discovered_after_silent_mbap_timeouts() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mbap_silenced = Arc::new(AtomicUsize::new(0));
+    let mbap_srv = Arc::clone(&mbap_silenced);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mbap_silenced = Arc::clone(&mbap_srv);
+            tokio::spawn(async move {
+                // One request per write on loopback: MBAP read
+                // requests are 12 bytes, RTU read requests 8.
+                let mut buf = [0u8; 64];
+                while let Ok(n) = socket.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let req = &buf[..n];
+                    let is_rtu = n == 8 && opensolar_hal::verify_crc16(req);
+                    if !is_rtu {
+                        // MBAP garbage on an RTU bus: the device
+                        // never answers (bad CRC/unit on the wire).
+                        mbap_silenced.fetch_add(1, Ordering::SeqCst);
+                        continue;
+                    }
+                    let (unit, fc) = (req[0], req[1]);
+                    let start = u16::from_be_bytes([req[2], req[3]]);
+                    let count = u16::from_be_bytes([req[4], req[5]]) as usize;
+                    let regs: Vec<u16> = if start == 16433 {
+                        let mut v = rx12k_regs();
+                        v.resize(count, 0);
+                        v.truncate(count);
+                        v
+                    } else {
+                        vec![0; count]
+                    };
+                    let mut frame = vec![unit, fc, (count * 2) as u8];
+                    for r in regs {
+                        frame.extend_from_slice(&r.to_be_bytes());
+                    }
+                    opensolar_hal::append_crc16(&mut frame);
+                    if socket.write_all(&frame).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let reg = ProfileRegistry::load(None).unwrap();
+    let opts = DetectionScanOptions {
+        serial_ports: Some(vec![]),
+        tcp_hosts: Some(vec![("127.0.0.1".into(), port)]),
+        // Default tcp_modes: ModbusTcp first, then RtuOverTcp.
+        unit_ids: Some(vec![1]),
+        timeout_ms: Some(200),
+        ..Default::default()
+    };
+    let candidates = run_detection_scan(&reg, &opts, None).await;
+    assert!(
+        mbap_silenced.load(Ordering::SeqCst) > 3,
+        "test must actually exercise >3 silent MBAP timeouts, got {}",
+        mbap_silenced.load(Ordering::SeqCst)
+    );
+    let rx = candidates
+        .iter()
+        .find(|c| c.profile_id == "ruixu_rx12k_saj_h2")
+        .expect("RTU-over-TCP device must be discovered after MBAP timeouts");
+    assert_eq!(rx.transport, DetectionTransport::RtuOverTcp);
+    assert!(rx.confidence >= 0.70, "RX-12K confidence {}", rx.confidence);
+}

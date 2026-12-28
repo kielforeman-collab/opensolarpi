@@ -230,9 +230,9 @@ pub(super) async fn execute_persistent_modbus_tcp(
     allow_retry_on_error: bool,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let addr = format!("{host}:{port}");
-    let key = format!("tcp:{addr}");
+    let key = tcp_circuit_key(&addr, unit_id);
     circuit_check(&key)?;
-    let slot = tcp_pool_slot(&key);
+    let slot = tcp_pool_slot(&format!("tcp:{addr}"));
     let mut guard = slot.lock().await;
 
     let reused = guard.is_some();

@@ -2,7 +2,11 @@
 use super::*;
 
 pub(super) type ConnSlot<T> = Arc<AsyncMutex<Option<T>>>;
-pub(super) type ConnPool<T> = OnceLock<StdMutex<HashMap<String, ConnSlot<T>>>>;
+pub(super) struct PoolEntry<T> {
+    pub(super) slot: ConnSlot<T>,
+    pub(super) last_used: Instant,
+}
+pub(super) type ConnPool<T> = OnceLock<StdMutex<HashMap<String, PoolEntry<T>>>>;
 pub(super) static TCP_POOL: ConnPool<TcpStream> = OnceLock::new();
 pub(super) static SERIAL_POOL: ConnPool<SerialStream> = OnceLock::new();
 pub(super) static MODBUS_TX_ID: AtomicU16 = AtomicU16::new(1);
@@ -14,28 +18,55 @@ pub(super) fn next_tx_id() -> u16 {
         }
     }
 }
-/// Audit 1.9: connection pools and bus locks are capped. Idle
-/// entries (disconnected slot / unlocked bus, held only by the map)
-/// are evicted first; a pool at cap with every slot busy hands out
-/// an unpooled slot instead of growing — the connection still works,
-/// it just is not cached.
+/// Audit 1.9: connection pools and bus locks are capped. At cap,
+/// idle entries (held only by the map — including slots still
+/// holding an open socket) are evicted least-recently-used first,
+/// dropping their socket/handle cleanly; a pool at cap with every
+/// slot busy hands out an unpooled slot instead of growing — the
+/// connection still works, it just is not cached.
 pub const MAX_MODBUS_POOL_ENTRIES: usize = 64;
 pub(super) fn pool_slot<T>(pool: &'static ConnPool<T>, key: &str) -> ConnSlot<T> {
+    pool_slot_at(pool, key, Instant::now())
+}
+pub(super) fn pool_slot_at<T>(pool: &'static ConnPool<T>, key: &str, now: Instant) -> ConnSlot<T> {
     let map_lock = pool.get_or_init(|| StdMutex::new(HashMap::new()));
     let mut map = map_lock.lock().unwrap();
-    if let Some(slot) = map.get(key) {
-        return slot.clone();
+    if let Some(entry) = map.get_mut(key) {
+        entry.last_used = now;
+        return entry.slot.clone();
     }
     if map.len() >= MAX_MODBUS_POOL_ENTRIES {
-        map.retain(|_, slot| {
-            Arc::strong_count(slot) > 1 || slot.try_lock().map(|g| g.is_some()).unwrap_or(true)
-        });
+        // Evict idle entries LRU-first until there is room. An
+        // entry is idle when only the map holds its slot
+        // (strong_count == 1): nobody can be mid-transaction on it,
+        // so dropping it just closes the pooled socket/handle.
+        // (The old retain() kept every idle *connected* slot
+        // forever, so once 64 endpoints had connected, pooling was
+        // permanently lost until restart.)
+        let mut idle: Vec<(Instant, String)> = map
+            .iter()
+            .filter(|(_, e)| Arc::strong_count(&e.slot) == 1)
+            .map(|(k, e)| (e.last_used, k.clone()))
+            .collect();
+        idle.sort();
+        for (_, k) in idle {
+            if map.len() < MAX_MODBUS_POOL_ENTRIES {
+                break;
+            }
+            map.remove(&k);
+        }
     }
     if map.len() >= MAX_MODBUS_POOL_ENTRIES {
         return Arc::new(AsyncMutex::new(None)); // unpooled, bounded
     }
     let slot = Arc::new(AsyncMutex::new(None));
-    map.insert(key.to_string(), slot.clone());
+    map.insert(
+        key.to_string(),
+        PoolEntry {
+            slot: slot.clone(),
+            last_used: now,
+        },
+    );
     slot
 }
 pub(super) fn tcp_pool_slot(key: &str) -> Arc<AsyncMutex<Option<TcpStream>>> {

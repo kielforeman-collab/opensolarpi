@@ -295,14 +295,15 @@ pub(crate) async fn put_tariffs(
     Json(new_tariff): Json<TariffConfig>,
 ) -> Response {
     let _w = state.config.lock_writes().await;
-    let (_, cfg) = state.config.update(|c| c.tariff = new_tariff.clone());
-    if let Err(e) = state.storage.save_config_arc_async(cfg).await {
+    let (_, candidate) = state.config.candidate(|c| c.tariff = new_tariff.clone());
+    if let Err(e) = state.storage.save_config_async(candidate.clone()).await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),
         )
             .into_response();
     }
+    state.config.store(candidate);
     Json(new_tariff).into_response()
 }
 

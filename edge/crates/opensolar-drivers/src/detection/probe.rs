@@ -14,8 +14,11 @@ pub(super) enum ProbeOutcome {
     /// No usable answer (timeout, desync, wrong unit). Other
     /// profiles/unit IDs may still answer.
     NoResponse,
-    /// Connect/open failed or circuit open: nothing at this
-    /// endpoint will answer any profile. Abort the host/port.
+    /// Connect/open failed: nothing at this endpoint will answer
+    /// any profile. Abort the host/port. (Never a circuit-open
+    /// error: probes bypass the polling breaker, and a breaker
+    /// tripped by earlier timeouts must not abort the sweep before
+    /// the other framing/baud/profile/unit is tried.)
     Unreachable,
 }
 pub(super) async fn probe_profile_outcome(
@@ -58,7 +61,11 @@ pub(super) async fn probe_profile_outcome(
             .await
         }
     };
-    match read.await {
+    // Bypass the polling circuit breaker for the probe: a sweep
+    // deliberately elicits timeouts (wrong framing/baud/profile),
+    // which must neither trip the breaker for live polling nor
+    // abort the sweep via a circuit-open error.
+    match with_modbus_circuit_bypassed(read).await {
         Ok((regs, _)) => {
             let latency_ms = t0.elapsed().as_millis() as u64;
             let (confidence, evidence) =
@@ -66,9 +73,7 @@ pub(super) async fn probe_profile_outcome(
             ProbeOutcome::Scored(confidence, evidence)
         }
         Err(e) if is_modbus_exception(&e) => ProbeOutcome::Exception,
-        Err(e) if is_modbus_connect_error(&e) || is_modbus_circuit_open(&e) => {
-            ProbeOutcome::Unreachable
-        }
+        Err(e) if is_modbus_connect_error(&e) => ProbeOutcome::Unreachable,
         Err(_) => ProbeOutcome::NoResponse,
     }
 }

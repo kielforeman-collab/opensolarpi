@@ -46,9 +46,14 @@ pub async fn refresh_settings_cache(state: &SharedState) -> Vec<DeviceSettingSta
         if profile.settings.is_empty() {
             continue;
         }
-        let map_verified_by_scan = verifications
-            .iter()
-            .any(|rec| rec.device_id == dev.id && rec.matches_device(dev));
+        // Must agree with the write gate (control.rs): a profile
+        // YAML edit changes content_hash and voids the scan
+        // verification, so `writable` must not stay true here.
+        let map_verified_by_scan = verifications.iter().any(|rec| {
+            rec.device_id == dev.id
+                && rec.matches_device(dev)
+                && rec.profile_content_hash == profile.content_hash()
+        });
         let mut dev_settings = state
             .write_pipeline
             .read_device_settings(dev, profile, &cfg, map_verified_by_scan)

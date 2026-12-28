@@ -155,3 +155,183 @@ pub(super) async fn scan_waits_for_bus_arbitrator_and_chunks() {
         "200 registers chunk into 125+75 transactions"
     );
 }
+
+/// Circuit keys are per-unit: an offline unit 2 must not trip the
+/// breaker for a healthy unit 1 on the same endpoint (multi-drop
+/// RS485 / RTU-over-TCP bridge collision).
+#[test]
+pub(super) fn circuit_keys_isolate_unit_ids() {
+    assert_ne!(
+        tcp_circuit_key("10.0.0.1:502", 1),
+        tcp_circuit_key("10.0.0.1:502", 2)
+    );
+    assert_ne!(
+        rtu_tcp_circuit_key("10.0.0.1:502", 1),
+        rtu_tcp_circuit_key("10.0.0.1:502", 2)
+    );
+    assert_ne!(
+        serial_circuit_key("/dev/ttyUSB0", 9600, 1),
+        serial_circuit_key("/dev/ttyUSB0", 9600, 2)
+    );
+    // Same unit, different framing/baud: still distinct circuits.
+    assert_ne!(
+        tcp_circuit_key("10.0.0.1:502", 1),
+        rtu_tcp_circuit_key("10.0.0.1:502", 1)
+    );
+    assert_ne!(
+        serial_circuit_key("/dev/ttyUSB0", 9600, 1),
+        serial_circuit_key("/dev/ttyUSB0", 19200, 1)
+    );
+}
+
+/// Behavioural multi-drop check: unit 2 silent (timeouts open its
+/// circuit), unit 1 on the same endpoint keeps answering.
+#[tokio::test]
+pub(super) async fn offline_unit_does_not_trip_breaker_for_healthy_unit() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut mbap = [0u8; 7];
+                while socket.read_exact(&mut mbap).await.is_ok() {
+                    let length = u16::from_be_bytes([mbap[4], mbap[5]]) as usize;
+                    if !(2..=260).contains(&length) {
+                        break;
+                    }
+                    let mut pdu = vec![0u8; length - 1];
+                    if socket.read_exact(&mut pdu).await.is_err() {
+                        break;
+                    }
+                    if mbap[6] != 1 {
+                        continue; // unit 2 is offline: silence
+                    }
+                    let resp_pdu = vec![0x03, 0x02, 0x09, 0x65];
+                    let mut frame = Vec::with_capacity(9);
+                    frame.extend_from_slice(&mbap[0..2]);
+                    frame.extend_from_slice(&0u16.to_be_bytes());
+                    frame.extend_from_slice(&5u16.to_be_bytes());
+                    frame.push(mbap[6]);
+                    frame.extend_from_slice(&resp_pdu);
+                    if socket.write_all(&frame).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let unit = |unit_id: u8| TransportConfig::ModbusTcp {
+        host: "127.0.0.1".into(),
+        port,
+        unit_id,
+    };
+    // >threshold silent timeouts on unit 2 opens *its* circuit.
+    let mut last_err = None;
+    for _ in 0..CIRCUIT_FAILURE_THRESHOLD + 1 {
+        last_err = read_registers(&unit(2), RegisterSpace::Holding, 100, 1, 200, 0)
+            .await
+            .err();
+    }
+    assert!(
+        is_modbus_circuit_open(&last_err.unwrap()),
+        "unit 2 circuit must open after repeated timeouts"
+    );
+    // Healthy unit 1 on the same endpoint is unaffected.
+    let (regs, _) = read_registers(&unit(1), RegisterSpace::Holding, 100, 1, 500, 0)
+        .await
+        .expect("unit 1 must not be knocked offline by unit 2");
+    assert_eq!(regs, vec![2405]);
+}
+
+/// Discovery bypass: probes neither fail fast on an open circuit
+/// nor record failures against the polling breaker.
+#[tokio::test]
+pub(super) async fn circuit_bypass_neither_trips_nor_records() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let accepts_srv = Arc::clone(&accepts);
+    tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                break;
+            };
+            accepts_srv.fetch_add(1, Ordering::SeqCst);
+            drop(socket);
+        }
+    });
+    let transport = TransportConfig::ModbusTcp {
+        host: "127.0.0.1".into(),
+        port,
+        unit_id: 7,
+    };
+    for _ in 0..CIRCUIT_FAILURE_THRESHOLD + 2 {
+        let err = with_modbus_circuit_bypassed(read_registers(
+            &transport,
+            RegisterSpace::Holding,
+            100,
+            1,
+            300,
+            0,
+        ))
+        .await
+        .unwrap_err();
+        assert!(
+            !is_modbus_circuit_open(&err),
+            "bypassed probe must never see circuit-open: {err}"
+        );
+    }
+    assert_eq!(
+        accepts.load(Ordering::SeqCst),
+        (CIRCUIT_FAILURE_THRESHOLD + 2) as usize,
+        "every bypassed probe really attempted a connection"
+    );
+    // Failures under bypass were not recorded: a normal poll still
+    // attempts (and fails on transport, not circuit-open).
+    let err = read_registers(&transport, RegisterSpace::Holding, 100, 1, 300, 0)
+        .await
+        .unwrap_err();
+    assert!(
+        !is_modbus_circuit_open(&err),
+        "bypassed failures must not open the polling circuit: {err}"
+    );
+}
+
+/// Pool eviction: at cap, idle entries (even ones holding an open
+/// socket) are evicted LRU-first; busy entries are never evicted.
+#[test]
+pub(super) fn pool_evicts_idle_entries_lru_first() {
+    static TEST_POOL: ConnPool<u8> = OnceLock::new();
+    let base = Instant::now();
+    let at = |secs: u64| base + Duration::from_secs(secs);
+    for i in 0..MAX_MODBUS_POOL_ENTRIES {
+        // Drop the returned Arc: entry is idle (map-only), like a
+        // pooled socket nobody is currently using.
+        drop(pool_slot_at(&TEST_POOL, &format!("k{i}"), at(i as u64)));
+    }
+    // Touch k0 so k1 becomes least-recently-used; hold k2 busy.
+    drop(pool_slot_at(&TEST_POOL, "k0", at(1000)));
+    let busy = pool_slot_at(&TEST_POOL, "k2", at(1001));
+    drop(pool_slot_at(&TEST_POOL, "new1", at(1002)));
+    {
+        let map = TEST_POOL.get().unwrap().lock().unwrap();
+        assert_eq!(map.len(), MAX_MODBUS_POOL_ENTRIES);
+        assert!(map.contains_key("k0"), "recently used entry kept");
+        assert!(!map.contains_key("k1"), "LRU idle entry evicted");
+        assert!(map.contains_key("k2"), "busy entry never evicted");
+        assert!(map.contains_key("new1"));
+    }
+    drop(busy);
+    // Next insertion evicts the new LRU idle entry (k3), proving
+    // eviction keeps making room instead of falling through to
+    // unpooled slots forever.
+    drop(pool_slot_at(&TEST_POOL, "new2", at(1003)));
+    let map = TEST_POOL.get().unwrap().lock().unwrap();
+    assert_eq!(map.len(), MAX_MODBUS_POOL_ENTRIES);
+    assert!(!map.contains_key("k3"), "next LRU idle entry evicted");
+    assert!(map.contains_key("k2"));
+    assert!(map.contains_key("new2"));
+}
