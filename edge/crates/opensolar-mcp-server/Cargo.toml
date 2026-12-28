@@ -15,7 +15,9 @@ clap.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-std", "io-util"] }
+
 
 [dev-dependencies]
-tokio.workspace = true
+# Integration test spawns the server and a mock daemon listener.
+tokio = { workspace = true, features = ["net", "process"] }

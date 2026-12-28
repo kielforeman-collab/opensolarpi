@@ -61,7 +61,11 @@ pub(super) fn hash_recovery_code(normalized: &str) -> String {
     use sha2::Digest;
     let mut hasher = Sha512::new();
     hasher.update(normalized.as_bytes());
-    format!("{:x}", hasher.finalize())
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct SessionPayload {

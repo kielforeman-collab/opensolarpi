@@ -708,7 +708,7 @@ fn load_profiles(profiles_dir: &Path) -> Vec<Loaded> {
             let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
                 panic!("profiles codegen: cannot read {}: {e}", path.display())
             });
-            let profile: YamlProfile = serde_yaml::from_str(&text).unwrap_or_else(|e| {
+            let profile: YamlProfile = serde_yaml_ng::from_str(&text).unwrap_or_else(|e| {
                 panic!("profiles codegen: {} does not parse: {e}", path.display())
             });
             loaded.push(Loaded {

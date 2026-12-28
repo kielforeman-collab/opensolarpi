@@ -95,14 +95,17 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         .route("/api/v1/forecast/refresh", post(post_refresh_forecast))
         .route("/api/v1/settings", get(get_settings))
         .route("/api/v1/settings/write", post(post_write_setting))
-        .route("/api/v1/settings/:device_id/:key", put(put_device_setting))
+        .route(
+            "/api/v1/settings/{device_id}/{key}",
+            put(put_device_setting),
+        )
         .route("/api/v1/settings/audit", get(get_settings_audit))
         .route(
             "/api/v1/automations",
             get(get_automations).post(post_automation),
         )
         .route(
-            "/api/v1/automations/:id",
+            "/api/v1/automations/{id}",
             put(put_automation).delete(delete_automation),
         )
         .route(
@@ -142,7 +145,7 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         )
         .route("/api/v1/setup/claim", post(post_setup_claim))
         .route("/api/v1/setup/devices", get(get_paired_devices))
-        .route("/api/v1/setup/devices/:id", delete(delete_paired_device))
+        .route("/api/v1/setup/devices/{id}", delete(delete_paired_device))
         .route("/api/v1/sys/status", get(get_sys_status))
         .route("/api/v1/sys/hdmi", post(post_sys_hdmi))
         .route("/api/v1/sys/wifi/provision", post(post_sys_wifi_provision))
@@ -157,11 +160,11 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         .route("/api/v1/sys/ota/rollback", post(post_sys_ota_rollback))
         .route("/api/v1/sys/ota/key", post(post_sys_ota_rotate_key))
         .route(
-            "/api/v1/firmware/:variant/manifest.json",
+            "/api/v1/firmware/{variant}/manifest.json",
             get(get_firmware_manifest),
         )
         .route(
-            "/api/v1/firmware/:variant/firmware.bin",
+            "/api/v1/firmware/{variant}/firmware.bin",
             get(get_firmware_image),
         )
         .route("/api/v1/plugins/config", put(put_plugins_config))
@@ -210,13 +213,16 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
             "/api/v1/profiles/custom",
             post(post_save_custom_profile).get(list_custom_profiles),
         )
-        .route("/api/v1/profiles/custom/:id", delete(delete_custom_profile))
+        .route(
+            "/api/v1/profiles/custom/{id}",
+            delete(delete_custom_profile),
+        )
         .route("/api/v1/config", get(get_config).put(put_config))
         .route("/api/v1/config/defaults", get(get_config_defaults))
         .route("/api/v1/discovery/serial", get(get_serial_ports))
         .route("/api/v1/diagnostics/modbus-scan", post(post_modbus_scan))
         .route("/api/v1/detection/scan", post(post_detection_scan))
-        .route("/api/v1/detection/scan/:id", get(get_detection_scan))
+        .route("/api/v1/detection/scan/{id}", get(get_detection_scan))
         .route("/api/v1/detection/confirm", post(post_detection_confirm))
         .route(
             "/api/v1/detection/verifications",
@@ -225,7 +231,7 @@ pub(crate) fn build_api_router(state: Arc<SharedState>) -> Router {
         .route("/api/v1/integrations/mqtt-bridge", get(get_mqtt_bridge))
         .route("/api/v1/alerts/events", get(get_alert_events))
         .route(
-            "/api/v1/alerts/events/:id/resolve",
+            "/api/v1/alerts/events/{id}/resolve",
             post(post_resolve_alert_event),
         )
         .route("/api/v1/alerts/test", post(post_test_alert))

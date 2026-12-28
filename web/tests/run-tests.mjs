@@ -13,6 +13,7 @@ execFileSync(
   'npx',
   [
     'tsc',
+    '--ignoreConfig',
     'src/lib/onboarding.ts',
     'src/lib/detection.ts',
     'src/lib/homestead.ts',

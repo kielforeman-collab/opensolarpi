@@ -9,13 +9,13 @@ pub(super) fn encrypt_bundle_v2(
     let plaintext = serde_json::to_vec(bundle)?;
     let mut salt = [0u8; 16];
     let mut nonce = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut salt);
-    rand::thread_rng().fill_bytes(&mut nonce);
+    rand::rng().fill_bytes(&mut salt);
+    rand::rng().fill_bytes(&mut nonce);
 
     let (enc_key, mac_key) = derive_keys_argon2id(passphrase, &salt)?;
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&enc_key));
+    let cipher = ChaCha20Poly1305::new(&Key::from(enc_key));
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&nonce), plaintext.as_ref())
+        .encrypt(&Nonce::from(nonce), plaintext.as_ref())
         .map_err(|_| anyhow!("Backup AEAD encryption failed"))?;
 
     let tag = compute_envelope_mac(
@@ -67,9 +67,9 @@ pub(super) fn decrypt_envelope(
                 &ciphertext,
                 &expected_tag,
             )?;
-            let cipher = ChaCha20Poly1305::new(Key::from_slice(&enc_key));
+            let cipher = ChaCha20Poly1305::new(&Key::from(enc_key));
             let plaintext = cipher
-                .decrypt(Nonce::from_slice(&nonce_arr), ciphertext.as_ref())
+                .decrypt(&Nonce::from(nonce_arr), ciphertext.as_ref())
                 .map_err(|_| {
                     anyhow!("Backup AEAD decryption failed — wrong passphrase or corrupted file")
                 })?;
@@ -83,7 +83,7 @@ pub(super) fn decrypt_envelope(
                 .try_into()
                 .map_err(|_| anyhow!("Invalid legacy v1 backup nonce length (expected 16 bytes)"))?;
             let (enc_key, mac_key) = derive_keys_v1_legacy(passphrase, &salt);
-            let mut mac = <HmacSha256 as Mac>::new_from_slice(&mac_key)?;
+            let mut mac = <HmacSha256 as HmacKeyInit>::new_from_slice(&mac_key)?;
             mac.update(&salt);
             mac.update(&nonce_arr);
             mac.update(&ciphertext);

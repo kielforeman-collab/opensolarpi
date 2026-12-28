@@ -10,11 +10,11 @@ license = "GPL-3.0-only"
 
 [build-dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_yaml = "0.9"
+serde_yaml_ng = "0.10"
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_yaml = "0.9"
+serde_yaml_ng = "0.10"
 # The reference-pack cross-check (10 x RX-LFP48100 = 51.2 kWh).
 open-solar-esp32-model = { path = "../common/model" }
 

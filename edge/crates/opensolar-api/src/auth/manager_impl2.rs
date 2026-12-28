@@ -30,7 +30,7 @@ impl EdgeAuthManager {
         device_public_key: Option<String>,
     ) -> Result<(PairedDeviceInfo, String)> {
         let mut raw = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut raw);
+        rand::rng().fill_bytes(&mut raw);
         let token: String = format!(
             "{DEVICE_TOKEN_PREFIX_V1}{}",
             raw.iter().map(|b| format!("{b:02x}")).collect::<String>()

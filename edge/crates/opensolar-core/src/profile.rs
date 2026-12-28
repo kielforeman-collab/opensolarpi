@@ -563,14 +563,14 @@ settings:
         // enum entries written in opposite YAML order, must hash the
         // same: BTreeMap serialization is order-deterministic where
         // HashMap iteration was randomized per process.
-        let a: DeviceProfile = serde_yaml::from_str(&profile_yaml(
+        let a: DeviceProfile = serde_yaml_ng::from_str(&profile_yaml(
             "      0: Off
       1: On
       2: Auto
 ",
         ))
         .unwrap();
-        let b: DeviceProfile = serde_yaml::from_str(&profile_yaml(
+        let b: DeviceProfile = serde_yaml_ng::from_str(&profile_yaml(
             "      2: Auto
       0: Off
       1: On

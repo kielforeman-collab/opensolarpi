@@ -102,7 +102,11 @@ pub(super) fn hash_device_token(token: &str) -> String {
     use sha2::Digest;
     let mut hasher = Sha512::new();
     hasher.update(token.as_bytes());
-    format!("{:x}", hasher.finalize())
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 /// SHA-256 hex, only for verifying legacy Phase 1 device tokens and
 /// recovery codes minted before the CNSA 2.0 upgrade.
@@ -110,7 +114,11 @@ pub(super) fn hash_legacy_sha256(value: &str) -> String {
     use sha2::Digest;
     let mut hasher = Sha256::new();
     hasher.update(value.as_bytes());
-    format!("{:x}", hasher.finalize())
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 pub(super) fn is_device_token(token: &str) -> bool {
     token.starts_with(DEVICE_TOKEN_PREFIX_V1) || token.starts_with(DEVICE_TOKEN_PREFIX_LEGACY)

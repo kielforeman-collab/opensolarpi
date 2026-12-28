@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs"] }
 anyhow = { workspace = true }
 argon2 = { workspace = true }
 base64 = { workspace = true }
@@ -22,5 +22,3 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 
-[dev-dependencies]
-tokio.workspace = true

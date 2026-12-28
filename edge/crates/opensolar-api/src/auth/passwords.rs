@@ -69,7 +69,7 @@ pub(super) fn load_or_create_secret_file(
 }
 pub(super) fn generate_secret(prefix: &str) -> String {
     let mut raw = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut raw);
+    rand::rng().fill_bytes(&mut raw);
     let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
     format!("{prefix}{hex}")
 }
@@ -100,9 +100,8 @@ pub(super) fn write_secret_file_0600(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 pub(super) fn hash_password(password: &str) -> Result<String> {
-    let salt = SaltString::generate(&mut OsRng);
     let hash = Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password(password.as_bytes())
         .map_err(|e| anyhow!("Argon2 password hashing failed: {e}"))?;
     Ok(hash.to_string())
 }

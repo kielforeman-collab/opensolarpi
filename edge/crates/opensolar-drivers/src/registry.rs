@@ -136,7 +136,7 @@ impl ProfileRegistry {
             anyhow::bail!("Profile YAML too large or uses excessive anchors/aliases");
         }
         let prof: DeviceProfile =
-            serde_yaml::from_str(raw_yaml).context("YAML syntax or schema error")?;
+            serde_yaml_ng::from_str(raw_yaml).context("YAML syntax or schema error")?;
         {
             let mut seen = std::collections::BTreeSet::new();
             for s in &prof.settings {

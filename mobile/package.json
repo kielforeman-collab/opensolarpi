@@ -15,19 +15,19 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@capacitor-community/bluetooth-le": "^6.1.0",
-    "@capacitor/android": "^6.2.0",
-    "@capacitor/app": "^6.0.2",
-    "@capacitor/core": "^6.2.0",
-    "@capacitor/ios": "^6.2.0",
-    "@capacitor/preferences": "^6.0.2",
-    "@capacitor/push-notifications": "^6.0.3",
-    "@capgo/capacitor-native-biometric": "^6.0.4",
+    "@capacitor-community/bluetooth-le": "^9.0.0",
+    "@capacitor/android": "^9.0.0",
+    "@capacitor/app": "^9.0.0",
+    "@capacitor/core": "^9.0.0",
+    "@capacitor/ios": "^9.0.0",
+    "@capacitor/preferences": "^9.0.0",
+    "@capacitor/push-notifications": "^9.0.0",
+    "@capgo/capacitor-native-biometric": "^9.0.0",
     "jsqr": "^1.4.0"
   },
   "devDependencies": {
-    "@capacitor/cli": "^6.2.0",
-    "typescript": "^5.7.2",
+    "@capacitor/cli": "^9.0.0",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }
 }

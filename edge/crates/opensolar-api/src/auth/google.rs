@@ -3,7 +3,7 @@ use super::*;
 
 pub(super) fn random_url_token() -> String {
     let mut bytes = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     B64URL.encode(bytes)
 }
 pub(super) fn pkce_challenge(verifier: &str) -> String {
