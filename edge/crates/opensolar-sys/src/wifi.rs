@@ -37,8 +37,13 @@ pub struct WifiProvisionResult {
     pub message: String,
 }
 
-/// Standard OpenSolarPi BLE GATT provisioning service UUID (shared with Capacitor mobile app).
-pub const OPENSOLAR_BLE_SERVICE_UUID: &str = "0000os01-736f-6c61-7270-696f70656e00";
+/// Standard OpenSolarPi BLE GATT provisioning service UUID (shared
+/// with Capacitor mobile app). Valid hex (audit-verification
+/// §3.7#7: the old "0000os01-..." contained non-hex `o`/`s` and no
+/// BLE stack would accept it): "opensolarpi" in ASCII hex plus a
+/// counter suffix — service `...690000000000`, Wi-Fi characteristic
+/// `...690000000001` (mobile `OPENSOLAR_BLE_WIFI_CHAR_UUID`).
+pub const OPENSOLAR_BLE_SERVICE_UUID: &str = "6f70656e-736f-6c61-7270-690000000000";
 
 pub fn detect_wifi_status(softap_prefix: &str, ble_enabled: bool) -> WifiProvisioningStatus {
     let suffix = std::fs::read_to_string("/etc/machine-id")

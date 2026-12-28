@@ -16,9 +16,10 @@ pub(super) async fn execute_persistent_rtu_over_tcp(
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let addr = format!("{host}:{port}");
     let key = rtu_tcp_circuit_key(&addr, unit_id);
-    circuit_check(&key)?;
     let slot = tcp_pool_slot(&format!("rtu_tcp:{addr}"));
     let mut guard = slot.lock().await;
+    // After the slot lock: one half-open trial at a time (§3.7#4).
+    circuit_check(&key)?;
 
     let reused = guard.is_some();
     if guard.is_none() {
@@ -106,9 +107,10 @@ pub(super) async fn execute_persistent_serial_rtu(
     allow_retry_on_error: bool,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let key = serial_circuit_key(port, baud_rate, unit_id);
-    circuit_check(&key)?;
     let slot = serial_pool_slot(&format!("serial:{port}:{baud_rate}"));
     let mut guard = slot.lock().await;
+    // After the slot lock: one half-open trial at a time (§3.7#4).
+    circuit_check(&key)?;
 
     let open_port = || {
         tokio_serial::new(port, baud_rate)

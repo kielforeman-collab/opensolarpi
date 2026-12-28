@@ -121,21 +121,22 @@ pub fn spawn_poller(
             // HistoryPoint (not a full snapshot clone) in the ring.
             let snap = Arc::new(snap);
             *state.latest.write().await = Some(Arc::clone(&snap));
+            // One projection serves both the ring and the flush
+            // buffer (§3.7#7: no full-snapshot clone for flushing).
+            let point = HistoryPoint::from_snapshot(&snap);
             {
                 let mut ring = state.live_ring.write().await;
-                ring.push_back(HistoryPoint::from_snapshot(&snap));
+                ring.push_back(point.clone());
                 while ring.len() > 1800 {
                     ring.pop_front();
                 }
             }
             if let Some(frame) = crate::handlers::ws::format_ws_snapshot(&snap, "*") {
-                let frame: Arc<str> = Arc::from(frame);
-                *state.latest_ws.write().await =
-                    Some((snap.timestamp.timestamp(), Arc::clone(&frame)));
+                let frame = axum::extract::ws::Utf8Bytes::from(frame);
+                *state.latest_ws.write().await = Some((snap.timestamp.timestamp(), frame.clone()));
                 let _ = state.ws_tx.send(frame);
             }
             let _ = state.tx.send(Arc::clone(&snap));
-            let snap = (*snap).clone();
 
             // Cabin beacon announce (Phase 4 #31): keep the GPIO pattern
             // alive — critical steady on, warning blinking, normal /
@@ -162,7 +163,7 @@ pub fn spawn_poller(
 
             // SD-safe batched persistence, decoupled: hand the batch
             // to the flusher task without awaiting it (Phase 1.1).
-            if let Some(batch) = flush_buffer.push(snap, Instant::now(), flush_interval) {
+            if let Some(batch) = flush_buffer.push(point, Instant::now(), flush_interval) {
                 let job = FlushJob::Snapshots {
                     batch,
                     today: integrator.totals().clone(),
@@ -200,7 +201,7 @@ pub fn spawn_poller(
         let _ = tokio::time::timeout(Duration::from_secs(10), flush_handle).await;
         let pending = flush_buffer.take_pending();
         if !pending.is_empty() {
-            if let Err(e) = state.storage.flush_snapshots_async(pending).await {
+            if let Err(e) = state.storage.flush_history_points_async(pending).await {
                 tracing::error!("Final telemetry flush failed: {e}");
             }
         }

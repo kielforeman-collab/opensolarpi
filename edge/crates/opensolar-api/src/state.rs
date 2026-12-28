@@ -8,6 +8,7 @@
 //! whole `SharedState`.
 
 use crate::auth::EdgeAuthManager;
+use axum::extract::ws::Utf8Bytes;
 use axum::extract::FromRef;
 use opensolar_automation::AutomationEngine;
 use opensolar_core::{AppConfig, AutomationRule, DeviceSettingState, ForecastReport, SiteSnapshot};
@@ -139,10 +140,12 @@ pub struct SharedState {
     pub storage: Arc<Storage>,
     pub latest: RwLock<Option<Arc<SiteSnapshot>>>,
     /// Last tick's pre-serialized WS `snapshot` frame (audit 2.3:
-    /// serialize once per tick into a shared `Arc<str>`, not once
-    /// per WebSocket client). `(snapshot_ts, frame)`.
-    pub latest_ws: RwLock<Option<(i64, Arc<str>)>>,
-    pub ws_tx: broadcast::Sender<Arc<str>>,
+    /// serialize once per tick, not once per WebSocket client).
+    /// `Utf8Bytes` clone is a Bytes refcount bump, so subscribers
+    /// share the frame with no per-client copy (§3.7#7).
+    /// `(snapshot_ts, frame)`.
+    pub latest_ws: RwLock<Option<(i64, Utf8Bytes)>>,
+    pub ws_tx: broadcast::Sender<Utf8Bytes>,
     pub live_ring: RwLock<VecDeque<HistoryPoint>>,
     pub settings_cache: RwLock<Option<Vec<DeviceSettingState>>>,
     pub tx: broadcast::Sender<Arc<SiteSnapshot>>,

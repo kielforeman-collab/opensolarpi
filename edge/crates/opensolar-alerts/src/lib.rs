@@ -32,8 +32,34 @@ fn gotify_priority(severity: &str) -> u8 {
 /// Gotify message URL; the app token rides as a query parameter when set.
 fn gotify_url(channel: &AlertChannelConfig) -> String {
     match &channel.token_or_secret {
-        Some(tok) if !tok.is_empty() => format!("{}?token={tok}", channel.endpoint),
+        Some(tok) if !tok.is_empty() => {
+            // §3.7#7: an endpoint that already carries a query
+            // string needs `&`, not a second `?`.
+            let sep = if channel.endpoint.contains('?') {
+                '&'
+            } else {
+                '?'
+            };
+            format!("{}{sep}token={tok}", channel.endpoint)
+        }
         _ => channel.endpoint.clone(),
+    }
+}
+
+/// ntfy `Title` header value (§3.7#7): HTTP headers must be
+/// visible ASCII — a non-ASCII or CR/LF title made reqwest reject
+/// the whole send. Replace anything outside printable ASCII
+/// (and collapse runs of spaces) so the alert still goes out.
+fn ntfy_title(title: &str) -> String {
+    let cleaned: String = title
+        .chars()
+        .map(|c| if (' '..='~').contains(&c) { c } else { ' ' })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        "OpenSolarPi alert".to_string()
+    } else {
+        collapsed
     }
 }
 
@@ -89,7 +115,7 @@ pub async fn send_alert(
             let mut req = client
                 .post(&channel.endpoint)
                 .timeout(ALERT_TIMEOUT)
-                .header("Title", title)
+                .header("Title", ntfy_title(title))
                 .header("Priority", ntfy_priority(severity))
                 .body(message.to_string());
             if let Some(tok) = &channel.token_or_secret {
@@ -195,6 +221,18 @@ mod tests {
         assert_eq!(gotify_url(&ch), "http://127.0.0.1:9/alert");
         ch.token_or_secret = Some("tok".into());
         assert_eq!(gotify_url(&ch), "http://127.0.0.1:9/alert?token=tok");
+        // Endpoint already carrying a query string gets `&` (§3.7#7).
+        ch.endpoint = "http://127.0.0.1:9/alert?x=1".into();
+        assert_eq!(gotify_url(&ch), "http://127.0.0.1:9/alert?x=1&token=tok");
+    }
+
+    #[test]
+    fn ntfy_title_is_header_safe() {
+        assert_eq!(ntfy_title("Low SOC"), "Low SOC");
+        assert_eq!(ntfy_title("Batterie \u{26a1} leer"), "Batterie leer");
+        assert_eq!(ntfy_title("a\r\nInjected: x"), "a Injected: x");
+        assert_eq!(ntfy_title("\u{26a1}\u{26a1}"), "OpenSolarPi alert");
+        assert_eq!(ntfy_title(""), "OpenSolarPi alert");
     }
 
     #[test]

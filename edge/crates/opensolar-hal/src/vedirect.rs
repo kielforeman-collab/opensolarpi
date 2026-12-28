@@ -103,7 +103,12 @@ where
         // Phase 2 — capture the next complete block.
         loop {
             if let Some(len) = extract_complete_vedirect_block(&buf) {
-                return Ok::<Vec<u8>, anyhow::Error>(buf[..len].to_vec());
+                // Strip any pre-`\r\n` garbage (audit-verification
+                // §3.7#2), exactly as pump_vedirect_blocks does —
+                // the checksum is computed over the block alone, so
+                // leading bytes would fail parse_vedirect_block.
+                let start = find_subslice(&buf, b"\r\n").unwrap_or(0);
+                return Ok::<Vec<u8>, anyhow::Error>(buf[start..len].to_vec());
             }
             if buf.len() > MAX_BUFFER_BYTES {
                 bail!(
@@ -318,8 +323,11 @@ mod tests {
         let (reader, mut writer) = duplex(4096);
 
         // Realistic mid-stream open: the tail of the block already in flight
-        // (ending in its checksum byte), then a whole following block.
+        // (ending in its checksum byte), then garbage bytes,
+        // then a whole following block (§3.7#2: pre-CRLF garbage
+        // must be stripped, not returned with the block).
         let mut feed = block[block.len() - 30..].to_vec();
+        feed.extend_from_slice(b"garbage-between-blocks");
         feed.extend_from_slice(&block);
         writer.write_all(&feed).await.unwrap();
         drop(writer);

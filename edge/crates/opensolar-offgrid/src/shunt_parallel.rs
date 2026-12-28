@@ -157,11 +157,25 @@ pub async fn read_live_shunt(port: &str, timeout: Duration) -> Result<VeDirectSh
 /// (dropping it aborts its task). Returns `None` when no fresh
 /// block is available — callers keep the fused-telemetry fallback,
 /// never stale shunt data.
+static SHUNT_READER: std::sync::Mutex<Option<opensolar_hal::VeDirectReader>> =
+    std::sync::Mutex::new(None);
+
+/// Stop the persistent VE.Direct reader (audit-verification
+/// §3.7#2): when the shunt is disabled in config the reader must
+/// not keep reconnecting/logging every 2 s forever. Dropping the
+/// reader aborts its task. Returns whether a reader was running.
+/// Idempotent — safe to call on every disabled status poll.
+pub fn stop_live_shunt_reader() -> bool {
+    SHUNT_READER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .is_some()
+}
+
 pub async fn read_live_shunt_cached(port: &str) -> Option<VeDirectShuntReading> {
-    static READER: std::sync::Mutex<Option<opensolar_hal::VeDirectReader>> =
-        std::sync::Mutex::new(None);
     let handle = {
-        let mut guard = READER.lock().unwrap();
+        let mut guard = SHUNT_READER.lock().unwrap_or_else(|e| e.into_inner());
         if guard.as_ref().is_none_or(|r| r.port() != port) {
             *guard = Some(opensolar_hal::VeDirectReader::spawn(port));
         }

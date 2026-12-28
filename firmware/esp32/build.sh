@@ -60,7 +60,7 @@ if [ "$TEST" -eq 1 ]; then
         local name="$1" dir="$2"; shift 2
         echo
         echo "== $name: cargo test $* (in $dir)"
-        if (cd "$dir" && cargo test --target "$HOST_TARGET" "$@"); then
+        if (cd "$dir" && cargo test --locked --target "$HOST_TARGET" "$@"); then
             echo "== $name: OK"
         else
             echo "== $name: FAILED" >&2

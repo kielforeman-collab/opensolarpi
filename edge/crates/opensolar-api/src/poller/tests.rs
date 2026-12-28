@@ -230,18 +230,26 @@ pub(super) fn flush_buffer_respects_configured_interval_not_snapshot_count() {
     // 100 snapshots inside the interval: old code flushed at 30.
     for i in 0..100 {
         assert!(buf
-            .push(bare_snap(), t0 + Duration::from_secs(i), interval)
+            .push(
+                HistoryPoint::from_snapshot(&bare_snap()),
+                t0 + Duration::from_secs(i),
+                interval
+            )
             .is_none());
     }
     let batch = buf
-        .push(bare_snap(), t0 + interval, interval)
+        .push(
+            HistoryPoint::from_snapshot(&bare_snap()),
+            t0 + interval,
+            interval,
+        )
         .expect("interval elapsed flushes");
     assert_eq!(batch.len(), 101);
     // Requeue (flusher busy) retries on the very next tick.
     buf.requeue(batch, t0 + interval, interval);
     let retry = buf
         .push(
-            bare_snap(),
+            HistoryPoint::from_snapshot(&bare_snap()),
             t0 + interval + Duration::from_secs(2),
             interval,
         )
@@ -267,7 +275,7 @@ pub(super) async fn poller_tick_not_blocked_by_simulated_sd_stall_flush() {
     });
     let t0 = Instant::now();
     tx.try_send(FlushJob::Snapshots {
-        batch: vec![bare_snap()],
+        batch: vec![HistoryPoint::from_snapshot(&bare_snap())],
         today: DailyEnergyTotals::new(chrono::NaiveDate::from_ymd_opt(2026, 12, 27).unwrap()),
     })
     .unwrap();

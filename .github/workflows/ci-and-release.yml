@@ -249,7 +249,8 @@ jobs:
   audit:
     name: Dependency audit (cargo + npm, no || true)
     runs-on: groundbox-4vcpu
-    timeout-minutes: 20
+    # 30: root lockfile + 13 standalone lockfiles + 2 npm audits.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -272,6 +273,19 @@ jobs:
             cargo audit && break
             [ "$attempt" = 3 ] && exit 1
             sleep 10
+          done
+          # Standalone lockfiles too (same allowlist); keep in sync
+          # with scripts/ci-gates.sh gate_audit.
+          for lock in \
+            xanbus-scanner xanbus-emu pi-native-egui pi-native \
+            firmware/esp32/common firmware/esp32/common/model \
+            firmware/esp32/common-ui firmware/esp32/common-net \
+            firmware/esp32/profiles firmware/esp32/esp32-p4/agc \
+            firmware/esp32/esp32-p4/slint \
+            firmware/esp32/esp32-p4/slint/simulator \
+            firmware/esp32/esp32-s3/crowpanel; do
+            echo "== cargo audit --file $lock/Cargo.lock"
+            cargo audit --file "$lock/Cargo.lock" || exit 1
           done
           (cd web && npm audit --omit=dev --audit-level=high)
           (cd mobile && npm audit --omit=dev --audit-level=high)
@@ -333,6 +347,7 @@ jobs:
       contents: write
     name: Raspberry Pi ARM64 Native Build, OTA Tarball & pi-gen SD Image
     runs-on: groundbox-arm
+    timeout-minutes: 120
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [fmt, clippy, clippy-standalone, web, mobile, rust-test, xanbus, egui, firmware-host, esp32-profiles, audit, build-binaries]
     steps:
@@ -484,6 +499,7 @@ jobs:
     # publish step below is tag-only).
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
     runs-on: groundbox-4vcpu
+    timeout-minutes: 60
     needs: [fmt, clippy, clippy-standalone, web, mobile, rust-test, xanbus, egui, firmware-host, esp32-profiles, audit, build-binaries]
     steps:
       - uses: actions/checkout@v7
@@ -511,6 +527,7 @@ jobs:
     name: Publish Fedora .rpm to GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: groundbox-4vcpu
+    timeout-minutes: 15
     needs: [linux-rpm]
     steps:
       - uses: actions/download-artifact@v4
@@ -532,6 +549,7 @@ jobs:
     # job is the test.
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: groundbox-windows-4vcpu
+    timeout-minutes: 60
     needs: [fmt, clippy, clippy-standalone, web, mobile, rust-test, xanbus, egui, firmware-host, esp32-profiles, audit, build-binaries]
     steps:
       - uses: actions/checkout@v7
@@ -574,7 +592,7 @@ jobs:
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}".TrimStart('v')
-          if ($version -eq "${{ github.ref_name }}") { $version = "0.1.0-dev" }
+          if ($version -eq "${{ github.ref_name }}") { $version = "0.1.4-dev" }
           $stage = "dist\opensolarpi-$version-windows-x64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item target\release\opensolarpi.exe, target\release\oscli.exe, target\release\opensolar-sim.exe $stage
@@ -597,6 +615,7 @@ jobs:
     name: Publish Windows Artifact to GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: groundbox-4vcpu
+    timeout-minutes: 15
     needs: [windows-portable]
     steps:
       - uses: actions/download-artifact@v4

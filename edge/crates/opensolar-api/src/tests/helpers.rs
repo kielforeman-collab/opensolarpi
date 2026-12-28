@@ -9,7 +9,7 @@ pub(crate) fn make_test_state(dir: &std::path::Path) -> Arc<SharedState> {
     let profiles = Arc::new(ProfileRegistry::load(None).unwrap());
     let auth = Arc::new(EdgeAuthManager::load_or_init(dir, &storage).unwrap());
     let (tx, _) = broadcast::channel::<Arc<SiteSnapshot>>(16);
-    let (ws_tx, _) = broadcast::channel::<Arc<str>>(16);
+    let (ws_tx, _) = broadcast::channel::<axum::extract::ws::Utf8Bytes>(16);
     let (mqtt_pub_tx, _mqtt_pub_rx) = mpsc::channel::<MqttPublishCommand>(16);
     Arc::new(SharedState {
         config: state::ConfigCell::new(cfg),

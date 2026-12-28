@@ -13,8 +13,11 @@
  * Push returns only if a new delivery path is defined.
  */
 
-export const OPENSOLAR_BLE_SERVICE_UUID = '0000os01-736f-6c61-7270-696f70656e00';
-export const OPENSOLAR_BLE_WIFI_CHAR_UUID = '0000os02-736f-6c61-7270-696f70656e00';
+// "opensolarpi" in ASCII hex + counter (valid hex; the old
+// 0000os01/02-... strings were not parseable UUIDs). Must match
+// OPENSOLAR_BLE_SERVICE_UUID in edge/crates/opensolar-sys/src/wifi.rs.
+export const OPENSOLAR_BLE_SERVICE_UUID = '6f70656e-736f-6c61-7270-690000000000';
+export const OPENSOLAR_BLE_WIFI_CHAR_UUID = '6f70656e-736f-6c61-7270-690000000001';
 export const OPENSOLAR_MDNS_TYPE = '_opensolar._tcp.local';
 
 export interface DiscoveredPi {

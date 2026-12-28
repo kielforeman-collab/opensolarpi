@@ -242,7 +242,7 @@ async fn main() -> Result<()> {
     }
 
     let (tx, _) = broadcast::channel::<Arc<SiteSnapshot>>(64);
-    let (ws_tx, _) = broadcast::channel::<Arc<str>>(64);
+    let (ws_tx, _) = broadcast::channel::<axum::extract::ws::Utf8Bytes>(64);
     let mqtt_connected = Arc::new(AtomicBool::new(false));
     let (mqtt_set_tx, mqtt_set_rx) = mpsc::channel::<MqttSetCommand>(64);
     let (mqtt_pub_tx, mqtt_pub_rx) = mpsc::channel::<MqttPublishCommand>(128);
@@ -482,6 +482,9 @@ async fn main() -> Result<()> {
     for handle in task_handles.drain(..) {
         handle.abort();
     }
+    // Kill/reap persistent gpioset holders (§3.7#3) so they are not
+    // orphaned holding GPIO lines after SIGTERM.
+    let _ = tokio::task::spawn_blocking(opensolar_offgrid::shutdown_gpio_holders).await;
     if let Err(e) = state.storage.checkpoint_wal_async().await {
         tracing::warn!("WAL checkpoint on shutdown failed: {e}");
     }

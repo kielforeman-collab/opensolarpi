@@ -56,6 +56,9 @@ impl Storage {
     pub async fn flush_snapshots_async(&self, batch: Vec<SiteSnapshot>) -> Result<usize> {
         self.blocking(move |s| s.flush_snapshots(&batch)).await
     }
+    pub async fn flush_history_points_async(&self, batch: Vec<HistoryPoint>) -> Result<usize> {
+        self.blocking(move |s| s.flush_history_points(&batch)).await
+    }
     pub async fn query_history_async(
         &self,
         from_ts: i64,

@@ -170,6 +170,29 @@ impl Storage {
             let mut raw_deleted = 0usize;
             let mut downsampled_inserted = 0usize;
             while start < cutoff_bucket {
+                // Jump empty gaps (audit-verification §3.4): stepping
+                // day-by-day from a watermark near epoch 0 (Pi booted
+                // without RTC/NTP, dense rows at ts~100) executed
+                // ~20,500 empty transactions before reaching real
+                // data. MIN(ts) seeks straight to the next row; no
+                // row below the cutoff means only the watermark
+                // needs storing.
+                let next_ts: Option<i64> = conn
+                    .prepare_cached(
+                        "SELECT MIN(ts) FROM telemetry_points
+                         WHERE ts >= ?1 AND ts < ?2",
+                    )?
+                    .query_row(params![start, cutoff_bucket], |r| r.get(0))
+                    .ok()
+                    .flatten();
+                let Some(next_ts) = next_ts else {
+                    store_watermark(conn, cutoff_bucket)?;
+                    break;
+                };
+                // Start at the bucket containing the next row (never
+                // before `start`, which is bucket-aligned in every
+                // path that sets it).
+                start = start.max(next_ts.div_euclid(BUCKET_S) * BUCKET_S);
                 let end = (start + CHUNK_S).min(cutoff_bucket);
                 let (d, i) = downsample_chunk(conn, start, end)?;
                 raw_deleted += d;
@@ -177,7 +200,17 @@ impl Storage {
                 start = end;
             }
             let mut vacuumed = false;
-            if run_vacuum && raw_deleted > 0 {
+            // Vacuum when this run freed pages OR earlier runs left a
+            // freelist behind: gating on raw_deleted alone meant a
+            // weekly vacuum day with zero expired rows deferred
+            // reclaim another week (§3.4). A clean DB (freelist 0,
+            // nothing deleted) still skips the checkpoint entirely.
+            let freelist_pages: i64 = if run_vacuum && raw_deleted == 0 {
+                conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?
+            } else {
+                0
+            };
+            if run_vacuum && (raw_deleted > 0 || freelist_pages > 0) {
                 let auto_vacuum: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
                 if auto_vacuum == 2 {
                     conn.execute_batch(&format!(
