@@ -456,6 +456,12 @@ pub async fn post_detection_confirm(
         );
     };
 
+    // Hold the config writer lock across duplicate check, clone,
+    // validation, verification write, save and publish: checking /
+    // cloning before the lock let concurrent confirms (or an
+    // interleaved PUT /config) clobber each other or insert
+    // duplicate devices (lost-update race).
+    let _w = state.config.lock_writes().await;
     // Refuse a second device for the exact same profile on the exact same
     // transport+unit (double-confirm / double-click guard).
     {
@@ -525,7 +531,6 @@ pub async fn post_detection_confirm(
         method: "live-scan".into(),
         profile_content_hash: profile.content_hash().to_owned(),
     };
-    let _w = state.config.lock_writes().await;
     if let Err(e) = state
         .storage
         .record_profile_verification_async(verification.clone())

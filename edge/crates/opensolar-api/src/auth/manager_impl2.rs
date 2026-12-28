@@ -224,17 +224,20 @@ impl EdgeAuthManager {
         }
         // Once an owner exists — admin password configured OR a phone
         // paired — retire the on-disk bootstrap token.
+        // Fail closed on lock contention: a contended lock (e.g.
+        // held across a save during claim) must not make bootstrap
+        // look active on an already-claimed device.
         let has_pw = self
             .password_hash
             .try_read()
             .map(|g| g.is_some())
-            .unwrap_or(false);
+            .unwrap_or(true);
         let has_paired = !self.paired_snapshot().is_empty();
         let has_owner = self
             .owner_account
             .try_read()
             .map(|g| g.is_some())
-            .unwrap_or(false);
+            .unwrap_or(true);
         if has_pw || has_paired || has_owner {
             return false;
         }
@@ -427,12 +430,15 @@ impl EdgeAuthManager {
     pub async fn generate_recovery_codes(&self, storage: &Storage) -> Result<Vec<String>> {
         let (raw_codes, records) = generate_recovery_code_set();
         {
+            // Persist before publishing: on save failure the old
+            // set stays live in RAM and on disk, and the caller
+            // never sees raw codes that were not stored.
             let mut guard = self.recovery_codes.write().await;
-            *guard = records;
-            let json = serde_json::to_string(&*guard)?;
+            let json = serde_json::to_string(&records)?;
             storage
                 .save_kv_async(TOTP_RECOVERY_CODES_KV_KEY, &json)
                 .await?;
+            *guard = records;
         }
         Ok(raw_codes)
     }
@@ -473,7 +479,7 @@ impl EdgeAuthManager {
         let hash512 = hash_recovery_code(&normalized);
         let hash256 = hash_legacy_sha256(&normalized);
         let mut guard = self.recovery_codes.write().await;
-        let Some(record) = guard.iter_mut().find(|r| {
+        let Some(idx) = guard.iter().position(|r| {
             r.used_at.is_none()
                 && constant_time_str_eq(
                     &r.hash,
@@ -486,8 +492,15 @@ impl EdgeAuthManager {
         }) else {
             return false;
         };
-        record.used_at = Some(Utc::now().timestamp());
-        let persisted = match serde_json::to_string(&*guard) {
+        // Persist the consumption before publishing it (the write
+        // guard is held throughout, so the code cannot be spent
+        // twice in the window). On persist failure deny this
+        // attempt and leave the code unspent in RAM and on disk —
+        // the user can retry — rather than letting RAM and disk
+        // disagree about whether it was consumed.
+        let mut candidate = guard.clone();
+        candidate[idx].used_at = Some(Utc::now().timestamp());
+        let persisted = match serde_json::to_string(&candidate) {
             Ok(json) => {
                 storage
                     .save_kv_async(TOTP_RECOVERY_CODES_KV_KEY, &json)
@@ -496,33 +509,35 @@ impl EdgeAuthManager {
             Err(e) => Err(anyhow!("{e}")),
         };
         if let Err(e) = persisted {
-            // The code is already consumed in memory; a persist failure only
-            // risks it surviving a restart — log loudly, do not re-arm it.
             tracing::error!("Failed persisting consumed TOTP recovery code: {e}");
+            return false;
         }
+        *guard = candidate;
         true
     }
     /// Revokes one recovery code by id. Returns true when one was removed.
     pub async fn revoke_recovery_code(&self, storage: &Storage, id: &str) -> Result<bool> {
         let mut guard = self.recovery_codes.write().await;
-        let before = guard.len();
-        guard.retain(|c| c.id != id);
-        if guard.len() == before {
+        let candidate: Vec<_> = guard.iter().filter(|c| c.id != id).cloned().collect();
+        if candidate.len() == guard.len() {
             return Ok(false);
         }
-        let json = serde_json::to_string(&*guard)?;
+        // Persist before publishing (see generate_recovery_codes).
+        let json = serde_json::to_string(&candidate)?;
         storage
             .save_kv_async(TOTP_RECOVERY_CODES_KV_KEY, &json)
             .await?;
+        *guard = candidate;
         Ok(true)
     }
     /// Revokes every recovery code. TOTP itself keeps working — the admin
     /// simply has no recovery path until a fresh set is generated.
     pub async fn revoke_all_recovery_codes(&self, storage: &Storage) -> Result<()> {
-        *self.recovery_codes.write().await = Vec::new();
+        let mut guard = self.recovery_codes.write().await;
         storage
             .save_kv_async(TOTP_RECOVERY_CODES_KV_KEY, "[]")
             .await?;
+        *guard = Vec::new();
         Ok(())
     }
     pub fn issue_session_token(&self) -> Result<(String, String)> {

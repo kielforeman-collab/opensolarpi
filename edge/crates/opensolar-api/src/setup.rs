@@ -94,14 +94,19 @@ pub async fn ensure_fresh_claim(state: &Arc<SharedState>) -> opensolar_core::App
         cfg.remote.claim_expires_at_unix,
         now_unix(),
     ) {
-        let (_, cfg) = state.config.update(|c| {
+        let (_, candidate) = state.config.candidate(|c| {
             c.remote.claim_code = generate_claim_code();
             c.remote.claim_expires_at_unix = now_unix() + CLAIM_ROTATION_SECS;
         });
-        if let Err(e) = state.storage.save_config_arc_async(Arc::clone(&cfg)).await {
+        // Persist before publishing: on failure keep serving the
+        // old (persisted) code instead of a rotated code a restart
+        // would silently revert.
+        if let Err(e) = state.storage.save_config_async(candidate.clone()).await {
             tracing::error!("Failed persisting rotated claim code: {e}");
+            return (*cfg).clone();
         }
-        return (*cfg).clone();
+        let stored = state.config.store(candidate);
+        return (*stored).clone();
     }
     (*cfg).clone()
 }
@@ -376,13 +381,16 @@ pub async fn post_setup_claim(
     let was_claimed = cfg.remote.claimed;
     let hdmi_mode = cfg.appliance.hdmi_mode;
     let kiosk_on_first_boot = cfg.appliance.kiosk_on_first_boot;
-    let (_, cfg) = state.config.update(|c| {
+    let (_, candidate) = state.config.candidate(|c| {
         c.remote.claim_code = new_code;
         c.remote.claim_expires_at_unix = now_unix() + CLAIM_ROTATION_SECS;
         c.remote.claimed = true;
     });
-    if let Err(e) = state.storage.save_config_arc_async(cfg).await {
+    // Persist before publishing (see rotation path above).
+    if let Err(e) = state.storage.save_config_async(candidate.clone()).await {
         tracing::error!("Failed persisting config after claim: {e}");
+    } else {
+        state.config.store(candidate);
     }
     drop(cfg_guard);
     state.auth.rate_limiter.record_success(&keys);

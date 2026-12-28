@@ -25,8 +25,8 @@ use crate::ProfileRegistry;
 use anyhow::Result;
 use opensolar_core::{DeviceKind, DeviceProfile, RegisterSpace, TransportConfig};
 use opensolar_hal::{
-    discover_serial_ports, is_modbus_circuit_open, is_modbus_connect_error, is_modbus_exception,
-    read_registers, BusArbitrator,
+    discover_serial_ports, is_modbus_connect_error, is_modbus_exception, read_registers,
+    with_modbus_circuit_bypassed, BusArbitrator,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

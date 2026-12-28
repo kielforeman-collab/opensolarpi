@@ -48,14 +48,15 @@ pub async fn put_plugins_config(
         // token: "***" means "unchanged", and the web UI only ever sends
         // `null` when the user explicitly clicks "Clear token".
         preserve_redacted_plugin_tokens(&mut plugins, &state.config.load().plugins);
-        let (_, cfg) = state.config.update(|c| c.plugins = plugins.clone());
-        if let Err(e) = state.storage.save_config_arc_async(cfg).await {
+        let (_, candidate) = state.config.candidate(|c| c.plugins = plugins.clone());
+        if let Err(e) = state.storage.save_config_async(candidate.clone()).await {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": e.to_string() })),
             )
                 .into_response();
         }
+        state.config.store(candidate);
     }
     let fresh = fetch_spot_tariff_schedule(&plugins.spot_tariff).await;
     *state.spot_schedule.write().await = Some(fresh);

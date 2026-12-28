@@ -66,9 +66,22 @@ impl ConfigCell {
         arc
     }
 
-    /// Clone-on-write update: mutate a private copy, swap it in,
-    /// return `(closure result, stored snapshot)` for persistence.
-    /// The write lock is held only for the swap, never across I/O.
+    /// Clone-on-write candidate: mutate a private copy WITHOUT
+    /// publishing it. Persist the candidate first, then
+    /// [`store`](Self::store) it — publishing before the save
+    /// succeeds leaves RAM and SQLite disagreeing on failure
+    /// (and a restart silently reverts what the UI showed).
+    /// Caller must hold [`lock_writes`](Self::lock_writes) across
+    /// candidate + persist + publish.
+    pub fn candidate<R, F>(&self, f: F) -> (R, AppConfig)
+    where
+        F: FnOnce(&mut AppConfig) -> R,
+    {
+        let mut next = (*self.load()).clone();
+        let out = f(&mut next);
+        (out, next)
+    }
+
     /// Test-only write guard with the old `RwLock<AppConfig>`
     /// ergonomics: mutate a private clone, publish on drop.
     #[cfg(test)]
@@ -79,12 +92,14 @@ impl ConfigCell {
         }
     }
 
+    /// Publish-immediately update. Test-only: production config
+    /// writes must persist before publishing (see `candidate`).
+    #[cfg(test)]
     pub fn update<R, F>(&self, f: F) -> (R, Arc<AppConfig>)
     where
         F: FnOnce(&mut AppConfig) -> R,
     {
-        let mut next = (*self.load()).clone();
-        let out = f(&mut next);
+        let (out, next) = self.candidate(f);
         let arc = self.store(next);
         (out, arc)
     }

@@ -40,7 +40,7 @@ pub async fn get_remote_status(State(state): State<Arc<SharedState>>) -> impl In
 pub async fn post_rotate_claim_code(State(state): State<Arc<SharedState>>) -> Response {
     let new_code = generate_claim_code();
     let _w = state.config.lock_writes().await;
-    let (_, cfg) = state.config.update(|c| {
+    let (_, candidate) = state.config.candidate(|c| {
         c.remote.claim_code = new_code.clone();
         c.remote.claim_expires_at_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -48,13 +48,14 @@ pub async fn post_rotate_claim_code(State(state): State<Arc<SharedState>>) -> Re
             .unwrap_or(0)
             + CLAIM_ROTATION_SECS;
     });
-    if let Err(e) = state.storage.save_config_arc_async(Arc::clone(&cfg)).await {
+    if let Err(e) = state.storage.save_config_async(candidate.clone()).await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),
         )
             .into_response();
     }
+    let cfg = state.config.store(candidate);
     let qr_svg = pairing_qr_svg(&cfg, state.serving_port());
     Json(serde_json::json!({
         "claim_code": new_code,
@@ -79,14 +80,21 @@ pub async fn post_tailscale_connect(
         connect_tailscale_async(req.auth_key.clone(), req.login_server.clone(), site_id).await;
     {
         let _w = state.config.lock_writes().await;
-        let (_, cfg) = state.config.update(|c| {
+        let (_, candidate) = state.config.candidate(|c| {
             c.remote.tailscale_login_server = req.login_server.filter(|s| !s.trim().is_empty());
             if res.ok {
                 c.remote.tailscale_enabled = true;
                 c.remote.mode = RemoteMode::Tailscale;
             }
         });
-        let _ = state.storage.save_config_arc_async(cfg).await;
+        if state
+            .storage
+            .save_config_async(candidate.clone())
+            .await
+            .is_ok()
+        {
+            state.config.store(candidate);
+        }
     }
     Json(res)
 }
@@ -128,11 +136,18 @@ async fn sync_tailscale_config_if_connected(state: &Arc<SharedState>, connected:
     let _w = state.config.lock_writes().await;
     let cur = state.config.load();
     if !cur.remote.tailscale_enabled || cur.remote.mode != RemoteMode::Tailscale {
-        let (_, cfg) = state.config.update(|c| {
+        let (_, candidate) = state.config.candidate(|c| {
             c.remote.tailscale_enabled = true;
             c.remote.mode = RemoteMode::Tailscale;
         });
-        let _ = state.storage.save_config_arc_async(cfg).await;
+        if state
+            .storage
+            .save_config_async(candidate.clone())
+            .await
+            .is_ok()
+        {
+            state.config.store(candidate);
+        }
     }
 }
 
@@ -176,13 +191,20 @@ pub async fn post_tailscale_logout(State(state): State<Arc<SharedState>>) -> imp
     let res = state.tailscale_login.logout().await;
     if res.ok {
         let _w = state.config.lock_writes().await;
-        let (_, cfg) = state.config.update(|c| {
+        let (_, candidate) = state.config.candidate(|c| {
             c.remote.tailscale_enabled = false;
             if c.remote.mode == RemoteMode::Tailscale {
                 c.remote.mode = RemoteMode::LocalOnly;
             }
         });
-        let _ = state.storage.save_config_arc_async(cfg).await;
+        if state
+            .storage
+            .save_config_async(candidate.clone())
+            .await
+            .is_ok()
+        {
+            state.config.store(candidate);
+        }
     }
     Json(res)
 }

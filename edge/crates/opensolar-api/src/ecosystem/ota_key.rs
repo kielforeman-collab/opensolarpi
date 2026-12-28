@@ -101,16 +101,17 @@ pub async fn post_sys_ota_rotate_key(
     let fingerprint = key.chars().take(8).collect::<String>();
     {
         let _w = state.config.lock_writes().await;
-        let (_, cfg) = state
+        let (_, candidate) = state
             .config
-            .update(|c| c.appliance.ota_mldsa87_public_key_hex = Some(key));
-        if let Err(e) = state.storage.save_config_arc_async(cfg).await {
+            .candidate(|c| c.appliance.ota_mldsa87_public_key_hex = Some(key));
+        if let Err(e) = state.storage.save_config_async(candidate.clone()).await {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": e.to_string() })),
             )
                 .into_response();
         }
+        state.config.store(candidate);
     }
     Json(serde_json::json!({
         "ok": true,

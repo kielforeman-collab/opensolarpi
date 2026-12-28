@@ -16,10 +16,46 @@ pub(super) struct CircuitState {
     pub(super) open_until: Option<Instant>,
 }
 pub(super) static CIRCUITS: OnceLock<StdMutex<HashMap<String, CircuitState>>> = OnceLock::new();
+
+/// Circuit-breaker keys include `unit_id`: on a multi-drop RS485 bus
+/// or RTU-over-TCP bridge, one offline unit's timeouts must not trip
+/// the breaker for healthy units sharing the same endpoint. (Pool
+/// keys stay per-endpoint — the socket/handle itself is shared.)
+pub(super) fn tcp_circuit_key(addr: &str, unit_id: u8) -> String {
+    format!("tcp:{addr}:{unit_id}")
+}
+pub(super) fn rtu_tcp_circuit_key(addr: &str, unit_id: u8) -> String {
+    format!("rtu_tcp:{addr}:{unit_id}")
+}
+pub(super) fn serial_circuit_key(port: &str, baud_rate: u32, unit_id: u8) -> String {
+    format!("serial:{port}:{baud_rate}:{unit_id}")
+}
+
+tokio::task_local! {
+    /// Discovery probes run with the polling circuit breaker
+    /// bypassed: a sweep deliberately elicits timeouts (wrong
+    /// framing/baud/profile/unit), and those must neither trip the
+    /// breaker for live polling nor abort the sweep itself via a
+    /// circuit-open error. Task-local so concurrent polling on
+    /// other tasks keeps full breaker protection.
+    static CIRCUIT_BYPASSED: bool;
+}
+
+/// Run `fut` with the Modbus circuit breaker bypassed (no check, no
+/// failure/healthy recording). Used by auto-detection probes only.
+pub async fn with_modbus_circuit_bypassed<F: std::future::Future>(fut: F) -> F::Output {
+    CIRCUIT_BYPASSED.scope(true, fut).await
+}
+pub(super) fn circuit_bypassed() -> bool {
+    CIRCUIT_BYPASSED.try_with(|b| *b).unwrap_or(false)
+}
 pub(super) fn circuits() -> &'static StdMutex<HashMap<String, CircuitState>> {
     CIRCUITS.get_or_init(|| StdMutex::new(HashMap::new()))
 }
 pub(super) fn circuit_check(key: &str) -> Result<()> {
+    if circuit_bypassed() {
+        return Ok(());
+    }
     let mut map = circuits().lock().unwrap();
     if let Some(state) = map.get_mut(key) {
         if let Some(until) = state.open_until {
@@ -39,9 +75,15 @@ pub(super) fn circuit_check(key: &str) -> Result<()> {
     Ok(())
 }
 pub(super) fn circuit_record_healthy(key: &str) {
+    if circuit_bypassed() {
+        return;
+    }
     circuits().lock().unwrap().remove(key);
 }
 pub(super) fn circuit_record_failure(key: &str) {
+    if circuit_bypassed() {
+        return;
+    }
     let mut map = circuits().lock().unwrap();
     if !map.contains_key(key) && map.len() >= MAX_MODBUS_POOL_ENTRIES {
         // Bounded (audit 1.9): evict closed circuits first; if every
