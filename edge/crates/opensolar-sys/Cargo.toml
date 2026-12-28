@@ -5,7 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-tokio = { workspace = true, features = ["fs", "io-util", "process"] }
+# net+signal: tokio::process child pipes/reaping need the IO
+# and SIGCHLD drivers (without them login-child waits hang on CI).
+tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "signal"] }
 anyhow = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
