@@ -243,7 +243,7 @@
             {snap}
             {theme}
             {edgeAuth}
-            initialSysStatus={sysStatus}
+            appSysStatus={sysStatus}
             onThemeSelect={selectTheme}
             onConfigUpdated={() => refreshAuxData('settings', true)}
             onShowView={(view: string, section?: string) => navigate(view as 'energy' | 'devices' | 'controls' | 'alerts' | 'settings', section)}

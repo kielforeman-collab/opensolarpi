@@ -4,7 +4,7 @@
     onDestroy,
     type Component
   } from 'svelte';
-  import { createRequestGate } from './lib/requestGate';
+  import { createKeyedRequestGate } from './lib/requestGate';
   import {
     playUiSound,
     playAlertSound,
@@ -162,7 +162,11 @@
   let historyPoints = $state.raw<HistoryPoint[]>([]);
   let historyHours = $state(6);
   let totals = $state.raw<TotalsResponse | null>(null);
-  let config = $state.raw<AppConfig | null>(null);
+  // config is deep $state, NOT raw: child editors (TotalsAndForecast,
+  // TariffEditor, PowerManagement, RemotePortal) mutate it in place
+  // and rely on reactivity. snap/historyPoints stay raw (replaced
+  // wholesale, high churn).
+  let config = $state<AppConfig | null>(null);
   let profiles = $state.raw<DeviceProfileSummary[]>([]);
   let offgrid = $state.raw<OffGridDashboardResponse | null>(null);
   let sysStatus = $state.raw<ApplianceSystemStatus | null>(null);
@@ -384,54 +388,61 @@
   // Settings itself fetches nothing for its default System group —
   // the rest load lazily per group. Forced runs (auth change, save,
   // connection switch) bypass the TTL.
-  const auxGate = createRequestGate(10_000);
+  // Per-resource gates: each resource has its own 10 s TTL, so a
+  // view that skips profiles/sys cannot stamp a shared timestamp
+  // and suppress the next view's never-fetched resources.
+  type AuxResource = 'auth' | 'totals' | 'profiles' | 'config' | 'offgrid' | 'sys' | 'alerts';
+  const auxGates = createKeyedRequestGate<AuxResource>(10_000);
   async function refreshAuxData(scope: AuxScope = 'all', force = false) {
     if (setupRoute || wizardRoute || tailnetRoute) return;
-    await auxGate.run(
-      async () => {
-        const want = {
-          totals: scope === 'all' || scope === 'overview' || scope === 'energy',
-          profiles: scope === 'all' || scope === 'devices' || scope === 'settings',
-          config:
-            scope === 'all' || scope !== 'alerts',
-          offgrid: scope === 'all' || scope === 'overview' || scope === 'devices' || scope === 'controls',
-          sys: scope === 'all' || scope === 'devices' || scope === 'settings',
-          alerts: scope === 'all' || scope === 'overview' || scope === 'alerts'
-        };
-        try {
-          const [authRes, tRes, pRes] = await Promise.allSettled([
-            fetchEdgeAuthStatus(),
-            want.totals ? fetchTotals() : Promise.reject(new Error('skip')),
-            want.profiles ? fetchProfiles() : Promise.reject(new Error('skip'))
-          ]);
-          if (authRes.status === 'fulfilled') edgeAuth = authRes.value;
-          if (tRes.status === 'fulfilled') totals = tRes.value;
-          if (pRes.status === 'fulfilled') profiles = pRes.value;
+    const want: Record<AuxResource, boolean> = {
+      auth: true,
+      totals: scope === 'all' || scope === 'overview' || scope === 'energy',
+      profiles: scope === 'all' || scope === 'devices' || scope === 'settings',
+      config: scope !== 'alerts',
+      offgrid:
+        scope === 'all' || scope === 'overview' || scope === 'devices' || scope === 'controls',
+      sys: scope === 'all' || scope === 'devices' || scope === 'settings',
+      alerts: scope === 'all' || scope === 'overview' || scope === 'alerts'
+    };
+    // A failed fetch resolves undefined (same as a TTL skip): the
+    // previous value stands and the resource's TTL still stamps, so
+    // a down daemon is not hammered on every navigation.
+    const fetchOrSkip = <T,>(resource: AuxResource, fn: () => Promise<T>) =>
+      want[resource]
+        ? auxGates.run(resource, () => fn().catch(() => undefined), { force })
+        : Promise.resolve(undefined);
+    // Auth, totals and profiles need no session; fetch in parallel.
+    const [authRes, totalsRes, profilesRes] = await Promise.all([
+      fetchOrSkip('auth', fetchEdgeAuthStatus),
+      fetchOrSkip('totals', fetchTotals),
+      fetchOrSkip('profiles', fetchProfiles)
+    ]);
+    if (authRes !== undefined) edgeAuth = authRes;
+    if (totalsRes !== undefined) totals = totalsRes;
+    if (profilesRes !== undefined) profiles = profilesRes;
 
-          if (edgeAuth?.authenticated) {
-            const skip = () => Promise.reject(new Error('skip'));
-            const [cRes, ogRes, sysRes, evRes] = await Promise.allSettled([
-              want.config ? fetchConfig() : skip(),
-              want.offgrid ? fetchOffGridStatus() : skip(),
-              want.sys ? fetchSysStatus() : skip(),
-              want.alerts ? fetchAlertEvents() : skip()
-            ]);
-            if (cRes.status === 'fulfilled') config = cRes.value;
-            if (ogRes.status === 'fulfilled') offgrid = ogRes.value;
-            if (sysRes.status === 'fulfilled') sysStatus = sysRes.value;
-            if (evRes.status === 'fulfilled') alertEvents = evRes.value;
-          } else if (authRes.status === 'fulfilled') {
-            config = null;
-            offgrid = null;
-            sysStatus = null;
-            alertEvents = null;
-          }
-        } catch {
-          // handled gracefully
-        }
-      },
-      { force }
-    );
+    if (edgeAuth?.authenticated) {
+      const [configRes, offgridRes, sysRes, alertsRes] = await Promise.all([
+        fetchOrSkip('config', fetchConfig),
+        fetchOrSkip('offgrid', fetchOffGridStatus),
+        fetchOrSkip('sys', fetchSysStatus),
+        fetchOrSkip('alerts', fetchAlertEvents)
+      ]);
+      if (configRes !== undefined) config = configRes;
+      if (offgridRes !== undefined) offgrid = offgridRes;
+      if (sysRes !== undefined) sysStatus = sysRes;
+      if (alertsRes !== undefined) alertEvents = alertsRes;
+    } else if (authRes !== undefined) {
+      // Fresh auth status says signed out: drop admin-only data and
+      // forget those resources' TTLs so the next sign-in refetches.
+      config = null;
+      offgrid = null;
+      sysStatus = null;
+      alertEvents = null;
+      for (const resource of ['config', 'offgrid', 'sys', 'alerts'] as const)
+        auxGates.invalidate(resource);
+    }
   }
 
   async function handleEdgeAuthSubmit() {
@@ -558,7 +569,7 @@
   function handleConnectionSwitched(info: ActiveConnectionInfo) {
     activeConn = info;
     snap = null;
-    auxGate.invalidate();
+    auxGates.invalidate();
     restartLiveStream();
     loadHistory(historyHours);
     refreshAuxData('all', true);

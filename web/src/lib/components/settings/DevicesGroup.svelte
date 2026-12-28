@@ -24,7 +24,7 @@
     deviceIsNew = $bindable(),
     draft = $bindable(),
     editingDevice = $bindable(),
-    firstOpen,
+    claimFirstOpen,
     flash,
     markDirty,
     profiles,
@@ -41,7 +41,8 @@
     deviceIsNew: boolean;
     draft: AppConfig;
     editingDevice: DeviceConfig | null;
-    firstOpen: boolean;
+    /** True only for this group's first mount; claim inside the initial-fetch effect. */
+    claimFirstOpen: () => boolean;
     flash: (msg: string, isError?: boolean) => void;
     markDirty: () => void;
     profiles: DeviceProfileSummary[];
@@ -50,12 +51,13 @@
     saveOffGridSection: (label: string) => Promise<void>;
   } = $props();
 
-  // First-open lazy fetch (Phase 1.4): shell marks the group
-  // loaded; this runs once, on first entry only.
+  // First-open lazy fetch: claim on mount (not on selection, which
+  // precedes the lazy chunk resolving) so the first entry fetches.
   let firstOpenStarted = false;
   $effect(() => {
-    if (!firstOpen || firstOpenStarted) return;
+    if (firstOpenStarted) return;
     firstOpenStarted = true;
+    if (!claimFirstOpen()) return;
     refreshCustomProfiles();
   });
 

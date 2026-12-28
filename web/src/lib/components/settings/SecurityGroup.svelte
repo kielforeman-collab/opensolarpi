@@ -32,7 +32,7 @@
     busy = $bindable(),
     fallbackPassword = $bindable(),
     fallbackPasswordConfirm = $bindable(),
-    firstOpen,
+    claimFirstOpen,
     flash,
     googleAllowedEmail = $bindable(),
     googleClientId = $bindable(),
@@ -64,7 +64,8 @@
     busy: boolean;
     fallbackPassword: string;
     fallbackPasswordConfirm: string;
-    firstOpen: boolean;
+    /** True only for this group's first mount; claim inside the initial-fetch effect. */
+    claimFirstOpen: () => boolean;
     flash: (msg: string, isError?: boolean) => void;
     googleAllowedEmail: string;
     googleClientId: string;
@@ -94,14 +95,30 @@
     totpKey: number;
   } = $props();
 
-  // First-open lazy fetch (Phase 1.4): shell marks the group
-  // loaded; this runs once, on first entry only.
+  // First-open lazy fetch: claim on mount (not on selection, which
+  // precedes the lazy chunk resolving) so the first entry fetches.
   let firstOpenStarted = false;
   $effect(() => {
-    if (!firstOpen || firstOpenStarted) return;
+    if (firstOpenStarted) return;
     firstOpenStarted = true;
+    if (!claimFirstOpen()) return;
     refreshPairedDevices();
-      refreshGoogleConfig();
+    refreshGoogleConfig();
+  });
+
+  // Recovery codes chain off refreshPairedDevices only when TOTP is
+  // already known enabled; if App's auth status lands after mount
+  // (totpEnabled null -> true), fetch them then instead of never.
+  let recoveryFetchAttempted = false;
+  $effect(() => {
+    if (!totpEnabled) {
+      recoveryFetchAttempted = false;
+      return;
+    }
+    if (recoveryCodes === null && !recoveryFetchAttempted) {
+      recoveryFetchAttempted = true;
+      refreshRecoveryCodes();
+    }
   });
 
   function applyGoogleConfig(info: GoogleConfigInfo) {

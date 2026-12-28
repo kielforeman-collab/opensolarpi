@@ -24,7 +24,7 @@
     busy = $bindable(),
     dangerArmed = $bindable(),
     draft = $bindable(),
-    firstOpen,
+    claimFirstOpen,
     flash,
     markDirty,
     onConfigUpdated,
@@ -44,11 +44,12 @@
     busy: boolean;
     dangerArmed: string | null;
     draft: AppConfig;
-    firstOpen: boolean;
+    /** True only for this group's first mount; claim inside the initial-fetch effect. */
+    claimFirstOpen: () => boolean;
     flash: (msg: string, isError?: boolean) => void;
     markDirty: () => void;
     onConfigUpdated: () => void;
-    onShowView: (view: string, section?: string) => void;
+    onShowView?: (view: string, section?: string) => void;
     otaKeyArmed: boolean;
     otaKeyInput: string;
     otaKeyPassword: string;
@@ -62,12 +63,13 @@
     totpEnabled: boolean | null;
   } = $props();
 
-  // First-open lazy fetch (Phase 1.4): shell marks the group
-  // loaded; this runs once, on first entry only.
+  // First-open lazy fetch: claim on mount (not on selection, which
+  // precedes the lazy chunk resolving) so the first entry fetches.
   let firstOpenStarted = false;
   $effect(() => {
-    if (!firstOpen || firstOpenStarted) return;
+    if (firstOpenStarted) return;
     firstOpenStarted = true;
+    if (!claimFirstOpen()) return;
     if (!sysStatus) refreshSysStatus();
   });
 

@@ -172,6 +172,8 @@
     };
 
     chart = new uPlot(opts, buildData(points), container);
+    lastPoints = points;
+    lastMode = mode;
   }
 
   function resetZoom() {
@@ -181,8 +183,10 @@
   }
 
   onMount(() => {
-    createChart();
-    let lastWidth = 0;
+    if (!chart) createChart();
+    // Start from the width createChart just used, so the observer's
+    // initial callback does not fire a redundant setSize.
+    let lastWidth = Math.max(container.clientWidth, 240);
     resizeObserver = new ResizeObserver(() => {
       if (chart && container) {
         // Floor guards the hidden-container (0px) mount case; 240px
@@ -197,26 +201,34 @@
     resizeObserver.observe(container);
   });
 
-  // Plain (non-reactive) on purpose: as $state it re-ran the effect
-  // below, building the chart twice and setData-ing a third time on
-  // every mount. Initialised to the mount theme so the first effect
-  // run is a no-op setData, not a rebuild.
+  // Plain (non-reactive) on purpose: as $state these would re-run
+  // the effect below. Initialised to the mount theme/mode so the
+  // first effect run is a no-op, not a rebuild.
   // svelte-ignore state_referenced_locally
   let lastThemeId: string | null = theme.id;
+  // svelte-ignore state_referenced_locally
+  let lastMode: 'power' | 'battery' = mode;
+  // Identity of the points array the chart currently shows; history
+  // data is replaced wholesale, so identity means "already drawn"
+  // and the mount effect need not setData the same array again.
+  let lastPoints: HistoryPoint[] | null = null;
 
   $effect(() => {
-    // Re-render when points, mode, or theme changes. A theme change
-    // rebuilds the chart so series/axis colours come from the new theme.
-    void mode;
-    const len = points.length;
-    if (theme.id !== lastThemeId) {
+    // Re-render when points, mode, or theme changes. A theme/mode
+    // change rebuilds the chart (series/axis colours, series set) —
+    // including while points is empty, so the next data does not
+    // arrive in the old theme.
+    const pts = points;
+    if (theme.id !== lastThemeId || mode !== lastMode) {
       lastThemeId = theme.id;
-      if (container && len > 0) createChart();
+      if (container) createChart();
       return;
     }
-    if (chart && len > 0) {
-      chart.setData(buildData(points));
-    } else if (container && len > 0) {
+    if (pts === lastPoints) return;
+    if (chart) {
+      chart.setData(buildData(pts));
+      lastPoints = pts;
+    } else if (container) {
       createChart();
     }
   });
