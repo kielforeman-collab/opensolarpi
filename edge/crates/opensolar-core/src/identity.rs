@@ -3,11 +3,10 @@ use anyhow::{anyhow, Context, Result};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use qrcode::render::svg;
 use qrcode::{EcLevel, QrCode};
-use rand::rngs::OsRng;
-use rand::Rng;
+use rand::RngExt;
 use sha2::Sha256;
 use std::path::Path;
 
@@ -41,7 +40,7 @@ impl DeviceIdentity {
         if let Some(parent) = key_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut rand::rng());
         let encoded = B64.encode(signing_key.to_bytes());
         // Mode 0600 from creation (audit 1.10), tightened on the open
         // handle before key bytes land — no 0644 window.
@@ -142,10 +141,10 @@ pub fn verify_device_signature(
 /// Generate a readable 8-char claim code (`OSP-XXXX-XXXX`, unambiguous Crockford-style alphabet).
 pub fn generate_claim_code() -> String {
     const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-    let mut rng = OsRng;
+    let mut rng = rand::rng();
     let mut part = |len: usize| -> String {
         (0..len)
-            .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
+            .map(|_| ALPHABET[rng.random_range(0..ALPHABET.len())] as char)
             .collect()
     };
     format!("OSP-{}-{}", part(4), part(4))

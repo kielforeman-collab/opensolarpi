@@ -25,7 +25,7 @@ pub(super) fn compute_envelope_mac(
     nonce: &[u8],
     ciphertext: &[u8],
 ) -> Result<Vec<u8>> {
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(mac_key)?;
+    let mut mac = <HmacSha256 as HmacKeyInit>::new_from_slice(mac_key)?;
     mac.update(BACKUP_MAGIC.as_bytes());
     mac.update(&version.to_le_bytes());
     mac.update(salt);
@@ -41,7 +41,7 @@ pub(super) fn verify_envelope_mac(
     ciphertext: &[u8],
     expected_tag: &[u8],
 ) -> Result<()> {
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(mac_key)?;
+    let mut mac = <HmacSha256 as HmacKeyInit>::new_from_slice(mac_key)?;
     mac.update(BACKUP_MAGIC.as_bytes());
     mac.update(&version.to_le_bytes());
     mac.update(salt);

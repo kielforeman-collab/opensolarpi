@@ -37,7 +37,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "signal"] }
 tokio-util.workspace = true
 tower-http.workspace = true
 tracing.workspace = true

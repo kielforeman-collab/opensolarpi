@@ -1,25 +1,17 @@
-# cargo-audit configuration (Phase 3.1).
+# cargo-audit configuration (Phase 3.1, pruned in Phase 3.2).
 #
 # Every ignore below has an entry in docs/ci-audit-allowlist.md
-# (advisory, reason, unblock condition, review-by) and is removed by
-# the Phase 3.2 dependency work that lands the fix. Adding an ignore
+# (advisory, reason, unblock condition, review-by). Adding an ignore
 # without the allowlist entry is not allowed — see that file.
 [advisories]
 ignore = [
-    # curve25519-dalek 4.1.3 AVX-512 scalar bug; fix is 5.1 (major,
-    # via ed25519-dalek 3 — held dependabot #142 was red).
-    "RUSTSEC-2026-0620",
-    # libsqlite3-sys 0.30.1 bundled SQLite CVE; fix is 0.39 via a
-    # rusqlite major bump.
-    "RUSTSEC-2026-0459",
-    # rustls 0.22.4 (the old half of the dual-TLS tree): Debug secret
-    # exposure + ServerHello downgrade; fix is rustls 0.23.46+, i.e.
-    # unifying on one TLS stack.
-    "RUSTSEC-2026-0346",
-    "RUSTSEC-2026-0349",
-    # rustls-webpki 0.102.8 (pairs with rustls 0.22): CRL/name-
-    # constraint/panic/intermediate-verification fixes land in
-    # 0.103.10-0.103.16, which needs the rustls 0.23 unification.
+    # rustls-webpki 0.102.8: pinned directly by rumqttc 0.25.1 (the
+    # latest release) for its tls::Error::WebPki variant type only —
+    # the variant is never constructed in rumqttc, and the actual
+    # MQTT TLS handshake runs on rustls 0.23 / webpki 0.103 (Phase
+    # 3.2 TLS unification removed rustls 0.22 entirely). The
+    # vulnerable 0.102 verification code is not reachable; the entry
+    # clears when rumqttc bumps its webpki pin.
     "RUSTSEC-2026-0049",
     "RUSTSEC-2026-0098",
     "RUSTSEC-2026-0099",

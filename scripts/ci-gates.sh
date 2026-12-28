@@ -111,9 +111,8 @@ gate_audit() {
         sleep 10
     done
     (cd web && npm audit --omit=dev --audit-level=high) || return 1
-    # Mobile: production deps only. The dev-only tar advisories ride
-    # in via @capacitor/cli 6 and clear with the Capacitor 9 decision
-    # (Phase 3.2) — see docs/ci-audit-allowlist.md.
+    # Mobile: production deps only (Capacitor 9 since Phase 3.2;
+    # see docs/ci-audit-allowlist.md).
     (cd mobile && npm audit --omit=dev --audit-level=high)
 }
 

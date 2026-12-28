@@ -50,7 +50,9 @@ pub(super) async fn ws_stream_rejects_unauthenticated_and_allows_authenticated_s
         "value": 1.0,
         "dry_run": true
     });
-    ws.send(ClientWsMsg::Text(cmd.to_string())).await.unwrap();
+    ws.send(ClientWsMsg::Text(cmd.to_string().into()))
+        .await
+        .unwrap();
     let reply_txt = ws.next().await.unwrap().unwrap().into_text().unwrap();
     let reply_json: serde_json::Value = serde_json::from_str(&reply_txt).unwrap();
     assert_eq!(reply_json["kind"], "write_result");

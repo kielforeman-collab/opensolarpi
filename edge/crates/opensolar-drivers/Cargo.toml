@@ -10,8 +10,7 @@ chrono.workspace = true
 opensolar-core = { path = "../opensolar-core" }
 opensolar-hal = { path = "../opensolar-hal" }
 serde.workspace = true
-serde_yaml.workspace = true
-thiserror.workspace = true
-tokio.workspace = true
+serde_yaml_ng.workspace = true
+tokio = { workspace = true, features = ["io-util", "net"] }
 tracing.workspace = true
 uuid.workspace = true

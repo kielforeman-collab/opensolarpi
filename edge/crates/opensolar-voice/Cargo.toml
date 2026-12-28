@@ -19,7 +19,9 @@ chrono.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "process"] }
+
 
 [dev-dependencies]
-tokio.workspace = true
+# Load test stands up a mock daemon listener.
+tokio = { workspace = true, features = ["net"] }

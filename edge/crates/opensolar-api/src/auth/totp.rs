@@ -8,7 +8,7 @@ pub(super) type HmacSha1 = Hmac<Sha1>;
 /// Generate a Base32 RFC 4648 TOTP secret (20 random bytes -> 32 Base32 chars).
 pub(crate) fn generate_totp_secret() -> String {
     let mut raw = [0u8; 20];
-    rand::thread_rng().fill_bytes(&mut raw);
+    rand::rng().fill_bytes(&mut raw);
     base32_encode(&raw)
 }
 /// Encrypt a secret for storage at rest: AES-256-GCM (CNSA 2.0
@@ -19,11 +19,11 @@ pub(crate) fn generate_totp_secret() -> String {
 /// TOTP secret and the GUI-saved Google client secret.
 pub(super) fn encrypt_secret_at_rest(wrap_key: &[u8; 32], secret: &str) -> Result<String> {
     use aes_gcm::aead::{Aead, KeyInit};
-    let cipher = aes_gcm::Aes256Gcm::new(aes_gcm::Key::<aes_gcm::Aes256Gcm>::from_slice(wrap_key));
+    let cipher = aes_gcm::Aes256Gcm::new(&aes_gcm::Key::<aes_gcm::Aes256Gcm>::from(*wrap_key));
     let mut nonce_bytes = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut nonce_bytes);
+    rand::rng().fill_bytes(&mut nonce_bytes);
     let ciphertext = cipher
-        .encrypt(aes_gcm::Nonce::from_slice(&nonce_bytes), secret.as_bytes())
+        .encrypt(&aes_gcm::Nonce::from(nonce_bytes), secret.as_bytes())
         .map_err(|_| anyhow!("Secret encryption failed"))?;
     let mut blob = nonce_bytes.to_vec();
     blob.extend_from_slice(&ciphertext);
@@ -45,9 +45,12 @@ pub(super) fn decrypt_secret_at_rest(wrap_key: &[u8; 32], stored: &str) -> Resul
         return Err(anyhow!("Encrypted secret too short"));
     }
     let (nonce_bytes, ciphertext) = blob.split_at(12);
-    let cipher = aes_gcm::Aes256Gcm::new(aes_gcm::Key::<aes_gcm::Aes256Gcm>::from_slice(wrap_key));
+    let cipher = aes_gcm::Aes256Gcm::new(&aes_gcm::Key::<aes_gcm::Aes256Gcm>::from(*wrap_key));
     let plaintext = cipher
-        .decrypt(aes_gcm::Nonce::from_slice(nonce_bytes), ciphertext)
+        .decrypt(
+            &aes_gcm::Nonce::try_from(nonce_bytes).expect("12-byte nonce checked above"),
+            ciphertext,
+        )
         .map_err(|_| anyhow!("Secret decryption failed — wrong wrapping key or corrupted value"))?;
     String::from_utf8(plaintext).context("Decrypted secret is not valid UTF-8")
 }
@@ -69,10 +72,12 @@ pub(super) fn decrypt_totp_secret(
             return Err(anyhow!("Encrypted TOTP secret too short"));
         }
         let (nonce_bytes, ciphertext) = blob.split_at(12);
-        let cipher =
-            aes_gcm::Aes256Gcm::new(aes_gcm::Key::<aes_gcm::Aes256Gcm>::from_slice(wrap_key));
+        let cipher = aes_gcm::Aes256Gcm::new(&aes_gcm::Key::<aes_gcm::Aes256Gcm>::from(*wrap_key));
         let plaintext = cipher
-            .decrypt(aes_gcm::Nonce::from_slice(nonce_bytes), ciphertext)
+            .decrypt(
+                &aes_gcm::Nonce::try_from(nonce_bytes).expect("12-byte nonce checked above"),
+                ciphertext,
+            )
             .map_err(|_| {
                 anyhow!("TOTP secret decryption failed — wrong wrapping key or corrupted value")
             })?;
@@ -88,11 +93,13 @@ pub(super) fn decrypt_totp_secret(
         return Err(anyhow!("Encrypted TOTP secret too short"));
     }
     let (nonce_bytes, ciphertext) = blob.split_at(24);
-    let cipher = <XChaCha20Poly1305 as chacha20poly1305::aead::KeyInit>::new(Key::from_slice(
-        legacy_wrap_key,
-    ));
+    let cipher =
+        <XChaCha20Poly1305 as chacha20poly1305::aead::KeyInit>::new(&Key::from(*legacy_wrap_key));
     let plaintext = cipher
-        .decrypt(XNonce::from_slice(nonce_bytes), ciphertext)
+        .decrypt(
+            &XNonce::try_from(nonce_bytes).expect("24-byte nonce checked above"),
+            ciphertext,
+        )
         .map_err(|_| {
             anyhow!("TOTP secret decryption failed — wrong wrapping key or corrupted value")
         })?;
@@ -103,7 +110,7 @@ pub(super) fn decrypt_totp_secret(
 /// (`XXXX-XXXX-XXXX`) and as hash-only records for persistence.
 pub(super) fn generate_recovery_code_set() -> (Vec<String>, Vec<RecoveryCodeRecord>) {
     const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let now = Utc::now().timestamp();
     let mut raw_codes = Vec::with_capacity(RECOVERY_CODE_COUNT);
     let mut records = Vec::with_capacity(RECOVERY_CODE_COUNT);

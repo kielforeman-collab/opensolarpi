@@ -95,10 +95,10 @@ pub(super) fn write_backup_v3(
     use chacha20poly1305::aead::Payload;
     let mut salt = [0u8; 16];
     let mut nonce_prefix = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut salt);
-    rand::thread_rng().fill_bytes(&mut nonce_prefix);
+    rand::rng().fill_bytes(&mut salt);
+    rand::rng().fill_bytes(&mut nonce_prefix);
     let (enc_key, mac_key) = derive_keys_argon2id(passphrase, &salt)?;
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&enc_key));
+    let cipher = ChaCha20Poly1305::new(&Key::from(enc_key));
 
     let mut header = Vec::new();
     header.extend_from_slice(BACKUP_V3_MAGIC);
@@ -111,7 +111,7 @@ pub(super) fn write_backup_v3(
         header.extend_from_slice(bytes);
     }
 
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(&mac_key)?;
+    let mut mac = <HmacSha256 as HmacKeyInit>::new_from_slice(&mac_key)?;
     let mut hasher = Sha256::new();
     let mut written: u64 = 0;
     let emit = |out: &mut std::fs::File,
@@ -151,7 +151,7 @@ pub(super) fn write_backup_v3(
         let aad = v3_aad(&header, index, is_final);
         let ct = cipher
             .encrypt(
-                Nonce::from_slice(&nonce),
+                &Nonce::from(nonce),
                 Payload {
                     msg: &current,
                     aad: &aad,

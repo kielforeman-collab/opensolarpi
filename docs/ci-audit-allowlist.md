@@ -29,14 +29,28 @@ of being swallowed.
 
 | Advisory | Package | Why | Unblocks when | Review by |
 |---|---|---|---|---|
-| (dev-only, several `tar` GHSA) | `tar` via `@capacitor/cli` 6 in `mobile/` devDependencies | Fix is Capacitor 9, a breaking major; mobile keep/upgrade is Kiel's decision. Not shipped: the gate audits `--omit=dev`, and the CLI never runs on a user's device. | Capacitor 9 upgrade (Phase 3.2 dependency work) | Phase 3.2 |
-| RUSTSEC-2026-0620 | `curve25519-dalek` 4.1.3 (AVX-512 scalar bug) | Fix is 5.1, a major pulled in by ed25519-dalek 3 (held dependabot #142 was red). AVX-512 path does not run on the Pi (ARM) or typical x86_64 without AVX-512. | ed25519-dalek 3 / curve25519-dalek 5 bump in Phase 3.2 | Phase 3.2 |
-| RUSTSEC-2026-0459 | `libsqlite3-sys` 0.30.1 bundled SQLite CVE-2026-119375 | Fix is 0.39 via a rusqlite major bump; storage is Phase 1.1-fresh, so the bump gets its own tested PR, not a CI-gate PR. | rusqlite major bump in Phase 3.2 | Phase 3.2 |
-| RUSTSEC-2026-0346, RUSTSEC-2026-0349 | `rustls` 0.22.4 (Debug secret exposure; ServerHello downgrade) | This is the old half of the dual-TLS tree the audit flagged (3.3.1). Fix is rustls 0.23.46+, i.e. unifying reqwest/tungstenite on one TLS stack. | TLS unification in Phase 3.2 | Phase 3.2 |
-| RUSTSEC-2026-0049, -0098, -0099, -0104, -0382 | `rustls-webpki` 0.102.8 (CRL matching, name constraints, CRL panic, distrusted intermediates) | Fixes are in 0.103.10–0.103.16, which pairs with rustls 0.23 — same unification as above. | TLS unification in Phase 3.2 | Phase 3.2 |
+| RUSTSEC-2026-0049, -0098, -0099, -0104, -0382 | `rustls-webpki` 0.102.8 via `rumqttc` 0.25.1 | Phase 3.2 unified TLS on rustls 0.23 / webpki 0.103 and removed rustls 0.22, but rumqttc (latest release) still pins webpki 0.102 directly — only as the type of its `tls::Error::WebPki` variant, which rumqttc never constructs. The MQTT handshake verifies through rustls 0.23/webpki 0.103, so the 0.102 verification code is unreachable; `cargo audit` flags presence, not reachability. | rumqttc bumps its `rustls-webpki` pin to 0.103 | Next rumqttc release |
+
+Fixed in Phase 3.2 instead of allowlisted: `curve25519-dalek`
+4.1.3 → 5.1.1 via ed25519-dalek 3 (RUSTSEC-2026-0620),
+`libsqlite3-sys` 0.30.1 → 0.41 via rusqlite 0.44
+(RUSTSEC-2026-0459), `rustls` 0.22.4 removed via rumqttc 0.25 +
+axum 0.8 + reqwest 0.13 (RUSTSEC-2026-0346/-0349), Capacitor
+6 → 9 in `mobile/` (dev-only `tar` GHSA via `@capacitor/cli`),
+`serde_yaml` (archived) → `serde_yaml_ng`, TypeScript 5 → 7.1
+(the held dependabot #144) with svelte-check's TS7 content
+mapper. Remaining duplicate versions are upstream-pinned at
+their latest releases (axum 0.8: base64 0.22/sha1 0.10;
+reqwest 0.13: tower-http 0.6; serialport 4.10: nix 0.26/
+bitflags 1; tungstenite 0.29: rand 0.9) and clear when those
+upstreams move. Both AEADs stay: AES-256-GCM is the current
+secrets-at-rest envelope (CNSA 2.0) and ChaCha20-Poly1305 is
+the backup format plus legacy v1 TOTP decrypt — dropping
+either breaks stored data; both moved to the 0.11
+RustCrypto stack in Phase 3.2.
 
 Fixed in Phase 3.1 instead of allowlisted: `serde_json`
 1.0.154 → 1.0.157 (RUSTSEC-2026-0649/-0650/-0659, patch bump).
-Unmaintained/yanked warnings (chrono, rustls-pemfile,
-unsafe-libyaml, serde 1.0.229) do not fail `cargo audit`; they are
-Phase 3.2 prune/unify inputs, tracked there.
+Unmaintained warnings (chrono, rustls-pemfile via rumqttc,
+unsafe-libyaml via serde_yaml_ng) do not fail `cargo audit`;
+they clear with the same upstream bumps tracked above.

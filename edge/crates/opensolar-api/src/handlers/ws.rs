@@ -121,14 +121,18 @@ pub(crate) async fn handle_ws(socket: WebSocket, state: Arc<SharedState>, filter
         let fresh = cached.filter(|(ts, _)| Utc::now().timestamp() - ts <= 5);
         match fresh {
             Some((_, frame)) => {
-                if sender.send(Message::Text(frame.to_string())).await.is_err() {
+                if sender
+                    .send(Message::Text(frame.to_string().into()))
+                    .await
+                    .is_err()
+                {
                     return;
                 }
             }
             None => {
                 if let Some(latest) = state.latest.read().await.clone() {
                     if let Some(text) = format_ws_snapshot(&latest, &filter) {
-                        if sender.send(Message::Text(text)).await.is_err() {
+                        if sender.send(Message::Text(text.into())).await.is_err() {
                             return;
                         }
                     }
@@ -137,7 +141,7 @@ pub(crate) async fn handle_ws(socket: WebSocket, state: Arc<SharedState>, filter
         }
     } else if let Some(latest) = state.latest.read().await.clone() {
         if let Some(text) = format_ws_snapshot(&latest, &filter) {
-            if sender.send(Message::Text(text)).await.is_err() {
+            if sender.send(Message::Text(text.into())).await.is_err() {
                 return;
             }
         }
@@ -153,7 +157,7 @@ pub(crate) async fn handle_ws(socket: WebSocket, state: Arc<SharedState>, filter
             frame_res = frame_rx.recv(), if unfiltered => {
                 match frame_res {
                     Ok(frame) => {
-                        if sender.send(Message::Text(frame.to_string())).await.is_err() {
+                        if sender.send(Message::Text(frame.to_string().into())).await.is_err() {
                             break;
                         }
                     }
@@ -165,7 +169,7 @@ pub(crate) async fn handle_ws(socket: WebSocket, state: Arc<SharedState>, filter
                 match snap_res {
                     Ok(snap) => {
                         if let Some(text) = format_ws_snapshot(&snap, &filter) {
-                            if sender.send(Message::Text(text)).await.is_err() {
+                            if sender.send(Message::Text(text.into())).await.is_err() {
                                 break;
                             }
                         }
@@ -193,7 +197,7 @@ pub(crate) async fn handle_ws(socket: WebSocket, state: Arc<SharedState>, filter
                                 "result": res,
                             });
                             if let Ok(out) = serde_json::to_string(&reply) {
-                                if sender.send(Message::Text(out)).await.is_err() {
+                                if sender.send(Message::Text(out.into())).await.is_err() {
                                     break;
                                 }
                             }

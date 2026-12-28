@@ -70,8 +70,8 @@ pub(super) fn decrypt_backup_v3(
     }
     let frames_end = file_len - 32;
     let (enc_key, mac_key) = derive_keys_argon2id(passphrase, &header.salt)?;
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&enc_key));
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(&mac_key)?;
+    let cipher = ChaCha20Poly1305::new(&Key::from(enc_key));
+    let mut mac = <HmacSha256 as HmacKeyInit>::new_from_slice(&mac_key)?;
     mac.update(&header.header_bytes);
 
     let mut offset = header_len;
@@ -98,7 +98,7 @@ pub(super) fn decrypt_backup_v3(
         let aad = v3_aad(&header.header_bytes, index, is_final);
         let pt = cipher
             .decrypt(
-                Nonce::from_slice(&nonce),
+                &Nonce::from(nonce),
                 Payload {
                     msg: &ct,
                     aad: &aad,

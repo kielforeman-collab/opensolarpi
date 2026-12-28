@@ -165,7 +165,7 @@ pub(super) fn restores_legacy_v1_backup_and_enforces_0600_temp_cleanup() {
     let legacy_pass = "legacy-v1-strong-passphrase";
     let (enc_k, mac_k) = derive_keys_v1_legacy(legacy_pass, &salt);
     let ct = xor_keystream_v1_legacy(&enc_k, &nonce, &pt);
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(&mac_k).unwrap();
+    let mut mac = <HmacSha256 as HmacKeyInit>::new_from_slice(&mac_k).unwrap();
     mac.update(&salt);
     mac.update(&nonce);
     mac.update(&ct);
