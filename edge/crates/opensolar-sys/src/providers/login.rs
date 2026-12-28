@@ -274,6 +274,8 @@ impl TailscaleLoginManager {
         })
         .await
         .unwrap_or(false);
+        #[cfg(test)]
+        eprintln!("login start: version check done");
         if !version_ok {
             self.set_session(LoginSession {
                 phase: TailscaleLoginPhase::Failed,
@@ -285,6 +287,8 @@ impl TailscaleLoginManager {
             return self.status_async().await;
         }
 
+        #[cfg(test)]
+        eprintln!("login start: detect check next");
         // Already on the tailnet: nothing to log in to.
         if detect_tailscale_status_async().await.running {
             self.update_session(|s| {
@@ -321,6 +325,8 @@ impl TailscaleLoginManager {
             }
         };
 
+        #[cfg(test)]
+        eprintln!("login start: child spawned");
         let stdout = child.stdout.take().map(BufReader::new);
         let stderr = child.stderr.take().map(BufReader::new);
         *self.child.lock().await = Some(child);
@@ -329,6 +335,8 @@ impl TailscaleLoginManager {
         tokio::spawn(async move {
             mgr.run_login_watchdog(stdout, stderr).await;
         });
+        #[cfg(test)]
+        eprintln!("login start: watchdog spawned, status next");
         self.status_async().await
     }
 
