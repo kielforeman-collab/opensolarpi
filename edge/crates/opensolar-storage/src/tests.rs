@@ -535,3 +535,40 @@ pub(super) fn retention_vacuum_migrates_legacy_db_to_incremental_auto_vacuum() {
     assert_eq!(after, 2, "one full VACUUM migrates to INCREMENTAL");
     let _ = std::fs::remove_file(&tmp);
 }
+
+#[test]
+pub(super) fn retention_epoch0_rows_do_not_storm_empty_day_transactions() {
+    // Audit-verification §3.4: a Pi booted without RTC/NTP writes
+    // dense rows near epoch 0; the watermark starts at 0 and the
+    // old loop stepped one transaction per empty day (~20,500) to
+    // reach the cutoff. The MIN(ts) gap jump must collapse the two
+    // epoch rows into bucket 0 and finish in one chunk.
+    let tmp = std::env::temp_dir().join(format!("osp_retention_epoch0_{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let db = Storage::open(&tmp).unwrap();
+    db.write(move |conn| {
+        let tx = conn.transaction()?;
+        {
+            let mut ins = tx.prepare_cached(
+                "INSERT INTO telemetry_points VALUES (?1,1000,0,1000,0,75,52.8,0,0,10)",
+            )?;
+            ins.execute(params![100])?;
+            ins.execute(params![102])?;
+        }
+        tx.commit()?;
+        Ok(())
+    })
+    .unwrap();
+    let now_ts: i64 = 1_750_000_000;
+    let rep = db.run_telemetry_retention(now_ts, 30, true).unwrap();
+    assert_eq!(rep.raw_deleted, 2);
+    assert_eq!(rep.downsampled_inserted, 1);
+    let pts = db.query_history(0, 300, 1).unwrap();
+    assert_eq!(pts.len(), 1);
+    assert_eq!(pts[0].ts, 0);
+    // Watermark reached the cutoff: a second run is a no-op.
+    let rep2 = db.run_telemetry_retention(now_ts, 30, true).unwrap();
+    assert_eq!(rep2.raw_deleted, 0);
+    assert_eq!(rep2.downsampled_inserted, 0);
+    let _ = std::fs::remove_file(&tmp);
+}

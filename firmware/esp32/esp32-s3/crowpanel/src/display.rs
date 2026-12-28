@@ -185,15 +185,18 @@ impl<'d> Display<'d> {
             config.timings = timings;
             config.data_width = 16;
             config.bits_per_pixel = 16;
-            // Two driver framebuffers (double-buffered); the driver
-            // copies our render buffer in on draw_bitmap and swaps on
-            // VSYNC, so pushes are tear-free. Phase 2.3 evaluation
-            // (audit §2.7): dropping to one driver framebuffer would
-            // save 768 KB of PSRAM but reintroduce tearing on every
-            // push — the render buffer cannot double as the scanout
-            // buffer through esp_lcd (no get-framebuffer call), so
-            // double-buffering stays.
-            config.num_fbs = 2;
+            // ONE driver framebuffer (audit-verification §3.6):
+            // draw_bitmap with an external buffer copies straight
+            // into the active scanout buffer fbs[cur_fb_index] —
+            // there is no VSYNC flip for external buffers in
+            // ESP-IDF v5.5, so a second driver framebuffer was
+            // 768 KB of PSRAM that was never scanned out. Our own
+            // Fb render buffer (main.rs) + this one scanout buffer
+            // is the real double buffer; the bounce buffers below
+            // (kept) protect scanout from PSRAM bus contention.
+            // Tearing behaviour is unchanged from num_fbs=2.
+            // UNVERIFIED on hardware/emulator — desktop build owed.
+            config.num_fbs = 1;
             // SRAM bounce buffers, 10 scanlines each (the driver allocates
             // two, 32 KB internal SRAM total): LCD DMA scans out of
             // SRAM while the driver refills from the PSRAM
@@ -245,7 +248,8 @@ impl<'d> Display<'d> {
     }
 
     /// Push one full frame to the panel. The driver copies the buffer
-    /// into its back framebuffer and swaps on VSYNC.
+    /// into its (single) scanout framebuffer; no VSYNC swap happens
+    /// for external buffers (§3.6).
     pub fn push(&self, buf: &[u16]) -> Result<(), EspError> {
         debug_assert_eq!(buf.len(), PANEL_W * PANEL_H);
         unsafe {

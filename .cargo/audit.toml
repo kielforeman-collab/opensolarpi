@@ -17,4 +17,23 @@ ignore = [
     "RUSTSEC-2026-0099",
     "RUSTSEC-2026-0104",
     "RUSTSEC-2026-0382",
+    # rsa 0.9.10 (RUSTSEC-2023-0071, Marvin Attack): standalone
+    # ESP32 lockfiles only. `rsa` is a host-only
+    # (cfg(not(target_os = "espidf"))) dependency of
+    # firmware/esp32/common used verify-only with a public key
+    # for OTA manifest signatures in host tests; the firmware
+    # image verifies via mbedTLS and ships no rsa code. Marvin
+    # Attack recovers a *private* decryption key via timing —
+    # there is no private key or decryption here. Clears when
+    # rsa 0.10 is usable or the host verifier moves off rsa.
+    "RUSTSEC-2023-0071",
+    # zbus 5.19.0 (RUSTSEC-2026-0724): standalone GUI lockfiles
+    # only (pi-native, pi-native-egui, slint simulator), pulled
+    # by accesskit_unix/atspi under eframe/Slint. A crafted
+    # D-Bus message can disconnect the app from the session bus
+    # (local DoS of the accessibility bridge; the sender must
+    # already be on the user's session bus). No zbus in the
+    # daemon or firmware. Clears when accesskit/atspi (via
+    # eframe/Slint) bump to zbus >= 6.9.
+    "RUSTSEC-2026-0724",
 ]

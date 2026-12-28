@@ -121,11 +121,7 @@ pub(crate) async fn handle_ws(socket: WebSocket, state: Arc<SharedState>, filter
         let fresh = cached.filter(|(ts, _)| Utc::now().timestamp() - ts <= 5);
         match fresh {
             Some((_, frame)) => {
-                if sender
-                    .send(Message::Text(frame.to_string().into()))
-                    .await
-                    .is_err()
-                {
+                if sender.send(Message::Text(frame)).await.is_err() {
                     return;
                 }
             }
@@ -150,14 +146,17 @@ pub(crate) async fn handle_ws(socket: WebSocket, state: Arc<SharedState>, filter
     // Unfiltered: shared pre-serialized frames. Filtered: per-client
     // topic projection from the shared Arc snapshot (only filtered
     // subscribers pay serialization, and only for their topics).
-    let mut frame_rx = state.ws_tx.subscribe();
-    let mut snap_rx = state.tx.subscribe();
+    // Subscribe only to the channel this client actually reads
+    // (§3.7#7): the unused receiver still occupied a broadcast
+    // slot and accumulated lag.
+    let mut frame_rx = unfiltered.then(|| state.ws_tx.subscribe());
+    let mut snap_rx = (!unfiltered).then(|| state.tx.subscribe());
     loop {
         tokio::select! {
-            frame_res = frame_rx.recv(), if unfiltered => {
+            frame_res = async { frame_rx.as_mut().expect("unfiltered").recv().await }, if unfiltered => {
                 match frame_res {
                     Ok(frame) => {
-                        if sender.send(Message::Text(frame.to_string().into())).await.is_err() {
+                        if sender.send(Message::Text(frame)).await.is_err() {
                             break;
                         }
                     }
@@ -165,7 +164,7 @@ pub(crate) async fn handle_ws(socket: WebSocket, state: Arc<SharedState>, filter
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
-            snap_res = snap_rx.recv(), if !unfiltered => {
+            snap_res = async { snap_rx.as_mut().expect("filtered").recv().await }, if !unfiltered => {
                 match snap_res {
                     Ok(snap) => {
                         if let Some(text) = format_ws_snapshot(&snap, &filter) {

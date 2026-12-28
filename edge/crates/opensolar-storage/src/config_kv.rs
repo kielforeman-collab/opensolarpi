@@ -77,6 +77,13 @@ impl Storage {
     }
     /// Flush a batch of RAM-buffered snapshots in a single SQLite transaction (SD-card safe).
     pub fn flush_snapshots(&self, batch: &[SiteSnapshot]) -> Result<usize> {
+        let points: Vec<HistoryPoint> = batch.iter().map(HistoryPoint::from_snapshot).collect();
+        self.flush_history_points(&points)
+    }
+    /// Flush pre-projected history points (§3.7#7): the poller's
+    /// flush buffer stores only these 10 fields, not full
+    /// `SiteSnapshot`s, so an SD stall cannot pin tens of MB.
+    pub fn flush_history_points(&self, batch: &[HistoryPoint]) -> Result<usize> {
         if batch.is_empty() {
             return Ok(0);
         }
@@ -89,21 +96,18 @@ impl Storage {
                      (ts, pv_w, grid_w, load_w, battery_w, soc_pct, battery_v, load_l1_w, load_l2_w, cell_delta_mv)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 )?;
-                for snap in &batch {
-                    let l1: f64 = snap.inverters.iter().map(|i| i.load_power_l1_w).sum();
-                    let l2: f64 = snap.inverters.iter().map(|i| i.load_power_l2_w).sum();
-                    let delta = snap.battery_bank.cell_delta_mv.unwrap_or(0) as f64;
+                for p in &batch {
                     stmt.execute(params![
-                        snap.timestamp.timestamp(),
-                        snap.totals.pv_power_w,
-                        snap.totals.grid_power_w,
-                        snap.totals.load_power_w,
-                        snap.totals.battery_power_w,
-                        snap.totals.battery_soc_pct,
-                        snap.totals.battery_voltage_v,
-                        l1,
-                        l2,
-                        delta,
+                        p.ts,
+                        p.pv_w,
+                        p.grid_w,
+                        p.load_w,
+                        p.battery_w,
+                        p.soc_pct,
+                        p.battery_v,
+                        p.load_l1_w,
+                        p.load_l2_w,
+                        p.cell_delta_mv,
                     ])?;
                 }
             }

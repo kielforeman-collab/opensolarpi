@@ -111,6 +111,18 @@ impl AudioSource for WavFileSource {
     }
 }
 
+/// Decoded-output cap (audit-verification §3.7#1): 10 minutes of
+/// 16 kHz mono. Bounds the resample allocation regardless of what
+/// the header claims.
+pub const MAX_DECODED_SAMPLES: usize = 16_000 * 600;
+/// Sane header bounds: below 4 kHz the resample ratio explodes
+/// (`rate = 1` computed `out_len = samples.len() * 16000` and
+/// panicked in `Vec::with_capacity`); above 384 kHz / 8 channels
+/// is not a voice-capture WAV.
+const MIN_WAV_RATE: u32 = 4_000;
+const MAX_WAV_RATE: u32 = 384_000;
+const MAX_WAV_CHANNELS: u16 = 8;
+
 /// Minimal WAV decoder: PCM16 only, any channel count / sample rate.
 /// Multi-channel is mixed to mono; other rates are linearly resampled
 /// to 16 kHz.
@@ -154,6 +166,16 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Vec<i16>> {
     if channels == 0 || rate == 0 {
         return Err(anyhow!("WAV has no fmt chunk"));
     }
+    if !(MIN_WAV_RATE..=MAX_WAV_RATE).contains(&rate) {
+        return Err(anyhow!(
+            "WAV sample rate {rate} Hz out of supported range {MIN_WAV_RATE}..={MAX_WAV_RATE}"
+        ));
+    }
+    if channels > MAX_WAV_CHANNELS {
+        return Err(anyhow!(
+            "WAV channel count {channels} exceeds {MAX_WAV_CHANNELS}"
+        ));
+    }
     if bits != 16 {
         return Err(anyhow!("WAV is not 16-bit (bits {bits})"));
     }
@@ -165,12 +187,24 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Vec<i16>> {
         }
         samples.push((acc / channels as i32) as i16);
     }
+    if samples.len() > MAX_DECODED_SAMPLES && rate <= 16000 {
+        return Err(anyhow!(
+            "WAV decodes to more than {MAX_DECODED_SAMPLES} samples"
+        ));
+    }
     if rate == 16000 {
         return Ok(samples);
     }
-    // Linear resample to 16 kHz.
+    // Linear resample to 16 kHz. out_len in u128 so a hostile
+    // header cannot overflow/wrap it before the cap check.
+    let out_len_u128 = samples.len() as u128 * 16_000 / rate as u128;
+    if out_len_u128 > MAX_DECODED_SAMPLES as u128 {
+        return Err(anyhow!(
+            "WAV resamples to {out_len_u128} samples, over the {MAX_DECODED_SAMPLES} cap"
+        ));
+    }
     let ratio = rate as f64 / 16000.0;
-    let out_len = (samples.len() as f64 / ratio) as usize;
+    let out_len = out_len_u128 as usize;
     let mut out = Vec::with_capacity(out_len);
     for i in 0..out_len {
         let pos = i as f64 * ratio;
@@ -234,6 +268,28 @@ mod tests {
         assert_eq!(frame_rms(&[0i16; 160]), 0.0);
         assert!(frame_rms(&[16000i16; 160]) > 0.4);
     }
+    #[test]
+    fn wav_absurd_rate_errors_not_ooms() {
+        // §3.7#1: rate=1 used to compute out_len = len*16000 and
+        // panic/OOM in with_capacity.
+        let pcm: Vec<i16> = vec![0; 1600];
+        for rate in [1u32, 3999, 384_001, u32::MAX] {
+            let mut bytes = write_wav_16k(&pcm);
+            bytes[24..28].copy_from_slice(&rate.to_le_bytes());
+            assert!(decode_wav(&bytes).is_err(), "rate {rate} must be refused");
+        }
+        // Boundary rates still decode.
+        for rate in [4000u32, 48_000] {
+            let mut bytes = write_wav_16k(&pcm);
+            bytes[24..28].copy_from_slice(&rate.to_le_bytes());
+            assert!(decode_wav(&bytes).is_ok(), "rate {rate}");
+        }
+        // Absurd channel count refused.
+        let mut bytes = write_wav_16k(&pcm);
+        bytes[22..24].copy_from_slice(&64u16.to_le_bytes());
+        assert!(decode_wav(&bytes).is_err());
+    }
+
     #[test]
     fn truncated_wav_errors_not_panics() {
         let pcm: Vec<i16> = vec![0, 1000, 2000, 3000];

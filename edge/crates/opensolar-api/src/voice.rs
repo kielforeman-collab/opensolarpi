@@ -76,9 +76,15 @@ fn audit_log_path() -> PathBuf {
 /// stderr; a spawn failure (binary missing) is a distinct error
 /// string so the handler can answer 503.
 async fn run_voice_once(binary: &str, args: &[String]) -> Result<(String, String), String> {
+    // kill_on_drop (§3.7#3): on TURN_TIMEOUT the future is dropped;
+    // without it the voice child keeps running (holding the mic /
+    // MCP server) behind the next turn.
     let output = tokio::time::timeout(
         TURN_TIMEOUT,
-        tokio::process::Command::new(binary).args(args).output(),
+        tokio::process::Command::new(binary)
+            .args(args)
+            .kill_on_drop(true)
+            .output(),
     )
     .await
     .map_err(|_| "voice turn timed out".to_string())?

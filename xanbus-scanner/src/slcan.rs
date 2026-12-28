@@ -13,9 +13,9 @@
 use crate::frame::Frame;
 use crate::source::{CaptureSource, Poll};
 use std::fs::OpenOptions;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::os::unix::io::AsRawFd;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Parse one SLCAN receive line: `T<8 hex id><1 hex len><data hex>`.
 /// Returns None for status/ack lines (CR, BEL, version replies, ...).
@@ -86,10 +86,40 @@ pub fn init_commands(ack_open: bool) -> [&'static str; 4] {
 }
 
 pub struct SlcanSource {
-    reader: BufReader<std::fs::File>,
+    reader: std::fs::File,
     writer: std::fs::File,
     device: String,
     ack_open: bool,
+    /// Bytes of a record not yet CR-terminated. Kept across
+    /// `poll_frame` calls so a truncated/partial frame can never
+    /// block past the caller's timeout (audit-verification §3.5):
+    /// the fd is O_NONBLOCK and reads only happen after `poll`.
+    pending: Vec<u8>,
+}
+
+/// Take one complete CR-terminated record from `pending`, if present.
+/// `None` = partial record, keep buffering; `Some(None)` = status /
+/// ack / BEL record; `Some(Some(frame))` = decoded frame. Over-long
+/// garbage with no CR in the window is dropped in bounded chunks,
+/// mirroring [`read_slcan_record`].
+pub fn take_slcan_record(pending: &mut Vec<u8>, timestamp_us: u64) -> Option<Option<Frame>> {
+    match pending.iter().position(|&b| b == b'\r') {
+        Some(end) => {
+            let record: Vec<u8> = pending.drain(..=end).collect();
+            let text = String::from_utf8_lossy(&record);
+            let cleaned: String = text
+                .trim_start_matches(['\r', '\n'])
+                .chars()
+                .filter(|c| *c != '\u{7}')
+                .collect();
+            Some(parse_slcan_line(&cleaned, timestamp_us))
+        }
+        None if pending.len() >= MAX_SLCAN_RECORD_BYTES => {
+            pending.drain(..MAX_SLCAN_RECORD_BYTES);
+            Some(None)
+        }
+        None => None,
+    }
 }
 
 impl SlcanSource {
@@ -104,12 +134,21 @@ impl SlcanSource {
             writer.write_all(cmd.as_bytes())?;
         }
         writer.flush()?;
-        let reader = BufReader::new(writer.try_clone()?);
+        let reader = writer.try_clone()?;
+        // Nonblocking reads (§3.5): poll() says readable, but a
+        // partial frame without CR must return Timeout at the
+        // deadline instead of blocking in read_until on a
+        // VMIN=1/VTIME=0 fd. Set after the init writes so they
+        // stay blocking; the flag is shared with `writer` (same
+        // open file description), whose only later write is the
+        // best-effort `C\r` on Drop.
+        set_nonblocking(reader.as_raw_fd())?;
         Ok(Self {
             reader,
             writer,
             device: device.to_string(),
             ack_open,
+            pending: Vec::new(),
         })
     }
 }
@@ -140,44 +179,66 @@ fn set_57600_8n1(fd: i32) -> io::Result<()> {
     }
 }
 
+fn set_nonblocking(fd: i32) -> io::Result<()> {
+    // SAFETY: fcntl on the opened serial fd; flags round-trip.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
 impl CaptureSource for SlcanSource {
     fn poll_frame(&mut self, timeout: Duration) -> io::Result<Poll> {
+        let deadline = Instant::now() + timeout;
         loop {
-            if self.reader.buffer().is_empty() {
-                let mut pfd = libc::pollfd {
-                    fd: self.reader.get_ref().as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                // SAFETY: pfd valid for the call.
-                let rc = unsafe {
-                    libc::poll(
-                        &mut pfd,
-                        1,
-                        timeout.as_millis().min(i32::MAX as u128) as i32,
-                    )
-                };
-                if rc == 0 {
-                    return Ok(Poll::Timeout);
-                }
-                if rc < 0 {
-                    let e = io::Error::last_os_error();
-                    if e.kind() == io::ErrorKind::Interrupted {
-                        return Ok(Poll::Timeout);
-                    }
-                    return Err(e);
-                }
-            }
+            // A complete record may already be buffered (several
+            // frames can arrive in one read).
             let now = Frame::now(0, vec![]).map(|f| f.timestamp_us).unwrap_or(0);
-            match read_slcan_record(&mut self.reader, now)? {
-                None => return Ok(Poll::Eof),
+            match take_slcan_record(&mut self.pending, now) {
                 Some(Some(frame)) => return Ok(Poll::Frame(frame)),
-                Some(None) => {}
+                Some(None) => continue, // status/ack record: keep looking
+                None => {}
             }
-            // status/ack line: ignore, but do not block past timeout
-            // waiting for a frame line on a chatty adapter.
-            if self.reader.buffer().is_empty() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return Ok(Poll::Timeout);
+            }
+            let mut pfd = libc::pollfd {
+                fd: self.reader.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: pfd valid for the call.
+            let rc = unsafe {
+                libc::poll(
+                    &mut pfd,
+                    1,
+                    remaining.as_millis().min(i32::MAX as u128) as i32,
+                )
+            };
+            if rc == 0 {
+                return Ok(Poll::Timeout);
+            }
+            if rc < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            let mut chunk = [0u8; 512];
+            match self.reader.read(&mut chunk) {
+                Ok(0) => return Ok(Poll::Eof),
+                Ok(n) => self.pending.extend_from_slice(&chunk[..n]),
+                // Spurious readiness / partial frame: loop back to
+                // poll with whatever deadline remains — never block
+                // in read waiting for the CR (§3.5).
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
             }
         }
     }
@@ -247,6 +308,26 @@ mod tests {
         let first = read_slcan_record(&mut reader, 0).unwrap();
         assert_eq!(first, Some(None));
         assert!(reader.position() <= MAX_SLCAN_RECORD_BYTES as u64);
+    }
+
+    #[test]
+    fn partial_record_waits_for_cr_without_consuming() {
+        // §3.5: a truncated frame (no CR yet) must stay buffered
+        // across polls instead of blocking the read; completing it
+        // in a later chunk yields the frame.
+        let mut pending = b"T19F0C480301".to_vec();
+        assert_eq!(take_slcan_record(&mut pending, 7), None);
+        assert_eq!(pending, b"T19F0C480301");
+        pending.extend_from_slice(b"02AB\rT19F0C4800\r");
+        let f = take_slcan_record(&mut pending, 7).unwrap().unwrap();
+        assert_eq!(f.data, vec![1, 2, 0xAB]);
+        let f2 = take_slcan_record(&mut pending, 7).unwrap().unwrap();
+        assert_eq!(f2.data, Vec::<u8>::new());
+        assert!(pending.is_empty());
+        // Over-long garbage with no CR drains in bounded chunks.
+        let mut garbage = vec![b'X'; MAX_SLCAN_RECORD_BYTES + 10];
+        assert_eq!(take_slcan_record(&mut garbage, 0), Some(None));
+        assert_eq!(garbage.len(), 10);
     }
 
     #[test]

@@ -64,9 +64,18 @@ pub async fn get_offgrid_status(State(state): State<Arc<SharedState>>) -> impl I
     // The read is capped so a silent port cannot stall the status endpoint.
     // Phase 1.2: persistent VE.Direct reader — latest complete
     // block from the cache, no serial-port reopen per status poll.
-    let live_shunt = if cfg.offgrid.shunt.enabled
-        && std::path::Path::new(&cfg.offgrid.shunt.vedirect_port).exists()
-    {
+    if !cfg.offgrid.shunt.enabled {
+        // §3.7#2: disabling the shunt stops its persistent reader
+        // instead of leaving it reconnecting/logging every 2 s.
+        opensolar_offgrid::stop_live_shunt_reader();
+    }
+    // Async existence check (§3.7#7): Path::exists() is a blocking
+    // stat on the async worker.
+    let shunt_port_present = cfg.offgrid.shunt.enabled
+        && tokio::fs::try_exists(&cfg.offgrid.shunt.vedirect_port)
+            .await
+            .unwrap_or(false);
+    let live_shunt = if shunt_port_present {
         let port = cfg.offgrid.shunt.vedirect_port.clone();
         let reading = read_live_shunt_cached(&port).await;
         if reading.is_none() {
@@ -86,14 +95,36 @@ pub async fn get_offgrid_status(State(state): State<Arc<SharedState>>) -> impl I
         let la = state.offgrid_local_alerts.read().await;
         la.status(&cfg.offgrid.local_alerts)
     };
+    // StdMutex + Path::exists() inside status() run on the
+    // blocking pool, not the async worker (§3.7#7). On a (never
+    // expected) blocking-task failure, recompute inline rather
+    // than fabricating a status.
     let hardware_guard = {
-        let hw = state.offgrid_hw_guard.lock().unwrap();
-        hw.status(
-            &cfg.offgrid.hardware_guard,
-            &cfg.offgrid.can_bms.interface,
-            snap.as_deref(),
-            now,
-        )
+        let hw = Arc::clone(&state.offgrid_hw_guard);
+        let guard_cfg = cfg.offgrid.hardware_guard.clone();
+        let can_iface = cfg.offgrid.can_bms.interface.clone();
+        let snap_for_guard = snap.clone();
+        match tokio::task::spawn_blocking(move || {
+            let hw = hw.lock().unwrap_or_else(|e| e.into_inner());
+            hw.status(&guard_cfg, &can_iface, snap_for_guard.as_deref(), now)
+        })
+        .await
+        {
+            Ok(status) => status,
+            Err(e) => {
+                tracing::warn!("hardware guard status task failed: {e}");
+                let hw = state
+                    .offgrid_hw_guard
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                hw.status(
+                    &cfg.offgrid.hardware_guard,
+                    &cfg.offgrid.can_bms.interface,
+                    snap.as_deref(),
+                    now,
+                )
+            }
+        }
     };
 
     Json(OffGridDashboardResponse {

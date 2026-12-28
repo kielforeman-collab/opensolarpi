@@ -110,6 +110,20 @@ gate_audit() {
         [ "$attempt" = 3 ] && return 1
         sleep 10
     done
+    # Standalone crates have their own lockfiles (audit-verification
+    # §4#4): audit every one, same allowlist (.cargo/audit.toml).
+    local lock
+    for lock in \
+        xanbus-scanner xanbus-emu pi-native-egui pi-native \
+        firmware/esp32/common firmware/esp32/common/model \
+        firmware/esp32/common-ui firmware/esp32/common-net \
+        firmware/esp32/profiles firmware/esp32/esp32-p4/agc \
+        firmware/esp32/esp32-p4/slint \
+        firmware/esp32/esp32-p4/slint/simulator \
+        firmware/esp32/esp32-s3/crowpanel; do
+        echo "== cargo audit --file $lock/Cargo.lock"
+        cargo audit --file "$lock/Cargo.lock" || return 1
+    done
     (cd web && npm audit --omit=dev --audit-level=high) || return 1
     # Mobile: production deps only (Capacitor 9 since Phase 3.2;
     # see docs/ci-audit-allowlist.md).

@@ -5,10 +5,16 @@ use super::*;
 /// name. `None` on any failure (CLI missing, peer unknown, parse error)
 /// — callers fail closed.
 pub(super) fn tailscale_whois_login(ip: IpAddr) -> Option<String> {
-    let output = std::process::Command::new("tailscale")
-        .args(["whois", "--json", &ip.to_string()])
-        .output()
-        .ok()?;
+    // Hard deadline (audit-verification §3.7#3): a wedged tailscaled
+    // must not hang the blocking-pool thread (and the auth request
+    // behind it) forever. Callers already run this via spawn_blocking.
+    let ip = ip.to_string();
+    let output = opensolar_core::runtime::run_command_timeout(
+        "tailscale",
+        &["whois", "--json", &ip],
+        std::time::Duration::from_secs(5),
+    )
+    .ok()?;
     if !output.status.success() {
         return None;
     }

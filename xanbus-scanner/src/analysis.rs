@@ -6,7 +6,7 @@
 use crate::catalogue::lookup;
 use crate::frame::Frame;
 use crate::logfmt::{format_event, format_frame, parse_line, LogEntry};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Write};
 
 pub fn load_log(path: &str) -> io::Result<Vec<LogEntry>> {
@@ -142,6 +142,10 @@ pub fn diff(entries: &[LogEntry], window_s: u64, baseline_s: u64) -> Vec<EventDi
             }
         })
         .collect();
+    // Stable sort by timestamp so the per-event binary-search
+    // slices below are valid even if a log is slightly out of order.
+    let mut frames = frames;
+    frames.sort_by_key(|f| f.timestamp_us);
     let window = window_s * 1_000_000;
     let baseline = baseline_s * 1_000_000;
     let mut out = Vec::new();
@@ -155,27 +159,29 @@ pub fn diff(entries: &[LogEntry], window_s: u64, baseline_s: u64) -> Vec<EventDi
         };
         let win_start = ts.saturating_sub(window);
         let base_start = win_start.saturating_sub(baseline);
+        // Binary-search the timestamp slices (audit-verification
+        // §3.5): frames are in log order (non-decreasing ts), so
+        // each event touches only its baseline+window frames
+        // instead of two full O(N) scans per event.
+        let base_lo = frames.partition_point(|f| f.timestamp_us < base_start);
+        let win_lo = frames.partition_point(|f| f.timestamp_us < win_start);
+        let win_hi = frames.partition_point(|f| f.timestamp_us <= ts + window);
         let mut seen: HashSet<(u32, &[u8])> = HashSet::new();
         let mut last_by_id: BTreeMap<u32, &Frame> = BTreeMap::new();
-        for f in &frames {
-            if f.timestamp_us >= base_start && f.timestamp_us < win_start {
-                seen.insert((f.id, &f.data));
-                last_by_id.insert(f.id, f);
-            }
+        for f in &frames[base_lo..win_lo] {
+            seen.insert((f.id, &f.data));
+            last_by_id.insert(f.id, f);
         }
         let mut novel: Vec<NovelFrame> = Vec::new();
-        for f in &frames {
-            if f.timestamp_us < win_start || f.timestamp_us > ts + window {
-                continue;
-            }
+        // (id, data) -> index into `novel`, so repeat counting is
+        // O(1) instead of a linear find per frame.
+        let mut novel_index: HashMap<(u32, &[u8]), usize> = HashMap::new();
+        for f in &frames[win_lo..win_hi] {
             if seen.contains(&(f.id, f.data.as_slice())) {
                 continue;
             }
-            if let Some(n) = novel
-                .iter_mut()
-                .find(|n: &&mut NovelFrame| n.frame.id == f.id && n.frame.data == f.data)
-            {
-                n.repeats += 1;
+            if let Some(&idx) = novel_index.get(&(f.id, f.data.as_slice())) {
+                novel[idx].repeats += 1;
                 continue;
             }
             let changed_bytes = last_by_id.get(&f.id).map(|base| {
@@ -183,6 +189,7 @@ pub fn diff(entries: &[LogEntry], window_s: u64, baseline_s: u64) -> Vec<EventDi
                     .filter(|&i| base.data.get(i) != f.data.get(i))
                     .collect()
             });
+            novel_index.insert((f.id, f.data.as_slice()), novel.len());
             novel.push(NovelFrame {
                 offset_us: f.timestamp_us as i64 - *ts as i64,
                 frame: (*f).clone(),

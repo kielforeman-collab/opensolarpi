@@ -194,15 +194,18 @@ pub(super) async fn serial_rtu_exchange(
     req.extend_from_slice(pdu);
     append_crc16(&mut req);
 
-    // tcflush(TCIFLUSH): discard stale/late bytes (e.g. a response
-    // that arrived after the previous read timed out, or the tail of
-    // a wrong-unit frame) so they cannot poison this transaction.
-    // An RTU slave never sends unsolicited frames, so anything
-    // already queued before our request is by definition stale.
-    let _ = serial.clear(ClearBuffer::Input);
     if quiet_delay_ms > 0 {
         tokio::time::sleep(Duration::from_millis(quiet_delay_ms)).await;
     }
+    // tcflush(TCIFLUSH) AFTER the quiet delay (audit-verification
+    // §3.7#4): discard stale/late bytes (e.g. a response that
+    // arrived after the previous read timed out, or the tail of a
+    // wrong-unit frame) so they cannot poison this transaction.
+    // Flushing before the delay let tail bytes arriving during the
+    // quiet window survive into the next read. An RTU slave never
+    // sends unsolicited frames, so anything already queued before
+    // our request is by definition stale.
+    let _ = serial.clear(ClearBuffer::Input);
     timeout(io_timeout, serial.write_all(&req)).await??;
 
     let result = read_rtu_frame(serial, unit_id, expected_resp_pdu_len, io_timeout, port).await;
@@ -231,9 +234,13 @@ pub(super) async fn execute_persistent_modbus_tcp(
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let addr = format!("{host}:{port}");
     let key = tcp_circuit_key(&addr, unit_id);
-    circuit_check(&key)?;
     let slot = tcp_pool_slot(&format!("tcp:{addr}"));
     let mut guard = slot.lock().await;
+    // Circuit check AFTER the slot lock (§3.7#4): checking before
+    // let every queued caller pass a half-open breaker together;
+    // serialized here, exactly one trial goes through and the rest
+    // re-check against its recorded outcome.
+    circuit_check(&key)?;
 
     let reused = guard.is_some();
     if guard.is_none() {

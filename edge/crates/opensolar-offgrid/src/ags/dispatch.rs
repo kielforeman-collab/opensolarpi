@@ -33,6 +33,17 @@ pub(super) fn gpio_holders(
     > = std::sync::OnceLock::new();
     HOLDERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
+/// Kill and reap every persistent `gpioset` holder
+/// (audit-verification §3.7#3). Called on daemon shutdown so the
+/// holders are not orphaned holding GPIO lines after SIGTERM.
+/// Idempotent; a later dispatch simply spawns a fresh holder.
+pub fn shutdown_gpio_holders() {
+    let mut holders = gpio_holders().lock().unwrap_or_else(|e| e.into_inner());
+    for (_, mut child) in holders.drain() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
 /// Actuates a Raspberry Pi GPIO pin via libgpiod (`gpioset`, held by
 /// a persistent child) or legacy sysfs GPIO. Synchronous: callers in
 /// async contexts must use [`dispatch_gpio_pin_async`].
@@ -54,17 +65,26 @@ pub fn dispatch_gpio_pin(pin_str: &str, energized: bool) -> bool {
             .stderr(std::process::Stdio::null())
             .spawn()
         {
-            // Give gpioset a moment to fail fast (bad chip/pin,
-            // permission) vs settle into holding the line (v2)
-            // or exit cleanly after setting it (v1).
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            match child.try_wait() {
-                Ok(None) => {
-                    holders.insert(pin, child);
-                    return true;
+            // Poll for a slow failure (bad chip/pin, permission)
+            // vs settling into holding the line (v2) or exiting
+            // cleanly after setting it (v1). A single 50 ms
+            // try_wait treated slower failures as success until
+            // the next pin toggle (§3.7#3); 250 ms of polling on
+            // the blocking pool covers realistic gpioset startup.
+            // A holder still alive after the window is success.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+            loop {
+                match child.try_wait() {
+                    Ok(None) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Ok(None) => {
+                        holders.insert(pin, child);
+                        return true;
+                    }
+                    Ok(Some(st)) if st.success() => return true,
+                    _ => break,
                 }
-                Ok(Some(st)) if st.success() => return true,
-                _ => {}
             }
         }
     }

@@ -119,6 +119,10 @@ fi
 /usr/lib/systemd/system-preset/85-opensolarpi.preset
 
 %changelog
+* Sat Dec 19 2026 OpenSolarPi Maintainers <maintainers@opensolarpi.org> - 0.1.4-1
+- Release 0.1.4.
+* Tue Dec 08 2026 OpenSolarPi Maintainers <maintainers@opensolarpi.org> - 0.1.3-1
+- Release 0.1.3.
 * Mon Dec 07 2026 OpenSolarPi Maintainers <maintainers@opensolarpi.org> - 0.1.2-1
 - Release 0.1.2: voice AI Phases A-C (read-only MCP server, wake word +
   Whisper STT, hybrid brain, cloud LLM/TTS with local fallback, 8 GB tier

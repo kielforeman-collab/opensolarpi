@@ -54,29 +54,35 @@ pub async fn apply_signed_ota_update_with_options(
         );
     }
     verify_ota_manifest_signature(manifest, pk)?;
-    {
-        let root0 = resolve_ota_root(data_dir);
-        let meta0 = load_or_init_meta(&root0)?;
-        if let Ok(active) = Version::parse(meta0.active_version.trim()) {
-            if parsed_ver <= active {
-                anyhow::bail!(
-                    "OTA downgrade/replay refused: {} <= active {}",
-                    parsed_ver,
-                    active
-                );
+    // Meta load (create_dir_all + possible fsyncing save) and
+    // staging setup run on the blocking pool, not the async worker
+    // (audit-verification §3.7#7). Downgrade/replay check included.
+    let (root, meta, staging_dir) = {
+        let data_dir = data_dir.to_path_buf();
+        let ver_str = ver_str.clone();
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let root = resolve_ota_root(&data_dir);
+            let meta = load_or_init_meta(&root)?;
+            if let Ok(active) = Version::parse(meta.active_version.trim()) {
+                if parsed_ver <= active {
+                    anyhow::bail!(
+                        "OTA downgrade/replay refused: {} <= active {}",
+                        parsed_ver,
+                        active
+                    );
+                }
             }
-        }
-    }
-
-    let root = resolve_ota_root(data_dir);
-    let mut meta = load_or_init_meta(&root)?;
-
-    let staging_dir = root.join(format!(
-        ".staging-{ver_str}-{}",
-        Utc::now().timestamp_nanos_opt().unwrap_or(0)
-    ));
-    let _ = std::fs::remove_dir_all(&staging_dir);
-    std::fs::create_dir_all(&staging_dir)?;
+            let staging_dir = root.join(format!(
+                ".staging-{ver_str}-{}",
+                Utc::now().timestamp_nanos_opt().unwrap_or(0)
+            ));
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            std::fs::create_dir_all(&staging_dir)?;
+            Ok((root, meta, staging_dir))
+        })
+        .await
+        .unwrap_or_else(|e| Err(anyhow!("OTA staging task failed: {e}")))?
+    };
 
     // Phase 1.2 (audit 2.3): stream the artifact to a staging file
     // while hashing; strictly verify SHA-256 before installing.
@@ -86,13 +92,13 @@ pub async fn apply_signed_ota_update_with_options(
         match fetch_artifact_to_file(&manifest.artifact_url, opts, &artifact_part).await {
             Ok(v) => v,
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&staging_dir);
+                let _ = tokio::fs::remove_dir_all(&staging_dir).await;
                 return Err(e);
             }
         };
     let expected_sha = manifest.sha256_hex.trim().to_lowercase();
     if actual_sha != expected_sha {
-        let _ = std::fs::remove_dir_all(&staging_dir);
+        let _ = tokio::fs::remove_dir_all(&staging_dir).await;
         anyhow::bail!(
             "OTA artifact SHA-256 mismatch (expected {expected_sha}, got {actual_sha}) — refusing install"
         );
@@ -139,50 +145,66 @@ pub async fn apply_signed_ota_update_with_options(
     };
 
     if let Err(e) = install_res {
-        let _ = std::fs::remove_dir_all(&staging_dir);
+        let _ = tokio::fs::remove_dir_all(&staging_dir).await;
         return Err(e);
     }
 
     let target_dir = root.join(&ver_str);
-    if target_dir.exists() {
-        anyhow::bail!(
-            "OTA slot {} already exists — refusing to delete/replace",
-            ver_str
-        );
-    }
-    std::fs::rename(&staging_dir, &target_dir)?;
+    // Promote + symlink swap + fsyncing save_meta on the blocking
+    // pool (§3.7#7). The target-exists refusal cleans the staging
+    // dir instead of leaking it (§3.7#7).
+    let meta = {
+        let root = root.clone();
+        let staging_dir = staging_dir.clone();
+        let target_dir = target_dir.clone();
+        let ver_str = ver_str.clone();
+        tokio::task::spawn_blocking(move || -> Result<PersistedOtaMeta> {
+            let mut meta = meta;
+            if target_dir.exists() {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                anyhow::bail!(
+                    "OTA slot {} already exists — refusing to delete/replace",
+                    ver_str
+                );
+            }
+            std::fs::rename(&staging_dir, &target_dir)?;
 
-    // Atomic symlink swap (`current.tmp-<pid>-<nanos>` -> rename over
-    // `current`). The tmp name is unique per call (F3): the old fixed
-    // `current.tmp` let a concurrent apply/rollback — e.g. via oscli,
-    // outside the daemon's mutex — delete the other's link mid-swap.
-    #[cfg(unix)]
-    {
-        let tmp_link = root.join(format!(
-            "current.tmp-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let cur_link = root.join("current");
-        let _ = std::fs::remove_file(&tmp_link);
-        std::os::unix::fs::symlink(&target_dir, &tmp_link)?;
-        std::fs::rename(&tmp_link, &cur_link)?;
-    }
+            // Atomic symlink swap (`current.tmp-<pid>-<nanos>` -> rename over
+            // `current`). The tmp name is unique per call (F3): the old fixed
+            // `current.tmp` let a concurrent apply/rollback — e.g. via oscli,
+            // outside the daemon's mutex — delete the other's link mid-swap.
+            #[cfg(unix)]
+            {
+                let tmp_link = root.join(format!(
+                    "current.tmp-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0)
+                ));
+                let cur_link = root.join("current");
+                let _ = std::fs::remove_file(&tmp_link);
+                std::os::unix::fs::symlink(&target_dir, &tmp_link)?;
+                std::fs::rename(&tmp_link, &cur_link)?;
+            }
 
-    if meta.active_version != ver_str {
-        meta.previous_version = Some(meta.active_version.clone());
-        meta.active_version = ver_str.clone();
-    }
-    meta.pending_health_confirm = true;
-    meta.last_updated_at = Some(Utc::now().to_rfc3339());
-    meta.last_event = format!(
-        "Verified ML-DSA-87 + SHA-256 ({} bytes) and installed {} (pending boot health confirm)",
-        artifact_len, ver_str
-    );
-    save_meta(&root, &meta)?;
+            if meta.active_version != ver_str {
+                meta.previous_version = Some(meta.active_version.clone());
+                meta.active_version = ver_str.clone();
+            }
+            meta.pending_health_confirm = true;
+            meta.last_updated_at = Some(Utc::now().to_rfc3339());
+            meta.last_event = format!(
+                "Verified ML-DSA-87 + SHA-256 ({} bytes) and installed {} (pending boot health confirm)",
+                artifact_len, ver_str
+            );
+            save_meta(&root, &meta)?;
+            Ok(meta)
+        })
+        .await
+        .unwrap_or_else(|e| Err(anyhow!("OTA promote task failed: {e}")))?
+    };
 
     Ok(OtaActionResult {
         ok: true,

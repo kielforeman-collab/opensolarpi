@@ -11,13 +11,16 @@ use super::*;
 /// every 15s at 500ms) regardless of a longer configured interval.
 /// If the bounded flusher queue is full (stall in progress), the
 /// batch is re-queued into the buffer and retried next tick; the
-/// buffer is capped, dropping oldest snapshots rather than growing
-/// without bound during a long stall.
-pub(super) const MAX_PENDING_SNAPSHOTS: usize = 3600; // ~2h at a 2s poll
+/// buffer is capped, dropping oldest points rather than growing
+/// without bound during a long stall. Points, not snapshots
+/// (§3.7#7): `flush_history_points` stores only the 10
+/// `HistoryPoint` fields, so buffering full `SiteSnapshot`s pinned
+/// tens of MB during an SD stall for data never written.
+pub(super) const MAX_PENDING_POINTS: usize = 3600; // ~2h at a 2s poll
 pub(super) const FLUSH_QUEUE_CAP: usize = 4;
 
 pub(crate) struct FlushBuffer {
-    pub(super) pending: Vec<SiteSnapshot>,
+    pub(super) pending: Vec<HistoryPoint>,
     pub(super) last_flush: Instant,
     pub(super) dropped: u64,
 }
@@ -30,15 +33,15 @@ impl FlushBuffer {
         }
     }
 
-    /// Buffer one snapshot; returns the batch to flush iff the
+    /// Buffer one history point; returns the batch to flush iff the
     /// configured interval has elapsed (count alone never flushes).
     pub(crate) fn push(
         &mut self,
-        snap: SiteSnapshot,
+        point: HistoryPoint,
         now: Instant,
         flush_interval: Duration,
-    ) -> Option<Vec<SiteSnapshot>> {
-        self.pending.push(snap);
+    ) -> Option<Vec<HistoryPoint>> {
+        self.pending.push(point);
         self.trim();
         if now.duration_since(self.last_flush) >= flush_interval && !self.pending.is_empty() {
             self.last_flush = now;
@@ -52,7 +55,7 @@ impl FlushBuffer {
     /// snapshots) and make the next tick retry immediately.
     pub(crate) fn requeue(
         &mut self,
-        mut batch: Vec<SiteSnapshot>,
+        mut batch: Vec<HistoryPoint>,
         now: Instant,
         flush_interval: Duration,
     ) {
@@ -63,17 +66,17 @@ impl FlushBuffer {
     }
 
     /// Phase 1.2 shutdown: take everything still buffered.
-    pub(crate) fn take_pending(&mut self) -> Vec<SiteSnapshot> {
+    pub(crate) fn take_pending(&mut self) -> Vec<HistoryPoint> {
         std::mem::take(&mut self.pending)
     }
 
     pub(super) fn trim(&mut self) {
-        if self.pending.len() > MAX_PENDING_SNAPSHOTS {
-            let excess = self.pending.len() - MAX_PENDING_SNAPSHOTS;
+        if self.pending.len() > MAX_PENDING_POINTS {
+            let excess = self.pending.len() - MAX_PENDING_POINTS;
             self.pending.drain(..excess);
             self.dropped += excess as u64;
             tracing::warn!(
-                "Telemetry flush buffer full (SD stall?); dropped {excess} oldest snapshots ({} total)",
+                "Telemetry flush buffer full (SD stall?); dropped {excess} oldest points ({} total)",
                 self.dropped
             );
         }
@@ -81,7 +84,7 @@ impl FlushBuffer {
 }
 pub(crate) enum FlushJob {
     Snapshots {
-        batch: Vec<SiteSnapshot>,
+        batch: Vec<HistoryPoint>,
         today: DailyEnergyTotals,
     },
     CompletedDay(DailyEnergyTotals),
@@ -112,7 +115,7 @@ pub(super) fn spawn_snapshot_flusher(
         async move {
             let result = tokio::task::spawn_blocking(move || match job {
                 FlushJob::Snapshots { batch, today } => {
-                    let r1 = storage.flush_snapshots(&batch);
+                    let r1 = storage.flush_history_points(&batch);
                     let r2 = storage.upsert_daily_totals(&today);
                     (r1.map(|_| ()), r2)
                 }
