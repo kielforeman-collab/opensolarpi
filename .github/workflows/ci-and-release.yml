@@ -530,7 +530,7 @@ jobs:
     timeout-minutes: 15
     needs: [linux-rpm]
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: opensolarpi-fedora-rpm
           path: dist
@@ -618,7 +618,7 @@ jobs:
     timeout-minutes: 15
     needs: [windows-portable]
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: opensolarpi-windows-x64-zip
           path: dist
