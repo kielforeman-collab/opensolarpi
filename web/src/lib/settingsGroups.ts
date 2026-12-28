@@ -246,6 +246,36 @@ export const SETTINGS_FIELD_INDEX: SettingsFieldRef[] = [
   { label: "Device Passwords", group: 'security', fieldId: '' },
 ];
 
+/**
+ * Once-per-group first-open claims for the lazy Settings groups.
+ *
+ * The claim must happen when the lazy group component actually
+ * mounts (inside its initial-fetch effect), NOT when the group is
+ * selected: selection runs before the `{#await}` chunk resolves, so
+ * marking the group "loaded" on selection made every group's
+ * first-open fetch see `firstOpen === false` and never run.
+ * `claim(id)` returns true exactly once per group — for the first
+ * mount — and false for every later mount.
+ */
+export interface FirstOpenTracker {
+  claim(id: SettingsGroupId): boolean;
+  hasOpened(id: SettingsGroupId): boolean;
+}
+
+export function createFirstOpenTracker(): FirstOpenTracker {
+  const opened = new Set<SettingsGroupId>();
+  return {
+    claim(id) {
+      if (opened.has(id)) return false;
+      opened.add(id);
+      return true;
+    },
+    hasOpened(id) {
+      return opened.has(id);
+    }
+  };
+}
+
 /** Case-insensitive substring filter over field/panel labels. */
 export function filterSettingsFields(query: string): SettingsFieldRef[] {
   const q = query.trim().toLowerCase();

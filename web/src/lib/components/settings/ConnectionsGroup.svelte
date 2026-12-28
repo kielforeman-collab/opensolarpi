@@ -17,7 +17,7 @@
     busy = $bindable(),
     dangerArmed = $bindable(),
     draft = $bindable(),
-    firstOpen,
+    claimFirstOpen,
     markDirty,
     mqttBridgeConf = $bindable(),
     mqttPasswordCleared = $bindable(),
@@ -30,23 +30,25 @@
     busy: boolean;
     dangerArmed: string | null;
     draft: AppConfig;
-    firstOpen: boolean;
+    /** True only for this group's first mount; claim inside the initial-fetch effect. */
+    claimFirstOpen: () => boolean;
     markDirty: () => void;
     mqttBridgeConf: string;
     mqttPasswordCleared: boolean;
     mqttPasswordInput: string;
-    onShowView: (view: string, section?: string) => void;
+    onShowView?: (view: string, section?: string) => void;
     resetPanel: (label: string, apply: (defaults: AppConfig) => void) => Promise<void>;
     saveAppSection: (label: string) => Promise<void>;
     selectGroup: (id: SettingsGroupId) => void;
   } = $props();
 
-  // First-open lazy fetch (Phase 1.4): shell marks the group
-  // loaded; this runs once, on first entry only.
+  // First-open lazy fetch: claim on mount (not on selection, which
+  // precedes the lazy chunk resolving) so the first entry fetches.
   let firstOpenStarted = false;
   $effect(() => {
-    if (!firstOpen || firstOpenStarted) return;
+    if (firstOpenStarted) return;
     firstOpenStarted = true;
+    if (!claimFirstOpen()) return;
     fetchMqttBridge().then((t) => (mqttBridgeConf = t)).catch(() => (mqttBridgeConf = ''));
   });
 </script>

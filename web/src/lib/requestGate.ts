@@ -66,3 +66,45 @@ export function createRequestGate(ttlMs: number, now: () => number = Date.now): 
     }
   };
 }
+
+/**
+ * Per-resource variant: each key gets its own gate (own TTL
+ * timestamp, own in-flight coalescing), so fetching one resource
+ * never suppresses a different resource that has not been fetched
+ * yet. This is what App's aux refresh needs — views fetch different
+ * subsets (Overview skips profiles/sys, Devices skips totals/alerts),
+ * and a single shared gate stamped by one view silently dropped the
+ * next view's never-fetched resources for the whole TTL window.
+ */
+export interface KeyedRequestGate<K extends string> {
+  run<T>(key: K, fn: () => Promise<T>, opts?: { force?: boolean }): Promise<T | undefined>;
+  /** Forget one key's TTL timestamp, or every key's when omitted. */
+  invalidate(key?: K): void;
+}
+
+export function createKeyedRequestGate<K extends string>(
+  ttlMs: number,
+  now: () => number = Date.now
+): KeyedRequestGate<K> {
+  const gates = new Map<K, RequestGate>();
+  const gateFor = (key: K): RequestGate => {
+    let gate = gates.get(key);
+    if (!gate) {
+      gate = createRequestGate(ttlMs, now);
+      gates.set(key, gate);
+    }
+    return gate;
+  };
+  return {
+    run(key, fn, opts) {
+      return gateFor(key).run(fn, opts);
+    },
+    invalidate(key) {
+      if (key === undefined) {
+        for (const gate of gates.values()) gate.invalidate();
+      } else {
+        gates.get(key)?.invalidate();
+      }
+    }
+  };
+}

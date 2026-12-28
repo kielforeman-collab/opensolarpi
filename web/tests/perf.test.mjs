@@ -73,7 +73,7 @@ test('Settings does not re-fetch what App already loaded', () => {
   const settings = read('src/lib/components/Settings.svelte');
   assert.ok(!settings.includes('fetchEdgeAuthStatus'));
   assert.ok(!settings.includes('onMount'));
-  assert.ok(settings.includes('groupLoaded'));
+  assert.ok(settings.includes('createFirstOpenTracker'));
 });
 
 test('leak and animation guards stay in place', () => {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     SETTINGS_GROUPS,
+    createFirstOpenTracker,
     filterSettingsFields,
     resolveSettingsGroup,
     type SettingsFieldRef,
@@ -32,7 +33,7 @@
     snap,
     theme,
     edgeAuth = null,
-    initialSysStatus = null,
+    appSysStatus = null,
     onThemeSelect,
     onConfigUpdated,
     onShowView
@@ -43,7 +44,8 @@
     theme: ThemePlugin;
     /** Already fetched by App — Settings must not re-request it. */
     edgeAuth?: EdgeAuthStatus | null;
-    initialSysStatus?: ApplianceSystemStatus | null;
+    /** Latest sys status fetched by App; synced in when it arrives. */
+    appSysStatus?: ApplianceSystemStatus | null;
     onThemeSelect: (id: string) => void;
     onConfigUpdated: () => void;
     /** Navigate to another app view/section (config-leak link rows). */
@@ -115,27 +117,33 @@
   // and cached (same promise object, so {#await} never re-flashes).
   // State stays in this shell and flows in as bindable props, so
   // switching groups preserves edits exactly as before the split.
-  const groupPromises: Record<string, Promise<{ default: any }>> = {};
-  function groupPromise(id: SettingsGroupId): Promise<{ default: any }> {
-    groupPromises[id] ??= {
-      system: () => import('./settings/SystemGroup.svelte'),
-      devices: () => import('./settings/DevicesGroup.svelte'),
-      power: () => import('./settings/PowerGroup.svelte'),
-      safety: () => import('./settings/SafetyGroup.svelte'),
-      alerts: () => import('./settings/AlertsGroup.svelte'),
-      connections: () => import('./settings/ConnectionsGroup.svelte'),
-      display: () => import('./settings/DisplayGroup.svelte'),
-      security: () => import('./settings/SecurityGroup.svelte')
-    }[id]();
-    return groupPromises[id];
+  // Loaders are typed per group (no `any`), so svelte-check validates
+  // every prop passed to each lazy group component below.
+  const groupLoaders = {
+    system: () => import('./settings/SystemGroup.svelte'),
+    devices: () => import('./settings/DevicesGroup.svelte'),
+    power: () => import('./settings/PowerGroup.svelte'),
+    safety: () => import('./settings/SafetyGroup.svelte'),
+    alerts: () => import('./settings/AlertsGroup.svelte'),
+    connections: () => import('./settings/ConnectionsGroup.svelte'),
+    display: () => import('./settings/DisplayGroup.svelte'),
+    security: () => import('./settings/SecurityGroup.svelte')
+  };
+  const groupPromises = new Map<SettingsGroupId, Promise<unknown>>();
+  function groupPromise<K extends SettingsGroupId>(id: K): ReturnType<(typeof groupLoaders)[K]> {
+    let promise = groupPromises.get(id);
+    if (!promise) {
+      promise = groupLoaders[id]();
+      groupPromises.set(id, promise);
+    }
+    // The cache Map erases the per-key type; the loader table above
+    // is what guarantees this cast, and callers stay fully typed.
+    return promise as ReturnType<(typeof groupLoaders)[K]>;
   }
-  const groupLoaded = new Set<string>();
-  function firstOpen(id: SettingsGroupId): boolean {
-    return !groupLoaded.has(id);
-  }
-  $effect(() => {
-    groupLoaded.add(group);
-  });
+  // First-open claims happen in the mounted group component, never
+  // on selection: selection precedes the {#await} chunk resolving,
+  // so marking a group loaded there suppressed its initial fetch.
+  const firstOpenTracker = createFirstOpenTracker();
 
   // --- Reset to defaults (daemon schema) + danger acknowledgement ---
   // One uniform two-step confirm for reset/danger actions: first tap
@@ -168,11 +176,23 @@
   let pairedDevices = $state<PairedDeviceInfo[] | null>(null);
   // svelte-ignore state_referenced_locally
   let passwordConfigured = $state<boolean | null>(edgeAuth?.password_configured ?? null);
+  // App may populate edgeAuth after Settings mounts (per-resource aux
+  // fetch); adopt each fresh auth object so these never stay stuck at
+  // their mount-time null. Local edits between App fetches stand.
+  // svelte-ignore state_referenced_locally
+  let syncedEdgeAuth: EdgeAuthStatus | null = edgeAuth;
+  $effect(() => {
+    if (edgeAuth === syncedEdgeAuth) return;
+    syncedEdgeAuth = edgeAuth;
+    passwordConfigured = edgeAuth?.password_configured ?? null;
+    totpEnabled = edgeAuth ? (edgeAuth.totp_enabled ?? false) : null;
+  });
   let fallbackPassword = $state('');
   let fallbackPasswordConfirm = $state('');
   let securityMsg = $state<string | null>(null);
 
-  // Security & 2FA (Edge admin): loaded from the auth status endpoint.
+  // Security & 2FA (Edge admin): loaded from the auth status endpoint,
+  // synced from the edgeAuth prop by the effect above.
   // svelte-ignore state_referenced_locally
   let totpEnabled = $state<boolean | null>(edgeAuth ? (edgeAuth.totp_enabled ?? false) : null);
   let totpDisablePassword = $state('');
@@ -303,7 +323,7 @@
   // stays disabled until the operator ticks the acknowledgement.
   let safetyAck = $state(false);
   const safetyUnsafe = $derived(
-    !!draft && (!draft.read_only_mode || draft.control.allow_unverified_register_writes)
+    !!draft && (!draft.read_only_mode || draft.control.allow_unverified_register_writes === true)
   );
 
   // --- Devices editor ------------------------------------------------------
@@ -326,7 +346,17 @@
 
   // --- OTA key rotation (two-step + password/2FA re-auth) -----------------
   // svelte-ignore state_referenced_locally
-  let sysStatus = $state.raw<ApplianceSystemStatus | null>(initialSysStatus);
+  let sysStatus = $state.raw<ApplianceSystemStatus | null>(appSysStatus);
+  // Same late-population sync as edgeAuth: if App's sys fetch lands
+  // after Settings mounts, adopt it instead of staying null (the
+  // System group's own refresh still updates this locally).
+  // svelte-ignore state_referenced_locally
+  let syncedAppSysStatus: ApplianceSystemStatus | null = appSysStatus;
+  $effect(() => {
+    if (appSysStatus === syncedAppSysStatus) return;
+    syncedAppSysStatus = appSysStatus;
+    if (appSysStatus) sysStatus = appSysStatus;
+  });
   let otaKeyInput = $state('');
   let otaKeyPassword = $state('');
   let otaKeyTotp = $state('');
@@ -416,7 +446,7 @@
   {#if group === 'system'}
     {#await groupPromise('system') then { default: SystemGroup }}
       <SystemGroup
-        bind:busy bind:dangerArmed bind:draft firstOpen={firstOpen('system')} {flash} {markDirty} {onConfigUpdated}
+        bind:busy bind:dangerArmed bind:draft claimFirstOpen={() => firstOpenTracker.claim('system')} {flash} {markDirty} {onConfigUpdated}
         {onShowView} bind:otaKeyArmed bind:otaKeyInput bind:otaKeyPassword bind:otaKeyTotp
         {resetPanel} {saveAppSection} {saveOffGridSection} {selectGroup} {snap} bind:sysStatus
         bind:totpEnabled
@@ -428,7 +458,7 @@
       <DevicesGroup
         bind:busy bind:confirmCustomDelete bind:confirmDeleteId bind:customProfiles
         bind:customProfilesLoaded bind:dangerArmed bind:deviceIsNew bind:draft bind:editingDevice
-        firstOpen={firstOpen('devices')} {flash} {markDirty} {profiles} {resetPanel} {saveAppSection}
+        claimFirstOpen={() => firstOpenTracker.claim('devices')} {flash} {markDirty} {profiles} {resetPanel} {saveAppSection}
         {saveOffGridSection}
       />
     {/await}
@@ -461,7 +491,7 @@
   {#if group === 'connections'}
     {#await groupPromise('connections') then { default: ConnectionsGroup }}
       <ConnectionsGroup
-        bind:busy bind:dangerArmed bind:draft firstOpen={firstOpen('connections')} {markDirty} bind:mqttBridgeConf
+        bind:busy bind:dangerArmed bind:draft claimFirstOpen={() => firstOpenTracker.claim('connections')} {markDirty} bind:mqttBridgeConf
         bind:mqttPasswordCleared bind:mqttPasswordInput {onShowView} {resetPanel} {saveAppSection}
         {selectGroup}
       />
@@ -477,7 +507,7 @@
   {#if group === 'security'}
     {#await groupPromise('security') then { default: SecurityGroup }}
       <SecurityGroup
-        bind:busy bind:fallbackPassword bind:fallbackPasswordConfirm firstOpen={firstOpen('security')} {flash}
+        bind:busy bind:fallbackPassword bind:fallbackPasswordConfirm claimFirstOpen={() => firstOpenTracker.claim('security')} {flash}
         bind:googleAllowedEmail bind:googleClientId bind:googleClientSecret bind:googleConfig
         bind:googleMsg bind:googleRedirectUris bind:hotspotCurrentPw bind:hotspotNewPw
         bind:hotspotNewPw2 bind:hotspotPwMsg bind:osCurrentPw bind:osNewPw bind:osNewPw2
