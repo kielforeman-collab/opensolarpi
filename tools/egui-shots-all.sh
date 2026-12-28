@@ -1,14 +1,34 @@
 #!/bin/bash
 # Screenshot all 6 egui layout screens under Xvfb. Run once; ~2 min.
+# Binary override: OPENSOLARPI_EGUI_BIN=/path/to/opensolarpi-egui
 set -u
-BIN=~/workspace/opensolarpi-layout-loader/pi-native-egui/target/release-fast/opensolarpi-egui
-cd ~/workspace/opensolarpi-layout-loader/pi-native-egui
-export TMPDIR=$HOME/tmp-build
-export LD_LIBRARY_PATH=/tmp/xkb-only:/home/hatch/tmp-build/lavapipe/usr/lib/x86_64-linux-gnu
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BIN="${OPENSOLARPI_EGUI_BIN:-$REPO_ROOT/pi-native-egui/target/release-fast/opensolarpi-egui}"
+cd "$REPO_ROOT/pi-native-egui"
+export TMPDIR="${TMPDIR:-$HOME/tmp-build}"
+mkdir -p "$TMPDIR"
+# Lavapipe (software Vulkan) for headless Xvfb rendering. No hardcoded
+# home paths: an explicit VK_ICD_FILENAMES wins, then a user-extracted
+# copy under $HOME/tmp-build/lavapipe (VM refresh survival), then the
+# system Mesa ICD if installed.
+LAVAPIPE_LIB=""
+if [ -z "${VK_ICD_FILENAMES:-}" ]; then
+  if [ -f "$HOME/tmp-build/lavapipe/usr/share/vulkan/icd.d/lvp_icd.json" ]; then
+    export VK_ICD_FILENAMES="$HOME/tmp-build/lavapipe/usr/share/vulkan/icd.d/lvp_icd.json"
+    LAVAPIPE_LIB="$HOME/tmp-build/lavapipe/usr/lib/x86_64-linux-gnu"
+  elif [ -f /usr/share/vulkan/icd.d/lvp_icd.json ]; then
+    export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+  fi
+fi
+for _d in /tmp/xkb-only "$LAVAPIPE_LIB"; do
+  if [ -n "$_d" ] && [ -d "$_d" ]; then
+    LD_LIBRARY_PATH="$_d${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  fi
+done
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
 export WGPU_BACKEND=vulkan
-export VK_ICD_FILENAMES=/home/hatch/tmp-build/lavapipe/usr/share/vulkan/icd.d/lvp_icd.json
 export DISPLAY=:99
-OUT=~/workspace/opensolarpi-layout-loader/tools/egui-shots
+OUT="$REPO_ROOT/tools/egui-shots"
 mkdir -p "$OUT"
 Xvfb :99 -screen 0 1024x600x24 >/tmp/xvfb.log 2>&1 &
 echo $! > /tmp/xvfb.pid

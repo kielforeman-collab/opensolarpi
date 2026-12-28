@@ -1,32 +1,26 @@
 # OpenSolarPi — Source Map
 
-> Surveyed 2026-12-10 from the VM clone `~/workspace/opensolarpi`, main head
-> `cfb9451` (merge of PR #73, gateway wiring). Every folder listed below was
-> checked to exist; counts were counted, not guessed. Anything marked
-> *unverified* was not checked.
+> Regenerated 2026-12-27 (Phase 3.3, audit remediation final) from main
+> `aa3aa4a` (merge of PR #164, Phase 3.2). Counts below were counted
+> from the tracked tree (`git ls-files`, 784 files at regeneration),
+> not guessed. Anything marked *unverified* was not checked, and no
+> hardware claim in this file is verified on real hardware — register
+> maps remain manual-derived until a live scan.
 >
-> **Rename landed:** the firmware folder was renamed from
-> `firmware/open-solar-esp32-slint/` to `firmware/esp32/` in PR #75 (main
-> `2d5f4b8`). All paths below use the new name. Crate/package names
-> (`open-solar-esp32-*`) were not renamed and still carry the old prefix.
-
-> **Refreshed 2026-12-10** to main head `d957109` (merge of PR #80):
-> Phase 2 shared profiles landed (PR #77, main `a4a56b4`); the profiles
-> crate is now tracked; crate counts re-checked; the stale `.deb` packaging
-> notes and the firmware `PLAN.md` header are fixed in the same pass.
-> Layout drift re-verified: still 4 of 20 identical.
->
-> **Refreshed again 2026-12-11** for PR #81 (documented register maps,
-> main `1c23ab8`): Sunon 12 profile + Deye firmware table added, gateway
-> decoding landed, generator question closed on paper (dry-contact relay,
-> no Modbus register). Counts below re-checked against that tree.
+> Earlier surveys (2026-12-10/11, PRs #73–#81) are superseded: the
+> Dec 26 architecture/performance audit remediation (Phases 0.1–3.3,
+> PRs #152–#164) split the edge/web/ESP32 modules, pruned
+> dependencies, and added CI gates; file counts and crate layouts
+> below reflect that tree. All components are kept — pi-native
+> (Slint), pi-native-egui, and mobile/ (Capacitor) remain in-tree;
+> no component was deleted in the remediation.
 
 ## 0. Top level
 
 | Path | What it is |
 |---|---|
 | `plan.md` | Master architecture & implementation plan (v2.0, decisions locked). §2.1 is the high-level end-to-end topology; §4.2 is the YAML device profiles. |
-| `Cargo.toml` / `Cargo.lock` | Root Rust workspace (resolver 2). Members: the 13 `edge/crates/*`, `simulators/opensolar-sim`, `cli/oscli`. `pi-native` is excluded; firmware crates are standalone workspaces of their own. Workspace version `0.1.4`, Apache-2.0. |
+| `Cargo.toml` / `Cargo.lock` | Root Rust workspace (resolver 2). Members: the 13 `edge/crates/*`, `simulators/opensolar-sim`, `cli/oscli`. `pi-native`, `xanbus-scanner`, and `xanbus-emu` are excluded standalone crates; firmware crates are standalone workspaces of their own. Workspace version `0.1.4`, Apache-2.0. Version alignment (Phase 3.3): workspace, `web/`, `pi-native-egui/`, `pi-native/`, and `mobile/` all carry `0.1.4`; firmware/xanbus crates keep their own `0.1.0`. |
 | `README.md`, `LICENSE` | Repo readme; Apache-2.0 (edge/drivers/YAML/CLI). Firmware crates are GPL-3.0-only. |
 | `edge/` | The Raspberry Pi daemon: Rust crates + YAML device profiles. |
 | `firmware/` | ESP32 touchscreen monitor firmware (P4 + S3). Independent of the Pi daemon at runtime. |
@@ -36,13 +30,15 @@
 | `pi-native-egui/` | egui native Pi GUI app (LCARS layouts + mockup). |
 | `cli/` | `oscli` command-line tool. |
 | `simulators/` | `opensolar-sim` — host-side hardware simulator for the daemon. |
+| `xanbus-scanner/`, `xanbus-emu/` | Standalone Schneider Xanbus capture/decode tool and bench emulator (outside the daemon workspace; layouts UNVERIFIED until live-bus sessions run). |
+| `scripts/` | `ci-gates.sh` (local CI gate mirror), `build-common.sh`. |
 | `deploy/` | systemd unit, Caddyfile, Mosquitto config, Docker, RPM/DEB build scripts, OTA ML-DSA-87 public key. |
 | `install/` | `install-pi.sh` — Pi install script. |
 | `os-image/` | pi-gen image stages (`01-install-appliance`). |
-| `docs/` | `WIRING.md` (hardware wiring), `auth.md` (passwordless owner auth, CNSA 2.0), `backend-setup-ease-plan.md`, `voice-ai-plan.md`, `source-map.md` (this file). |
-| `tools/` | Screenshot helpers (`egui-*.sh`, `web-shots`), `fake-metrics.py`. |
+| `docs/` | `WIRING.md` (hardware wiring), `auth.md` (passwordless owner auth, CNSA 2.0), `backend-setup-ease-plan.md`, `voice-ai-plan.md`, `xanbus-capture-plan.md`, `ci-audit-allowlist.md` (cargo/npm audit allowlist process), `source-map.md` (this file). |
+| `tools/` | Screenshot helpers (`egui-*.sh`, `firstrun-shots.sh`, `web-shots`), `fake-metrics.py`, voice runtime setup/smoke scripts. The egui shot scripts resolve the repo root from their own location and pick lavapipe from `$VK_ICD_FILENAMES`, then `$HOME/tmp-build/lavapipe`, then the system Mesa ICD — no hardcoded home paths (Phase 3.3). |
 | `layouts/` | `shared-chrome.json` — single source of truth for the LCARS chrome (config, title bar, elbows, nav, settings sections, SAVE, STATUS strip, footer bar) in all 20 layout screens; `generate-chrome.mjs` stamps it into every screen (`--check` fails on stale copies). |
-| `.github/workflows/` | Single workflow: `ci-and-release.yml`. |
+| `.github/workflows/` | Single workflow: `ci-and-release.yml` (plus `.github/actions/setup-rust` and `dependabot.yml`). `scripts/ci-gates.sh` mirrors every CI gate locally (fmt/clippy/web/mobile/test/xanbus/egui/firmware/audit/build); keep the two in sync. |
 | `dist/` | Build output (**gitignored**, regenerable) — Fedora RPMs, Pi image tarballs, `.deb` trees. |
 | `target/` (+ per-crate `target/` dirs) | Cargo build artifacts, regenerable. |
 
@@ -73,19 +69,19 @@ never invent a register — unverified maps are honest stubs marked as such.
 
 | Crate | Role | Size |
 |---|---|---|
-| `opensolar-core` | Daemon core: config, state, profile loading (`profile.rs`) | 10 rs files |
-| `opensolar-hal` | Hardware abstraction: bus arbitrator, transports (USB-RS485 / Waveshare TCP / CAN / BLE / sniffer) | 5 |
-| `opensolar-drivers` | Declarative YAML Modbus engine + native protocol drivers (`yaml_driver.rs`, `registry.rs`, `write_pipeline.rs`) | 5 |
-| `opensolar-storage` | SQLite WAL + Gorilla TSDB, SD-safe | 1 |
-| `opensolar-mqtt` | Embedded Mosquitto broker config + Home Assistant discovery | 1 |
-| `opensolar-api` | HTTP/WebSocket API (axum) the web UI and GUIs talk to | 19 |
-| `opensolar-alerts` | Alert rules and event history | 1 |
-| `opensolar-automation` | Automation / load-shedding rules | 3 |
-| `opensolar-offgrid` | Off-grid logic (generator AGS, homestead, spot tariff) | 10 |
-| `opensolar-plugins` | Plugin host | 4 |
-| `opensolar-sys` | System services (OTA, backup, first-boot, Tailscale) | 5 |
-| `opensolar-mcp-server` | Read-only MCP server (stdio sidecar) for voice AI | 2 |
-| `opensolar-voice` | On-device voice: wake word + Whisper STT + hybrid brain, read-only, fully offline | 14 |
+| `opensolar-core` | Daemon core: config, state, profile loading (`profile.rs`) | 23 rs files |
+| `opensolar-hal` | Hardware abstraction: bus arbitrator, transports (USB-RS485 / Waveshare TCP / CAN / BLE / sniffer) | 15 rs files |
+| `opensolar-drivers` | Declarative YAML Modbus engine + native protocol drivers (`yaml_driver.rs`, `registry.rs`, `write_pipeline.rs`) | 14 rs files |
+| `opensolar-storage` | SQLite WAL + Gorilla TSDB, SD-safe | 14 rs files |
+| `opensolar-mqtt` | Embedded Mosquitto broker config + Home Assistant discovery | 1 rs files |
+| `opensolar-api` | HTTP/WebSocket API (axum) the web UI and GUIs talk to | 76 rs files |
+| `opensolar-alerts` | Alert channel dispatch (ntfy/Gotify/Telegram/Discord/webhook) | 1 rs files |
+| `opensolar-automation` | Automation / load-shedding rules | 3 rs files |
+| `opensolar-offgrid` | Off-grid logic (generator AGS, homestead, spot tariff) | 23 rs files |
+| `opensolar-plugins` | Plugin host | 4 rs files |
+| `opensolar-sys` | System services (OTA, backup, first-boot, Tailscale) | 21 rs files |
+| `opensolar-mcp-server` | Read-only MCP server (stdio sidecar) for voice AI | 3 rs files |
+| `opensolar-voice` | On-device voice: wake word + Whisper STT + hybrid brain, read-only, fully offline | 18 rs files |
 
 (Crate roles are from names + `plan.md` §2.2; only `opensolar-mcp-server`
 and `opensolar-voice` carry a doc comment stating their role in-tree.)
@@ -99,6 +95,8 @@ updated Dec 10, 2026) — the firmware below is built and running.
 | Path | What it is |
 |---|---|
 | `common/` | Shared library crate used by all three variants: `gateway.rs` (1,252 lines — Modbus gateway + `GatewayView`, decodes solar / per-string PV / load / AC / inverter temp since PR #81), `scanner.rs` (627 — read-only Modbus scanner), `modbus.rs` (frame helpers + `UartIo` trait), `fb.rs` (framebuffer), `font.rs`, `dsi.rs` (DSI driver), `touch.rs` (GT911), `cpu.rs`, `demo.rs`, `selection.rs` (brand picker: installed inverter/battery registry keys, NVS-persisted, default ruixu/ruixu), `batteries/` (20 brand modules — models/quirks/docs only; tables generated, see `profiles/`), `inverters/` (5 brand modules: deye, eg4, ruixu, schneider, victron). |
+| `common-ui/` | Shared panel UI geometry/theme crate (Phase 2.3 split). |
+| `common-net/` | Shared panel networking crate (Phase 2.3 split). |
 | `common/model/` | Standalone `open-solar-esp32-model` crate — the shared telemetry model (`SystemState`, staleness gating). |
 | `profiles/` | ✅ **Generated profile crate.** `build.rs` generates the panel register tables, profiles, support levels, charge tables and the battery + inverter picker registries (`panel_battery_order` / `panel_inverter_order`) from `edge/profiles/*.yaml` (the `panel_*` firmware fields declare where the panel view differs from the daemon's). `common` re-exports them; no hand-maintained tables remain. |
 | `esp32-p4/slint/` | Main Slint GUI (ESP32-P4, 10.1" DSI 1280×800). `src/` (main, lib, modbus, network, platform, ui_glue, chirp), `simulator/` (host simulator subcrate, `--live` flag), `ui/`, `assets/`, `build.sh`, `flash.sh`, `sdkconfig.defaults`. |
@@ -114,10 +112,10 @@ display driver, font, and UI. The P4 variants talk to two RS485 buses
 
 | Path | What it is |
 |---|---|
-| `web/src/` | Svelte 5 PWA. `App.svelte`, `lib/` — `api.ts`, `connection.ts`, `detection.ts`, `onboarding.ts`, `voice.ts`, `themes/` (Default light / Dark + LCARS family; switcher in Settings only), 26 components. Served by the daemon on :8080. Settings is 8 groups in setup order (System, Devices, Power, Safety, Alerts, Connections, Display & Voice, Security — `lib/settingsGroups.ts`); grid-tied time-of-use editing is `TariffEditor.svelte` under Power → Grid-Tied, US 1:1 net metering dropped (backend field retained). First boot (`lib/firstBoot.ts` step logic, `FirstBootShell.svelte` clean-room shell with Picard LCARS toggle): `/setup` QR pair screen (no admin-password or Tailscale panels) → wizard Pair → Secure (OS/hotspot defaults, device-token authorised) → Wi-Fi only when SoftAP/no network → Install app → Tailscale (skippable, honest account copy) → inverter/battery detection → generator yes/no only → confirm → live; claim code/QR rotate every 10 minutes while unclaimed (daemon `setup.rs`). Mobile (≤900px, `lib/mobileNav.ts`): bottom bar with Overview/Energy/Devices/Controls + hamburger drawer holding the full menu and the lock/notifications/admin rows, one-row title bar with no chat/voice icon, Overview as Flow/Battery/System/Log swipe pages; desktop keeps the sidebar, embedded screens have no bottom bar. |
-| `mobile/` | Capacitor app: `src/native-bridge.ts`, `src/onboarding/`, `widgets/` (android/ios). |
-| `pi-native/` | Slint native app: `src/` (main, api, settings, sound), `ui/appwindow.slint`. Excluded from the root workspace. |
-| `pi-native-egui/` | egui native app: `src/` (main, api, app_core, auth, chat, daemon, first_run, layout*, lcars, lcars_widgets, mockup, sample, settings, settings_view, sound, views, warp), `layouts/` — **20 LCARS JSONs**, `assets/` (fonts, Starfleet emblem). |
+| `web/src/` | Svelte 5 PWA. `App.svelte`, `lib/` — `api.ts`, `connection.ts`, `detection.ts`, `onboarding.ts`, `voice.ts`, `themes/` (Default light / Dark + LCARS family; switcher in Settings only), 54 Svelte components. Served by the daemon on :8080. Settings is 8 groups in setup order (System, Devices, Power, Safety, Alerts, Connections, Display & Voice, Security — `lib/settingsGroups.ts`); grid-tied time-of-use editing is `TariffEditor.svelte` under Power → Grid-Tied, US 1:1 net metering dropped (backend field retained). First boot (`lib/firstBoot.ts` step logic, `FirstBootShell.svelte` clean-room shell with Picard LCARS toggle): `/setup` QR pair screen (no admin-password or Tailscale panels) → wizard Pair → Secure (OS/hotspot defaults, device-token authorised) → Wi-Fi only when SoftAP/no network → Install app → Tailscale (skippable, honest account copy) → inverter/battery detection → generator yes/no only → confirm → live; claim code/QR rotate every 10 minutes while unclaimed (daemon `setup.rs`). Mobile (≤900px, `lib/mobileNav.ts`): bottom bar with Overview/Energy/Devices/Controls + hamburger drawer holding the full menu and the lock/notifications/admin rows, one-row title bar with no chat/voice icon, Overview as Flow/Battery/System/Log swipe pages; desktop keeps the sidebar, embedded screens have no bottom bar. |
+| `mobile/` | Capacitor app (kept, Phase 3.3 version `0.1.4`): `src/native-bridge.ts`, `src/onboarding/` (with vitest suites), `widgets/` (android/ios). |
+| `pi-native/` | Slint native app (kept; version `0.1.4`): `src/` (main, api, settings, sound), `ui/appwindow.slint`. Excluded from the root workspace. |
+| `pi-native-egui/` | egui native app (version `0.1.4`): `src/` (56 rs files after the Phase 2.2 split), `layouts/` — **20 LCARS JSONs**, `assets/` (fonts, Starfleet emblem). |
 
 **Layouts:** the 20 LCARS screens live only in
 `pi-native-egui/layouts/` (embedded in the Pi GUI). The web app carried
@@ -189,6 +187,9 @@ Key boundaries:
 | Folder rename `open-solar-esp32-slint` → `esp32` | ✅ Landed (PR #75, main `2d5f4b8`). |
 | Gateway wiring (PR #73, main `cfb9451`) | ✅ Landed. |
 | Battery profiles / scanner / gateway (PR #72) | ✅ Landed. |
+| Audit remediation Phases 0.1–3.2 (PRs #152–#164) | ✅ Landed on main `aa3aa4a`. Phase 3.3 (this refresh) aligns versions, de-hardcodes lavapipe paths, regenerates this map, adds alerts/sim/oscli tests, and refreshes the simulator register maps against the YAML profiles. |
+| Simulator register maps | ✅ `simulators/opensolar-sim` writes only profile `field` addresses/scales (RX-12K SAJ, Sunon 12 Sumry, EG4 Luxpower, Lithi2-16 BMS); unit tests pin the addresses. Still a simulator — hardware unverified. |
+| Held Dependabot majors | ⏸ #130/#131/#133 (release actions) stay held until they can be tested on a tag build. |
 
 ## 6. Surprises found while surveying
 

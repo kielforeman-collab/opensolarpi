@@ -707,4 +707,80 @@ mod tests {
         ]);
         assert!(ok.is_ok());
     }
+
+    #[test]
+    fn cli_defaults_and_subcommand_parsing() {
+        // Bare metrics: loopback daemon URL, wildcard filter.
+        let cli = Cli::try_parse_from(["oscli", "metrics"]).unwrap();
+        assert_eq!(cli.url, "http://127.0.0.1:8080");
+        assert!(matches!(cli.command, Commands::Metrics { ref filter } if filter == "*"));
+
+        // Global --url/--api-token are accepted before the subcommand;
+        // the token is trimmed when resolved.
+        let cli = Cli::try_parse_from([
+            "oscli",
+            "--url",
+            "http://100.64.0.2:8080",
+            "--api-token",
+            "  tok123  ",
+            "watch",
+        ])
+        .unwrap();
+        assert_eq!(cli.url, "http://100.64.0.2:8080");
+        assert_eq!(resolve_local_api_token(&cli).as_deref(), Some("tok123"));
+        assert!(matches!(cli.command, Commands::Watch { ref filter } if filter == "total/*"));
+
+        // Set: positional device/key/value, dry-run off by default.
+        let cli = Cli::try_parse_from(["oscli", "set", "rx12k", "work_mode", "1"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Set { ref device_id, ref key, value, dry_run }
+                if device_id == "rx12k" && key == "work_mode" && value == 1.0 && !dry_run
+        ));
+        let cli =
+            Cli::try_parse_from(["oscli", "set", "rx12k", "work_mode", "1", "--dry-run"]).unwrap();
+        assert!(matches!(cli.command, Commands::Set { dry_run: true, .. }));
+
+        // Modbus scan defaults: TCP 502, unit 1, holding, 32 registers.
+        let cli = Cli::try_parse_from(["oscli", "modbus-scan", "--start", "16384"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::ModbusScan {
+                port: 502,
+                unit: 1,
+                start: 16384,
+                count: 32,
+                ..
+            }
+        ));
+        // --start is required; unknown subcommands/flags fail closed.
+        assert!(Cli::try_parse_from(["oscli", "modbus-scan"]).is_err());
+        assert!(Cli::try_parse_from(["oscli", "nonsense"]).is_err());
+        assert!(Cli::try_parse_from(["oscli", "metrics", "--bogus"]).is_err());
+
+        // Profile validate and backup restore shapes.
+        let cli = Cli::try_parse_from(["oscli", "profile", "validate", "dev.yaml"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Profile {
+                action: ProfileAction::Validate { .. }
+            }
+        ));
+        let cli = Cli::try_parse_from([
+            "oscli",
+            "backup",
+            "restore",
+            "b.ospbak",
+            "--passphrase",
+            "x",
+            "--dry-run",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Backup {
+                action: BackupAction::Restore { dry_run: true, .. }
+            }
+        ));
+    }
 }

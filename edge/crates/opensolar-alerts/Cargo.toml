@@ -11,3 +11,6 @@ opensolar-core = { path = "../opensolar-core" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

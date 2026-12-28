@@ -8,7 +8,7 @@
 # preset mechanism (deploy/opensolarpi.preset).
 #
 # Expected --define values (supplied by build-rpm.sh):
-#   version   package version, e.g. 0.1.2
+#   version   package version, e.g. 0.1.4
 #   bindir    directory holding the built binaries (absolute path)
 #   srcdir    repo root (for web/build, edge/profiles, deploy/ files)
 #
