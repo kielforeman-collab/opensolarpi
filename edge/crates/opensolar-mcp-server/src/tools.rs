@@ -118,15 +118,14 @@ pub fn tools() -> [ToolDef; 8] {
 /// Minimal daemon client. Deliberately GET-only: this is the single place
 /// HTTP is issued from, and it can only issue GETs.
 ///
-/// Auth: five of the eight tools hit public GET routes (`/metrics`,
-/// `/totals`, `/history`, `/forecast`, and the switch-view deep link
-/// needs none). The other three — `get_settings`, `get_alerts`,
-/// `get_sys_status` — are behind the daemon's Edge auth, so they need
-/// the owner's Edge admin Bearer token (same token the egui app and web
-/// UI send on every call). Pass it via the `OPENSOLAR_DAEMON_TOKEN`
-/// env var only (never argv — audit 1.10); without it those three
-/// tools answer with a
-/// plain "sign in required" error instead of silently returning nothing.
+/// Auth: the daemon allows loopback GETs of the telemetry routes
+/// (`/metrics`, `/totals`, `/history`, `/forecast`, `/alerts/events`,
+/// `/sys/status`) without a token — the panel root-of-trust model:
+/// a local process is already inside the trust boundary. That is
+/// what lets the voice service work out of the box. `get_settings`
+/// stays token-gated (config can carry secrets); pass the Edge admin
+/// Bearer token via `OPENSOLAR_DAEMON_TOKEN` env only (never argv —
+/// audit 1.10) to enable it.
 #[derive(Clone)]
 pub struct Daemon {
     client: reqwest::Client,

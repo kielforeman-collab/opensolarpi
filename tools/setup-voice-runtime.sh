@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Set up the OpenSolarPi offline voice runtime on a desktop/dev machine
-# (no sudo): whisper-cli + Whisper model, Piper + voice, Needle, and
+# (no sudo): TinyASR pack, Piper + voice, Needle, and
 # openWakeWord, plus a voice.toml pointing at them.
 #
 # This is the dev-machine counterpart to the packaged Pi install, which
@@ -11,15 +11,14 @@
 # Overrides (environment):
 #   OSP_VOICE_HOME   install root          (default ~/opensolarpi-voice)
 #   DAEMON_URL       daemon in voice.toml  (default http://127.0.0.1:8080)
-#   WHISPER_VERSION  whisper.cpp tag       (default v1.7.6)
 #   PIPER_VERSION    Piper release         (default v1.2.0)
 #   OPENWAKEWORD_VERSION                   (default 0.4.0)
 #   *_SHA256         expected checksum for a download; set empty to skip
 #                    verification (e.g. after bumping a version)
 #   FORCE_CONFIG=1   overwrite an existing voice.toml
 #
-# Note: whisper.cpp ships no Linux prebuilt binary (the release zip is
-# Windows-only), so whisper-cli is built from source at the pinned tag.
+# TinyASR is embedded in opensolarpi-voice (vendored crate); only
+# its model pack + VAD are downloaded here.
 # Needle is fetched from Hugging Face `main`, which is unpinned
 # upstream; if its checksum stops matching, upstream published a new
 # build — verify it, then update NEEDLE_SHA256 here or pass your own.
@@ -27,7 +26,6 @@ set -eu
 
 VOICE_HOME="${OSP_VOICE_HOME:-$HOME/opensolarpi-voice}"
 DAEMON_URL="${DAEMON_URL:-http://127.0.0.1:8080}"
-WHISPER_VERSION="${WHISPER_VERSION:-v1.7.6}"
 PIPER_VERSION="${PIPER_VERSION:-v1.2.0}"
 OPENWAKEWORD_VERSION="${OPENWAKEWORD_VERSION:-0.4.0}"
 
@@ -35,7 +33,6 @@ OPENWAKEWORD_VERSION="${OPENWAKEWORD_VERSION:-0.4.0}"
 # SHA-256 (X-Linked-ETag) of each file.
 PIPER_SHA256="${PIPER_SHA256-467c17935d2a22dcce9dc9e08ba07485e29be813097e7cf08c5627aa09d32e42}"
 NEEDLE_SHA256="${NEEDLE_SHA256-a2df5d661606957d2ff0e8abd4af31ee2953e759ce84e8e5921b6e8d13bd0e16}"
-WHISPER_MODEL_SHA256="${WHISPER_MODEL_SHA256-a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002}"
 PIPER_VOICE_SHA256="${PIPER_VOICE_SHA256-5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f}"
 
 case "$(uname -m)" in
@@ -62,24 +59,6 @@ download() {
   mv "$2.part" "$2"
 }
 
-echo "=== whisper-cli $WHISPER_VERSION (source build; no Linux prebuilt) ==="
-if [ ! -x "$VOICE_HOME/bin/whisper-cli" ]; then
-  if ! command -v cmake >/dev/null 2>&1; then
-    echo "cmake not found; installing via pip --user"
-    python3 -m pip install -q --user cmake
-    export PATH="$HOME/.local/bin:$PATH"
-  fi
-  if [ ! -d whisper.cpp ]; then
-    git clone --depth 1 --branch "$WHISPER_VERSION" \
-      https://github.com/ggml-org/whisper.cpp.git
-  fi
-  cmake -S whisper.cpp -B whisper.cpp/build -DCMAKE_BUILD_TYPE=Release \
-    -DWHISPER_BUILD_EXAMPLES=ON
-  cmake --build whisper.cpp/build -j"$(nproc)" --target whisper-cli
-  cp whisper.cpp/build/bin/whisper-cli "$VOICE_HOME/bin/whisper-cli"
-fi
-"$VOICE_HOME/bin/whisper-cli" --help 2>&1 | head -3 || true
-
 echo "=== Piper $PIPER_VERSION ==="
 if [ ! -x "$VOICE_HOME/bin/piper" ]; then
   download \
@@ -102,11 +81,17 @@ if [ ! -x "$VOICE_HOME/bin/needle" ]; then
 fi
 "$VOICE_HOME/bin/needle" --help 2>&1 | head -3 || true
 
-echo "=== Whisper base.en model ==="
-if [ ! -f "$VOICE_HOME/models/ggml-base.en.bin" ]; then
-  download \
-    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin" \
-    "$VOICE_HOME/models/ggml-base.en.bin" "$WHISPER_MODEL_SHA256"
+echo "=== TinyASR en-ru-uk pack + VAD ==="
+HF_TINYASR="https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models"
+if [ ! -f "$VOICE_HOME/models/en-ru-uk.tzf" ]; then
+  download "$HF_TINYASR/en-ru-uk.tzf.gz" "$VOICE_HOME/models/en-ru-uk.tzf.gz" \
+    5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53
+  gzip -dc "$VOICE_HOME/models/en-ru-uk.tzf.gz" > "$VOICE_HOME/models/en-ru-uk.tzf"
+fi
+if [ ! -f "$VOICE_HOME/models/silero_vad.onnx" ]; then
+  download "$HF_TINYASR/silero_vad.onnx.gz" "$VOICE_HOME/models/silero_vad.onnx.gz" \
+    4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13
+  gzip -dc "$VOICE_HOME/models/silero_vad.onnx.gz" > "$VOICE_HOME/models/silero_vad.onnx"
 fi
 
 echo "=== Piper en_US-lessac-medium voice ==="
@@ -153,7 +138,7 @@ fi
 "$VENV/bin/python" -c "import openwakeword; print('openwakeword import ok')"
 
 echo "=== PATH links + voice.toml ==="
-for b in whisper-cli piper needle; do
+for b in piper needle; do
   ln -sf "$VOICE_HOME/bin/$b" "$HOME/.local/bin/$b"
 done
 ln -sf "$VENV/bin/openwakeword" "$HOME/.local/bin/openwakeword" 2>/dev/null || true
@@ -168,7 +153,7 @@ word = "hey jarvis"
 model = "$WAKE_MODEL"
 
 [stt]
-binary = "whisper-cli"
+engine = "tinyasr"
 model_dir = "$VOICE_HOME/models"
 
 [tts]
@@ -176,11 +161,13 @@ voice_model = "$VOICE_HOME/models/en_US-lessac-medium.onnx"
 
 [mcp]
 daemon_url = "$DAEMON_URL"
+server_binary = "$VOICE_HOME/bin/opensolarpi-mcp-server"
 
 [brain]
 engine = "hybrid"
 binary = "needle"
 confidence_threshold = 0.7
+tools_path = "$VOICE_HOME/needle-tools.json"
 
 [service]
 audit_log = "$VOICE_HOME/voice-audit.jsonl"

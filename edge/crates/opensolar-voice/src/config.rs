@@ -45,15 +45,20 @@ pub const DEFAULT_AUDIT_LOG_MAX_BYTES: u64 = 1024 * 1024;
 /// Lines kept when the audit log rotates.
 pub const DEFAULT_AUDIT_LOG_KEEP_LINES: usize = 500;
 
-/// RAM boundary for the STT model pick (plan §6): below this the 4 GB
-/// stack applies (Whisper tiny); at or above it, the 8 GB stack (Whisper
-/// base). The brain stays the same in both tiers in this phase — the
-/// hybrid (classifier + Needle) — so only the ears swap.
+/// RAM boundary for the *Whisper fallback* model pick (plan §6):
+/// below this Whisper tiny, at or above it Whisper base. TinyASR (the
+/// default engine) uses one pack on every tier — no RAM pick.
 pub const STT_RAM_BOUNDARY_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 
-/// Whisper.cpp model file names (plan §3, V1/V2).
+/// Whisper.cpp model file names (fallback engine only).
 pub const STT_MODEL_TINY: &str = "ggml-tiny.en.bin";
 pub const STT_MODEL_BASE: &str = "ggml-base.en.bin";
+
+/// TinyASR language pack (en/ru/uk, 31.9 MiB gzipped) and its Silero
+/// VAD file, as installed by opensolar-voice-models. One pack serves
+/// the 4 GB and 8 GB tiers alike (~63 MiB RSS measured, Dec 2026).
+pub const STT_MODEL_TINYASR: &str = "en-ru-uk.tzf";
+pub const STT_VAD_MODEL: &str = "silero_vad.onnx";
 
 #[derive(Debug, Clone)]
 pub struct VoiceConfig {
@@ -65,14 +70,25 @@ pub struct VoiceConfig {
     pub wake_command: String,
     /// Extra args for the wake command.
     pub wake_args: Vec<String>,
-    /// STT engine: "whisper-cpp" (only engine in B1).
+    /// STT engine: "tinyasr" (default, embedded) or "whisper-cpp"
+    /// (fallback subprocess, needs whisper-cli + a ggml model).
     pub stt_engine: String,
-    /// whisper.cpp binary (default: `whisper-cli`).
+    /// whisper.cpp binary for the fallback engine (`whisper-cli`).
     pub stt_binary: String,
-    /// Explicit STT model file. If unset, picked from detected RAM.
+    /// Explicit STT model file. If unset: the TinyASR pack (or, for
+    /// the Whisper fallback, the RAM-picked ggml model) in
+    /// `stt_model_dir`.
     pub stt_model: Option<PathBuf>,
-    /// Directory the RAM-picked model is looked for in.
+    /// Directory STT models are looked for in.
     pub stt_model_dir: PathBuf,
+    /// TinyASR Silero VAD file. If unset, `silero_vad.onnx` in
+    /// `stt_model_dir`.
+    pub stt_vad_model: Option<PathBuf>,
+    /// TinyASR recognition language code (default "en"; the pack
+    /// also carries "ru" and "uk").
+    pub stt_language: String,
+    /// TinyASR worker threads (default 4, the Pi's core count).
+    pub stt_threads: usize,
     /// TTS engine: "piper" (only engine in B1).
     pub tts_engine: String,
     /// Piper binary (default: `piper`).
@@ -110,9 +126,10 @@ pub struct VoiceConfig {
     pub brain_engine: String,
     /// Needle CLI binary (default: `needle` on PATH).
     pub brain_binary: String,
-    /// tools.json path for Needle. Default: inside `stt_model_dir`
-    /// (`needle-tools.json`); the service writes it from the embedded
-    /// constant at startup, so it is always (re)creatable.
+    /// tools.json path for Needle. Default:
+    /// `/var/lib/opensolarpi/voice/needle-tools.json` (writable by the
+    /// service user — the model dir is root-owned); the service
+    /// writes it from the embedded constant at startup.
     pub brain_tools_path: Option<PathBuf>,
     /// Persisted Needle tool-embedding index, if set. Default: next
     /// to the tools file (`needle-tools.idx`).
@@ -131,22 +148,25 @@ impl Default for VoiceConfig {
         Self {
             wake_word: DEFAULT_WAKE_WORD.to_string(),
             wake_model: None,
-            wake_command: "openwakeword".to_string(),
+            wake_command: "opensolar-wake-detector".to_string(),
             wake_args: Vec::new(),
-            stt_engine: "whisper-cpp".to_string(),
+            stt_engine: "tinyasr".to_string(),
             stt_binary: "whisper-cli".to_string(),
             stt_model: None,
             stt_model_dir: PathBuf::from("/usr/share/opensolarpi/voice/models"),
+            stt_vad_model: None,
+            stt_language: "en".to_string(),
+            stt_threads: 4,
             tts_engine: "piper".to_string(),
             tts_binary: "piper".to_string(),
             tts_voice_model: None,
             tts_player: "aplay".to_string(),
             mcp_server_binary: "opensolarpi-mcp-server".to_string(),
-            daemon_url: "http://127.0.0.1:18081".to_string(),
+            daemon_url: "http://127.0.0.1:8080".to_string(),
             daemon_token: None,
             audio_source_command: "ffmpeg -v error -f alsa -i default -ac 1 -ar 16000 -f s16le -"
                 .to_string(),
-            audit_log: PathBuf::from("/var/log/opensolarpi/voice-audit.jsonl"),
+            audit_log: PathBuf::from("/var/lib/opensolarpi/voice-audit.jsonl"),
             silence_timeout_secs: 1.5,
             max_utterance_secs: 10.0,
             idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
@@ -167,7 +187,7 @@ impl VoiceConfig {
     pub fn resolved_brain_tools_path(&self) -> PathBuf {
         match &self.brain_tools_path {
             Some(p) => p.clone(),
-            None => self.stt_model_dir.join("needle-tools.json"),
+            None => PathBuf::from("/var/lib/opensolarpi/voice/needle-tools.json"),
         }
     }
 
@@ -240,6 +260,13 @@ impl VoiceConfig {
             "stt.binary" => self.stt_binary = value.to_string(),
             "stt.model" => self.stt_model = Some(PathBuf::from(value)),
             "stt.model_dir" => self.stt_model_dir = PathBuf::from(value),
+            "stt.vad_model" => self.stt_vad_model = Some(PathBuf::from(value)),
+            "stt.language" => self.stt_language = value.to_string(),
+            "stt.threads" => {
+                self.stt_threads = value
+                    .parse()
+                    .map_err(|_| anyhow!("stt.threads is not a number: {value}"))?
+            }
             "tts.engine" => self.tts_engine = value.to_string(),
             "tts.binary" => self.tts_binary = value.to_string(),
             "tts.voice_model" => self.tts_voice_model = Some(PathBuf::from(value)),
@@ -369,17 +396,29 @@ impl VoiceConfig {
         None
     }
 
-    /// Resolved STT model path: explicit model wins, otherwise the
-    /// RAM-picked model inside `stt_model_dir`.
+    /// Resolved STT model path: explicit model wins; TinyASR takes
+    /// its one pack on every tier; the Whisper fallback keeps the
+    /// RAM pick.
     pub fn resolved_stt_model(&self) -> PathBuf {
         if let Some(m) = &self.stt_model {
             return m.clone();
+        }
+        if self.stt_engine != "whisper-cpp" {
+            return self.stt_model_dir.join(STT_MODEL_TINYASR);
         }
         let name = match Self::detect_total_ram_bytes() {
             Some(total) => Self::stt_model_for_ram(total),
             None => STT_MODEL_TINY, // unknown RAM: take the small model
         };
         self.stt_model_dir.join(name)
+    }
+
+    /// Resolved TinyASR VAD path.
+    pub fn resolved_stt_vad_model(&self) -> PathBuf {
+        match &self.stt_vad_model {
+            Some(m) => m.clone(),
+            None => self.stt_model_dir.join(STT_VAD_MODEL),
+        }
     }
 
     /// Default Piper voice file (Phase D): `<model_dir>/../voices/`
@@ -433,19 +472,24 @@ mod tests {
     fn defaults_match_the_plan() {
         let cfg = VoiceConfig::default();
         assert_eq!(cfg.wake_word, "hey jarvis");
-        assert_eq!(cfg.stt_engine, "whisper-cpp");
+        assert_eq!(cfg.stt_engine, "tinyasr");
         assert_eq!(cfg.tts_engine, "piper");
-        assert_eq!(cfg.daemon_url, "http://127.0.0.1:18081");
+        assert_eq!(cfg.daemon_url, "http://127.0.0.1:8080");
         assert_eq!(cfg.brain_engine, "hybrid");
         assert_eq!(cfg.brain_binary, "needle");
         assert_eq!(cfg.brain_confidence_threshold, DEFAULT_CONFIDENCE_THRESHOLD);
         assert_eq!(
             cfg.resolved_brain_tools_path(),
-            cfg.stt_model_dir.join("needle-tools.json")
+            PathBuf::from("/var/lib/opensolarpi/voice/needle-tools.json")
         );
         assert_eq!(
             cfg.resolved_brain_tool_index(),
-            cfg.stt_model_dir.join("needle-tools.idx")
+            PathBuf::from("/var/lib/opensolarpi/voice/needle-tools.idx")
+        );
+        // TinyASR: one pack on every tier, no RAM pick.
+        assert_eq!(
+            cfg.resolved_stt_model(),
+            cfg.stt_model_dir.join(STT_MODEL_TINYASR)
         );
     }
 
@@ -513,9 +557,17 @@ mod tests {
 
     #[test]
     fn ram_pick_uses_model_dir() {
+        // TinyASR default: the one pack in the model dir.
         let cfg = VoiceConfig::default();
         let resolved = cfg.resolved_stt_model();
         assert!(resolved.starts_with(&cfg.stt_model_dir));
+        assert_eq!(resolved.file_name().unwrap(), STT_MODEL_TINYASR);
+        // Whisper fallback keeps the RAM pick.
+        let cfg = VoiceConfig {
+            stt_engine: "whisper-cpp".to_string(),
+            ..VoiceConfig::default()
+        };
+        let resolved = cfg.resolved_stt_model();
         assert!(matches!(
             resolved.file_name().unwrap().to_str().unwrap(),
             "ggml-tiny.en.bin" | "ggml-base.en.bin"

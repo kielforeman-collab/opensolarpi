@@ -23,7 +23,7 @@ impl App {
     /// a worker thread, and the mic records on a worker thread.
     /// Wake-word split, stated plainly: this app does not listen for
     /// "hey Jarvis" — the always-on listener is the Pi-side
-    /// `opensolarpi-voice listen` process; the bar only reports
+    /// `opensolarpi-voice` listen process; the bar only reports
     /// whether it is running (GET /api/v1/voice/status).
     pub(crate) fn voice_bar(&mut self, ui: &mut egui::Ui) {
         let s = self.scale;
@@ -93,7 +93,7 @@ impl App {
                 let tx = self.tx.clone();
                 std::thread::spawn(move || {
                     let (transcript, reply, error) =
-                        match crate::chat::run_voice_text(crate::chat::VOICE_BINARY, &question) {
+                        match crate::chat::run_voice_text(&crate::chat::voice_binary(), &question) {
                             Ok(reply) => (question.clone(), reply, None),
                             Err(e) => (question.clone(), String::new(), Some(e)),
                         };
@@ -146,7 +146,7 @@ impl App {
                 let _ = stop_rx.recv();
                 let _ = child.kill();
                 let _ = child.wait();
-                crate::chat::run_voice_wav(crate::chat::VOICE_BINARY, &in_wav, &out_wav)
+                crate::chat::run_voice_wav(&crate::chat::voice_binary(), &in_wav, &out_wav)
             })();
             match run {
                 Ok((transcript, reply, audio)) => {

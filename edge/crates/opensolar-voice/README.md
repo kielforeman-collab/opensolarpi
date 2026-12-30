@@ -1,7 +1,8 @@
 # opensolar-voice — on-device voice service (voice AI, offline-only)
 
 Wake word ("hey jarvis", configurable — openWakeWord's built-in
-hey_jarvis model, no custom training needed) → Whisper Tiny STT →
+hey_jarvis model, no custom training needed) → TinyASR STT
+(Telegram, Apache-2.0, embedded — no whisper-cli subprocess) →
 the hybrid brain (B1's deterministic classifier first, local Needle
 for what the classifier can't match) → a spoken reply (local Piper).
 **Voice is offline-only (Dec 2026):** the cloud brain, cloud TTS,
@@ -21,7 +22,7 @@ the removal note in §11/§12.
   plus `Nice=5` and `CPUWeight=10` so the daemon keeps priority under
   contention. There is deliberately no `MemoryHigh`: the 10% figure
   is a design target, and enforcing it would throttle legitimate
-  4 GB command bursts (~380 MB active). `opensolar` is put in group
+  command bursts (~261 MB active with TinyASR). `opensolar` is put in group
   `audio` so the service can open the mic. A mic-less Pi fails fast
   and stops after 3 tries (`StartLimitBurst=3`) — never a restart
   loop; plug in a mic and `systemctl start opensolarpi-voice`.
@@ -65,15 +66,7 @@ Needle is Cactus Compute's 14 MB function-calling model
 (Apache 2.0; weights at HuggingFace `Cactus-Compute/needle2`,
 code at `github.com/cactus-compute/needle` — now moved to
 `cactus-compute/cactus`). It runs as a short-lived subprocess per
-utterance (`needle --tools tools.json --prompt ...`), like Whisper
-and Piper: the model loads on wake and unloads after (plan §1).
-
-Needle is Cactus Compute's 14 MB function-calling model
-(Apache 2.0; weights at HuggingFace `Cactus-Compute/needle2`,
-code at `github.com/cactus-compute/needle` — now moved to
-`cactus-compute/cactus`). It runs as a short-lived subprocess per
-utterance (`needle --tools tools.json --prompt ...`), like Whisper
-and Piper: the model loads on wake and unloads after (plan §1).
+utterance (`needle --tools tools.json --prompt ...`), like Piper: the model loads on wake and unloads after (plan §1).
 
 **Why a hybrid, not pure Needle:** the bench
 (`tests/needle_bench.rs`, real model, Dec 7, 2026) shows raw Needle
@@ -127,40 +120,37 @@ audio payloads) so Home Assistant can use them: `describe`/`info`,
 audio chunks, WAV header stripped, real sample rate declared).
 The brain step stays in this crate; Wyoming is the glue that lets
 the same stages be reached from outside the voice service. It is a
-local TCP server only — transcribe is local Whisper, synthesize is
+local TCP server only — transcribe is local TinyASR, synthesize is
 local Piper, nothing leaves the Pi.
 
-## Installing the Whisper model (Phase C — tier pick)
+## Installing the voice runtime (first boot)
 
-The Pi image is built once for every board, so the Whisper model pick
-cannot happen at image-build time: it happens on first boot, from the
-board's actual RAM (plan §6). `opensolar-voice-models` (installed by
-the image as a oneshot service, and runnable by hand) reads
-`/proc/meminfo` and downloads the matching model from the whisper.cpp
-release into `/usr/share/opensolarpi/voice/models`:
-
-- total RAM < 6 GiB → `ggml-tiny.en.bin` (~42 MB, 4 GB tier)
-- total RAM >= 6 GiB → `ggml-base.en.bin` (~148 MB, 8 GB tier)
-
-The boundary is the same 6 GiB constant the service itself uses
-(`STT_RAM_BOUNDARY_BYTES` in `config.rs`), so the installed file is
-always the file the service picks at runtime; an explicit
-`stt.model` in voice.toml still wins over the RAM pick. The script is
-idempotent (a `.models-installed` stamp skips re-downloads) and, if
-the Pi is offline on first boot, warns and exits 0 without the stamp
-so the next boot retries — voice is optional and never blocks boot.
-`opensolarpi-voice --check` reports the installed model plainly.
-`install-pi.sh` runs the same script after a tarball install.
+`opensolar-voice-models` (oneshot in the image, run by
+`install-pi.sh`, runnable by hand) downloads with pinned SHA-256s:
+the TinyASR `en-ru-uk` pack + Silero VAD into
+`/usr/share/opensolarpi/voice/models`, Piper + the lessac voice,
+the Needle binary, and openWakeWord in a venv with the
+`opensolar-wake-detector` wrapper (the pip package is a library —
+the wrapper is what speaks the PCM-in / "detection"-out protocol
+`wake.rs` expects). It symlinks piper/needle/wake-detector into
+`/usr/local/bin`, is idempotent via a stamp file, and exits 0
+without the stamp when offline so the next boot retries — voice
+never blocks boot. `opensolarpi-voice --check` reports what is
+missing until it completes. One TinyASR pack serves every RAM
+tier; there is no tiny/base pick any more. Whisper remains
+available as a config fallback (`stt.engine = "whisper-cpp"`).
 
 ## Installing Needle (Pi image)
 
 The `needle` CLI binary is provided by the image, not bundled in
 the repo (like the wake/STT/TTS models). On the Pi it is the
 `linux-arm64` binary from the `Cactus-Compute/needle2` Hugging Face
-repo, installed as `/usr/share/opensolarpi/voice/needle` (the model
-is baked into the binary — no separate model file is needed at
-runtime). The service writes `needle-tools.json` (and its
-`needle-tools.idx` embedding cache) into the model dir itself from
+repo, installed by `opensolar-voice-models` into
+`/usr/share/opensolarpi/voice/bin/needle`, symlinked to
+`/usr/local/bin/needle` (the model is baked into the binary). The
+service writes `needle-tools.json` into
+`/var/lib/opensolarpi/voice/` (writable state, not the root-owned
+model dir) from
 an embedded constant at startup, so the tool set always matches the
 code. `--check` reports the binary, the tools file, and the engine.
 Without the binary, hybrid mode runs classifier-only and says so;
@@ -184,10 +174,11 @@ any model ever sees the transcript.
 
 ## Resource rule (plan §1)
 
-Only the wake-word detector stays resident (~52 MB). Whisper, Needle
-and Piper run as short-lived subprocesses per utterance and exit
-afterwards. STT model swaps by RAM: Whisper tiny below 6 GiB, base at
-or above (the 8 GB pick; the brain stays the hybrid in both tiers).
+The wake-word detector stays resident (~52 MB). TinyASR is
+embedded and loads lazily on first utterance, then stays resident
+in the listen process (~64 MB measured); Needle and Piper run as
+short-lived subprocesses per utterance. One TinyASR pack serves
+both RAM tiers.
 Needle's peak session RAM measured ~25 MB on the build VM (plan
 figure: ~43–46 MB including the Python interpreter; the CLI binary
 is leaner).
@@ -227,14 +218,14 @@ word = "hey jarvis"
 # model = "/usr/share/opensolarpi/voice/models/hey_open_solar.onnx"
 
 [stt]
-binary = "whisper-cli"
+engine = "tinyasr"   # tinyasr (default) | whisper-cpp (fallback)
 model_dir = "/usr/share/opensolarpi/voice/models"
 
 [tts]
-voice_model = "/usr/share/opensolarpi/voice/models/en_US-lessac-medium.onnx"
+voice_model = "/usr/share/opensolarpi/voice/voices/en_US-lessac-medium.onnx"
 
 [mcp]
-daemon_url = "http://127.0.0.1:18081"
+daemon_url = "http://127.0.0.1:8080"
 
 [brain]
 engine = "hybrid"   # hybrid | classifier | needle (pure, benching only)
@@ -257,7 +248,7 @@ not its own menu item, not something you navigate to:
   audio_base64?}` out — the reply audio is local Piper synthesis);
   typed questions go to `POST /api/v1/voice/text`. The bar polls
   `GET /api/v1/voice/status` to show whether the Pi's always-on
-  `opensolarpi-voice listen` process is running. Wake-word split,
+  `opensolarpi-voice` listen process is running. Wake-word split,
   stated plainly: the browser does NOT listen for "hey Jarvis" — it
   cannot cheaply run openWakeWord continuously. The Pi-side listen
   loop is the always-on listener; the browser bar is push-to-talk +
@@ -272,10 +263,13 @@ not its own menu item, not something you navigate to:
 
 ## What is NOT proven yet (honest gaps)
 
-- **Runtimes proven on x86 in the VM (Dec 7, 2026), not on a Pi:**
-  Whisper.cpp built from source (tiny model transcribed Piper speech
-  correctly), openWakeWord 0.4.0 running with the built-in hey_jarvis
-  model loading clean, Piper v1.2.0 with the lessac voice speaking.
+- **Runtimes proven on x86 in the VM, not on a Pi:** TinyASR
+  (vendored crate, en-ru-uk pack) transcribed Piper-synthesized
+  command phrases at 30–148 ms/utterance, 63 MiB RSS, vs Whisper
+  tiny 2.0–2.5 s / 242 MiB and base 4.0–4.7 s / 372 MiB on the same
+  clips (Dec 30, 2026; synthetic audio, not a real mic). ARM64 Pi
+  latency/RAM is unmeasured. openWakeWord 0.4.0 hey_jarvis loads;
+  Piper v1.2.0 lessac speaks.
   No mic on a Pi yet, so the full listen loop on hardware is still
   hardware-gated (Phase D is done; the Pi proof is not).
   Piper's active development is the OHF-Voice piper1-gpl fork
@@ -312,6 +306,6 @@ not its own menu item, not something you navigate to:
 
 Every command appends one JSON line (timestamp, transcript, intent,
 brain, needle confidence, reply) to the audit log
-(`service.audit_log`, default `/var/log/opensolarpi/voice-audit.jsonl`).
+(`service.audit_log`, default `/var/lib/opensolarpi/voice-audit.jsonl`).
 No audio is stored. The log rotates at 1 MiB, keeping the newest 500
 lines (`service.audit_log_max_bytes` / `service.audit_log_keep_lines`).

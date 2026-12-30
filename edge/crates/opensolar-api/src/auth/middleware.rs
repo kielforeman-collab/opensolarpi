@@ -108,6 +108,26 @@ pub async fn require_edge_auth(
     if state.auth.auth_disabled() || is_public_route(req.method(), req.uri().path()) {
         return next.run(req).await;
     }
+    // Loopback read-only telemetry: the voice service / MCP server /
+    // panel on this box read metrics without a provisioned token
+    // (panel root-of-trust: a local process is already inside the
+    // trust boundary). GET only, exact telemetry routes only —
+    // settings and every write stay token-gated. Direct TCP peer
+    // only; forwarded headers never count.
+    if peer.ip().is_loopback()
+        && *req.method() == Method::GET
+        && matches!(
+            req.uri().path(),
+            "/api/v1/metrics"
+                | "/api/v1/totals"
+                | "/api/v1/history"
+                | "/api/v1/forecast"
+                | "/api/v1/alerts/events"
+                | "/api/v1/sys/status"
+        )
+    {
+        return next.run(req).await;
+    }
     let presented = extract_token_from_headers(req.headers());
     // Device tokens are long-lived owner credentials: failed guesses get
     // the same exponential-backoff lockout as password login, per IP.

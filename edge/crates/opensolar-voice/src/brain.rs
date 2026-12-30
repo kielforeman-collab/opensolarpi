@@ -301,12 +301,17 @@ impl Brain for NeedleBrain {
             cmd.arg("--tool-index").arg(idx);
         }
         cmd.arg("--prompt").arg(transcript);
-        let out = cmd.output().map_err(|e| {
-            anyhow!(
-                "run needle `{}`: {e} (is Needle installed? see README)",
-                self.binary
-            )
-        })?;
+        let child = cmd
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| {
+                anyhow!(
+                    "run needle `{}`: {e} (is Needle installed? see README)",
+                    self.binary
+                )
+            })?;
+        let out = crate::wait_with_timeout(child, std::time::Duration::from_secs(30), "needle")?;
         let ms = start.elapsed().as_millis();
         if !out.status.success() {
             return Err(anyhow!(

@@ -1,0 +1,30 @@
+# Vendored from https://github.com/dkaraush/tinyasr at
+# c2e03f26442ab2e4b9e14c3919a85eede2f86d84 (2026-12-29), Apache-2.0
+# (see LICENSE + VENDOR.md). Vendored, not a git/crates.io dependency:
+# the git repo carries ~11 GB of model checkpoints and the crates.io
+# 0.1.0 publish predates the Apache-2.0 relicense (it is GPL-3.0).
+[package]
+name = "tinyasr"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "tinyasr is a lightweight speech recognition library and collection of quantized INT4 models bringing competitive, multilingual ASR accuracy at a tiny download size (~30-38 MiB per model) for 75 languages to every device — mobile, desktop, and browser (WebAssembly)."
+repository = "https://github.com/dkaraush/tinyasr"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = ["std"]
+std = []
+c-api = []
+
+[dependencies]
+
+[lints.rust]
+# Vendored upstream code: don't fail our -D warnings gates on it.
+warnings = "allow"
+
+[lints.clippy]
+all = "allow"

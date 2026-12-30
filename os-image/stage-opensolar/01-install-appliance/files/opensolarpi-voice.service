@@ -16,6 +16,7 @@ Type=simple
 User=opensolar
 Group=audio
 WorkingDirectory=/opt/opensolar/versions/current
+StateDirectory=opensolarpi opensolarpi/voice
 # voice.toml lives at /etc/opensolarpi/voice.toml when Kiel creates
 # one; a missing file is fine — built-in defaults apply.
 Environment=OPENSOLAR_VOICE_CONFIG=/etc/opensolarpi/voice.toml
@@ -27,7 +28,7 @@ RestartSec=10
 # 8 GB); systemd takes the percentage of physical RAM, so one unit
 # serves both tiers. There is deliberately no MemoryHigh: the 10%
 # figure is a design target, and enforcing it would throttle
-# legitimate 4 GB command bursts (~380 MB active). Voice is niced
+# legitimate command bursts (~261 MB active with TinyASR). Voice is niced
 # down and low CPU weight so the daemon keeps priority under
 # contention (plan §1).
 MemoryMax=20%

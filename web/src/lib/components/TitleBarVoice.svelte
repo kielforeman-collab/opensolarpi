@@ -30,6 +30,7 @@
 
   type ListenerState = 'unknown' | 'listening' | 'off' | 'unavailable';
 
+  let wakeWord = $state('hey jarvis');
   let listener = $state<ListenerState>('unknown');
   let statusLine = $state('Checking voice…');
   let statusTitle = $state('Asking the Pi whether its hey-Jarvis listener is running.');
@@ -45,7 +46,7 @@
     } else if (busy) {
       statusLine = 'Thinking…';
     } else if (listener === 'listening') {
-      statusLine = 'Listening for hey Jarvis';
+      statusLine = `Listening for ${wakeWord}`;
     } else if (listener === 'off') {
       statusLine = 'Listener off';
     } else if (listener === 'unavailable') {
@@ -63,8 +64,9 @@
     try {
       const s = await fetchVoiceStatus();
       listener = s.listening ? 'listening' : 'off';
+      if (s.wake_word) wakeWord = s.wake_word;
       statusTitle = s.listening
-        ? 'The Pi is listening for "hey Jarvis" right now.'
+        ? `The Pi is listening for "${wakeWord}" right now.`
         : 'The Pi wake-word listener is not running — the mic button still works for push-to-talk.';
     } catch (e) {
       // 401 (not signed in as Edge Admin) or daemon down: the bar

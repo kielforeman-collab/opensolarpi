@@ -76,7 +76,7 @@ command -v systemctl >/dev/null 2>&1 || die "systemd is required."
 log "Installing runtime dependencies (avahi-daemon, curl, ca-certificates, jq, udev)…"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq avahi-daemon ca-certificates curl jq udev
+apt-get install -y -qq avahi-daemon ca-certificates curl jq udev ffmpeg alsa-utils python3 python3-venv
 if [ "${WITH_MQTT}" -eq 1 ]; then
     log "Installing mosquitto (local MQTT broker)…"
     apt-get install -y -qq mosquitto
@@ -137,7 +137,7 @@ if [ "${FROM_SOURCE}" -eq 1 ]; then
     SRC="${WORKDIR}/src"
     git clone --depth 1 "https://github.com/${REPO}.git" "${SRC}"
     cd "${SRC}/web" && npm ci --no-audit --no-fund && npm run build && cd "${SRC}"
-    cargo build --release --locked --bin opensolarpi --bin oscli
+    cargo build --release --locked --bin opensolarpi --bin oscli --bin opensolarpi-voice --bin opensolarpi-mcp-server
     ./deploy/build-deb.sh "${VERSION:-0.1.2}" arm64 target/release
     DEB_FILE="$(ls "${SRC}"/dist/opensolarpi_*_arm64.deb | head -n1)"
     [ -f "${DEB_FILE}" ] || die "source build did not produce a .deb."
@@ -180,6 +180,15 @@ else
         /etc/systemd/system /etc/udev/rules.d /etc/avahi/services \
         /etc/systemd/journald.conf.d
     cp "${OTA_DIR}/opensolarpi" "${OTA_DIR}/oscli" "/opt/opensolar/versions/${VERSION}/"
+    # Voice binaries ride in the tarball too — copy them or the
+    # voice blocks below are dead code on a fresh install.
+    for f in opensolarpi-voice opensolarpi-mcp-server opensolar-voice-models; do
+        if [ -f "${OTA_DIR}/${f}" ]; then
+            cp "${OTA_DIR}/${f}" "/opt/opensolar/versions/${VERSION}/"
+            chmod +x "/opt/opensolar/versions/${VERSION}/${f}"
+            ln -sfn "/opt/opensolar/versions/current/${f}" "/usr/local/bin/${f}"
+        fi
+    done
     if [ -f "${OTA_DIR}/opensolar-sim" ]; then
         cp "${OTA_DIR}/opensolar-sim" "/opt/opensolar/versions/${VERSION}/"
         ln -sfn "/opt/opensolar/versions/${VERSION}/opensolar-sim" /usr/local/bin/opensolar-sim
@@ -299,15 +308,12 @@ if command -v tailscale >/dev/null 2>&1; then
     fi
 fi
 
-# --- Voice AI (Phase C): Whisper model for this board's RAM -----------------
-# The voice service picks its STT model from total RAM at runtime (tiny
-# < 6 GiB, base >= 6 GiB); the matching model file has to exist first.
+# --- Voice runtime (TinyASR/Piper/Needle/wake) ------------------------------
 # The first-boot script ships inside the version dir (staged there by
-# CI); run it now, best-effort — an offline Pi just gets the model on
-# the next boot / manual run, and voice stays unavailable until then
-# (`opensolarpi-voice --check` says so plainly).
+# CI); run it now, best-effort — an offline Pi retries on next boot /
+# manual run (`opensolarpi-voice --check` says what's missing).
 if [ -x /opt/opensolar/versions/current/opensolar-voice-models ]; then
-    log "Installing the Whisper model for this board's RAM (voice)…"
+    log "Installing the voice runtime (TinyASR, Piper, Needle, wake word)…"
     /opt/opensolar/versions/current/opensolar-voice-models || log "WARNING: voice model install did not complete — run 'sudo opensolar-voice-models --force' once the Pi is online."
     ln -sfn /opt/opensolar/versions/current/opensolar-voice-models /usr/local/bin/opensolar-voice-models 2>/dev/null || true
     ln -sfn /opt/opensolar/versions/current/opensolarpi-voice /usr/local/bin/opensolarpi-voice 2>/dev/null || true
@@ -341,6 +347,7 @@ Type=simple
 User=opensolar
 Group=audio
 WorkingDirectory=/opt/opensolar/versions/current
+StateDirectory=opensolarpi opensolarpi/voice
 # voice.toml lives at /etc/opensolarpi/voice.toml when you create one;
 # a missing file is fine — built-in defaults apply.
 Environment=OPENSOLAR_VOICE_CONFIG=/etc/opensolarpi/voice.toml
@@ -352,7 +359,7 @@ RestartSec=10
 # 8 GB); systemd takes the percentage of physical RAM, so one unit
 # serves both tiers. There is deliberately no MemoryHigh: the 10%
 # figure is a design target, and enforcing it would throttle
-# legitimate 4 GB command bursts (~380 MB active). Voice is niced
+# legitimate command bursts (~261 MB active with TinyASR). Voice is niced
 # down and low CPU weight so the daemon keeps priority under
 # contention (plan §1).
 MemoryMax=20%

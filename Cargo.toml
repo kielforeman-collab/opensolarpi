@@ -14,6 +14,7 @@ members = [
     "edge/crates/opensolar-api",
     "edge/crates/opensolar-mcp-server",
     "edge/crates/opensolar-voice",
+    "edge/crates/tinyasr",
     "simulators/opensolar-sim",
     "cli/oscli",
 ]

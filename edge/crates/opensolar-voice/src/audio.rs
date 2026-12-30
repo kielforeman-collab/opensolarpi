@@ -43,7 +43,9 @@ impl CommandAudioSource {
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            // Inherit stderr: a missing mic must say so in the
+            // journal, not die as a silent "audio source ended".
+            .stderr(Stdio::inherit())
             .spawn()
             .map_err(|e| anyhow!("spawn audio source `{command}`: {e}"))?;
         Ok(Self {

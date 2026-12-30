@@ -11,3 +11,7 @@ sudo
 udev
 chromium
 mosquitto
+ffmpeg
+alsa-utils
+python3
+python3-venv

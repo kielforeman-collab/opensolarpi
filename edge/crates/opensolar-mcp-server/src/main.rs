@@ -35,7 +35,7 @@ struct Args {
     #[arg(
         long,
         env = "OPENSOLAR_DAEMON_URL",
-        default_value = "http://127.0.0.1:18081"
+        default_value = "http://127.0.0.1:8080"
     )]
     daemon_url: String,
 }

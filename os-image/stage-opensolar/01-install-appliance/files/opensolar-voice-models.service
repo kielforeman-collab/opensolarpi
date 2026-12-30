@@ -1,5 +1,5 @@
 [Unit]
-Description=Install the Whisper model matching this board's RAM (one-shot)
+Description=Install the voice runtime: TinyASR/Piper/Needle/wake (one-shot)
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=!/usr/share/opensolarpi/voice/models/.models-installed

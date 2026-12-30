@@ -1687,6 +1687,7 @@ dependencies = [
  "chrono",
  "clap",
  "serde_json",
+ "tinyasr",
  "tokio",
 ]
 
@@ -2608,6 +2609,10 @@ checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
 
 [[package]]
 name = "tinystr"
