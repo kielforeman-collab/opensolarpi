@@ -1,82 +1,164 @@
 #!/usr/bin/env bash
-# OpenSolarPi voice — first-boot Whisper model install (voice AI Phase C).
+# OpenSolarPi voice — first-boot runtime install.
 #
-# The Pi image is built once for every board, so the Whisper model pick
-# cannot happen at image-build time: it happens here, on first boot, from
-# the board's actual RAM (plan §6):
-#
-#   total RAM < 6 GiB  -> ggml-tiny.en.bin  (~42 MB, 4 GB tier)
-#   total RAM >= 6 GiB -> ggml-base.en.bin  (~148 MB, 8 GB tier)
-#
-# The brain stays the same in both tiers (hybrid classifier + Needle) —
-# only the ears swap. This boundary (6 GiB) is the same constant the
-# voice service itself uses (`STT_RAM_BOUNDARY_BYTES` in
-# edge/crates/opensolar-voice/src/config.rs), so the file installed here
-# is always the file the service will pick at runtime.
+# The image ships the voice/MCP binaries but not the model/runtime
+# pieces (they are large and arch-specific). This oneshot downloads,
+# with pinned SHA-256s:
+#   * TinyASR en-ru-uk pack + Silero VAD (STT, embedded in the
+#     voice binary — no whisper-cli needed any more)
+#   * Piper + en_US-lessac-medium voice (TTS)
+#   * Needle linux-arm64 (brain; hybrid falls back to classifier
+#     without it)
+#   * openWakeWord in a venv + the opensolar-wake-detector wrapper
+#     (wake word; the pip package alone has no detector CLI)
+# and symlinks piper/needle/opensolar-wake-detector into
+# /usr/local/bin, where the voice service's defaults look.
 #
 # Usage: opensolar-voice-models [--force]
-#   --force  re-download even if the stamp file says models are installed.
-#   Env: OPENSOLAR_VOICE_MODEL_DIR (default /usr/share/opensolarpi/voice/models)
-#
-# Idempotent: writes a `.models-installed` stamp on success, so the
-# oneshot service that calls this runs once. If the download fails
-# (no network on first boot), it prints a loud warning and exits 0
-# WITHOUT the stamp, so the next boot retries — voice is optional and
-# must never block boot. `opensolarpi-voice --check` reports a missing
-# model plainly until the download succeeds.
+# Idempotent via a stamp file. Any download failure exits 0 WITHOUT
+# the stamp so the next boot retries — voice is optional and must
+# never block boot. `opensolarpi-voice --check` reports what is
+# missing until this completes.
 
-set -euo pipefail
+set -uo pipefail
 
 MODEL_DIR="${OPENSOLAR_VOICE_MODEL_DIR:-/usr/share/opensolarpi/voice/models}"
-STAMP="${MODEL_DIR}/.models-installed"
+VOICE_DIR="$(dirname "${MODEL_DIR}")"
+BIN_DIR="${VOICE_DIR}/bin"
+STAMP="${MODEL_DIR}/.models-installed-v2"
 FORCE=0
-
-if [ "${1:-}" = "--force" ]; then
-    FORCE=1
-fi
+[ "${1:-}" = "--force" ] && FORCE=1
 
 log() { echo "[voice-models] $*"; }
 warn() { echo "[voice-models] WARNING: $*" >&2; }
 
 if [ "${FORCE}" -eq 0 ] && [ -f "${STAMP}" ]; then
-    log "models already installed (${STAMP} present) — nothing to do."
+    log "voice runtime already installed (${STAMP} present)."
     exit 0
 fi
+command -v curl >/dev/null 2>&1 || { warn "curl missing — voice runtime unavailable"; exit 0; }
 
-# --- RAM pick (plan §6; 6 GiB boundary, same as the voice service) ---------
-MEM_KB="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)"
-if [ "${MEM_KB}" -eq 0 ]; then
-    warn "could not read MemTotal from /proc/meminfo — installing the small model."
-    MODEL="ggml-tiny.en.bin"
-elif [ "${MEM_KB}" -ge $((6 * 1024 * 1024)) ]; then
-    MODEL="ggml-base.en.bin"
-else
-    MODEL="ggml-tiny.en.bin"
+mkdir -p "${MODEL_DIR}" "${BIN_DIR}" "${VOICE_DIR}/voices" /var/lib/opensolarpi/voice
+fail=0
+
+# fetch <url> <dest> <sha256>
+fetch() {
+    if [ -s "$2" ] && [ "${FORCE}" -eq 0 ]; then return 0; fi
+    local tmp
+    tmp="$(mktemp "$(dirname "$2")/.fetch.XXXXXX")" || return 1
+    if ! curl -fsSL --retry 3 --retry-delay 5 -o "${tmp}" "$1"; then
+        warn "download failed: $1 (offline? will retry next boot)"
+        rm -f "${tmp}"; return 1
+    fi
+    if [ -n "$3" ] && ! echo "$3  ${tmp}" | sha256sum -c - >/dev/null 2>&1; then
+        warn "checksum mismatch for $2 — refusing to install"
+        rm -f "${tmp}"; return 1
+    fi
+    chmod 644 "${tmp}"; mv "${tmp}" "$2"
+}
+
+HF_TINYASR="https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models"
+# TinyASR pack (Apache-2.0) + VAD, gzipped upstream; store inflated.
+if [ ! -s "${MODEL_DIR}/en-ru-uk.tzf" ] || [ "${FORCE}" -eq 1 ]; then
+    fetch "${HF_TINYASR}/en-ru-uk.tzf.gz" "${MODEL_DIR}/en-ru-uk.tzf.gz" \
+        5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53 \
+        && gzip -dc "${MODEL_DIR}/en-ru-uk.tzf.gz" > "${MODEL_DIR}/en-ru-uk.tzf.tmp" \
+        && mv "${MODEL_DIR}/en-ru-uk.tzf.tmp" "${MODEL_DIR}/en-ru-uk.tzf" || fail=1
 fi
-TOTAL_GB="$(awk "BEGIN {printf \"%.1f\", ${MEM_KB} / 1024 / 1024}")"
-log "board RAM ${TOTAL_GB} GiB -> ${MODEL}"
+if [ ! -s "${MODEL_DIR}/silero_vad.onnx" ] || [ "${FORCE}" -eq 1 ]; then
+    fetch "${HF_TINYASR}/silero_vad.onnx.gz" "${MODEL_DIR}/silero_vad.onnx.gz" \
+        4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13 \
+        && gzip -dc "${MODEL_DIR}/silero_vad.onnx.gz" > "${MODEL_DIR}/silero_vad.onnx.tmp" \
+        && mv "${MODEL_DIR}/silero_vad.onnx.tmp" "${MODEL_DIR}/silero_vad.onnx" || fail=1
+fi
 
-URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${MODEL}"
-mkdir -p "${MODEL_DIR}"
+# Piper (arm64) + voice.
+case "$(uname -m)" in
+  aarch64|arm64) PIPER_ASSET="piper_arm64.tar.gz"
+                 PIPER_SHA="34b298f6b3e55b55e81f05c6157310f9ec4df3fdd3d73e4c85eb80e218c54d2c"
+                 NEEDLE_PATH="linux-arm64/needle"
+                 NEEDLE_SHA="6af0e3e75b28bdda7c325e5b609655a47eee72a9492a9f4d5a050f8cf163aff1" ;;
+  x86_64)        PIPER_ASSET="piper_amd64.tar.gz"
+                 PIPER_SHA="467c17935d2a22dcce9dc9e08ba07485e29be813097e7cf08c5627aa09d32e42"
+                 NEEDLE_PATH="linux-x86_64/needle"
+                 NEEDLE_SHA="a2df5d661606957d2ff0e8abd4af31ee2953e759ce84e8e5921b6e8d13bd0e16" ;;
+  *) warn "unsupported arch $(uname -m) for Piper/Needle prebuilts"; PIPER_ASSET=""; NEEDLE_PATH="" ;;
+esac
+if [ -n "${PIPER_ASSET}" ] && { [ ! -x "${BIN_DIR}/piper/piper" ] || [ "${FORCE}" -eq 1 ]; }; then
+    if fetch "https://github.com/rhasspy/piper/releases/download/v1.2.0/${PIPER_ASSET}" \
+             "${BIN_DIR}/piper.tar.gz" "${PIPER_SHA}"; then
+        mkdir -p "${BIN_DIR}/piper"
+        tar xzf "${BIN_DIR}/piper.tar.gz" -C "${BIN_DIR}/piper" --strip-components=1 \
+            || fail=1
+    else fail=1; fi
+fi
+fetch "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx" \
+      "${VOICE_DIR}/voices/en_US-lessac-medium.onnx" \
+      5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f || fail=1
+fetch "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json" \
+      "${VOICE_DIR}/voices/en_US-lessac-medium.onnx.json" "" || fail=1
 
-# --- Download (needs network; first boot may not have it yet) --------------
-if ! command -v curl >/dev/null 2>&1; then
-    warn "curl is not installed — cannot download ${MODEL}. Voice STT will stay unavailable until curl exists and this runs again."
+# Needle.
+if [ -n "${NEEDLE_PATH}" ]; then
+    fetch "https://huggingface.co/Cactus-Compute/needle2/resolve/main/${NEEDLE_PATH}" \
+          "${BIN_DIR}/needle" "${NEEDLE_SHA}" && chmod +x "${BIN_DIR}/needle" || fail=1
+fi
+
+# openWakeWord venv + detector wrapper.
+VENV="${VOICE_DIR}/venv"
+if [ ! -x "${VENV}/bin/python" ]; then
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -m venv "${VENV}" 2>/dev/null || fail=1
+    else
+        warn "python3 missing — wake word unavailable"; fail=1
+    fi
+fi
+if [ -x "${VENV}/bin/python" ]; then
+    "${VENV}/bin/pip" install -q "openwakeword==0.4.0" || fail=1
+    # Wrapper: PCM stdin -> "detection" stdout (see wake.rs protocol).
+    # Source of truth is tools/opensolar-wake-detector.py in the repo;
+    # this embedded copy keeps the oneshot self-contained.
+    cat > "${BIN_DIR}/opensolar-wake-detector" <<PYEOF
+#!${VENV}/bin/python
+import argparse, sys
+import numpy as np
+ap = argparse.ArgumentParser()
+ap.add_argument("--model", default=None)
+ap.add_argument("--threshold", type=float, default=0.5)
+args = ap.parse_args()
+import openwakeword
+from openwakeword.model import Model
+path = args.model or openwakeword.models["hey_jarvis"]["model_path"]
+model = Model(wakeword_model_paths=[path])
+chunk = 1280 * 2
+buf = b""
+while True:
+    data = sys.stdin.buffer.read(chunk - len(buf))
+    if not data:
+        break
+    buf += data
+    if len(buf) < chunk:
+        continue
+    frame = np.frombuffer(buf[:chunk], dtype=np.int16)
+    buf = buf[chunk:]
+    scores = model.predict(frame)
+    if scores and max(scores.values()) >= args.threshold:
+        print("detection", flush=True)
+        break
+PYEOF
+    chmod +x "${BIN_DIR}/opensolar-wake-detector"
+fi
+
+# PATH links the voice defaults expect.
+[ -x "${BIN_DIR}/piper/piper" ] && ln -sfn "${BIN_DIR}/piper/piper" /usr/local/bin/piper
+[ -x "${BIN_DIR}/needle" ] && ln -sfn "${BIN_DIR}/needle" /usr/local/bin/needle
+[ -x "${BIN_DIR}/opensolar-wake-detector" ] && \
+    ln -sfn "${BIN_DIR}/opensolar-wake-detector" /usr/local/bin/opensolar-wake-detector
+chown -R opensolar:opensolar /var/lib/opensolarpi 2>/dev/null || true
+
+if [ "${fail}" -ne 0 ]; then
+    warn "voice runtime install incomplete — will retry next boot (or: sudo opensolar-voice-models --force)"
     exit 0
 fi
-
-TMP="$(mktemp "${MODEL_DIR}/.${MODEL}.tmp.XXXXXX")"
-trap 'rm -f "${TMP}"' EXIT
-if ! curl -fsSL --retry 3 --retry-delay 5 -o "${TMP}" "${URL}"; then
-    warn "download of ${MODEL} failed (offline?). Will retry on next boot. Voice STT stays unavailable; run 'sudo opensolar-voice-models --force' once the Pi is online."
-    exit 0
-fi
-if [ ! -s "${TMP}" ]; then
-    warn "downloaded ${MODEL} is empty — not installing. Will retry on next boot."
-    exit 0
-fi
-mv "${TMP}" "${MODEL_DIR}/${MODEL}"
-chmod 644 "${MODEL_DIR}/${MODEL}"
-echo "${MODEL} $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${STAMP}"
-log "installed ${MODEL} ($(du -h "${MODEL_DIR}/${MODEL}" | cut -f1)) in ${MODEL_DIR}"
-log "verify with: opensolarpi-voice --check"
+echo "tinyasr en-ru-uk $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${STAMP}"
+log "voice runtime installed in ${VOICE_DIR}; verify: opensolarpi-voice --check"

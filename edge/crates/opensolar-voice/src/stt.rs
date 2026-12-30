@@ -1,25 +1,146 @@
-//! Speech-to-text engines (plan §3).
+//! Speech-to-text engines.
 //!
-//! B1 uses Whisper `tiny.en` via whisper.cpp (option V1, the 4 GB pick).
-//! The engine runs as a short-lived subprocess per utterance and exits
-//! afterwards — nothing sits in RAM "just in case" (plan §1). The model
-//! file is picked by detected RAM (config): tiny below 6 GiB, base above
-//! (the 8 GB pick; Phase C wires the installer to the same rule).
+//! Default: Telegram's TinyASR (vendored `tinyasr` crate, Apache-2.0),
+//! embedded in-process — no subprocess, no whisper-cli to install.
+//! One INT4 pack (`en-ru-uk.tzf`, 31.9 MiB gzipped) serves every RAM
+//! tier; measured Dec 2026 on x86: model load ~0.75 s, 30-150 ms per
+//! command utterance, ~63 MiB RSS (Whisper tiny/base via whisper.cpp
+//! were 2.0-2.5 s / 242 MiB and 4.0-4.7 s / 372 MiB on the same
+//! phrases, load included). The model loads lazily on first use and
+//! stays resident in the listen process (~63 MiB, inside the plan's
+//! budget); one-shot modes pay the load per turn and exit.
 //!
-//! No whisper.cpp binary or model file is bundled in this repo: the
-//! installer / Pi image provides them. If either is missing, `transcribe`
-//! fails with a plain error naming what is missing — it never pretends
-//! to have heard something.
+//! Fallback: Whisper via whisper.cpp subprocess (`stt.engine =
+//! "whisper-cpp"`), kept for boards where TinyASR misbehaves. Its
+//! model is still RAM-picked (tiny below 6 GiB, base above).
+//!
+//! No model file is bundled in this repo: opensolar-voice-models
+//! installs them. A missing file fails with a plain error naming
+//! what is missing — the engine never pretends to have heard
+//! something.
 
 use anyhow::{anyhow, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+
+use crate::config::VoiceConfig;
 
 /// A speech-to-text engine: PCM in, transcript out.
 pub trait SttEngine: Send + Sync {
     fn transcribe(&self, pcm_16k_mono: &[i16]) -> Result<String>;
     /// Human-readable engine description for logs / `--check`.
     fn describe(&self) -> String;
+}
+
+/// Command phrases TinyASR's beam search is biased toward (its
+/// context-phrase hotwords). The fixed command list is exactly the
+/// vocabulary that matters; biasing is what keeps "panels" from
+/// becoming "powers" on short utterances.
+pub const COMMAND_PHRASES: &[&str] = &[
+    "how much solar right now",
+    "how much solar am I making",
+    "tell me the current solar charge rate",
+    "what's the battery at",
+    "how full is the battery",
+    "what is the state of charge",
+    "what's the total load",
+    "what is the load right now",
+    "is the generator running",
+    "how much solar today",
+    "how much did we use today",
+    "any alerts",
+    "show power flow",
+    "show the battery page",
+    "how's the system",
+    "how much power are the panels producing",
+];
+
+/// TinyASR embedded: lazy model load, then full-context decode of
+/// each utterance with command-phrase biasing.
+pub struct TinyAsrEngine {
+    pub model: PathBuf,
+    pub vad_model: PathBuf,
+    pub language: String,
+    pub threads: usize,
+    loaded: Mutex<Option<tinyasr::Models>>,
+}
+
+impl TinyAsrEngine {
+    pub fn new(model: &Path, vad_model: &Path, language: &str, threads: usize) -> Self {
+        Self {
+            model: model.to_path_buf(),
+            vad_model: vad_model.to_path_buf(),
+            language: language.to_string(),
+            threads: threads.max(1),
+            loaded: Mutex::new(None),
+        }
+    }
+
+    fn ensure_loaded(&self) -> Result<std::sync::MutexGuard<'_, Option<tinyasr::Models>>> {
+        let mut guard = self.loaded.lock().unwrap();
+        if guard.is_none() {
+            for f in [&self.model, &self.vad_model] {
+                if !f.exists() {
+                    return Err(anyhow!(
+                        "TinyASR model file not found: {} (run opensolar-voice-models, or point stt.model/stt.vad_model at one)",
+                        f.display()
+                    ));
+                }
+            }
+            let mut models = tinyasr::Models::load_file(&self.model, &self.vad_model)
+                .map_err(|e| anyhow!("load TinyASR model {}: {e}", self.model.display()))?;
+            models.set_threads(self.threads);
+            *guard = Some(models);
+        }
+        Ok(guard)
+    }
+}
+
+impl SttEngine for TinyAsrEngine {
+    fn transcribe(&self, pcm: &[i16]) -> Result<String> {
+        let guard = self.ensure_loaded()?;
+        let models = guard.as_ref().unwrap();
+        let audio: Vec<f32> = pcm.iter().map(|&s| s as f32 / 32768.0).collect();
+        let mut tr = tinyasr::Transcription::new(models, &self.language, tinyasr::DEFAULT_BEAM)
+            .map_err(|e| anyhow!("TinyASR: {e}"))?;
+        tr.set_context_phrases(COMMAND_PHRASES, 0.0);
+        tr.push(&audio);
+        tr.finish();
+        let words: Vec<String> = tr
+            .flat_map(|piece| piece.into_iter().map(|w| w.text))
+            .collect();
+        Ok(words.join(" ").trim().to_string())
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "tinyasr {} lang {} (vad {})",
+            self.model.display(),
+            self.language,
+            self.vad_model.display()
+        )
+    }
+}
+
+/// Build the configured STT engine. Unknown engine names fail plainly
+/// instead of silently picking one.
+pub fn make_stt(config: &VoiceConfig) -> Result<Box<dyn SttEngine>> {
+    match config.stt_engine.as_str() {
+        "tinyasr" => Ok(Box::new(TinyAsrEngine::new(
+            &config.resolved_stt_model(),
+            &config.resolved_stt_vad_model(),
+            &config.stt_language,
+            config.stt_threads,
+        ))),
+        "whisper-cpp" => Ok(Box::new(WhisperCppEngine::new(
+            &config.stt_binary,
+            &config.resolved_stt_model(),
+        ))),
+        other => Err(anyhow!(
+            "unknown stt engine {other:?} (want tinyasr or whisper-cpp)"
+        )),
+    }
 }
 
 /// Whisper.cpp via its CLI (`whisper-cli -m <model> -f <wav> --output-txt`).
@@ -56,13 +177,17 @@ impl SttEngine for WhisperCppEngine {
             .arg(&wav_path)
             .arg("--output-txt")
             .arg("-np") // no progress chatter on stdout
-            .output()
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .map_err(|e| {
                 anyhow!(
                     "run whisper.cpp `{}`: {e} (is whisper.cpp installed?)",
                     self.binary
                 )
             })?;
+        let out =
+            crate::wait_with_timeout(out, std::time::Duration::from_secs(120), "whisper.cpp")?;
         // --output-txt writes utterance.wav.txt next to the wav; -np
         // suppresses the transcript on stdout, so the .txt file is the
         // only copy — read it BEFORE the temp dir is removed.
@@ -125,6 +250,29 @@ mod tests {
             WhisperCppEngine::new("whisper-cli", Path::new("/nonexistent/ggml-tiny.en.bin"));
         let err = engine.transcribe(&[0i16; 160]).unwrap_err();
         assert!(err.to_string().contains("not found"), "{err}");
+    }
+
+    #[test]
+    fn tinyasr_missing_model_fails_plainly() {
+        let engine = TinyAsrEngine::new(
+            Path::new("/nonexistent/en-ru-uk.tzf"),
+            Path::new("/nonexistent/silero_vad.onnx"),
+            "en",
+            4,
+        );
+        let err = engine.transcribe(&[0i16; 160]).unwrap_err();
+        assert!(err.to_string().contains("not found"), "{err}");
+    }
+
+    #[test]
+    fn make_stt_rejects_unknown_engine() {
+        let mut cfg = VoiceConfig {
+            stt_engine: "bogus".to_string(),
+            ..VoiceConfig::default()
+        };
+        assert!(make_stt(&cfg).is_err());
+        cfg.stt_engine = "tinyasr".to_string();
+        assert!(make_stt(&cfg).unwrap().describe().contains("tinyasr"));
     }
 
     #[test]

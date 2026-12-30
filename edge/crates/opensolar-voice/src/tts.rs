@@ -63,7 +63,7 @@ impl WavSynth for PiperEngine {
         child.stdin.as_mut().unwrap().write_all(text.as_bytes())?;
         // Close stdin so Piper sees end-of-input.
         drop(child.stdin.take());
-        let out = child.wait_with_output()?;
+        let out = crate::wait_with_timeout(child, std::time::Duration::from_secs(30), "piper")?;
         if !out.status.success() {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(anyhow!(
@@ -94,7 +94,12 @@ impl TtsEngine for PiperEngine {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status();
+            .spawn()
+            .and_then(|child| {
+                crate::wait_with_timeout(child, std::time::Duration::from_secs(30), "audio player")
+                    .map(|out| out.status)
+                    .map_err(|e| std::io::Error::other(e.to_string()))
+            });
         let _ = std::fs::remove_dir_all(&dir);
         match play {
             Ok(s) if s.success() => Ok(()),

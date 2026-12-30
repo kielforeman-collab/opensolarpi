@@ -5,7 +5,7 @@
 //! egress anywhere in this path: a turn shells out to the local
 //! `opensolarpi-voice` binary, which itself only reads the local MCP
 //! server and the daemon's own GET endpoints (local Needle, local
-//! Whisper, local Piper — see `edge/crates/opensolar-voice`).
+//! TinyASR, local Piper — see `edge/crates/opensolar-voice`).
 //!
 //! Routes — all admin-gated by the auth middleware, like every other
 //! `/api/v1/*` route (none of these is in `is_public_route`):
@@ -51,16 +51,39 @@ const MAX_TURN_BYTES: usize = 5 * 1024 * 1024;
 /// Max typed question: the classifier + Needle answer one question,
 /// not an essay.
 const MAX_TEXT_CHARS: usize = 1_000;
-/// A turn runs local Whisper (the base model on a Pi can take ~30 s
-/// for a long utterance) plus Needle and Piper; 120 s fails closed
-/// rather than hanging the browser's fetch.
+/// A turn runs local TinyASR plus Needle and Piper; 120 s fails
+/// closed rather than hanging the browser's fetch.
 const TURN_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Voice binary: env override for installs that keep it outside
 /// PATH, else the binary name (resolved via PATH — the Pi image
 /// installs it alongside the daemon).
 fn voice_binary() -> String {
-    std::env::var("OPENSOLAR_VOICE_BINARY").unwrap_or_else(|_| "opensolarpi-voice".to_string())
+    if let Ok(b) = std::env::var("OPENSOLAR_VOICE_BINARY") {
+        if !b.is_empty() {
+            return b;
+        }
+    }
+    // Installed layout first (the version dir is not on PATH), then
+    // the bare name for dev installs.
+    let installed = "/opt/opensolar/versions/current/opensolarpi-voice";
+    if std::path::Path::new(installed).exists() {
+        return installed.to_string();
+    }
+    "opensolarpi-voice".to_string()
+}
+
+/// Args every daemon-spawned turn gets: the same voice.toml the
+/// systemd listener reads, when one exists — otherwise web turns
+/// silently ran built-in defaults while the listener used the file.
+fn config_args() -> Vec<String> {
+    let path = std::env::var("OPENSOLAR_VOICE_CONFIG")
+        .unwrap_or_else(|_| "/etc/opensolarpi/voice.toml".to_string());
+    if std::path::Path::new(&path).exists() {
+        vec!["--config".to_string(), path]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Audit-log path for `GET /api/v1/voice/status`: env override for
@@ -68,7 +91,7 @@ fn voice_binary() -> String {
 fn audit_log_path() -> PathBuf {
     std::env::var("OPENSOLAR_VOICE_AUDIT_LOG")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/var/log/opensolarpi/voice-audit.jsonl"))
+        .unwrap_or_else(|_| PathBuf::from("/var/lib/opensolarpi/voice-audit.jsonl"))
 }
 
 /// Run the voice binary once with the given args. Returns
@@ -105,11 +128,10 @@ async fn run_voice_once(binary: &str, args: &[String]) -> Result<(String, String
     Ok((stdout, stderr))
 }
 
-/// Run the voice binary with `--audio-out`, falling back to a
-/// text-only run when no Piper voice model is installed (the turn
-/// itself worked — only the reply audio is missing — so the question
-/// the user already asked still gets answered). Returns
-/// `(stdout, stderr, audio_base64)`.
+/// Run the voice binary with `--audio-out`. The binary prints the
+/// text reply and treats reply audio as best-effort, so a Piper
+/// failure still returns the answer (audio_base64 = None) and the
+/// turn never runs twice. Returns `(stdout, stderr, audio_base64)`.
 async fn run_voice_with_audio(
     binary: &str,
     base_args: Vec<String>,
@@ -118,20 +140,13 @@ async fn run_voice_with_audio(
     let mut with_audio = base_args.clone();
     with_audio.push("--audio-out".to_string());
     with_audio.push(out_wav.to_string_lossy().into_owned());
-    match run_voice_once(binary, &with_audio).await {
-        Ok((stdout, stderr)) => {
-            let audio = tokio::fs::read(out_wav).await.ok().map(|b| B64.encode(b));
-            Ok((stdout, stderr, audio))
-        }
-        Err(e) if e.contains("no Piper voice model") => {
-            let (stdout, stderr) = run_voice_once(binary, &base_args).await?;
-            Ok((stdout, stderr, None))
-        }
-        Err(e) => Err(e),
-    }
+    let (stdout, stderr) = run_voice_once(binary, &with_audio).await?;
+    let audio = tokio::fs::read(out_wav).await.ok().map(|b| B64.encode(b));
+    Ok((stdout, stderr, audio))
 }
 
-/// Whether a `opensolarpi-voice listen` process is running right now
+/// Whether an `opensolarpi-voice` listen process is running now
+/// (listen is the no-args default; one-shot modes carry flags)
 /// (the always-on wake-word listener). Linux-only: scans
 /// `/proc/*/cmdline`; anywhere else, or when `/proc` is unreadable,
 /// reports not listening rather than failing the status call.
@@ -148,7 +163,16 @@ fn listen_process_running() -> bool {
             .filter_map(|p| std::str::from_utf8(p).ok())
             .filter(|p| !p.is_empty())
             .collect();
-        args.iter().any(|a| a.contains("opensolarpi-voice")) && args.contains(&"listen")
+        let is_voice = args
+            .first()
+            .is_some_and(|a| a.rsplit('/').next() == Some("opensolarpi-voice"));
+        let one_shot = args.iter().any(|a| {
+            matches!(
+                *a,
+                "--text" | "--wav" | "--check" | "--wyoming-serve" | "--print-config"
+            )
+        });
+        is_voice && !one_shot
     })
 }
 
@@ -225,11 +249,12 @@ pub async fn post_voice_turn(State(state): State<Arc<SharedState>>, body: Bytes)
             .into_response();
     }
     let binary = voice_binary();
-    let base_args = vec![
+    let mut base_args = config_args();
+    base_args.extend([
         "--no-tts".to_string(),
         "--wav".to_string(),
         in_wav.to_string_lossy().into_owned(),
-    ];
+    ]);
     let result = run_voice_with_audio(&binary, base_args, &out_wav).await;
     let _ = tokio::fs::remove_dir_all(&dir).await;
     match result {
@@ -290,7 +315,8 @@ pub async fn post_voice_text(
             .into_response();
     }
     let binary = voice_binary();
-    let base_args = vec!["--no-tts".to_string(), "--text".to_string(), text.clone()];
+    let mut base_args = config_args();
+    base_args.extend(["--no-tts".to_string(), "--text".to_string(), text.clone()]);
     let result = run_voice_with_audio(&binary, base_args, &out_wav).await;
     let _ = tokio::fs::remove_dir_all(&dir).await;
     match result {
@@ -310,6 +336,33 @@ pub async fn post_voice_text(
     }
 }
 
+/// Wake word from voice.toml (`[wake] word = "..."`), else default.
+fn configured_wake_word() -> String {
+    let path = std::env::var("OPENSOLAR_VOICE_CONFIG")
+        .unwrap_or_else(|_| "/etc/opensolarpi/voice.toml".to_string());
+    if let Ok(text) = std::fs::read_to_string(path) {
+        let mut in_wake = false;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with('[') {
+                in_wake = line == "[wake]";
+                continue;
+            }
+            if in_wake {
+                if let Some(v) = line.strip_prefix("word") {
+                    if let Some(v) = v.trim().strip_prefix('=') {
+                        let v = v.trim().trim_matches('"');
+                        if !v.is_empty() {
+                            return v.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    "hey jarvis".to_string()
+}
+
 pub async fn get_voice_status() -> Response {
     // Phase 1.2: /proc scan + audit tail off the async worker.
     let (listening, last) =
@@ -318,7 +371,7 @@ pub async fn get_voice_status() -> Response {
             .unwrap_or((false, serde_json::Value::Null));
     Json(json!({
         "listening": listening,
-        "wake_word": "hey jarvis",
+        "wake_word": configured_wake_word(),
         "offline_only": true,
         "last": last,
     }))

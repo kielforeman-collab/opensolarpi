@@ -1,7 +1,7 @@
 //! `opensolarpi-voice` — on-device voice service (voice AI Phase D).
 //!
 //! Modes:
-//! * `listen` (default): mic → wake word → capture → Whisper → hybrid
+//! * `listen` (default): mic → wake word → capture → TinyASR → hybrid
 //!   brain (classifier first, local Needle for novel phrasing) →
 //!   read-only MCP tools → spoken reply (local Piper), on repeat.
 //! * `--text "..."`: handle one transcript with no audio at all (proof /
@@ -27,7 +27,7 @@ use opensolar_voice::brain::{ensure_needle_tools, ClassifierBrain, HybridBrain, 
 use opensolar_voice::config::VoiceConfig;
 use opensolar_voice::mcp::McpClient;
 use opensolar_voice::pipeline::{CheckReport, VoiceService};
-use opensolar_voice::stt::{SttEngine, StubStt, WhisperCppEngine};
+use opensolar_voice::stt::{make_stt, StubStt};
 use opensolar_voice::tts::{LogTts, PiperEngine, TtsEngine, WavSynth};
 use opensolar_voice::wake::{ImmediateDetector, OpenWakeWordDetector, WakeWordDetector};
 use opensolar_voice::wyoming::WyomingServer;
@@ -46,7 +46,7 @@ struct Args {
     #[arg(long)]
     wake_word: Option<String>,
 
-    /// Whisper model file (also OPENSOLAR_VOICE_STT_MODEL).
+    /// STT model file (also OPENSOLAR_VOICE_STT_MODEL).
     #[arg(long)]
     stt_model: Option<PathBuf>,
 
@@ -135,7 +135,12 @@ async fn main() -> Result<()> {
         config.brain_confidence_threshold = c;
     }
     if args.print_config {
-        println!("{config:#?}");
+        // Never dump the daemon token to stdout/logs.
+        let mut shown = config.clone();
+        if shown.daemon_token.is_some() {
+            shown.daemon_token = Some("<redacted>".to_string());
+        }
+        println!("{shown:#?}");
         return Ok(());
     }
 
@@ -169,7 +174,7 @@ async fn main() -> Result<()> {
     // MCP server and the brain only for the listen path, so this
     // returns before either is built.
     if let Some(addr) = &args.wyoming_serve {
-        let stt = WhisperCppEngine::new(&config.stt_binary, &config.resolved_stt_model());
+        let stt = make_stt(&config)?;
         // Wyoming serve needs a real voice: explicit model wins,
         // otherwise the installed default voice (Phase D), else fail
         // plainly instead of serving silent TTS.
@@ -189,7 +194,7 @@ async fn main() -> Result<()> {
             "voice: wyoming server on {addr} (STT: {}; TTS: piper)",
             stt.describe()
         );
-        WyomingServer::new(Arc::new(stt), synth).serve_on(listener)?;
+        WyomingServer::new(Arc::from(stt), synth).serve_on(listener)?;
         return Ok(());
     }
 
@@ -277,37 +282,49 @@ async fn main() -> Result<()> {
         let mut svc = VoiceService::new(&config, mcp, brain.as_ref(), &stub, tts);
         let outcome = svc.handle_text(text).await?;
         eprintln!("voice: [LOCAL] brain {}", outcome.brain);
-        if let Some(path) = &args.audio_out {
-            write_reply_wav(&config, &outcome.reply, path)?;
-        }
         println!("{}", outcome.reply);
+        if let Some(path) = &args.audio_out {
+            // Audio is best-effort: the text reply already printed,
+            // a Piper failure must not turn the turn into an error.
+            if let Err(e) = write_reply_wav(&config, &outcome.reply, path) {
+                eprintln!("voice: reply audio unavailable: {e}");
+            }
+        }
         return Ok(());
     }
 
     // --wav mode: transcribe one file, then handle it.
     if let Some(wav) = &args.wav {
         let pcm = WavFileSource::read_all(wav)?;
-        let stt = WhisperCppEngine::new(&config.stt_binary, &config.resolved_stt_model());
+        let stt = make_stt(&config)?;
         let transcript = stt.transcribe(&pcm)?;
         eprintln!("voice: transcribed: {transcript}");
-        let mut svc = VoiceService::new(&config, mcp, brain.as_ref(), &stt, tts);
+        let mut svc = VoiceService::new(&config, mcp, brain.as_ref(), stt.as_ref(), tts);
         let outcome = svc.handle_text(&transcript).await?;
-        if let Some(path) = &args.audio_out {
-            write_reply_wav(&config, &outcome.reply, path)?;
-        }
         println!("{}", outcome.reply);
+        if let Some(path) = &args.audio_out {
+            if let Err(e) = write_reply_wav(&config, &outcome.reply, path) {
+                eprintln!("voice: reply audio unavailable: {e}");
+            }
+        }
         return Ok(());
     }
 
     // listen mode: the real loop.
-    let stt = WhisperCppEngine::new(&config.stt_binary, &config.resolved_stt_model());
-    let mut svc = VoiceService::new(&config, mcp, brain.as_ref(), &stt, tts);
+    let stt = make_stt(&config)?;
+    let mut svc = VoiceService::new(&config, mcp, brain.as_ref(), stt.as_ref(), tts);
     let mut wake = OpenWakeWordDetector {
         command: config.wake_command.clone(),
         args: config.wake_args.clone(),
         model: config.wake_model.clone(),
         wake_word: config.wake_word.clone(),
     };
+    if config.wake_word != "hey jarvis" && config.wake_model.is_none() {
+        eprintln!(
+            "voice: wake word {:?} has no wake.model — the detector's built-in hey_jarvis model will be used; set wake.model to a trained model for a custom word",
+            config.wake_word
+        );
+    }
     eprintln!(
         "voice: listening for {:?} ({}; {})",
         config.wake_word,

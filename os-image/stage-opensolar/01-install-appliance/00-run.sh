@@ -47,9 +47,8 @@ fi
 # Voice AI (Phase C): the voice service + read-only MCP server ride in
 # the same version dir as the daemon. They are staged by CI from the
 # same ARM64 build; fail loudly if absent so an image never ships a
-# voice stack with no binaries (the Whisper model itself is installed
-# on first boot by opensolar-voice-models, below — the image is built
-# once for every board, so the RAM pick cannot happen here).
+# voice stack with no binaries (models/runtime are installed on
+# first boot by opensolar-voice-models, below).
 for f in files/dist/opensolarpi-voice files/dist/opensolarpi-mcp-server; do
     if [ ! -e "${f}" ]; then
         echo "ERROR: ${f} missing — stage the cross-built arm64 voice binaries into files/dist/ first (see .github/workflows/ci-and-release.yml)." >&2
@@ -57,6 +56,12 @@ for f in files/dist/opensolarpi-voice files/dist/opensolarpi-mcp-server; do
     fi
 done
 cp -a files/dist/opensolarpi-voice files/dist/opensolarpi-mcp-server "${ROOTFS_DIR}/opt/opensolar/versions/${VERSION}/"
+# PATH symlinks: the voice service spawns the MCP server by bare
+# name and the daemon spawns the voice binary — the version dir is
+# not on PATH, so without these voice dies at its first spawn.
+mkdir -p "${ROOTFS_DIR}/usr/local/bin"
+ln -sfn /opt/opensolar/versions/current/opensolarpi-voice "${ROOTFS_DIR}/usr/local/bin/opensolarpi-voice"
+ln -sfn /opt/opensolar/versions/current/opensolarpi-mcp-server "${ROOTFS_DIR}/usr/local/bin/opensolarpi-mcp-server"
 # The model script also ships inside the version dir (the OTA tarball is
 # files/dist tarred up), so install-pi.sh can run it after a tarball
 # install on a Pi that was not flashed from the image.
@@ -111,12 +116,11 @@ install -m 755 files/opensolar-ota-watchdog.sh "${ROOTFS_DIR}/usr/local/bin/open
 install -m 755 files/opensolar-softap.sh "${ROOTFS_DIR}/usr/local/bin/opensolar-softap.sh"
 install -m 755 files/opensolar-kiosk.sh "${ROOTFS_DIR}/usr/local/bin/opensolar-kiosk.sh"
 install -m 755 files/opensolar-tailscale-operator.sh "${ROOTFS_DIR}/usr/local/bin/opensolar-tailscale-operator.sh"
-# Voice AI (Phase C): first-boot Whisper model install — the model file
-# matching the board's RAM (tiny < 6 GiB, base >= 6 GiB). The model dir
-# is created here; the download itself runs once at first boot via the
-# oneshot unit below, so an offline first boot does not block anything.
+# Voice: first-boot runtime install (TinyASR pack, Piper, Needle,
+# openWakeWord venv). Dirs created here; downloads run once at
+# first boot via the oneshot unit below.
 install -m 755 files/opensolar-voice-models "${ROOTFS_DIR}/usr/local/bin/opensolar-voice-models"
-install -d "${ROOTFS_DIR}/usr/share/opensolarpi/voice/models"
+install -d "${ROOTFS_DIR}/usr/share/opensolarpi/voice/models" "${ROOTFS_DIR}/usr/share/opensolarpi/voice/voices" "${ROOTFS_DIR}/var/lib/opensolarpi/voice"
 
 install -m 644 files/opensolar-ota-watchdog.service "${ROOTFS_DIR}/etc/systemd/system/opensolar-ota-watchdog.service"
 install -m 644 files/opensolar-softap.service "${ROOTFS_DIR}/etc/systemd/system/opensolar-softap.service"
@@ -177,9 +181,8 @@ systemctl enable opensolar-softap.service
 # the daemon falls back to the user's HDMI preference once claimed, and
 # opensolar-kiosk.sh exits unless the mode file says `kiosk`.
 systemctl enable opensolar-kiosk.service
-# Voice AI (Phase C): install the Whisper model for this board's RAM on
-# first boot (tiny < 6 GiB, base >= 6 GiB). The script exits 0 with a
-# warning when offline, so an offline first boot still boots fine.
+# Voice: install the runtime pieces on first boot. The script
+# exits 0 with a warning when offline, so boot never blocks.
 systemctl enable opensolar-voice-models.service
 # Voice AI (Phase D): the voice service itself (capped at 20% of RAM
 # by its unit). It starts after the daemon and the model install; a

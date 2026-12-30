@@ -15,23 +15,47 @@
 //!   a voice model is installed, and the turn still succeeds as text
 //!   only when it is not.
 //! - The always-on "hey Jarvis" listener is the Pi-side
-//!   `opensolarpi-voice listen` process, not this app: the bar polls
+//!   `opensolarpi-voice` listen process, not this app: the bar polls
 //!   the daemon's `GET /api/v1/voice/status` (see `Msg::VoiceStatus`)
 //!   to show whether it is running. The browser cannot cheaply run
 //!   openWakeWord continuously, and neither can this app — the
 //!   wake-word detector lives where the microphone lives.
 //!
 //! Everything that blocks runs on a worker thread (see `Msg::Voice`
-//! in main.rs), never on the UI thread — a Whisper + Needle turn
+//! in main.rs), never on the UI thread — a TinyASR + Needle turn
 //! takes seconds and must not freeze the frame.
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-/// The voice binary, resolved via PATH (the Pi image installs it
-/// alongside this app).
-pub const VOICE_BINARY: &str = "opensolarpi-voice";
+/// The voice binary: installed layout first (version dir is not on
+/// PATH), then bare name for dev installs. A function, not a const,
+/// so the check happens at call time.
+pub fn voice_binary() -> String {
+    if let Ok(b) = std::env::var("OPENSOLAR_VOICE_BINARY") {
+        if !b.is_empty() {
+            return b;
+        }
+    }
+    let installed = "/opt/opensolar/versions/current/opensolarpi-voice";
+    if std::path::Path::new(installed).exists() {
+        return installed.to_string();
+    }
+    "opensolarpi-voice".to_string()
+}
+
+/// `--config /etc/opensolarpi/voice.toml` when it exists, so egui
+/// turns use the same config as the systemd listener.
+fn config_args() -> Vec<String> {
+    let path = std::env::var("OPENSOLAR_VOICE_CONFIG")
+        .unwrap_or_else(|_| "/etc/opensolarpi/voice.toml".to_string());
+    if std::path::Path::new(&path).exists() {
+        vec!["--config".to_string(), path]
+    } else {
+        Vec::new()
+    }
+}
 
 /// How often the bar re-polls the daemon's voice status.
 const STATUS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(20);
@@ -119,8 +143,10 @@ pub fn parse_transcript(stderr: &str) -> String {
 /// no wake word, no STT) and return the reply (stdout). `binary` is
 /// a parameter so tests can point at a missing binary / a stub.
 pub fn run_voice_text(binary: &str, question: &str) -> Result<String, String> {
+    let mut args = config_args();
+    args.extend(["--no-tts".to_string(), "--text".to_string(), question.to_string()]);
     let output = Command::new(binary)
-        .args(["--no-tts", "--text", question])
+        .args(&args)
         .output()
         .map_err(|e| {
             format!(
@@ -147,34 +173,24 @@ pub fn run_voice_text(binary: &str, question: &str) -> Result<String, String> {
 
 /// One push-to-talk turn from a recorded WAV: transcribe + answer,
 /// writing the Piper reply to `out_wav` when a voice model is
-/// installed. Returns `(transcript, reply, audio_written)`. A missing
-/// Piper voice retries text-only instead of failing a question the
-/// user already asked.
+/// installed. Returns `(transcript, reply, audio_written)`. The
+/// voice binary treats reply audio as best-effort, so a Piper
+/// failure still returns the text answer and the turn runs once.
 pub fn run_voice_wav(
     binary: &str,
     wav: &PathBuf,
     out_wav: &PathBuf,
 ) -> Result<(String, String, bool), String> {
-    let with_audio = [
+    let mut with_audio = config_args();
+    with_audio.extend([
         "--no-tts".to_string(),
         "--wav".to_string(),
         wav.to_string_lossy().into_owned(),
         "--audio-out".to_string(),
         out_wav.to_string_lossy().into_owned(),
-    ];
-    match run_voice_wav_once(binary, &with_audio) {
-        Ok((transcript, reply)) => Ok((transcript, reply, out_wav.exists())),
-        Err(e) if e.contains("no Piper voice model") => {
-            let base = [
-                "--no-tts".to_string(),
-                "--wav".to_string(),
-                wav.to_string_lossy().into_owned(),
-            ];
-            let (transcript, reply) = run_voice_wav_once(binary, &base)?;
-            Ok((transcript, reply, false))
-        }
-        Err(e) => Err(e),
-    }
+    ]);
+    let (transcript, reply) = run_voice_wav_once(binary, &with_audio)?;
+    Ok((transcript, reply, out_wav.exists()))
 }
 
 fn run_voice_wav_once(binary: &str, args: &[String]) -> Result<(String, String), String> {
@@ -356,15 +372,16 @@ mod tests {
 
     #[test]
     fn wav_stub_without_piper_falls_back_to_text_only() {
-        // A stub that fails with "no Piper voice model" when
-        // --audio-out is present, then succeeds without it: the turn
-        // still answers, with audio=false.
+        // The voice binary treats reply audio as best-effort: with
+        // no Piper voice it still exits 0, prints the reply, and
+        // writes no --audio-out file. The turn answers, audio=false,
+        // and runs exactly once.
         let dir = std::env::temp_dir().join("opensolarpi-voicebar-test-nopiper");
         let _ = std::fs::create_dir_all(&dir);
         let stub = dir.join("opensolarpi-voice");
         std::fs::write(
             &stub,
-            "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = \"--audio-out\" ]; then printf 'no Piper voice model installed\\n' >&2; exit 1; fi; done\nprintf 'Battery is at 75 percent.\\n'\nprintf 'voice: transcribed: what is the battery at\\n' >&2\n",
+            "#!/bin/sh\nprintf 'Battery is at 75 percent.\\n'\nprintf 'voice: transcribed: what is the battery at\\n' >&2\nprintf 'voice: reply audio unavailable\\n' >&2\n",
         )
         .unwrap();
         #[cfg(unix)]
@@ -374,6 +391,7 @@ mod tests {
         }
         let in_wav = dir.join("in.wav");
         let out_wav = dir.join("out.wav");
+        let _ = std::fs::remove_file(&out_wav);
         std::fs::write(&in_wav, b"RIFFfake").unwrap();
         let (transcript, reply, audio) =
             run_voice_wav(stub.to_str().unwrap(), &in_wav, &out_wav).unwrap();

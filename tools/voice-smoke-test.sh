@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Smoke-test the offline voice stack end to end: voice --check, a text
-# command, Piper TTS -> Whisper STT round-trip, the voice binary's
+# command, Piper TTS -> TinyASR STT round-trip, the voice binary's
 # --wav path, Needle, the hey_jarvis wake model, and the MCP server's
 # tools/list against a daemon.
 #
@@ -107,14 +107,13 @@ tts_test() {
 check "Piper TTS renders a wav" tts_test
 
 stt_round_trip() {
-  "$VOICE_HOME/bin/whisper-cli" \
-    -m "$VOICE_HOME/models/ggml-base.en.bin" \
-    -f "$WORK/tts-test.wav" \
-    --output-txt --output-file "$WORK/stt-direct" >/dev/null 2>&1 &&
-    cat "$WORK/stt-direct.txt" &&
-    grep -qiE 'eighty|80' "$WORK/stt-direct.txt"
+  # The voice binary prints "voice: transcribed: ..." on stderr.
+  "$VOICE_BIN" --config "$VOICE_CONFIG" --wav "$WORK/tts-test.wav" --no-tts \
+    > "$WORK/stt-out.txt" 2> "$WORK/stt-err.txt"
+  grep 'voice: transcribed:' "$WORK/stt-err.txt"
+  grep -qiE 'eighty|80' "$WORK/stt-err.txt"
 }
-check "Whisper transcribes the Piper clip back" stt_round_trip
+check "TinyASR transcribes the Piper clip back" stt_round_trip
 
 check "voice binary --wav path" \
   "$VOICE_BIN" --config "$VOICE_CONFIG" --wav "$WORK/tts-test.wav" --no-tts
@@ -131,14 +130,22 @@ wake_model_test() {
   timeout 120 "$py" -c "
 import openwakeword
 from openwakeword.model import Model
-m = Model(wakeword_models=['hey_jarvis'])
+m = Model(wakeword_model_paths=[openwakeword.models['hey_jarvis']['model_path']])
 print('hey_jarvis model loaded:', list(m.models.keys()))
 "
 }
 check "openWakeWord hey_jarvis model loads" wake_model_test
 
+wake_protocol_test() {
+  # Feed 2 s of silence: detector must stay quiet and exit clean on EOF.
+  python3 -c "import sys; sys.stdout.buffer.write(b'\\x00\\x00' * 32000)" |
+    timeout 60 "$VOICE_HOME/bin/opensolar-wake-detector" > "$WORK/wake-out.txt" 2> "$WORK/wake-err.txt"
+  [ ! -s "$WORK/wake-out.txt" ]
+}
+check "wake detector protocol (silence = no detection)" wake_protocol_test
+
 mcp_test() {
-  echo '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' |
+  printf '%s\n%s\n' '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' |
     timeout 30 "$MCP_BIN" --daemon-url "$DAEMON_URL" > "$WORK/mcp.json" 2>&1
   head -c 1500 "$WORK/mcp.json"; echo
   grep -q '"tools"' "$WORK/mcp.json"

@@ -1,7 +1,7 @@
 //! The voice pipeline (plan §2, §8 Phase B2).
 //!
 //! ```text
-//! mic → wake word → capture utterance → Whisper → hybrid brain
+//! mic → wake word → capture utterance → TinyASR → hybrid brain
 //!     (classifier first, Needle for novel phrasing — both local)
 //!     → read-only MCP tools → one-sentence answer → Piper reply
 //! ```
@@ -114,7 +114,7 @@ impl<'a> VoiceService<'a> {
                 if let Err(e) = self.tts.speak(&reply) {
                     eprintln!("voice: TTS failed ({e}); reply kept as text");
                 }
-                self.audit(&transcript, &Intent::Unknown, "needle-error", None, &reply)?;
+                self.audit_best_effort(&transcript, &Intent::Unknown, "needle-error", None, &reply);
                 return Ok(Outcome {
                     transcript,
                     intent: Intent::Unknown,
@@ -134,10 +134,17 @@ impl<'a> VoiceService<'a> {
         let (reply, view) = match &intent {
             Intent::Unknown => (REFUSAL.to_string(), None),
             Intent::ShowView(view) => {
-                let text = self
+                let text = match self
                     .mcp
                     .call_tool("switch_view", json!({"view": view}))
-                    .await?;
+                    .await
+                {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("voice: MCP switch_view failed ({e})");
+                        String::new()
+                    }
+                };
                 // The tool returns a deep link for the client to open; the
                 // spoken reply is the confirmation, not the link.
                 let _ = text;
@@ -149,7 +156,33 @@ impl<'a> VoiceService<'a> {
             _ => {
                 let mut data = ToolData::default();
                 for tool in intent.tools() {
-                    let text = self.mcp.call_tool(tool, json!({})).await?;
+                    // A daemon/MCP failure is a spoken "can't reach
+                    // it", never a dead service.
+                    let text = match self.mcp.call_tool(tool, json!({})).await {
+                        Ok(t) => t,
+                        Err(e) => {
+                            eprintln!("voice: MCP {tool} failed ({e})");
+                            let reply = "I can't reach the solar monitor right now.".to_string();
+                            if let Err(e) = self.tts.speak(&reply) {
+                                eprintln!("voice: TTS failed ({e}); reply kept as text");
+                            }
+                            self.audit_best_effort(
+                                &transcript,
+                                &intent,
+                                brain_name,
+                                confidence,
+                                &reply,
+                            );
+                            return Ok(Outcome {
+                                transcript,
+                                intent,
+                                reply,
+                                view: None,
+                                brain: brain_name.to_string(),
+                                confidence,
+                            });
+                        }
+                    };
                     match *tool {
                         "get_metrics" => data.metrics_text = Some(text),
                         "get_totals" => data.totals_text = Some(text),
@@ -165,7 +198,7 @@ impl<'a> VoiceService<'a> {
         if let Err(e) = self.tts.speak(&reply) {
             eprintln!("voice: TTS failed ({e}); reply kept as text");
         }
-        self.audit(&transcript, &intent, brain_name, confidence, &reply)?;
+        self.audit_best_effort(&transcript, &intent, brain_name, confidence, &reply);
         Ok(Outcome {
             transcript,
             intent,
@@ -174,6 +207,21 @@ impl<'a> VoiceService<'a> {
             brain: brain_name.to_string(),
             confidence,
         })
+    }
+
+    /// Audit is best-effort: an unwritable log must never lose the
+    /// answer or kill the listen loop.
+    fn audit_best_effort(
+        &self,
+        transcript: &str,
+        intent: &Intent,
+        brain: &str,
+        confidence: Option<f64>,
+        reply: &str,
+    ) {
+        if let Err(e) = self.audit(transcript, intent, brain, confidence, reply) {
+            eprintln!("voice: audit log write failed ({e}); continuing");
+        }
     }
 
     /// One JSON line per command in the audit log (plan §7).
@@ -265,18 +313,38 @@ impl<'a> VoiceService<'a> {
             }
             self.last_activity = Instant::now();
             eprintln!("voice: wake word heard — listening");
-            let pcm = self.capture_utterance(audio)?;
+            // Per-utterance failures log and continue: three bad
+            // utterances must not permanently kill the listener
+            // (systemd StartLimitBurst). Only wake/audio spawn
+            // failures above exit the loop.
+            let pcm = match self.capture_utterance(audio) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("voice: capture failed ({e}); listening again");
+                    continue;
+                }
+            };
             if pcm.len() < FRAME_SAMPLES * 10 {
                 eprintln!("voice: utterance too short, ignoring");
                 continue;
             }
-            let transcript = self.stt.transcribe(&pcm)?;
+            let transcript = match self.stt.transcribe(&pcm) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("voice: STT failed ({e}); listening again");
+                    continue;
+                }
+            };
             if transcript.trim().is_empty() {
                 eprintln!("voice: no speech transcribed");
                 continue;
             }
-            let outcome = self.handle_text(&transcript).await?;
-            eprintln!("voice: [LOCAL] {:?} → {}", outcome.intent, outcome.reply);
+            match self.handle_text(&transcript).await {
+                Ok(outcome) => {
+                    eprintln!("voice: [LOCAL] {:?} → {}", outcome.intent, outcome.reply)
+                }
+                Err(e) => eprintln!("voice: turn failed ({e}); listening again"),
+            }
         }
     }
 }
@@ -313,6 +381,10 @@ pub fn capture_utterance(config: &VoiceConfig, audio: &mut dyn AudioSource) -> R
     let silence_frames_needed = (config.silence_timeout_secs * 100.0) as usize; // 10 ms frames
     let max_frames = (config.max_utterance_secs * 100.0) as usize;
     let mut heard_speech = false;
+    let mut initial_silent = 0usize;
+    // False wake with no speech: give up after ~3 s, not the full
+    // max utterance.
+    let initial_silence_limit = 300usize;
     while pcm.len() / FRAME_SAMPLES < max_frames {
         let frame = match audio.next_frame()? {
             Some(f) => f,
@@ -325,6 +397,11 @@ pub fn capture_utterance(config: &VoiceConfig, audio: &mut dyn AudioSource) -> R
         } else if heard_speech {
             silent_frames += 1;
             if silent_frames >= silence_frames_needed {
+                break;
+            }
+        } else {
+            initial_silent += 1;
+            if initial_silent >= initial_silence_limit {
                 break;
             }
         }
@@ -366,24 +443,62 @@ impl CheckReport {
                 )
             },
         ));
+        // No wake.model = the detector's built-in hey_jarvis model,
+        // which is the default install — that is a pass, not a miss.
         lines.push((
             "wake-word model".to_string(),
-            config.wake_model.as_ref().is_some_and(|m| m.exists()),
+            config.wake_model.as_ref().is_none_or(|m| m.exists()),
             match &config.wake_model {
                 Some(m) if m.exists() => format!("model {}", m.display()),
                 Some(m) => format!("model {} not found", m.display()),
-                None => "no wake model configured — set wake.model".to_string(),
+                None => "built-in hey_jarvis model".to_string(),
             },
         ));
-        lines.push((
-            "STT binary".to_string(),
-            on_path(&config.stt_binary),
-            if on_path(&config.stt_binary) {
-                format!("`{}` found on PATH", config.stt_binary)
-            } else {
-                format!("`{}` not on PATH — install whisper.cpp", config.stt_binary)
-            },
-        ));
+        // Mic capture + playback tools the listen loop shells out to.
+        for (name, bin) in [
+            ("mic capture (ffmpeg)", "ffmpeg"),
+            ("audio player (aplay)", config.tts_player.as_str()),
+        ] {
+            lines.push((
+                name.to_string(),
+                on_path(bin),
+                if on_path(bin) {
+                    format!("`{bin}` found on PATH")
+                } else {
+                    format!("`{bin}` not on PATH — install ffmpeg/alsa-utils")
+                },
+            ));
+        }
+        if config.stt_engine == "whisper-cpp" {
+            lines.push((
+                "STT binary".to_string(),
+                on_path(&config.stt_binary),
+                if on_path(&config.stt_binary) {
+                    format!("`{}` found on PATH", config.stt_binary)
+                } else {
+                    format!("`{}` not on PATH — install whisper.cpp", config.stt_binary)
+                },
+            ));
+        } else {
+            lines.push((
+                "STT engine".to_string(),
+                true,
+                "tinyasr (embedded, no binary)".to_string(),
+            ));
+            let vad = config.resolved_stt_vad_model();
+            lines.push((
+                "STT VAD model".to_string(),
+                vad.exists(),
+                if vad.exists() {
+                    format!("model {}", vad.display())
+                } else {
+                    format!(
+                        "model {} not found — run opensolar-voice-models",
+                        vad.display()
+                    )
+                },
+            ));
+        }
         let model = config.resolved_stt_model();
         lines.push((
             "STT model".to_string(),
@@ -391,7 +506,10 @@ impl CheckReport {
             if model.exists() {
                 format!("model {}", model.display())
             } else {
-                format!("model {} not found", model.display())
+                format!(
+                    "model {} not found — run opensolar-voice-models",
+                    model.display()
+                )
             },
         ));
         lines.push((
@@ -413,9 +531,12 @@ impl CheckReport {
         let resolved_voice = config.resolved_tts_voice_model();
         lines.push((
             "TTS voice".to_string(),
-            true,
+            // Configured-but-missing is a real failure; not
+            // configured at all stays text-only by design.
+            resolved_voice.as_ref().is_none_or(|m| m.exists()),
             match &resolved_voice {
-                Some(m) => format!("voice {}", m.display()),
+                Some(m) if m.exists() => format!("voice {}", m.display()),
+                Some(m) => format!("voice {} not found", m.display()),
                 None => format!(
                     "no voice model installed — replies stay text-only (install {} to {})",
                     crate::config::DEFAULT_TTS_VOICE_NAME,
