@@ -516,7 +516,7 @@ jobs:
             bash deploy/build-rpm-ci.sh "${GITHUB_REF_NAME#v}"
 
       - name: Upload Fedora .rpm Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: opensolarpi-fedora-rpm
           path: |
@@ -604,7 +604,7 @@ jobs:
           Get-FileHash "dist\opensolarpi-$version-windows-x64.zip" -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  opensolarpi-$version-windows-x64.zip" } | Out-File -Encoding ascii dist\SHA256SUMS-windows.txt
 
       - name: Upload Windows Zip Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: opensolarpi-windows-x64-zip
           path: |
